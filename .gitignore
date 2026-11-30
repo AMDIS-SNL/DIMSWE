@@ -2,15 +2,14 @@
 __pycache__/
 *.py[cod]
 
+# Packaging metadata written by `pip install -e .` (setuptools)
+*.egg-info/
+
 # Simulation output (not part of the repository, see AGENTS.md)
 runs/
 
-# LaTeX build artifacts (sources in docs/*.tex)
-*.aux
+# Log files (for example tool logs under .codex/log/)
 *.log
-*.out
-*.toc
-docs/*.pdf
 
 # Sphinx documentation build output (sources in docs/sphinx, see TODO-documentation.md)
 docs/_build/

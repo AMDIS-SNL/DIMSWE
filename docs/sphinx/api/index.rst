@@ -11,7 +11,12 @@ The ``dimswe`` package re-exports most of its modules with ``from .x import *``,
 object only under the module that defines it.
 
 .. Every table below writes its stub pages to api/generated/ (not under version control); the
-   page layout comes from _templates/autosummary/module.rst.
+   page layout comes from _templates/autosummary/module.rst. The template must be named by its path
+   relative to templates_path ("autosummary/module.rst"): a bare "module.rst" is not found and
+   autosummary silently falls back to its generic base.rst, which renders empty module pages.
+   The explicit template also matters for names such as dimswe.plotting.plot_elliptic, which
+   autosummary resolves to the re-exported *function* of the same name; the template still
+   documents the whole module by its full name.
 
 Core model
 ----------
@@ -21,7 +26,7 @@ act on, and the models and dynamics assembled from them.
 
 .. autosummary::
    :toctree: generated
-   :template: module.rst
+   :template: autosummary/module.rst
    :nosignatures:
 
    dimswe.models
@@ -42,7 +47,7 @@ outside the geometric-mechanics framework.
 
 .. autosummary::
    :toctree: generated
-   :template: module.rst
+   :template: autosummary/module.rst
    :nosignatures:
 
    dimswe.meshes
@@ -62,7 +67,7 @@ second-order adjoint steps.
 
 .. autosummary::
    :toctree: generated
-   :template: module.rst
+   :template: autosummary/module.rst
    :nosignatures:
 
    dimswe.timestepping
@@ -75,7 +80,7 @@ and forward-over-adjoint Hessian-vector products.
 
 .. autosummary::
    :toctree: generated
-   :template: module.rst
+   :template: autosummary/module.rst
    :nosignatures:
 
    dimswe.optimize
@@ -88,7 +93,7 @@ conditions, harmonic forms, problem data, variable coefficients and solver confi
 
 .. autosummary::
    :toctree: generated
-   :template: module.rst
+   :template: autosummary/module.rst
    :nosignatures:
 
    dimswe.elliptic
@@ -109,7 +114,7 @@ Configuration files, checkpoint output, diagnostics and statistics, logging and 
 
 .. autosummary::
    :toctree: generated
-   :template: module.rst
+   :template: autosummary/module.rst
    :nosignatures:
 
    dimswe.parameters
@@ -127,7 +132,7 @@ Plotting routines for saved runs (``plot_model.py``).
 
 .. autosummary::
    :toctree: generated
-   :template: module.rst
+   :template: autosummary/module.rst
    :nosignatures:
 
    dimswe.plotting.plotting
@@ -144,7 +149,7 @@ together.
 
 .. autosummary::
    :toctree: generated
-   :template: module.rst
+   :template: autosummary/module.rst
    :nosignatures:
 
    workflows.common

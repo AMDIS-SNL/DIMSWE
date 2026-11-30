@@ -76,6 +76,8 @@ docs/
 3. **API reference.** *(done)* Write `api/index.rst` with grouped autosummary tables and a custom template that shows members and inheritance. Inheritance matters here because of hierarchies like `BracketBase` → `PoissonBracket` → the concrete brackets.
    - `docs/sphinx/api/index.rst` lists all 54 modules of `dimswe/`, `dimswe/plotting/` and `workflows/` in eight groups. `docs/sphinx/_templates/autosummary/module.rst` gives each module one page: its docstring, summary tables, then the full entries with "Bases:".
    - Stubs are generated into `docs/sphinx/api/generated/`, which is gitignored.
+   - Fixed during step 5: the tables first used `:template: module.rst`, which autosummary does not find. It silently fell back to its generic `base.rst`, and the first build had empty module pages. They now use `:template: autosummary/module.rst`.
+   - Still open: autosummary resolves `dimswe.plotting.plot_adv_dens`, `plot_elliptic` and `plot_maxwell` to the re-exported functions of the same names. Their pages get the full module entries but no summary tables. Check this on the next build.
    - Left for step 7: many module docstrings cite `TODO-elliptic §x.y`, a file that is not published. Reword those references to point at doc pages.
    - Left for step 7: with `undoc-members`, module-level data such as the solver-parameter dicts in `dimswe/parameters.py` is shown with its full value. Document it or add `:meta hide-value:` where that is noisy.
    - Possible later addition: class inheritance diagrams (`sphinx.ext.inheritance_diagram`), which need Graphviz in the CI image.
@@ -84,14 +86,31 @@ docs/
    - All existing prose is included, not copied, so each text has a single source. The README has HTML-comment markers (`docs-overview-start`, `docs-overview-end`, `docs-tests-start`) that are invisible on GitHub; renaming or removing them breaks the include.
    - `getting_started.md` is new text (installation, running and plotting a model, the example cfgs, output files) plus the README's "Running the tests" section. `maxwell.cfg` is left out because `model.type: maxwell` is not accepted by `get_model`.
    - Removed references to unpublished files: the README no longer points to `TODO-elliptic.md`, and `docs/hessian_vector_products.md` no longer cites a (nonexistent) `TODO.md`. The two `workflows/README.md` links to `docs/hvp_performance_plan.md` are now absolute GitHub URLs (on `main`), because that planning note is not part of the docs.
-5. **Convert the Hodge Laplacian notes.** Fully convert `hodge_laplacian.tex` to `theory/hodge_laplacian.md`: a first pass with pandoc, then manual cleanup.
+5. **Convert the Hodge Laplacian notes.** *(done)* Fully convert `hodge_laplacian.tex` to `theory/hodge_laplacian.md`: a first pass with pandoc, then manual cleanup.
    - Turn sections into headings, equations into `$$ ... $$` / `{math}` blocks with labels, and `\ref`/`\eqref` into MyST cross-references.
    - Turn theorem/definition environments into admonitions, and `booktabs` tables into Markdown/list-tables.
    - Rely on the macros ported into `mathjax3_config`.
    - From then on the web page is the only maintained version. Once the conversion has been checked against the PDF, delete `docs/hodge_laplacian.tex`, `docs/hodge_laplacian.pdf`, and the LaTeX build artifacts (`.aux`, `.log`, `.out`, `.toc`). No PDF download is offered.
    - Point the existing references at the web page instead of `docs/hodge_laplacian.tex`: `README.md:37`, `elliptic.cfg:1` and `workflows/README.md:583`.
    - Remove the LaTeX entries from `.gitignore` (`*.aux`, `*.log`, `*.out`, `*.toc`, `docs/*.pdf`) when the `.tex` is deleted, unless another LaTeX source still needs them.
-6. **Configuration reference.** Document each cfg block with its keys, types, defaults and allowed values, using the comments in the root `.cfg` files and the code that reads them. This is probably the most useful new page for users.
+   - Done by hand (pandoc was not available), from the `.tex` source rather than the PDF: the PDF predates the last edit of the `.tex`.
+     - Checks: all 495 math expressions carried over (6 adjusted only for layout), every code name is present, and every `{ref}`/`{eq}` has a matching label.
+     - Public code names now link to their API entries.
+     - The rendered page has not been checked visually yet.
+   - `*.log` stays in `.gitignore`: removing it would expose `.codex/log/codex-login.log`. `*.aux`, `*.out`, `*.toc` and `docs/*.pdf` are removed.
+   - References now point to `docs/sphinx/theory/hodge_laplacian.md`. Switch them to the GitHub Pages URL in step 8.
+   - The old source is recoverable with `git show 248bd0f:docs/hodge_laplacian.tex`.
+6. **Configuration reference.** *(done)* Document each cfg block with its keys, types, defaults and allowed values, using the comments in the root `.cfg` files and the code that reads them. This is probably the most useful new page for users.
+   - `docs/sphinx/user_guide/configuration.md` covers every simulation-cfg block, with key, type, default and description. It also has a block-by-model table, the lists of mesh types, initial conditions and elliptic problems, and a "Known limitations" section.
+   - Built from a static AST scan of `dimswe/`, `run_model.py` and `plot_model.py`: 114 key paths, with `.get` defaults and the values each key is compared against. Registries and validation code were read by hand. Every key the code reads is documented.
+   - Workflow spec files (`runs`, `fixed`, `parameters`, `optimizer`, …) are not repeated; the page links to the workflows guide.
+   - Limitations found and documented, not fixed:
+     - `model.type: advection` and `maxwell`, the `ce` Hamiltonian, and the `cgtransport` forcing do not work.
+     - Eleven 1D initial conditions fail with `NameError` (undefined `params`).
+     - `dt_type: cfl` fails (`Model.get_max_wavespeed` uses an undefined name).
+     - `scale_center_meshfile_coords` has no effect.
+     - Some cfg keys are read by no code: `metric_bracket`, `thermo`, `class`, `avf_solver`, `num_avf_quad`, `kgrk2_name`.
+   - Keep the page in sync when cfg keys change. It is hand-written, not generated.
 7. **Full docstring backfill.** Write a module docstring and Google-style docstrings (`Args:` / `Returns:` / `Raises:`) for every public and nontrivial private function, class and method in `dimswe/`, `dimswe/plotting/` and `workflows/`. AGENTS.md requires this anyway. Put the math in `.. math::` blocks, and add a package docstring for `dimswe`.
    Work in this order, one module per change, checking each with `py_compile`:
    1. Core geometric mechanics: `operators.py`, `poisson_brackets.py`, `metric_brackets.py`, `hamiltonians.py`, `entropies.py`, `dynamics.py`, `dissipation.py`, `models.py`, `variables.py`.

@@ -19,8 +19,8 @@ Start with {doc}`getting_started` to install DIMSWE and run a first model, or re
 the formulations and methods.
 
 ```{note}
-This documentation is under construction. The configuration reference, the remaining user-guide and theory
-pages, and docstrings for every module are still being added.
+This documentation is under construction. The remaining user-guide and theory pages and docstrings for
+every module are still being added.
 ```
 
 ```{toctree}
@@ -35,6 +35,7 @@ overview
 :maxdepth: 1
 :caption: User guide
 
+user_guide/configuration
 user_guide/workflows
 ```
 
@@ -42,6 +43,7 @@ user_guide/workflows
 :maxdepth: 1
 :caption: Theory
 
+theory/hodge_laplacian
 theory/hessian_vector_products
 ```
 

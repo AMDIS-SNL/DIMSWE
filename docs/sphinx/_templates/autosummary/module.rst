@@ -1,6 +1,6 @@
 {#-
   Page template for one module of the API reference (used by the autosummary tables in
-  api/index.rst through ``:template: module.rst``).
+  api/index.rst through ``:template: autosummary/module.rst``).
 
   Each module gets a single page: the module docstring, summary tables of its classes, functions
   and exceptions (linking to the entries further down the same page), then the full autodoc

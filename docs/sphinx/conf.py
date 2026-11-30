@@ -174,8 +174,8 @@ myst_heading_anchors = 3
 # Math
 # ---------------------------------------------------------------------------------------------
 
-# The macros of docs/hodge_laplacian.tex, so converted theory pages and docstrings can use the
-# same notation. Entries with arguments are given as [definition, number_of_arguments].
+# The notation macros of the Hodge Laplacian notes (theory/hodge_laplacian.md, formerly
+# docs/hodge_laplacian.tex), so theory pages and docstrings share the same notation. Entries with arguments are given as [definition, number_of_arguments].
 mathjax3_config = {
     "tex": {
         "macros": {

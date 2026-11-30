@@ -20,7 +20,8 @@ the result is in `docs/_build/html`.
 
 ## Running a model
 
-Every run is described by a YAML configuration file (cfg). Run one from the repository root with:
+Every run is described by a YAML configuration file (cfg); every block and key is listed in
+{doc}`user_guide/configuration`. Run one from the repository root with:
 
 ```bash
 python run_model.py mtswe-cf.cfg
@@ -75,6 +76,7 @@ observed convergence rates. Sweeps, batch runs, comparison plots and parameter o
 ## Next steps
 
 - {doc}`overview`: the formulations, forcings, time integrators and optimization methods.
+- {doc}`user_guide/configuration`: every cfg block and key, with defaults and allowed values.
 - {doc}`user_guide/workflows`: parameter sweeps, batch runs, comparisons and optimization.
 - {doc}`theory/hessian_vector_products`: how gradients and Hessian-vector products are computed.
 - {doc}`api/index`: the full API reference.

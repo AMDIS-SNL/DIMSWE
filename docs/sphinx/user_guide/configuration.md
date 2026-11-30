@@ -1,0 +1,318 @@
+# Configuration reference
+
+% Written from the code that reads each key (dimswe/, run_model.py, plot_model.py) and the commented
+% example cfgs in the repository root. When adding or changing a cfg key, update this page too.
+
+Every simulation is described by one YAML file (a *cfg*), passed to `run_model.py` and `plot_model.py`.
+The file is a set of top-level **blocks**, each a mapping of keys:
+
+```yaml
+model:
+ type: metriplectic
+ poisson_bracket: cf
+ hamiltonian: mtswe
+ forcing_terms: []
+ tracer_names: []
+ dg_tracer_names: []
+
+mesh:
+ type: rectangle-periodic
+ nx: 32
+ ny: 32
+```
+
+The example cfgs in the repository root (see {doc}`../getting_started`) are good starting points; their
+comments list the common alternatives.
+
+In the tables below:
+
+- **Default** is the value used when the key is absent. *required* means the code reads the key without a
+  default whenever that code path runs, so leaving it out raises a `KeyError`.
+- Lengths and times are in the units of the chosen initial condition or problem (for example metres and
+  seconds for the 5000 km double vortex).
+
+Workflow specs (parameter sweeps, batch runs, comparisons, optimization jobs) are separate YAML files with
+their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); they are documented in
+{doc}`workflows`.
+
+## Which blocks a model uses
+
+| Block | Time-dependent models (`advdens-cf-h1`, `metriplectic`) | Elliptic models (`elliptic`, `elliptic-eigen`) |
+| --- | --- | --- |
+| {ref}`cfg-model` | yes | yes (only `type`) |
+| {ref}`cfg-mesh` | yes | yes |
+| {ref}`cfg-spatial-discretization` | yes | yes |
+| {ref}`cfg-timestepping` | yes | no |
+| {ref}`cfg-output` | yes | yes |
+| {ref}`cfg-plot` | `plot_model.py` only | no |
+| {ref}`cfg-initial-conditions` | yes | no |
+| {ref}`cfg-hyperviscosity`, {ref}`cfg-threewayphysics` | when listed in `model.forcing_terms` | no |
+| {ref}`cfg-elliptic` | no | yes |
+| {ref}`cfg-elliptic-problem` | no | yes (optional) |
+
+(cfg-model)=
+## `model`
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `type` | string | *required* | `advdens-cf-h1`: H1 curl-form formulation (CG velocity). `metriplectic`: CF or LP formulation, chosen by `poisson_bracket`. `elliptic`: Hodge Laplacian problem. `elliptic-eigen`: Hodge Laplacian eigenproblem. |
+| `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). |
+| `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
+| `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `dg1limiter` (upwind DG transport of the DG densities and tracers; H1 formulation). Each needs its block below. |
+| `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
+| `dg_tracer_names` | list of strings | *required* (time-dependent) | Names of additional DG tracers (H1 formulation; use `[]` otherwise), with entries in `initial-conditions.dg_tracer_init_conds`. |
+
+(cfg-mesh)=
+## `mesh`
+
+`type` selects the mesh. The size of a box mesh is **not** set here: it comes from the initial condition
+(time-dependent models, see {ref}`cfg-initial-conditions`) or from `elliptic-problem.Lx`,
+`Ly`, `Lz` (elliptic models). The `unit-*` types always use the unit box.
+
+| `type` | Dim | Notes |
+| --- | --- | --- |
+| `line`, `rectangle`, `box` | 1, 2, 3 | Bounded boxes. Bounded lines and rectangles are centred on the domain centre; boxes and anything periodic start at the origin. |
+| `line-periodic`, `rectangle-periodic`, `box-periodic` | 1, 2, 3 | Periodic in every direction (override with `periodic_directions`). |
+| `unit-interval`, `unit-square`, `unit-cube`, `periodic-unit-interval`, `periodic-unit-square`, `periodic-unit-cube` | 1, 2, 3 | Unit boxes (Firedrake's convenience meshes). |
+| `square`, `periodic-square`, `cube` | 2, 3 | Aliases of the box types. |
+| `tensor-rectangle`, `tensor-box` | 2, 3 | Graded boxes from explicit coordinates `x_coords`, `y_coords`, `z_coords` (each ≥ 2 strictly increasing values). |
+| `unit-disk`, `unit-ball` | 2, 3 | Simplicial only (`simplicial_cells: true`); face `outer`. |
+| `annulus` | 2 | Faces `inner`, `outer`. |
+| `icosahedral-sphere`, `octahedral-sphere` | 2 (in 3D) | Immersed surfaces; simplicial only. |
+| `cubed-sphere` | 2 (in 3D) | Immersed surface; quadrilateral only. |
+| `torus`, `cylinder-surface` | 2 (in 3D) | Immersed surfaces; the cylinder has faces `bottom`, `top`. |
+| `file` | from file | Reads `meshfile`. |
+
+Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic models.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `type` | string | *required* | See the table above. |
+| `nx`, `ny`, `nz` | int | *required* (box types, by dimension) | Cells per direction. With `refinement_levels`, the coarsest level. |
+| `periodic_directions` | list or string | from `type` | Box meshes only. Overrides the periodicity of `type`: a list such as `[x]`, a single name, `all`/`both`, or `none`/`[]`. Partial periodicity is not available in 1D. |
+| `simplicial_cells` | bool | `false` | Triangles/tetrahedra instead of quadrilaterals/hexahedra. Must match the FEEC family (`P-`, `P+` need `true`; `Q`, `S` need `false`). 3D `Q` meshes are extruded hexahedra. |
+| `diagonal` | string | Firedrake's default | Diagonal direction of simplicial box meshes, passed to Firedrake (for example `crossed`). |
+| `refinement_levels` | int | `0` | Builds a mesh hierarchy with this many uniform refinements (needed by the elliptic solver `riesz-gmg`). Curved and surface meshes snap refined vertices to the exact geometry. Not for `tensor-*` or `file`. |
+| `x_coords`, `y_coords`, `z_coords` | list of floats | *required* (`tensor-*`) | Vertex coordinates per direction. |
+| `refinement` | int | `3` (disk, spheres), `2` (ball) | Firedrake refinement level of disks, balls and spheres. |
+| `radius` | float | `1.0` | Sphere and cylinder radius. |
+| `degree` | int | `1` | Coordinate degree of sphere meshes. |
+| `inner_radius`, `outer_radius` | float | `0.5`, `1.0` | Annulus radii. |
+| `nr`, `nt` | int | `nx` or 4, `4 * nr` | Annulus: radial and angular cells. |
+| `R`, `r`, `nR`, `nr` | float, float, int, int | `2.0`, `0.5`, `16`, `8` | Torus: major and minor radius, cells around each. |
+| `nr`, `nl`, `height` | int, int, float | `16`, `4`, `1.0` | Cylinder surface: angular cells, layers, height. |
+| `meshfile` | path | *required* (`file`) | Mesh file read by Firedrake's `Mesh`. |
+| `scale_center_meshfile_coords` | bool | `false` | Currently has no effect. |
+
+`mesh.dim` is set by the code from the mesh type; do not set it in the cfg.
+
+(cfg-spatial-discretization)=
+## `spatial-discretization`
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `order` | int | *required* | Polynomial order $r$ of the finite element spaces. |
+| `family` | string | *required* | FEEC family: `Q` (tensor product), `P-` / `P+` (simplicial trimmed / full polynomials), `S` (serendipity, 2D, $r\ge2$). `S-` is defined but rejected. See [the discrete spaces](../theory/hodge_laplacian.md#discrete-spaces) for the elements. |
+| `lump_mass` | bool | `false` | Lumped (Gauss–Lobatto–Legendre) mass matrices; `Q` family only, and not for elliptic models. |
+| `alpha_s` | float | *required* (CF, LP, `dg1limiter`) | Upwinding weight of the facet terms in the transport operators: `1` is full upwinding, `0` central fluxes. |
+| `upwind_v` | bool | *required* (CF) | Must be `true`; `false` raises `NotImplementedError`. |
+| `use_split_form` | mapping | *required* (`advdens-cf-h1`) | One bool per advected density of the H1 formulation (`h`, `S`, tracers, DG tracers): `true` uses the split (skew-symmetric) form of its advection terms. |
+
+(cfg-timestepping)=
+## `timestepping`
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `method` | string | *required* | `RK4`, `Euler`, `SSPRK3`, `SSPRK43` (explicit Runge–Kutta), or `LieSplit` (composition, configured by the three lists below). |
+| `dt_type` | string | *required* | `direct`: use `dt`. `cfl` computes `dt` from `cfl_const`, but this path does not work for the current models (see {ref}`cfg-limitations`). |
+| `dt` | float | *required* | Time step (also used by `threewayphysics` as its relaxation time). |
+| `num_steps` | int | *required* | Number of time steps. |
+| `cfl_const` | float | *required* (`cfl`) | CFL number. |
+| `timestepper_list` | list of strings | *required* (`LieSplit`) | One Runge–Kutta method per split stage. |
+| `termlist` | list | *required* (`LieSplit`) | The terms each stage advances: `model` (the Hamiltonian dynamics) or forcing-term names, one name or a list per stage. |
+| `subcycle_list` | list of ints | *required* (`LieSplit`) | Substeps per stage within one step. |
+| `reuse_stages` | bool | `true` | `LieSplit`: keep stage values for the adjoint and second-order sweeps instead of solving them again. |
+
+Example (from `mtswe-h1.cfg`): dynamics with two RK4 substeps, then hyperviscosity, then DG1 transport with
+two SSPRK43 substeps.
+
+```yaml
+timestepping:
+ method: LieSplit
+ dt_type: direct
+ dt: 400
+ num_steps: 1000
+ termlist: [[model,], [hyperviscosity,], [dg1limiter,]]
+ timestepper_list: [RK4, Euler, SSPRK43]
+ subcycle_list: [2, 1, 2]
+```
+
+(cfg-output)=
+## `output`
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `outfile_name` | path | *required* | Output path without extension, relative to the working directory: writes `<outfile_name>.h5` (checkpoint, read by `plot_model.py` and the workflows) and `<outfile_name>.pvd` (VTK). |
+| `output_freq` | int | *required* (time-dependent) | Write fields every this many steps. |
+| `stat_freq` | int | *required* (time-dependent) | Compute statistics (energy, mass, …) every this many steps. |
+| `output_aux_vars` | bool | *required* | Also write (and plot) the auxiliary variables. |
+| `loglevel` | int | *required* | `0` prints setup and progress messages, `1` or more also prints every time step. |
+
+(cfg-plot)=
+## `plot`
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `static_plots` | bool | *required* (time-dependent, `plot_model.py`) | Also write a PNG of every field at every output step (movies are always written). |
+
+(cfg-initial-conditions)=
+## `initial-conditions`
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | *required* | The initial condition, which also fixes the domain size (table below). |
+| `ox`, `oy` | float | *required* (`doublevortex`) | Vortex offsets of the double vortex. |
+| `tracer_init_conds` | list of strings | *required* (with tracers) | One entry per `model.tracer_names`: `block` or `gaussian`. |
+| `dg_tracer_init_conds` | list of strings | *required* (with DG tracers) | One entry per `model.dg_tracer_names`: `block` or `gaussian`. |
+
+| `name` | Dim | Domain |
+| --- | --- | --- |
+| `doublevortex`, `isolatedvortices`, `geostrophicturbulence`, `gravitywave` | 2 | 5000 km × 5000 km |
+| `TC2`, `TC5` | 2 | $2\pi a$ × $2\pi a$ (planar analogues of the Williamson test cases, $a$ = Earth radius) |
+| `densitywave` | 2 | unit square |
+| `galewsky` | 2 | not defined (cannot be used with the built-in box meshes) |
+| `gaussian`, `RP1`, `RP2`, `RP3` | 1 | unit interval |
+
+(cfg-hyperviscosity)=
+## `hyperviscosity`
+
+Needed when `model.forcing_terms` contains `hyperviscosity` (required for stability of the H1 formulation).
+The coefficient is $c_0\,h^{s}$ with $h = \max(\Delta x, \Delta y)/r$.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `c0` | float | *required* | Coefficient $c_0$. |
+| `s` | float | *required* | Exponent $s$. |
+| `treat_as_coeffs` | bool | *required* | `true` makes `c0` and `s` model coefficients (optimization parameters); the values above are then their initial values. |
+
+(cfg-threewayphysics)=
+## `threewayphysics`
+
+Needed when `model.forcing_terms` contains `threewayphysics` (moist physics for `mtswe`: vapour, cloud and
+rain exchange).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `gamma_r` | float | *required* | Rain conversion rate. |
+| `qprecip` | float | *required* | Cloud-water threshold above which rain forms. |
+| `L` | float | *required* | Latent-heat parameter ($\beta_2 = gL$). |
+| `treat_as_coeffs` | bool | *required* | `true` makes `gamma_r`, `qprecip` and `L` model coefficients; the values above are then their initial values. |
+| `quadrature_degree` | int | $2r+2$ | Quadrature degree shared by all physics source terms, so total water is conserved. Ignored with `lump_mass: true`. |
+
+(cfg-elliptic)=
+## `elliptic`
+
+Configures the Hodge Laplacian problems ({doc}`../theory/hodge_laplacian`). All values are validated when
+the model is built.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `form_degree` | int | *required* | Form degree $k$, $0 \le k \le n$. |
+| `complex` | string | *required* (2D) | `grad-curl` or `curl-div`; ignored in 1D and 3D. |
+| `boundary_conditions` | mapping | `{}` | One entry per bounded face, `essential` or `natural`. Faces: `left`/`right` ($x$), `bottom`/`top` ($y$), `back`/`front` ($z$); `inner`/`outer` on disks, annuli and balls; `bottom`/`top` on the cylinder surface. Every bounded face needs a type; periodic faces must not have one. |
+| `boundary_data` | string | `exact` | `exact` (from the exact solution), `problem` (the problem's own boundary data) or `homogeneous` (zero). |
+| `harmonic_forms` | string | `auto` | `auto` (Künneth rule on box meshes, computed numerically elsewhere), `none` or `numerical`. |
+| `harmonic_constraint` | string | `lagrange` | `lagrange` (multipliers) or `nullspace` (PETSc nullspace). |
+| `solver` | string | `elliptic-direct` | Direct: `elliptic-direct`, `elliptic-direct-singular`, `elliptic-minres`. Iterative: `riesz-amg`, `riesz-gmg` (needs `mesh.refinement_levels` ≥ 1), `riesz-pmg` (needs order ≥ 2), `schur-mass` (needs $k = n$). With `harmonic_constraint: lagrange` and harmonic forms, use `elliptic-direct` (or switch to `nullspace`). |
+| `block_solvers` | mapping | `{}` | Iterative solvers: variant per space type. `H1`: `auto`, `hypre`, `gamg`, `lu`; `Hcurl`, `Hdiv`: `auto`, `lu`; `L2`: `auto`, `bjacobi`, `lu`. |
+| `ksp_rtol`, `ksp_max_it` | float, int | `1e-10`, `2000` | Tolerance and iteration limit of the iterative solvers. |
+| `solver_options` | mapping | `{}` | Extra PETSc options merged on top of the selected solver. |
+| `quadrature_degree` | int | $2r+2$ | Quadrature degree of all forms. |
+| `error_quadrature_degree` | int | $2r+4$ | Quadrature degree of the error norms. |
+| `lagrange_regularization` | float | `1.0` | $\varepsilon > 0$ of the regularized preconditioner $a + \varepsilon(u, v)$. |
+| `harmonic_method` | string | `eigen` | Numerical harmonic forms: `eigen` or `kernel`. |
+| `harmonic_forms_count` | int | computed | Known number of harmonic forms (otherwise the Betti number is computed). |
+| `harmonic_zero_tolerance` | float | `1e-8` | Relative threshold for zero eigenvalues, in $(0, 1)$. |
+| `coefficients` | mapping | $\mu=\kappa=1$, $c=0$ | Variable coefficients, see below. |
+| `eigen` | mapping | see below | Eigenproblem options (`elliptic-eigen` only). |
+
+### `elliptic.coefficients`
+
+The weighted problem is $\dd(\mu^{-1}\cod u)+\cod(\kappa\,\dd u)+c\,u=f$. Each of `mu`, `kappa`, `c` is an
+optional mapping. `mu` does not exist for $k=0$, and `kappa` does not exist for $k=n$.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `kind` | string | `constant` | `constant` (from `value`), `problem` (an expression supplied by the problem data) or `field` (a Function in `space`). |
+| `rank` | string | `scalar` | `scalar` or `tensor` (SPD, on vector-proxy forms). |
+| `value` | number or matrix | `1.0` (`mu`, `kappa`), `0.0` (`c`) | Constant value, or a dim × dim list for tensors. $\mu,\kappa > 0$, $c \ge 0$. |
+| `space` | string | `DG0` | Function space of `field` coefficients. |
+| `init` | string | `value` | `field` initialization: `value` or `problem`. |
+| `treat_as_coeff` | bool | `false` | Make it a model coefficient (optimization parameter); scalars only, not for `problem`. |
+| `log_parametrization` | bool | `false` | Optimize $\theta$ with coefficient $e^\theta$ (stays positive). |
+| `bounds` | list | none | Optimizer bounds in coefficient units. |
+| `scaling` | float | `1.0` | Optimizer scaling factor. |
+
+```yaml
+elliptic:
+ coefficients:
+  kappa: {kind: constant, value: 1.0, treat_as_coeff: true, bounds: [0.1, 10.0]}
+  mu: {kind: field, space: DG0, init: problem, treat_as_coeff: true, log_parametrization: true}
+```
+
+### `elliptic.eigen`
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `nev` | int | `20` | Number of eigenpairs to report. |
+| `ncv` | int | automatic | Krylov subspace size. |
+| `target` | float | `-1.0` | Shift-and-invert target (just below the non-negative spectrum, so zero eigenvalues are found too). |
+| `tolerance` | float | `1e-10` | SLEPc convergence tolerance. |
+| `max_it` | int | SLEPc default | SLEPc iteration limit. |
+| `deflate_harmonic` | bool | `false` | Deflate the known harmonic forms instead of computing them. |
+| `zero_tolerance` | float | `1e-6` | $\lvert\lambda\rvert$ below this counts as zero. |
+| `bc_shift` | float | `1e8` | Eigenvalue given to essential-BC rows when the problem is not restricted to the free dofs. |
+| `inner_solver` | string | `direct` | `direct` or `iterative` solve inside shift-and-invert. |
+| `inner_rtol`, `inner_max_it` | float, int | `1e-12`, `1000` | Tolerance and iteration limit of the iterative inner solve. |
+
+(cfg-elliptic-problem)=
+## `elliptic-problem`
+
+The problem data (exact solution, source and boundary data) and the box size of elliptic models. The whole
+block is optional.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | `sine` | See the table below. |
+| `Lx`, `Ly`, `Lz` | float | `1.0` | Box lengths. |
+| `xc`, `yc`, `zc` | float | half the length | Box centre (used by bounded lines and rectangles). |
+
+| `name` | Description | Extra keys |
+| --- | --- | --- |
+| `sine` | Manufactured trigonometric solution, valid for every dimension, form degree, complex and BC set. | `modes` (one per direction, default `[1, 1, 1]`) |
+| `polynomial` | Low-degree polynomial solution for exactness tests on bounded meshes. | `degree` (`2`) |
+| `incompatible-source` | `sine` with a harmonic component added to $f$, so the multiplier $p$ is non-zero. | `modes`, `amplitude` (`1.0`) |
+| `variable-coefficient-sine` | `sine` with smooth, non-constant (anisotropic for tensors) coefficients, for `kind: problem`. | `modes` |
+| `two-material-sine` | `sine` with a piecewise-constant coefficient: 1 on the left half, `contrast` on the right. | `modes`, `contrast` (`1000.0`) |
+| `gaussian-source` | Gaussian bump source, homogeneous BCs, no exact solution. | `center` (domain centre), `width` (`0.1`) |
+| `boundary-driven` | $f = 0$ with non-zero data on one face only; no exact solution. | `face` (`left`), `amplitude` (`1.0`) |
+| `radial` | Manufactured solution for disks, annuli and balls. | `mode` (`2.0`) |
+| `spherical-harmonic` | Exact solutions on a sphere. | `radius` (`mesh.radius`) |
+
+(cfg-limitations)=
+## Known limitations
+
+These values are recognized by the code but do not currently work, or are ignored:
+
+- **Model types.** `model.type: advection` and `maxwell` are not available: `advection` refers to an
+  undefined model class, and `maxwell` (`maxwell.cfg`) is not accepted by `get_model`. The `ce`
+  Hamiltonian is not implemented by the CF and LP brackets.
+- **Forcing.** The forcing term `cgtransport` refers to a class that is commented out.
+- **Initial conditions.** `ModifiedSod`, `ToroTest3`, `ToroTest4`, `StationaryContact`, `SlowShock`,
+  `PeakProblem`, `LeBlanc`, `StreamCollision`, `RCVCR`, `VaccumExpansionLeft` and `VaccumExpansionRight`
+  are listed in `get_advdens_initcond` but fail with a `NameError`.
+- **Time step.** `timestepping.dt_type: cfl` fails: `Model.get_max_wavespeed` passes an undefined name. Use
+  `dt_type: direct`.
+- **Ignored keys.** `mesh.scale_center_meshfile_coords` has no effect yet. Some example cfgs contain keys
+  that no code reads: `model.metric_bracket`, `model.thermo`, `model.class`, `timestepping.avf_solver`,
+  `timestepping.num_avf_quad`, `timestepping.kgrk2_name`.
