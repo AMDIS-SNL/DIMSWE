@@ -303,7 +303,8 @@ block is optional.
 (cfg-limitations)=
 ## Known limitations
 
-These values are recognized by the code but do not currently work, or are ignored:
+These values are recognized by the code but do not currently work, or are ignored. The full list of known
+problems, including ones not tied to a cfg key, is in {doc}`../known_bugs`.
 
 - **Model types.** `model.type: advection` and `maxwell` are not available: `advection` refers to an
   undefined model class, and `maxwell` (`maxwell.cfg`) is not accepted by `get_model`. The `ce`

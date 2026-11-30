@@ -1,0 +1,226 @@
+# PDE-constrained optimization
+
+% Written from dimswe/optimize.py, dimswe/timestepping.py and the design notes in
+% docs/hessian_vector_products.md. Keep in sync with them. Labels are prefixed "opt-".
+
+DIMSWE fits model parameters to data by minimizing a misfit between model trajectories and observations,
+subject to the discrete model equations. Gradients come from the **discrete adjoint**, and Hessian-vector
+products from a **forward-over-adjoint** sweep (tangent-linear forward, combined first- and second-order
+adjoint backward). Both are exact derivatives of the discrete objective, so any first- or second-order method
+of `scipy.optimize.minimize` can be used. The per-step building blocks are described in
+{doc}`time_stepping`; the full derivation, mapped to the code step by step, is in
+{doc}`hessian_vector_products`. The optimization workflow that drives all of this from spec files is
+described in {doc}`../user_guide/workflows`.
+
+(opt-problem)=
+## The optimization problem
+
+The discrete model advances a state $x_n$ with a time step $x_{n+1} = N(x_n; \theta)$ ({doc}`time_stepping`),
+with model coefficients $\theta$ (for example the hyperviscosity or moist-physics parameters with
+`treat_as_coeffs: true`). The data are split into **blocks** $b = 1,\dots,B$: block $b$ starts at an initial
+state $x_0^b$ and is compared with data $d_n^b$ at observation steps $n \in \mathcal{O}$. The objective is
+
+```{math}
+:label: opt-objective
+
+J(\theta, x_0^1, \dots, x_0^B) = \sum_{b=1}^{B}\sum_{n\in\mathcal{O}} \ell\big(x_n^b - d_n^b\big),
+\qquad
+\ell(e) = \frac{\sigma}{2}\sum_{\text{var}} w_{\text{var}}\,\lVert e_{\text{var}}\rVert_{L^2}^2,
+```
+
+with optional per-variable weights $w$ and a scale $\sigma$
+({py:class}`~dimswe.optimize.ObservationL2Objective`; {py:class}`~dimswe.optimize.L2Objective` is the
+unweighted final-state case). The three loss types of the workflow are choices of blocks and observation
+steps: *final* (one block, the last step), *windowed* (several blocks restarted from the data, each compared at
+its end) and *trajectory* (one block, every $K$ steps).
+
+The **optimization type** selects the parameters:
+
+| `opt_type` | Parameters | Initial states |
+| --- | --- | --- |
+| `coeffs` | the model coefficients $\theta$ | from the data |
+| `ics` | the discrete initial states $x_0^b$ | the parameters |
+| `coeffs+ics` | both | the parameters |
+| `ic-params` | parameters $p$ of an analytic initial condition | $x_0 = x_0(p)$ |
+
+For `ic-params`, {py:class}`~dimswe.optimize.ParametricInitialCondition` replaces named entries of the
+`initial-conditions` cfg block by real-valued Functions and projects the initial-condition expressions onto
+the state space, so $x_0(p)$ and its derivatives in $p$ come from UFL.
+
+(opt-reduced)=
+## Reduced problem
+
+scipy sees a vector $z$ of **free, scaled** parameters. {py:class}`~dimswe.optimize.ReducedProblem` maps it to the
+full parameter vector $X$ with a mask $P$ of free entries and scaling factors $S$:
+
+$$
+X = X_0 + P S z, \qquad
+\nabla_z J = S P^T \nabla_X J, \qquad
+H_z = S P^T H_X P S .
+$$
+
+Fixed entries keep their start values and get a zero direction. The objective and gradient are memoized on
+the last point; bounds are mapped to the scaled variables. `ReducedProblem` also counts the actual
+evaluations (`nfev`, `njev`, `nhvp`), which the workflow reports.
+
+(opt-gradient)=
+## Gradient: the discrete adjoint
+
+For one block, introduce adjoints $\lambda_n$ for the step equations. Differentiating the Lagrangian of
+{eq}`opt-objective` gives the backward recursion
+
+```{math}
+:label: opt-adjoint
+
+\lambda_N = s_N, \qquad
+\lambda_n = \Big(\frac{\partial N}{\partial x}(x_n)\Big)^T \lambda_{n+1} + s_n \quad (n = N-1, \dots, 0),
+```
+
+with the observation sources $s_n = \partial\ell/\partial x\,(x_n - d_n)$ for $n\in\mathcal{O}$ and $s_n = 0$
+otherwise (observations lie in $1,\dots,N$, so $s_0 = 0$), and the gradient
+
+$$
+\nabla_\theta J = \sum_{b}\sum_{n=0}^{N-1} \Big(\frac{\partial N}{\partial \theta}(x_n^b)\Big)^T \lambda_{n+1}^b,
+\qquad
+\nabla_{x_0^b} J = \lambda_0^b .
+$$
+
+The transposed Jacobian products are the timestepper's adjoint step (`take_adjoint_step`,
+{ref}`ts-linearized`), so the gradient is the exact derivative of the discrete objective, up to the
+tolerance of the stage solves.
+
+**Primal and dual.** In the code, $\lambda_n$ is stored as a primal Function, and its dual vector is
+$M\lambda_n$, which is what the reverse sweep accumulates: the observation sources $s_n$ are assembled as dual
+vectors (`source_form`) and added to $\lambda$ after a mass solve. The initial-state gradient returned to scipy
+is the dual vector $M\lambda_0$, the gradient with respect to the degrees of freedom of $x_0$.
+For `ic-params`, the chain rule through $x_0(p)$ gives $\nabla_p J = T^T M\lambda_0$, with the tangents
+$T = \partial x_0/\partial p$ ({py:meth}`~dimswe.optimize.ParametricInitialCondition.backward`).
+
+(opt-tlm)=
+## Tangent-linear model
+
+For a direction $v = (\dot\theta, \dot x_0)$ in parameter space, the tangent-linear model propagates the
+state perturbation $w_n = \partial x_n/\partial X \cdot v$:
+
+```{math}
+:label: opt-tlm
+
+w_0 = \dot x_0, \qquad
+w_{n+1} = \frac{\partial N}{\partial x}(x_n)\, w_n + \frac{\partial N}{\partial\theta}(x_n)\,\dot\theta .
+```
+
+$\dot x_0$ is the initial-state direction for `ics` and `coeffs+ics`, $T\,\dot p$ for `ic-params`, and zero for
+`coeffs`; the coefficient direction $\dot\theta$ is constant in time. Each step is the timestepper's
+`take_tangent_step`. The tangent trajectory is not an output in itself, but the input of the second-order
+adjoint.
+
+(opt-hvp)=
+## Hessian-vector products
+
+Differentiating the adjoint recursion {eq}`opt-adjoint` in the direction $v$ gives the **second-order adjoint**
+$\dot\lambda_n = \partial\lambda_n/\partial X \cdot v$:
+
+```{math}
+:label: opt-soa
+
+\dot\lambda_N = \dot s_N, \qquad
+\dot\lambda_n = \Big(\frac{\partial N}{\partial x}\Big)^T \dot\lambda_{n+1}
++ \Big[\frac{\partial^2 N}{\partial x^2} w_n + \frac{\partial^2 N}{\partial x\,\partial\theta}\dot\theta\Big]^T \lambda_{n+1}
++ \dot s_n,
+```
+
+with $\dot s_n = (\partial^2\ell/\partial x^2)\, w_n$ at the observation steps, and the Hessian-vector product is
+
+$$
+(H v)_{x_0} = \dot\lambda_0, \qquad
+(H v)_\theta = \sum_{n} \Big(\frac{\partial N}{\partial\theta}\Big)^T \dot\lambda_{n+1}
++ \Big[\frac{\partial^2 N}{\partial\theta\,\partial x} w_n + \frac{\partial^2 N}{\partial\theta^2}\dot\theta\Big]^T \lambda_{n+1}.
+$$
+
+The bracketed terms are second derivatives of the step contracted with the first-order adjoint: they are
+never formed as matrices. One reverse step computes them, together with the first-order step, as directional
+derivatives of the stage forms (`take_second_order_adjoint_step`, {ref}`ts-linearized`). The losses are
+quadratic in the mismatch, so $\dot s_n$ is the observation source evaluated at $w_n$.
+
+For `ic-params`, $x_0(p)$ is nonlinear in $p$, which adds a curvature term:
+
+$$
+H_p\,\dot p = T^T \big(H_{x_0}\, T\dot p\big) + \Big[\sum_j \dot p_j\, \frac{\partial^2 x_0}{\partial p_j\,\partial p_k}\Big]_k^T M\lambda_0 .
+$$
+
+The full Hessian is never assembled, so scipy methods that need it (`dogleg`, `trust-exact`) are not
+supported.
+
+(opt-implementation)=
+## Implementation
+
+{py:class}`~dimswe.optimize.Lagrangian_ODEConstrainedOptimization` implements `obj`, `jac` and `hessp` on the
+full parameter vector, and `full_hessp` / `reduced_problem` connect them to scipy:
+
+- **`obj`** integrates every block with `compute_states`, storing every state $x_0,\dots,x_N$ (full
+  trajectory storage), and assembles the loss at the observation steps.
+- **`jac`** runs the forward pass, assembles the observation sources $s_n$ (before the sweep, which may
+  reuse the state storage), then runs the reverse sweep {eq}`opt-adjoint` with `take_adjoint_step`, summing the
+  coefficient increments over steps and blocks.
+- **`hessp`** (`_hvp_sweep`) runs the state and the tangent together (`compute_states_and_tangents`,
+  storing both trajectories), assembles the first- and second-order observation sources, and then runs **one
+  combined reverse sweep** that advances $\lambda$ and $\dot\lambda$ together with
+  `take_second_order_adjoint_step`. Each HVP therefore also yields the gradient. A failed HVP clears the
+  coefficient direction, so no stale direction can leak into a later evaluation.
+
+**Cost and reuse.** Without reuse, an HVP costs about twice a gradient. Two mechanisms reduce this
+({ref}`ts-reuse`): stage reuse within LieSplit steps, and the **stage checkpoint** (`checkpoint: stages`,
+the default for explicit integrators). With the checkpoint, `jac` stores the forward stages and the stage
+adjoints of every step, and an HVP at the same point (checked bitwise on every rank) restores them, solving
+only the tangent and second-order adjoint stages. Optimizers such as Newton-CG evaluate one gradient followed
+by many HVPs at each point, which is the case this targets. For `ic-params`, the initial state, tangents and
+second tangents are cached per parameter point and projected with persistent, pre-factored projectors.
+
+**Parallel runs.** Initial-state gradients and HVPs are rank-local dual vectors; coefficient and `ic-params`
+results are summed over ranks, so they are identical on every rank.
+
+(opt-methods)=
+## Optimizer methods
+
+`optimize()` (defined on the base class of {py:class}`~dimswe.optimize.Lagrangian_ODEConstrainedOptimization`) calls
+`scipy.optimize.minimize` once, passing `jac` and, for methods that use them, `hessp`
+({py:func}`~dimswe.optimize.resolve_hessp_use` validates the combination):
+
+| Methods | HVPs | Bounds |
+| --- | --- | --- |
+| `L-BFGS-B`, `TNC`, `SLSQP` and other first-order methods | never | `L-BFGS-B`, `TNC`, `SLSQP` honour them |
+| `Newton-CG` | used when available | rejected |
+| `trust-ncg`, `trust-krylov` | required | rejected |
+| `trust-constr` | used when available | supported |
+
+The `coeffs` type always applies the model's coefficient bounds unless `use_bounds=False`, so among the HVP
+methods only `trust-constr` can run on it with bounds.
+
+(opt-steady)=
+## Steady-state optimization
+
+For the time-invariant elliptic models ({doc}`hodge_laplacian`),
+{py:class}`~dimswe.optimize.SteadyStateConstrainedOptimization` optimizes coefficients $m$ constrained by the
+linear problem $R(w; m) = A(m)\,w - L = 0$, with the objective
+$J = \sum_v w_v\,\tfrac{\sigma}{2}\lVert x_v - d_v\rVert^2 + \tfrac{\rho}{2}\lVert m - m_{\mathrm{ref}}\rVert^2$
+over the solution fields $\sigma$ and $u$ (the regularization acts on the optimization parameters, which are
+the logarithms of log-parametrized coefficients). There is no time stepping:
+
+- **gradient:** one forward solve, one adjoint solve $A^T\lambda = \partial J/\partial w$ (the operator is
+  symmetric), and $\mathrm{d}J/\mathrm{d}m = -\lambda^T\,\partial R/\partial m$;
+- **HVP:** one tangent solve $A\,\delta w = -(\partial R/\partial m)[\delta m]$, one second-order adjoint solve
+  $A\,\delta\lambda = J_{ww}\delta w - (\partial A/\partial m)[\delta m]\,\lambda$, and the directional derivative of
+  $-(\partial R/\partial m)^T\lambda$ along $(\delta\lambda, \delta w, \delta m)$, plus $\rho\,\delta m$.
+
+Coefficients with `log_parametrization` are optimized as $\vartheta$ with coefficient $e^\vartheta$. It uses the
+same `ReducedProblem`, scipy methods and Taylor test as the time-dependent case.
+
+(opt-verification)=
+## Verification
+
+{py:func}`~dimswe.optimize.taylor_test` checks a gradient with the remainder
+$\lvert J(z_0 + \varepsilon d) - J(z_0) - \varepsilon\, g\cdot d\rvert$, which must decrease at rate 2 in
+$\varepsilon$. The unit tests run Taylor tests of every timestepper step (adjoint, tangent, second-order),
+of the gradient and of the HVP for every optimization type, symmetry tests $u\cdot Hv = v\cdot Hu$, and
+repeatability tests, all with direct stage solvers (with iterative solvers the derivatives are exact only to
+the solver tolerance).

@@ -1,0 +1,114 @@
+name: Docs
+
+# Builds the Sphinx documentation (docs/sphinx) with warnings as errors.
+# - pull requests: build, and upload the HTML as an artifact for review;
+# - pushes to main: build and deploy to GitHub Pages;
+# - weekly (and on demand): check the external links.
+# One-time setup: Settings -> Pages -> Source: "GitHub Actions".
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '0 6 * * 1'   # Mondays 06:00 UTC: link check
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OMP_NUM_THREADS: "1"
+
+jobs:
+  build:
+    # Real imports: the API reference is built against the installed Firedrake, so autodoc sees
+    # the actual objects (DIMSWE_DOCS_MOCK=0 makes a missing Firedrake an error, not a fallback).
+    name: build docs
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Install documentation tools
+      run: |
+        pip install sphinx furo myst-parser sphinx-copybutton pyyaml pytest
+
+    - name: Build HTML (warnings are errors)
+      env:
+        DIMSWE_DOCS_MOCK: "0"
+      run: |
+        sphinx-build -b html -W --keep-going docs/sphinx docs/_build/html
+
+    - name: Docs build test (mocked imports)
+      env:
+        PYTHONPATH: ${{ github.workspace }}
+      run: |
+        # tests/integration/test_docs_build.py: the build without Firedrake, as on a laptop
+        pytest tests/integration/test_docs_build.py -rfEs
+
+    - name: Upload HTML for review
+      if: github.event_name == 'pull_request'
+      uses: actions/upload-artifact@v4
+      with:
+        name: docs-html
+        path: docs/_build/html
+
+    - name: Upload Pages artifact
+      if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      uses: actions/upload-pages-artifact@v3
+      with:
+        path: docs/_build/html
+
+  deploy:
+    name: deploy to GitHub Pages
+    needs: build
+    if: github.event_name != 'pull_request' && github.event_name != 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+    - name: Deploy
+      id: deployment
+      uses: actions/deploy-pages@v4
+
+  linkcheck:
+    # External links only change on other sites, so this runs on a schedule (or by hand) instead of
+    # on every push. It uses mocked imports, so it needs no Firedrake container.
+    name: link check
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install documentation tools
+      run: |
+        pip install sphinx furo myst-parser sphinx-copybutton numpy scipy matplotlib pyyaml
+
+    - name: Check links
+      env:
+        DIMSWE_DOCS_MOCK: "1"
+      run: |
+        sphinx-build -b linkcheck docs/sphinx docs/_build/linkcheck

@@ -228,6 +228,10 @@ intersphinx_mapping = {
 if os.environ.get("DIMSWE_DOCS_NO_INTERSPHINX", "").strip().lower() in ("1", "true", "yes"):
     intersphinx_mapping = {}
 
+# Links into this repository on GitHub (for example to the unpublished planning notes) need a login
+# while the repository is private, so the weekly linkcheck (make -C docs linkcheck, docs.yml) skips them.
+linkcheck_ignore = [r"https://github\.com/AMDIS-SNL/DIMSWE(/.*)?$"]
+
 # ---------------------------------------------------------------------------------------------
 # HTML output
 # ---------------------------------------------------------------------------------------------

@@ -43,6 +43,10 @@ user_guide/workflows
 :maxdepth: 1
 :caption: Theory
 
+theory/metriplectic
+theory/advdens_h1
+theory/time_stepping
+theory/optimization
 theory/hodge_laplacian
 theory/hessian_vector_products
 ```
@@ -52,4 +56,5 @@ theory/hessian_vector_products
 :caption: Reference
 
 api/index
+known_bugs
 ```

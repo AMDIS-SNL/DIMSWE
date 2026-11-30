@@ -1,4 +1,4 @@
-"""Repeated assembly of the same form into a preallocated tensor (HVP performance plan, item B0).
+"""Repeated assembly of the same form into a preallocated tensor.
 
 A bare ``firedrake.assemble(form)`` redoes the per-call setup work every time: it processes the form
 symbolically, builds the parallel loops and allocates a new output. For the large adjoint and

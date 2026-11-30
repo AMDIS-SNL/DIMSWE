@@ -383,7 +383,7 @@ class ParametricInitialCondition():
     Only the prognostic x variables are differentiated. Quantities that are interpolated once at
     model initialization (coriolis, bottom topography) are held fixed.
 
-    Point cache (HVP performance plan, initial-condition map caching): the initial state, the
+    Point cache: the initial state, the
     tangents and the second tangents depend only on the parameter values, not on the HVP
     direction or the model trajectory. With cache=True (the default) they are kept for the most
     recent parameter point and reused until the parameters change. An optimizer calls jac and

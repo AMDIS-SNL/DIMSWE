@@ -125,7 +125,7 @@ docs/
      - Plan references (`TODO-elliptic §x.y`, `docs/hvp_performance_plan.md`, "plan item A3") are removed from all docstrings; comments keep theirs.
      - `parameters.py` dicts are documented with `#:` comments and `:meta hide-value:`.
      - Not yet confirmed by a Sphinx build.
-   - Bugs found while documenting (documented, not fixed):
+   - Bugs found while documenting (documented, not fixed). `docs/sphinx/known_bugs.md` is now the maintained, published list (it also covers the bugs found for the theory pages); remove entries there as they are fixed:
      - `initial_conditions.py`:
        - eleven `get_advdens_initcond` branches use the undefined `params`;
        - the unknown-name error path reads `parameters['initial-condition']` (missing "s"), here and in `get_maxwell_initcond`;
@@ -141,13 +141,17 @@ docs/
    - Done ahead of step 7, after the first real build (Sphinx 9.1.1, 142 warnings): fixed the reStructuredText markup of the flagged docstrings in 19 files of `dimswe/` and `workflows/`. Only markup changed: blank lines around lists, `::` literal blocks for formulas and tables, and ``` `` ``` literals around `|x|` and `*x`. The code is unchanged (AST comparison).
    - Keep that style for new docstrings, since the strict build fails on these warnings: formulas in ``` `` ``` or `.. math::`, a blank line before and after every list, and tables as literal blocks.
    Only docstrings and comments change; no behavior changes. Where the code has questions (for example the `#WHY IS SV LIE DERIVATIVE FAILING?` notes), leave them as they are and record them rather than "fixing" them.
-8. **CI.** Add `.github/workflows/docs.yml`, running in the same Firedrake container as the tests:
+   - Added after step 7: theory pages `theory/metriplectic.md` (CF and LP brackets, variable sets, Hamiltonians, transport operators) and `theory/advdens_h1.md` (H1 model, split form, hyperviscosity, DG1 transport), written from the code, and the `known_bugs.md` page. Then `theory/time_stepping.md` (semi-discrete system, explicit RK tableaux, LieSplit, adjoint / tangent-linear / second-order adjoint steps, solver and stage-reuse implementation) and `theory/optimization.md` (objective and optimization types, reduced problem, discrete adjoint gradient, tangent-linear model, HVPs, implementation and reuse, scipy methods, steady-state optimization, verification).
+8. **CI.** *(done)* Add `.github/workflows/docs.yml`, running in the same Firedrake container as the tests:
    - Run `sphinx-build -W --keep-going -b html` so warnings fail the build.
    - On pull requests: build only, and upload the HTML as an artifact for review.
    - On pushes to `main`: build, then deploy with `actions/upload-pages-artifact` + `actions/deploy-pages`, with `permissions: pages: write, id-token: write` and a `github-pages` environment.
    - One-time manual setup: in the repository settings, set Pages → Source to "GitHub Actions".
    - Run `-b linkcheck` on a weekly schedule, not on every push.
-9. **Tests.** AGENTS.md asks for an integration test for new pipeline paths, so add `tests/integration/test_docs_build.py`. It builds the docs with mocked imports and is skipped if Sphinx isn't installed, which catches broken autodoc imports and cross-references.
+9. **Tests.** *(done)* AGENTS.md asks for an integration test for new pipeline paths, so add `tests/integration/test_docs_build.py`. It builds the docs with mocked imports and is skipped if Sphinx isn't installed, which catches broken autodoc imports and cross-references.
+   - `.github/workflows/docs.yml` has three jobs. `build` runs in the Firedrake container with real imports and `sphinx-build -W`, then the mocked-build test, then uploads the HTML (an artifact on PRs, the Pages artifact on `main`). `deploy` publishes with `actions/deploy-pages`. `linkcheck` runs weekly or on demand with mocked imports and skips links into the repository.
+   - `tests/integration/test_docs_build.py` (marked `integration`, `slow`) copies `docs/` to `tmp_path`, symlinks the code, and builds with `DIMSWE_DOCS_MOCK=1` and `DIMSWE_DOCS_NO_INTERSPHINX=1` in a subprocess. It asserts that module pages have autodoc entries, and is skipped without the `docs` extra. The `Auto test` jobs don't install Sphinx, so it runs in `docs.yml`.
+   - Neither has been run yet (no Sphinx here). Still to do once Pages is enabled: switch the three `docs/sphinx/theory/hodge_laplacian.md` references (README, `elliptic.cfg`, `workflows/README.md`) to the Pages URL.
 
 ## Decisions
 
