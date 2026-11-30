@@ -579,8 +579,8 @@ Run `plot_validation.sh` on one process; it reads whole checkpoints.
 
 ## Elliptic convergence sweeps
 
-Elliptic Hodge Laplacian problems (`model.type: elliptic`, see `elliptic.cfg` and
-`docs/sphinx/theory/hodge_laplacian.md`) are solved once by `run_model.py` and written as a single output step
+Elliptic Hodge Laplacian problems (`model.type: elliptic`, see `elliptic.cfg` and the
+[Hodge Laplacian notes](https://amdis-snl.github.io/DIMSWE/theory/hodge_laplacian.html)) are solved once by `run_model.py` and written as a single output step
 (`t = 0`) with the usual layout (`sim.h5`, `sim.pvd`), so `run_batch.py` and `generate_cfgs.py`
 sweeps work unchanged. The statistics datasets in `sim.h5` include `u_error`, `sigma_error`,
 `du_error`, `dsigma_error` and `p_error` when the problem has an exact solution.

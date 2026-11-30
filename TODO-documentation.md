@@ -151,7 +151,7 @@ docs/
 9. **Tests.** *(done)* AGENTS.md asks for an integration test for new pipeline paths, so add `tests/integration/test_docs_build.py`. It builds the docs with mocked imports and is skipped if Sphinx isn't installed, which catches broken autodoc imports and cross-references.
    - `.github/workflows/docs.yml` has three jobs. `build` runs in the Firedrake container with real imports and `sphinx-build -W`, then the mocked-build test, then uploads the HTML (an artifact on PRs, the Pages artifact on `main`). `deploy` publishes with `actions/deploy-pages`. `linkcheck` runs weekly or on demand with mocked imports and skips links into the repository.
    - `tests/integration/test_docs_build.py` (marked `integration`, `slow`) copies `docs/` to `tmp_path`, symlinks the code, and builds with `DIMSWE_DOCS_MOCK=1` and `DIMSWE_DOCS_NO_INTERSPHINX=1` in a subprocess. It asserts that module pages have autodoc entries, and is skipped without the `docs` extra. The `Auto test` jobs don't install Sphinx, so it runs in `docs.yml`.
-   - Neither has been run yet (no Sphinx here). Still to do once Pages is enabled: switch the three `docs/sphinx/theory/hodge_laplacian.md` references (README, `elliptic.cfg`, `workflows/README.md`) to the Pages URL.
+   - Neither has been run yet (no Sphinx here). Pages is enabled at https://amdis-snl.github.io/DIMSWE/, and the three Hodge Laplacian references (README, `elliptic.cfg`, `workflows/README.md`) now point to `theory/hodge_laplacian.html` there.
 
 ## Decisions
 
