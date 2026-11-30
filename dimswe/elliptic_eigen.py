@@ -1,6 +1,8 @@
-"""Hodge Laplacian eigenproblems for k-forms (TODO-elliptic §4.11), with the variable coefficients of §4.10.
+"""Hodge Laplacian eigenproblems for k-forms, with variable coefficients.
 
-Find lambda and (sigma, u) != 0 with (in the symmetric sign convention of dimswe.elliptic)
+The coefficients are those of dimswe.elliptic_coefficients.
+
+Find lambda and (sigma, u) != 0 with (in the symmetric sign convention of dimswe.elliptic)::
 
     -(sigma, tau) + (u, d tau)              = 0
      (d sigma, v) + (d u, d v)              = lambda (u, v)
@@ -15,7 +17,7 @@ eigenvalues of the singular M are mapped to 0 by shift-and-invert, far from the 
 Only homogeneous BCs: essential ones are DirichletBCs on sigma and u (restricted out of the
 problem, or shifted far away with bc_shift), natural ones need no terms; periodic directions are
 handled by the mesh. Harmonic forms are the eigenvalue-0 eigenvectors (0, h); they are either
-kept (their count is reported and compared with the Kunneth rule of §1.4) or deflated.
+kept (their count is reported and compared with the Kunneth rule of dimswe.harmonic_forms) or deflated.
 
 exact_box_eigenvalues gives the exact spectrum on boxes with one BC type per face (pure Python).
 """
@@ -72,7 +74,8 @@ def _direction_kinds(dim, periodic_dirs, face_bcs):
 def direction_modes(length, kind, in_index_set, count):
     """The `count` smallest 1D eigenvalues (with multiplicity) of one direction's factor.
 
-    For the component dx^I and direction x_i (TODO-elliptic §4.11):
+    For the component dx^I and direction x_i:
+
     - periodic: (2 pi m / L)^2, m >= 0, one mode at m = 0 and two (cos, sin) otherwise;
     - both faces essential: i in I -> cos, m >= 0; i not in I -> sin, m >= 1, value (m pi / L)^2;
     - both faces natural: i in I -> sin, m >= 1; i not in I -> cos, m >= 0;
@@ -383,7 +386,7 @@ class HodgeLaplacianEigenproblem():
         return self.eigenvalues
 
     def _setup_iterative_inner_solve(self, solver):
-        """Riesz-map preconditioner for the shift-and-invert inner solve (TODO-elliptic §4.12).
+        """Riesz-map preconditioner for the shift-and-invert inner solve.
 
         The ST's KSP solves (A - target M) x = b. Its preconditioner matrix is the assembled,
         weighted Riesz matrix (riesz_form: SPD, with the essential BC rows set to the identity), and

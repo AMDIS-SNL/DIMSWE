@@ -1,9 +1,9 @@
-"""Elliptic Hodge Laplacian problems (d delta + delta d) u = f for k-forms (TODO-elliptic §4.6).
+"""Elliptic Hodge Laplacian problems (d delta + delta d) u = f for k-forms.
 
 EllipticProblem is a time-invariant model. It is not a subclass of the time-dependent Model,
-but implements the subset of its interface used by the driver and Output (see §2), plus solve().
+but implements the subset of its interface used by the driver and Output, plus solve().
 
-Weak form (AFW mixed formulation, TODO-elliptic §1.1), written with the sigma equation
+Weak form (AFW mixed formulation), written with the sigma equation
 multiplied by -1 so that the operator is symmetric::
 
     -(sigma, tau) + (u, d tau)                   = + int_{Gn} B_{k-1}(tau, g_u)
@@ -13,7 +13,7 @@ multiplied by -1 so that the operator is symmetric::
 for sigma in V^{k-1} (absent for k = 0), u in V^k and p in the harmonic forms (absent if there
 are none). Essential BCs are DirichletBCs on sigma and u; natural BCs are the boundary terms.
 
-The harmonic constraint is enforced in one of two ways (elliptic.harmonic_constraint, §1.5):
+The harmonic constraint is enforced in one of two ways (elliptic.harmonic_constraint):
 
 - 'lagrange': p is an R-space unknown. Firedrake cannot assemble monolithic matrices with R
   blocks, so this solve is matrix-free GMRES with an assembled LU preconditioner
@@ -73,7 +73,7 @@ def _default_if_none(value, default):
 
 @dataclass
 class EllipticConfig:
-    """Validated 'elliptic' cfg section (TODO-elliptic §3).
+    """Validated 'elliptic' cfg section.
 
     Attributes:
         dim: spatial dimension.
@@ -335,12 +335,11 @@ def split_arguments(layout):
 
 def build_harmonic_basis(config, mesh, mesh_type, Vk, measure, reaction_positive=False, spaces=None,
                          parameters=None, logger=None):
-    """Harmonic index sets (TODO-elliptic §1.4) and their L2-orthonormal basis in V^k.
+    """Harmonic index sets and their L2-orthonormal basis in V^k.
 
     With a reaction term c > 0 everywhere (reaction_positive) the operator is non-singular and
     there are no harmonic forms to constrain: ([], []) is returned. With harmonic_forms: numerical
-    (or auto on 'file' meshes) the basis comes from dimswe.numerical_harmonic (TODO-elliptic
-    §4.13), which needs spaces and parameters, and no index sets are returned.
+    (or auto on 'file' meshes) the basis comes from dimswe.numerical_harmonic, which needs spaces and parameters, and no index sets are returned.
     """
     if reaction_positive:
         return [], []
@@ -491,7 +490,7 @@ class EllipticProblem():
     # --- construction -------------------------------------------------------------------------
 
     def _build_harmonic_forms(self):
-        """Index sets and L2-orthonormal basis of the harmonic k-forms (TODO-elliptic §1.4)."""
+        """Index sets and L2-orthonormal basis of the harmonic k-forms."""
         self.Vk = form_space(self.spaces, self.k, self.dim, self.complex)
         # c > 0 everywhere makes the problem non-singular: no harmonic constraint.
         self.reaction_positive = self.coefficients.reaction_is_positive()
@@ -524,7 +523,7 @@ class EllipticProblem():
             self.trial['p'], self.test['p'] = self.trial.pop('extra'), self.test.pop('extra')
 
     def _build_bcs(self):
-        """DirichletBCs on the essential faces: tr sigma = g_sigma and tr u = g_u (§1.6)."""
+        """DirichletBCs on the essential faces: tr sigma = g_sigma and tr u = g_u."""
         self.bcs_sigma, self.bcs_u = build_essential_bc_lists(self.layout, self.config,
                                                               g_sigma=self.boundary_data.essential_sigma,
                                                               g_u=self.boundary_data.essential_u)
@@ -591,7 +590,7 @@ class EllipticProblem():
                                                             self.p_indices)
 
     def _iterative_setup(self):
-        """Solver parameters and preconditioner form of an iterative solver (TODO-elliptic §4.12)."""
+        """Solver parameters and preconditioner form of an iterative solver."""
         ctx = SolverContext(name=self.config.solver, k=self.k, dim=self.dim, complex=self.complex,
                             family=self.spaces.family, order=self.spaces.order, cell=self.spaces.cell,
                             harmonic_constraint=self.config.harmonic_constraint, num_harmonic=self.num_harmonic,
@@ -660,7 +659,7 @@ class EllipticProblem():
         return [DirichletBC(bc.function_space(), 0, bc.sub_domain) for bc in bcs]
 
     def _solve_nullspace(self):
-        """Singular system with the harmonic nullspace (§1.5), with explicit BC lifting.
+        """Singular system with the harmonic nullspace, with explicit BC lifting.
 
         w = w_g + w_0, where w_g carries the essential BC values and w_0 solves the system with
         homogeneous BCs and the lifted rhs L - a(w_g, .). The lifted rhs is made orthogonal to the

@@ -1,7 +1,42 @@
+"""Checkpoint and VTK output for DIMSWE simulations.
+
+This module provides the ``Output`` class, which writes simulation state to an HDF5
+checkpoint file (``.h5``, via Firedrake's ``CheckpointFile``) and to a VTK ``.pvd``
+file at each output step.  Statistics time-series are appended to the same HDF5 file.
+"""
 from firedrake import CheckpointFile, split, VTKFile
 
 class Output():
+    """Manages checkpoint and VTK output for a simulation run.
+
+    On construction, the HDF5 checkpoint file is created (overwriting any existing file)
+    and the VTK ``.pvd`` file is opened.  Call ``output_mesh`` once before the first
+    ``output`` call to store the mesh.
+
+    Args:
+        xn: list of Firedrake mixed ``Function`` objects holding the full state vector
+            (the state and auxiliary blocks, as returned by
+            ``get_full_var(..., split_x_and_aux=True)``).
+        xn_sub: dict mapping variable names to their component ``Function`` views.
+        coeff_sub: dict mapping coefficient names to their ``Function`` views.
+        parameters: the full cfg dict; reads ``parameters['output']['outfile_name']``
+            and ``parameters['output']['output_aux_vars']``.
+        model: the model built by ``models.get_model``; queried for variable/
+            auxiliary/coefficient/diagnostic/statistic lists and the mesh.
+        logger: a ``Logger`` or ``EmptyLogger`` instance used to report output events.
+    """
     def __init__(self, xn, xn_sub, coeff_sub, parameters, model, logger):
+        """Set up output files and collect variable lists from the model.
+
+        Args:
+            xn: list of Firedrake mixed ``Function`` objects holding the full state vector.
+            xn_sub: dict mapping variable names to their component ``Function`` views.
+            coeff_sub: dict mapping coefficient names to their ``Function`` views.
+            parameters: the full cfg dict; reads ``parameters['output']['outfile_name']``
+                and ``parameters['output']['output_aux_vars']``.
+            model: the model built by ``models.get_model``.
+            logger: a ``Logger`` or ``EmptyLogger`` instance.
+        """
         self.parameters = parameters
         self.model = model
         self.logger = logger
@@ -25,11 +60,26 @@ class Output():
         self.diagnostics = self.model.get_diagnostics()
 
     def output_mesh(self):
+        """Save the model mesh to the HDF5 checkpoint file."""
         with CheckpointFile(self.chkpoint_name, 'a') as chkpoint_file:
             chkpoint_file.save_mesh(self.model.mesh)
 
 
     def output(self, t, step, output_step, stat_step):
+        """Write state, diagnostics, and accumulated statistics at the current output step.
+
+        Saves all state functions ``xn`` and their named sub-functions, coefficients,
+        optionally auxiliary variables, and all diagnostic fields to the HDF5 checkpoint
+        file (indexed by ``output_step``).  Also appends the VTK frame at time ``t`` and
+        updates the statistics datasets in the HDF5 file up to and including ``stat_step``.
+
+        Args:
+            t: current simulation time.
+            step: current time-step index (used only for log messages).
+            output_step: index used to label functions in the checkpoint file.
+            stat_step: index of the most recent statistics sample; statistics arrays
+                are written up to and including this index.
+        """
         self.logger.output('output at step ' + str(step) + ' and output_step ' + str(output_step) + ' and stat_step ' + str(stat_step), 0)
         with CheckpointFile(self.chkpoint_name, 'a') as chkpoint_file:
 

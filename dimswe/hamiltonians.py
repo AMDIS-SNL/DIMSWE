@@ -1,3 +1,20 @@
+"""Thermodynamics helpers and Hamiltonian functionals for shallow-water systems.
+
+This module provides two layers of objects:
+
+**Thermodynamics** – ``IdealGasThermo_Entropy`` and ``IdealGasThermo_PotTemp`` compute
+internal-energy density, its partial derivatives with respect to density and specific
+entropy, and derived quantities (pressure, temperature).  The factory ``get_thermo``
+selects the appropriate class from a configuration string.
+
+**Hamiltonians** – ``Hamiltonian_Base`` extends ``FunctionalBase`` with space and
+variable-set bookkeeping.  ``ThermalShallowWater_Hamiltonian_LP`` and
+``ThermalShallowWater_Hamiltonian_CF`` implement the total energy for the LP and CF
+formulations respectively, together with the nonlinear functional derivatives
+``dH/dm`` (or ``dH/dF``), ``dH/dh``, and ``dH/dS`` (Bernoulli potential and
+equivalent-potential temperature terms).  Both ``compute_dfdx_linear`` methods
+raise ``NotImplementedError``.
+"""
 
 from firedrake import Function, exp, ln, TestFunction, dx, inner, derivative, TrialFunction, Constant
 import scipy as sp
@@ -5,41 +22,140 @@ from .operators import FunctionalBase
 
 #THIS IS THE ABGRALL VERSION!
 class IdealGasThermo_Entropy():
+    """Ideal-gas thermodynamics using specific entropy ``eta`` as the thermodynamic variable.
+
+    Implements the Abgrall parameterization where the internal energy density is
+    ``u(rho, eta) = rho^(gamma-1) * exp(eta/Cv) / (gamma-1)``.
+
+    Call ``set_thermo_const`` with an initial-condition object before using the
+    derivative methods.
+    """
+
     def __init__(self):
         pass
 
     def set_thermo_const(self, ic):
+        """Read thermodynamic constants from an initial-condition object.
+
+        Args:
+            ic: object with attributes ``gamma`` (ratio of specific heats) and
+                ``Cv`` (specific heat at constant volume).
+        """
         self.gamma = ic.gamma
         self.Cv = ic.Cv
 
     def compute_dudrho(self, rho, eta):
+        """Return the partial derivative of internal energy density with respect to density.
+
+        Args:
+            rho: density (UFL expression or Firedrake Function).
+            eta: specific entropy (UFL expression or Firedrake Function).
+
+        Returns:
+            UFL expression for ``du/drho = rho^(gamma-2) * exp(eta/Cv)``.
+        """
         return pow(rho, self.gamma - 2.0) * exp(eta / self.Cv)
 
     def compute_dudeta(self, rho, eta):
+        """Return the partial derivative of internal energy density with respect to specific entropy.
+
+        Args:
+            rho: density (UFL expression or Firedrake Function).
+            eta: specific entropy (UFL expression or Firedrake Function).
+
+        Returns:
+            UFL expression for ``du/deta = rho^(gamma-1) * exp(eta/Cv) / (gamma-1) / Cv``.
+        """
         return pow(rho, self.gamma - 1.0) * exp(eta / self.Cv) / (self.gamma - 1.0) / self.Cv
 
     def compute_u(self, rho, eta):
+        """Return the internal energy density.
+
+        Args:
+            rho: density (UFL expression or Firedrake Function).
+            eta: specific entropy (UFL expression or Firedrake Function).
+
+        Returns:
+            UFL expression for ``u = rho^(gamma-1) * exp(eta/Cv) / (gamma-1)``.
+        """
         return pow(rho, self.gamma - 1.0) * exp(eta / self.Cv) / (self.gamma - 1.0)
 
     def get_eta(self, rho, p):
+        """Compute specific entropy from density and pressure.
+
+        Args:
+            rho: density (UFL expression or Firedrake Function).
+            p: pressure (UFL expression or Firedrake Function).
+
+        Returns:
+            UFL expression for ``eta = Cv * ln(p / rho^gamma)``.
+        """
         return self.Cv * ln(p / pow(rho, self.gamma))
 
     def get_p(self, rho, eta):
+        """Compute pressure from density and specific entropy.
+
+        Args:
+            rho: density (UFL expression or Firedrake Function).
+            eta: specific entropy (UFL expression or Firedrake Function).
+
+        Returns:
+            UFL expression for ``p = rho^gamma * exp(eta/Cv)``.
+        """
         return pow(rho, self.gamma) * exp(eta / self.Cv)
 
     def get_T(self, rho, eta):
+        """Compute temperature from density and specific entropy.
+
+        Args:
+            rho: density (UFL expression or Firedrake Function).
+            eta: specific entropy (UFL expression or Firedrake Function).
+
+        Returns:
+            UFL expression for temperature ``T = rho^(gamma-1) * exp(eta/Cv) / (gamma-1) / Cv``.
+        """
         return pow(rho, self.gamma - 1.0) * exp(eta / self.Cv) / (self.gamma - 1.0) / self.Cv
 
 class IdealGasThermo_PotTemp():
+    """Ideal-gas thermodynamics stub using potential temperature as the thermodynamic variable.
+
+    Not yet implemented: ``set_thermo_const`` is a no-op and ``get_eta`` returns 0.
+    """
+
     def __init__(self):
         pass
+
     def set_thermo_const(self):
+        """No-op placeholder; potential-temperature constants are not yet needed."""
         pass
+
     def get_eta(self, rho, p):
+        """Return a placeholder specific entropy of zero (not yet implemented).
+
+        Args:
+            rho: density; not used.
+            p: pressure; not used.
+
+        Returns:
+            ``0`` (integer literal placeholder).
+        """
         return 0
 
 
 def get_thermo(thermochoice):
+    """Return a thermodynamics object for the given configuration string.
+
+    Args:
+        thermochoice: string selecting the thermodynamics variant.
+            ``'idealgas-entropy'`` returns ``IdealGasThermo_Entropy``;
+            ``'idealgas-pottemp'`` returns ``IdealGasThermo_PotTemp``.
+
+    Returns:
+        An instance of the requested thermodynamics class.
+
+    Raises:
+        ValueError: if ``thermochoice`` is not a recognized string.
+    """
 
     if thermochoice == 'idealgas-entropy':
         return IdealGasThermo_Entropy()
@@ -49,6 +165,17 @@ def get_thermo(thermochoice):
         raise ValueError("thermo " + thermochoice + " is unknown")
 
 class Hamiltonian_Base(FunctionalBase):
+    """Base class for Hamiltonian functionals.
+
+    Stores references to the variable set and the Firedrake spaces, and provides
+    ``get_aux_vars_list`` / ``get_spacelist`` implementations that expose the
+    functional-derivative auxiliary variables (``dH/dx``) defined by the variable set.
+
+    Args:
+        vars: variable-set object providing ``get_dhdx_var_list`` and ``get_spacelist``.
+        spaces: Firedrake spaces object (or ``None`` during symbolic tracing).
+    """
+
     def __init__(self, vars, spaces):
         self.spaces = spaces
         self.vars = vars
@@ -66,6 +193,12 @@ class Hamiltonian_Base(FunctionalBase):
         return self.vars.get_spacelist()[:len(self.vars.get_dhdx_var_list())]
 
     def get_aux_vars_list(self):
+        """Return the list of functional-derivative auxiliary variable names.
+
+        Returns:
+            The list returned by ``vars.get_dhdx_var_list()``, which names the
+            projected functional derivatives (e.g. ``'u'``, ``'B_h'``, ``'B_S'``).
+        """
         return self.vars.get_dhdx_var_list()
 
 # class AdvDensHamiltonian_AdvectionOnly(Hamiltonian_Base):
@@ -86,6 +219,17 @@ class Hamiltonian_Base(FunctionalBase):
 #         pass
 
 class ThermalShallowWater_Hamiltonian_Base(Hamiltonian_Base):
+    """Shared base for the thermal shallow-water Hamiltonian.
+
+    Extends ``Hamiltonian_Base`` with a CG bottom-topography field that is
+    interpolated during ``initialize``.  Subclasses provide formulation-specific
+    energy expressions and functional derivatives.
+
+    Args:
+        vars: variable-set object (passed to ``Hamiltonian_Base``).
+        spaces: Firedrake spaces object; ``vars.spaces.CG`` is used for the
+            topography field.
+    """
 
     def __init__(self, vars, spaces):
         Hamiltonian_Base.__init__(self, vars, spaces)
@@ -93,17 +237,54 @@ class ThermalShallowWater_Hamiltonian_Base(Hamiltonian_Base):
             self.bottom_topography = Function(vars.spaces.CG, name='topo')
 
     def initialize(self, varexpr):
+        """Interpolate the bottom topography from ``varexpr``.
+
+        Args:
+            varexpr: dict of UFL expressions; reads ``varexpr['bottom_topography']``.
+        """
         self.bottom_topography.interpolate(varexpr['bottom_topography'])
 
 class ThermalShallowWater_Hamiltonian_LP(ThermalShallowWater_Hamiltonian_Base):
+    """Lie-Poisson Hamiltonian for the thermal shallow-water equations.
+
+    State variables are momentum ``m``, layer depth ``h``, and buoyancy ``S``.
+    The total energy is ``|m|^2 / (2h) + hS/2 + S*b`` where ``b`` is the
+    bottom topography.  Functional derivatives are velocity ``u = m/h``,
+    Bernoulli potential ``B_h``, and buoyancy-height potential ``B_S``.
+
+    ``compute_dfdx_linear`` raises ``NotImplementedError``.
+    """
 
     def compute_total_energy(self, state):
+        """Return the pointwise total energy density expression.
+
+        Args:
+            state: dict of state UFL functions; reads ``'m'``, ``'h'``, ``'S'``.
+
+        Returns:
+            UFL expression for the integrand of the LP total energy.
+        """
         m = state['m']
         h = state['h']
         S = state['S']
         return inner(m,m)/(2. * h) + inner(h,S)/2. + inner(S,self.bottom_topography)
 
     def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
+        """Build the weak-form linear systems for ``u``, ``B_h``, and ``B_S``.
+
+        Each auxiliary variable is projected via an ``L^2`` mass-matrix solve:
+        the lhs is the mass form ``inner(hat, var)*dx`` and the rhs is the mass form
+        against the raw functional-derivative expression from
+        ``compute_raw_dfdx_expressions``.
+
+        Args:
+            xvars: dict of state UFL functions; reads ``'u'``, ``'B_h'``, ``'B_S'``,
+                ``'m'``, ``'h'``, ``'S'``.
+            t: current time; not used.
+            coeff: coefficient dict; not used.
+            xhats: dict of test functions; reads ``'u'``, ``'B_h'``, ``'B_S'``.
+            expressions: dict updated in-place with ``[lhs_form, rhs_form]`` pairs.
+        """
         u = xvars['u']
         B_h = xvars['B_h']
         B_S = xvars['B_S']
@@ -117,6 +298,17 @@ class ThermalShallowWater_Hamiltonian_LP(ThermalShallowWater_Hamiltonian_Base):
         expressions['B_S'] = [inner(B_S_hat, B_S)*self.spaces.dx, inner(B_S_hat, dfdx_expressions['B_S'])*self.spaces.dx]
 
     def compute_raw_dfdx_expressions(self, xvars, t, coeff, expressions):
+        """Compute the pointwise LP functional-derivative expressions without projection.
+
+        Stores ``u = m/h``, ``B_h = -|m|^2/(2h^2) + S/2``, and
+        ``B_S = h/2 + b`` directly in ``expressions``.
+
+        Args:
+            xvars: dict of state UFL functions; reads ``'m'``, ``'h'``, ``'S'``.
+            t: current time; not used.
+            coeff: coefficient dict; not used.
+            expressions: dict updated in-place with ``'u'``, ``'B_h'``, ``'B_S'``.
+        """
 
         m = xvars['m']
         h = xvars['h']
@@ -130,6 +322,13 @@ class ThermalShallowWater_Hamiltonian_LP(ThermalShallowWater_Hamiltonian_Base):
         # #     expressions['B_' + tracer_name] = make_a_L(Constant(0), tracertrial, tracerhat)
 
     def compute_dfdx_linear(self, const_state, xstar, dfdx_linear_vars):
+        """Not implemented: raises NotImplementedError.
+
+        Args:
+            const_state: linearization-point state dict.
+            xstar: perturbation state dict.
+            dfdx_linear_vars: dict to populate with linearized derivatives.
+        """
         raise NotImplementedError
 
         # H0 = const_state['h']
@@ -145,15 +344,45 @@ class ThermalShallowWater_Hamiltonian_LP(ThermalShallowWater_Hamiltonian_Base):
         # #    dfdx_linear_vars['B_' + tracer_name] = 0.0
 
 class ThermalShallowWater_Hamiltonian_CF(ThermalShallowWater_Hamiltonian_Base):
+    """Curl-form Hamiltonian for the thermal shallow-water equations.
+
+    State variables are velocity ``v``, layer depth ``h``, and buoyancy ``S``.
+    The total energy is ``h|v|^2/2 + hS/2 + S*b`` where ``b`` is the bottom
+    topography.  Functional derivatives are mass flux ``F = hv``,
+    Bernoulli potential ``B_h``, and buoyancy-height potential ``B_S``.
+
+    ``compute_dfdx_linear`` raises ``NotImplementedError``.
+    """
 
 
     def compute_total_energy(self, state):
+        """Return the pointwise total energy density expression.
+
+        Args:
+            state: dict of state UFL functions; reads ``'v'``, ``'h'``, ``'S'``.
+
+        Returns:
+            UFL expression for the integrand of the CF total energy.
+        """
         v = state['v']
         h = state['h']
         S = state['S']
         return h*inner(v,v)/2. + inner(h,S)/2. + inner(S,self.bottom_topography)
 
     def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
+        """Build the weak-form linear systems for ``F``, ``B_h``, and ``B_S``.
+
+        Each auxiliary variable is projected via an ``L^2`` mass-matrix solve using
+        the pointwise expressions from ``compute_raw_dfdx_expressions``.
+
+        Args:
+            xvars: dict of state UFL functions; reads ``'F'``, ``'B_h'``, ``'B_S'``,
+                ``'v'``, ``'h'``, ``'S'``.
+            t: current time; not used.
+            coeff: coefficient dict; not used.
+            xhats: dict of test functions; reads ``'F'``, ``'B_h'``, ``'B_S'``.
+            expressions: dict updated in-place with ``[lhs_form, rhs_form]`` pairs.
+        """
         F = xvars['F']
         B_h = xvars['B_h']
         B_S = xvars['B_S']
@@ -167,6 +396,17 @@ class ThermalShallowWater_Hamiltonian_CF(ThermalShallowWater_Hamiltonian_Base):
         expressions['B_S'] = [inner(B_S_hat, B_S)*self.spaces.dx, inner(B_S_hat, dfdx_expressions['B_S'])*self.spaces.dx]
 
     def compute_raw_dfdx_expressions(self, xvars, t, coeff, expressions):
+        """Compute the pointwise CF functional-derivative expressions without projection.
+
+        Stores ``F = hv``, ``B_h = |v|^2/2 + S/2``, and ``B_S = h/2 + b``
+        directly in ``expressions``.
+
+        Args:
+            xvars: dict of state UFL functions; reads ``'v'``, ``'h'``, ``'S'``.
+            t: current time; not used.
+            coeff: coefficient dict; not used.
+            expressions: dict updated in-place with ``'F'``, ``'B_h'``, ``'B_S'``.
+        """
         v = xvars['v']
         h = xvars['h']
         S = xvars['S']
@@ -179,6 +419,13 @@ class ThermalShallowWater_Hamiltonian_CF(ThermalShallowWater_Hamiltonian_Base):
         #    expressions['B_' + tracer_name] = make_a_L(Constant(0), tracertrial, tracerhat)
 
     def compute_dfdx_linear(self, const_state, xstar, dfdx_linear_vars):
+        """Not implemented: raises NotImplementedError.
+
+        Args:
+            const_state: linearization-point state dict.
+            xstar: perturbation state dict.
+            dfdx_linear_vars: dict to populate with linearized derivatives.
+        """
         raise NotImplementedError
         # H0 = const_state['h']
         # S0 = const_state['S']

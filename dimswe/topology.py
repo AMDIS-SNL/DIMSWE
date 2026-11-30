@@ -1,4 +1,4 @@
-"""Betti numbers of the discrete de Rham complex (TODO-elliptic §4.13).
+"""Betti numbers of the discrete de Rham complex.
 
 The dimension of the discrete harmonic k-forms is the k-th Betti number of the complex relative to
 the essential boundary Gamma_e:

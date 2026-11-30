@@ -1,7 +1,7 @@
 """Lightweight nested timing regions for profiling the optimizer and the timesteppers.
 
-Used by docs/hvp_performance_plan.md (section 2) to find where objective, gradient and
-Hessian-vector-product evaluations spend their time. Code is instrumented with
+Used to find where objective, gradient and Hessian-vector-product evaluations spend their time.
+Code is instrumented with::
 
     with region("forward stages"):
         ...

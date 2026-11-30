@@ -42,7 +42,7 @@ prints the comparison table and saves both files to --output-dir. --output-dir d
 common parent directory of the jobs' optimization roots: the root itself for a single root, and
 for example runs/optimizations for the paired example roots.
 
-Regression baselines (step 19). --save-baseline FILE records, per job (keyed by
+Regression baselines. --save-baseline FILE records, per job (keyed by
 '<optimization>/<job>'), the metrics in BASELINE_METRICS plus optimize_seconds. --check-baseline
 FILE compares the current jobs with a saved baseline (see check_against_baseline). It exits with
 status 1 if any job regressed: it is missing, it no longer converges, it needs more evaluations

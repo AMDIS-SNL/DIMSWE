@@ -1,8 +1,8 @@
-"""Variable coefficients of the elliptic Hodge Laplacian problems (TODO-elliptic §4.10).
+"""Variable coefficients of the elliptic Hodge Laplacian problems.
 
 The weighted problem puts coefficients only on the sigma mass, the d u stiffness and a reaction
 term; the u inner product stays unweighted (so the kernel and the harmonic-form rule are
-unchanged):
+unchanged)::
 
     -(mu sigma, tau) + (u, d tau)                          = ...
      (d sigma, v) + (kappa d u, d v) + (c u, v) + (p, v)   = ...

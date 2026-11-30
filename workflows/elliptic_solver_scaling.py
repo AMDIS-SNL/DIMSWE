@@ -1,4 +1,4 @@
-"""Solver scaling study for elliptic problems (TODO-elliptic §4.12).
+"""Solver scaling study for elliptic problems.
 
 Runs a template elliptic cfg over a grid of resolutions, orders, solvers and coefficient
 contrasts, and records KSP iterations, converged reasons, solve times and problem sizes from each

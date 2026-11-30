@@ -1,4 +1,4 @@
-"""Solver-parameter builders for the elliptic Hodge Laplacian problems (TODO-elliptic §4.12).
+"""Solver-parameter builders for the elliptic Hodge Laplacian problems.
 
 Pure Python (no Firedrake objects), so the option dictionaries are unit-testable. The block
 structure of the system is [sigma (k > 0), u, R multipliers (lagrange with harmonic forms)]::
@@ -26,6 +26,7 @@ Iterative solvers (names in ITERATIVE_SOLVERS):
   MINRES, each non-R block preconditioned by firedrake.AssembledPC + its block solver and the R
   blocks by the identity (their Riesz block is sum_i p_i q_i). This works but the R rows are dense,
   so the 'nullspace' treatment is recommended for large problems.
+
 - schur-mass (k = n only, mixed Poisson/Darcy): full Schur-complement fieldsplit on [sigma, u]
   with the 'selfp' approximation S ~ A11 - A10 diag(A00)^{-1} A01 (a diagonal-mass approximation),
   GMRES on the mass block and BoomerAMG on S, inside FGMRES.

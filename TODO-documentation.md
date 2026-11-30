@@ -111,7 +111,7 @@ docs/
      - `scale_center_meshfile_coords` has no effect.
      - Some cfg keys are read by no code: `metric_bracket`, `thermo`, `class`, `avf_solver`, `num_avf_quad`, `kgrk2_name`.
    - Keep the page in sync when cfg keys change. It is hand-written, not generated.
-7. **Full docstring backfill.** Write a module docstring and Google-style docstrings (`Args:` / `Returns:` / `Raises:`) for every public and nontrivial private function, class and method in `dimswe/`, `dimswe/plotting/` and `workflows/`. AGENTS.md requires this anyway. Put the math in `.. math::` blocks, and add a package docstring for `dimswe`.
+7. **Full docstring backfill.** *(done)* Write a module docstring and Google-style docstrings (`Args:` / `Returns:` / `Raises:`) for every public and nontrivial private function, class and method in `dimswe/`, `dimswe/plotting/` and `workflows/`. AGENTS.md requires this anyway. Put the math in `.. math::` blocks, and add a package docstring for `dimswe`.
    Work in this order, one module per change, checking each with `py_compile`:
    1. Core geometric mechanics: `operators.py`, `poisson_brackets.py`, `metric_brackets.py`, `hamiltonians.py`, `entropies.py`, `dynamics.py`, `dissipation.py`, `models.py`, `variables.py`.
    2. Discretization and physics: `transport_operators.py`, `ufl_helpers.py`, `initial_conditions.py`, `physics.py`, `positivity.py`, `topology.py`, `bernstein.py`.
@@ -120,6 +120,24 @@ docs/
    5. Workflows: `workflows/*.py`.
    6. Completing the partially documented modules: `timestepping.py`, `optimize.py`, `assembly.py`, `meshes.py` and the `elliptic*` modules.
 
+   - Done: all 57 modules of `dimswe/`, `dimswe/plotting/` and `workflows/` now have module, class and function docstrings (423 added, most by four parallel subagents, all reviewed afterwards).
+     - Checks: static scans (no imports) show no missing docstrings, a clean reST lint, and an unchanged AST outside the docstrings.
+     - Plan references (`TODO-elliptic §x.y`, `docs/hvp_performance_plan.md`, "plan item A3") are removed from all docstrings; comments keep theirs.
+     - `parameters.py` dicts are documented with `#:` comments and `:meta hide-value:`.
+     - Not yet confirmed by a Sphinx build.
+   - Bugs found while documenting (documented, not fixed):
+     - `initial_conditions.py`:
+       - eleven `get_advdens_initcond` branches use the undefined `params`;
+       - the unknown-name error path reads `parameters['initial-condition']` (missing "s"), here and in `get_maxwell_initcond`;
+       - `IsolatedVortices.get_value` uses unset attributes;
+       - `GeostrophicTurbulence`, `GravityWave` and `Galewsky` have no `get_value`.
+     - `timestepping.py`: `KGRK2`, `KGRK3`, `SOMEDIRK` and `SOMEIMPLICITRK` assign the undefined `SOMETHING`.
+     - `transport_operators.VVLieDerivative` returns the unassigned `expr`.
+     - `entropies.EmptyEntropy.compute_total_entropy` has no `self`.
+     - `models.Model.get_max_wavespeed` uses an undefined `name`, and the `advection` model type refers to an undefined class.
+     - `plotting/plot_maxwell.py` calls the unimported `get_initial_condition` and `get_dynamics`.
+     - Not implemented: `linear_rhs` of `ThreeWayPhysics`, `DG1LimiterTransport` and `Hyperviscosity` (and other `compute_dfdx_linear` methods); `upwind_v: false` in the CF bracket; 3D H1 diagnostics; the metric bracket classes (placeholders).
+     - Dead code: logging after `return` in the two dynamics `rhs` methods, and code after `raise` in `AdvDensCF_H1_Dynamics.linear_rhs`.
    - Done ahead of step 7, after the first real build (Sphinx 9.1.1, 142 warnings): fixed the reStructuredText markup of the flagged docstrings in 19 files of `dimswe/` and `workflows/`. Only markup changed: blank lines around lists, `::` literal blocks for formulas and tables, and ``` `` ``` literals around `|x|` and `*x`. The code is unchanged (AST comparison).
    - Keep that style for new docstrings, since the strict build fails on these warnings: formulas in ``` `` ``` or `.. math::`, a blank line before and after every list, and tables as literal blocks.
    Only docstrings and comments change; no behavior changes. Where the code has questions (for example the `#WHY IS SV LIE DERIVATIVE FAILING?` notes), leave them as they are and record them rather than "fixing" them.

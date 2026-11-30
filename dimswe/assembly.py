@@ -3,7 +3,7 @@
 A bare ``firedrake.assemble(form)`` redoes the per-call setup work every time: it processes the form
 symbolically, builds the parallel loops and allocates a new output. For the large adjoint and
 second-order adjoint increment forms of the RK steps this cost 0.1-0.5 s per call, against a few
-milliseconds for the actual kernels (docs/hvp_performance_plan.md, section 2.3). The stage
+milliseconds for the actual kernels. The stage
 solvers do not pay it, because a LinearVariationalSolver keeps a persistent assembler for its
 right-hand side.
 
@@ -21,7 +21,7 @@ raises is dropped for the next one. The decision is made collectively over the m
 communicator, so all ranks always use the same strategy.
 
 The second half of the module removes the per-solver setup of the explicit RK stage solves
-(plan item C1, docs/hvp_performance_plan.md section 2.3, first-call setup): AffineSolver
+(first-call setup): AffineSolver
 solves an affine residual with one assembly and a MassSolver whose factorization is shared by
 every solve of the same space (shared_mass_solver). PersistentProjector uses the same pieces for
 repeated projections of fixed expressions, as in the initial-condition map.
@@ -232,7 +232,7 @@ def shared_mass_solver(cache, form, solver_parameters, options_prefix='erk-mass'
 
     The cache is shared by every sub-integrator of a model (GeneralRK keeps it on the model), so
     all the stage, adjoint, tangent, second-order adjoint and increment solves of one space use
-    a single assembled and factored matrix (plan item C1).
+    a single assembled and factored matrix.
     """
     key = mass_solver_key(form, solver_parameters)
     solver = cache.get(key)
@@ -295,7 +295,7 @@ def is_l2_space(space):
 
 
 class MassSolver():
-    """The inverse of an operator matrix M (in practice a mass matrix), shared by many solves (plan item C1).
+    """The inverse of an operator matrix M (in practice a mass matrix), shared by many solves.
 
     Every explicit RK stage equation, its adjoint, tangent-linear and second-order adjoint
     counterparts and the lambda / lambda_dot increments read M var = b with the x-space (or the
@@ -316,8 +316,8 @@ class MassSolver():
       LU-factors the whole matrix, as before.
 
     A triangular solve with MUMPS costs about 4.5 ms per right-hand side on 4 ranks even for a
-    diagonal matrix (about half of every steady evaluation in the profile of
-    docs/hvp_performance_plan.md section 2.3); a division or a cellwise product is local and
+    diagonal matrix (about half of every steady evaluation in the profiled
+    optimizations); a division or a cellwise product is local and
     almost free. Every cheap inverse is checked once on its setup: for a random v it must give
     back v from A v to INVERSE_RTOL. If that fails (or raises), the whole matrix is factored
     instead and inverse_notes says why. method describes the inverse in use ('diagonal',
@@ -848,7 +848,7 @@ class PersistentProjector():
     mass matrix of the target space and processes both forms again. For the initial-condition
     map (ParametricInitialCondition) that was 0.4-0.6 s per objective, 0.8-1.0 s per gradient
     and about 2 s per HVP at every new parameter point, almost all of it the factorization
-    (docs/hvp_performance_plan.md, section 2.3, first-call setup). The projection solves
+    (first-call setup). The projection solves
     M target = b with b = assemble(inner(expr, v)*dx), the same forms Firedrake's project uses.
     Here the mass matrix comes from shared_mass_solver (factored once and shared by every
     projector onto the same space), and b from a PersistentAssembler, which sees the current

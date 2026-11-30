@@ -1,4 +1,4 @@
-"""Harmonic forms for the elliptic Hodge Laplacian problems (TODO-elliptic §1.4, §1.5, §4.4).
+"""Harmonic forms for the elliptic Hodge Laplacian problems.
 
 For the box-shaped meshes DIMSWE builds (each direction periodic, or bounded with one BC type per
 face), the discrete harmonic k-forms are spanned by constant forms dx^I (Künneth). With
@@ -21,7 +21,7 @@ This module provides:
   lagrange_solver_parameters.
 
 Everything below takes the basis as a list of L2-orthonormal Functions in V^k (the output of
-orthonormalize_harmonic_basis), so it also works unchanged for numerical bases (§8).
+orthonormalize_harmonic_basis), so it also works unchanged for numerical bases (dimswe.numerical_harmonic).
 """
 from itertools import combinations
 
@@ -135,7 +135,7 @@ def get_harmonic_index_sets(mode, k, dim, periodic_dirs, face_bcs, mesh_type):
     - 'auto': the Künneth rule (harmonic_index_sets) on DIMSWE box meshes;
     - 'none': no harmonic forms (for users who know the harmonic space is trivial);
     - 'numerical' (and 'auto' on 'file' meshes): returns None; the basis is computed numerically
-      by dimswe.numerical_harmonic (TODO-elliptic §4.13), so there are no index sets.
+      by dimswe.numerical_harmonic, so there are no index sets.
     """
     mode = resolve_harmonic_mode(mode, mesh_type)
     if mode == 'none':
@@ -263,7 +263,7 @@ def _rhs_block(rhs, u_index):
 
 
 def project_rhs_orthogonal_to_harmonic(rhs, basis, u_index=None, bcs=(), measure=dx, logger=None):
-    """Remove the harmonic component of a right-hand side (the rhs projection helper of §1.5).
+    """Remove the harmonic component of a right-hand side.
 
     Args:
         rhs: either a UFL source expression f (a k-form proxy), or an assembled Cofunction (on

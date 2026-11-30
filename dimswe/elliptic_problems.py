@@ -1,4 +1,4 @@
-"""Problem data for the elliptic Hodge Laplacian problems (TODO-elliptic §4.5).
+"""Problem data for the elliptic Hodge Laplacian problems.
 
 Mirrors dimswe/initial_conditions.py: get_elliptic_problem(parameters) dispatches on
 parameters['elliptic-problem']['name'] to a class that provides:
@@ -286,7 +286,7 @@ class PolynomialProblem(EllipticProblemData):
 
 
 class IncompatibleSourceProblem(SineProblem):
-    """SineProblem with a harmonic component added to f (tests §1.5/§1.6).
+    """SineProblem with a harmonic component added to f.
 
     f = Delta u_sine + sum_I a_I dx^I over the harmonic index sets passed to get_exact/get_source
     (amplitudes a_I = cfg 'amplitude' (default 1) times 1, 1/2, 1/3, ...). The exact u is that
@@ -311,7 +311,7 @@ class TwoMaterialSineProblem(SineProblem):
     """SineProblem with a piecewise-constant scalar coefficient: 1 on the left half, cfg 'contrast'
     (default 1000) on the right half of the domain (in normalized x).
 
-    For solver robustness studies (TODO-elliptic §4.12): the MMS source is the weighted one, so it
+    For solver robustness studies: the MMS source is the weighted one, so it
     is discontinuous; meshes with an even number of cells in x align the jump with cell faces.
     """
 
@@ -369,7 +369,7 @@ class VariableCoefficientSineProblem(SineProblem):
 # ---------------------------------------------------------------------------------------------
 
 class SphericalHarmonicProblem(EllipticProblemData):
-    """Exact solutions on a sphere of radius R centered at the origin (TODO-elliptic §4.14 stage 3).
+    """Exact solutions on a sphere of radius R centered at the origin.
 
     UFL's grad of a SpatialCoordinate expression is the ambient gradient, so on a surface the exact
     fields are given in closed form instead of derived symbolically. With the degree-3 spherical
@@ -441,7 +441,7 @@ class SphericalHarmonicProblem(EllipticProblemData):
 
 
 class RadialProblem(EllipticProblemData):
-    """Manufactured solution for non-box domains (disk, annulus, ball; TODO-elliptic §4.14).
+    """Manufactured solution for non-box domains (disk, annulus, ball).
 
     In Cartesian coordinates x about the origin (the center of every radial mesh), component j of
     the proxy is sin(m (x_0 + 0.3 j) + 0.5) cos(m x_1 + 0.2 j) (and cos(m x_2 + 0.1 j) in 3D) times

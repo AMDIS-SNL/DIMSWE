@@ -1,6 +1,6 @@
 """Measure where objective, gradient and Hessian-vector-product evaluations spend their time.
 
-Step 20, part 2 of TODO-hvp.md (docs/hvp_performance_plan.md, section 2). For one job of an
+For one job of an
 optimization spec (the same model, truth data and objective optimize_params.py would build),
 this evaluates at the starting point, in this order::
 

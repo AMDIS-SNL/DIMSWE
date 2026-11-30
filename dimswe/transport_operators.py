@@ -1,3 +1,12 @@
+"""DG upwind Lie-derivative transport operators and the DG1 limiter transport forcing term.
+
+This module provides low-level UFL helper functions ``SVLieDerivative``,
+``VVLieDerivative`` and ``CVLieDerivative`` that return weak DG forms of Lie
+derivatives for scalar-, vector-, and covector-valued differential forms
+respectively.  ``DG1LimiterTransport`` wraps the scalar (SV) case into a
+``ForcingBase`` for upwind transport of the DG tracer densities of the H1
+formulation; it is listed as ``'dg1limiter'`` in ``model.forcing_terms``.
+"""
 from firedrake import inner, sign, dot, grad, div, outer
 from .operators import ForcingBase
 
@@ -10,6 +19,30 @@ from .operators import ForcingBase
 #                 rhs_expr = rhs_expr - inner(grad(denstest), dens/total_dens * F   )*self.dx
 
 def SVLieDerivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, order, dx, dS):
+    """Return the DG weak form of the Lie derivative of a scalar-valued form a, tested with ahat.
+
+    For volume forms (``degree == dim``) this discretizes the upwinded DG divergence form
+    with an optional cell-volume term when ``order > 1``.  Degrees other than ``dim`` raise
+    ``NotImplementedError``.
+
+    Args:
+        degree: differential-form degree of ``a``.
+        dim: spatial dimension.
+        u: advecting velocity (UFL expression, used for cell-interior terms when ``order > 1``).
+        a: scalar-valued form being advected.
+        ahat: test function for ``a``.
+        afac_edge: scaling factor for ``a`` on facets.
+        afac: scaling factor for ``a`` in cell interiors.
+        v: upwinding velocity (used to determine facet orientation via sign).
+        alpha_s: upwinding weight (1 = full upwind, 0 = centred).
+        n: facet outward normal.
+        order: polynomial order; enables cell-volume terms when greater than 1.
+        dx: cell quadrature measure.
+        dS: interior-facet quadrature measure.
+
+    Returns:
+        UFL form for the Lie derivative contribution.
+    """
     alpha = alpha_s * sign(dot(v('+'),n('+')))
     atilde = 0.5 * ((1. + alpha) * a('+') + (1. - alpha)*a('-'))
 #SHOULD WE BE USING UPWINDED U HERE?
@@ -39,6 +72,12 @@ def SVLieDerivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, ord
 
 #MISSING LOTS OF THESE EXPRESSIONS...
 def VVLieDerivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, order, dx, dS):
+    """Return the DG weak form of the Lie derivative of a vector-valued form a, tested with ahat.
+
+    All degree/dimension combinations currently raise ``NotImplementedError``; the function
+    is a placeholder for future implementation.  Shares the same signature as
+    ``SVLieDerivative``; see its docstring for argument descriptions.
+    """
     alpha = alpha_s * sign(dot(v('+'),n('+')))
     atilde = 0.5 * ((1. + alpha) * a('+') + (1. - alpha)*a('-'))
     #0-forms
@@ -180,6 +219,23 @@ class DG1LimiterTransport(ForcingBase):
             self.ds = spaces.ds
 
     def rhs(self, xvars, t, coeff, xhats):
+        """Assemble upwind DG transport terms for all DG tracer densities.
+
+        Loops over ``vars.dg_inactive_density_names`` and builds the standard
+        upwind DG divergence form for each tracer: interior-facet flux plus broken
+        cell-gradient term.  The advecting velocity is taken from ``xvars['v']`` if
+        present, otherwise ``xvars['u']``.
+
+        Args:
+            xvars: dict of state functions; must contain the velocity (``'v'`` or ``'u'``)
+                and each tracer named in ``dg_inactive_density_names``.
+            t: current time (unused, present for interface compatibility).
+            coeff: coefficient dict (unused).
+            xhats: dict of test functions keyed by variable name.
+
+        Returns:
+            UFL form: sum of transport terms for all DG tracers.
+        """
         if 'v' in xvars.keys():
             v = xvars['v']
         elif 'u' in xvars.keys():
@@ -203,4 +259,5 @@ class DG1LimiterTransport(ForcingBase):
 
 #THIS IS BROKEN!
     def linear_rhs(self, const_state, xvars, xhats):
+        """Not implemented: raises NotImplementedError."""
         raise NotImplementedError

@@ -1,3 +1,12 @@
+"""Runge-Kutta and Lie-splitting time integrators for the DIMSWE semi-discrete system.
+
+This module provides forward, first-order adjoint, tangent-linear and second-order adjoint
+steps for every integrator. ``GeneralRK`` is the base for all explicit RK methods and builds
+the stage, adjoint and second-order-adjoint solvers from a Butcher tableau; ``Euler``, ``RK4``,
+``SSPRK3`` and ``SSPRK43`` are concrete explicit-RK subclasses. ``LieSplittingIntegrator``
+composes any number of ``GeneralRK`` sub-integrators, each advancing its own subset of model
+terms with optional subcycling.
+"""
 from firedrake import NonlinearVariationalProblem, NonlinearVariationalSolver, LinearVariationalProblem, LinearVariationalSolver
 from .parameters import overall_solver_parameters
 import itertools
@@ -22,7 +31,10 @@ def add_stage_substitution(mapping, key, value):
 
 
 class DummySolver():
+    """No-op solver used as a placeholder for absent auxiliary or adjoint equations."""
+
     def solve(self):
+        """Do nothing (placeholder for absent stage or adjoint equations)."""
         pass
 
 
@@ -67,6 +79,23 @@ def accumulate(total, increment):
     return total + increment
 
 def get_time_integrator(name, parameters, solver_parameters):
+    """Return the integrator class (or factory callable) for the named time-stepping method.
+
+    name must be one of 'RK4', 'Euler', 'SSPRK3', 'SSPRK43' or 'LieSplit'. For 'LieSplit',
+    the sub-integrator list, term list and subcycle list are read from parameters and the result
+    is a lambda that constructs a ``LieSplittingIntegrator``.
+
+    Args:
+        name: name of the time-stepping method.
+        parameters: full parameters dict (only used by 'LieSplit').
+        solver_parameters: solver parameters dict passed to every integrator.
+
+    Returns:
+        A callable with signature (model, logger, solver_parameters) -> integrator.
+
+    Raises:
+        ValueError: if name is not a known method.
+    """
     if name == 'RK4':
         return RK4
     elif name == 'Euler':
@@ -87,10 +116,21 @@ def get_time_integrator(name, parameters, solver_parameters):
         raise ValueError("time step method " + name + " is unknown")
 
 def get_timestepper(parameters, model, logger, solver_parameters):
+    """Build and return the time integrator for the method named in parameters.
+
+    Reads parameters['timestepping']['method'], delegates to get_time_integrator and
+    immediately constructs the integrator for model.
+    """
     return get_time_integrator(parameters['timestepping']['method'], parameters, solver_parameters)(model, logger, solver_parameters)
 
 
 def create_linear_solver_from_residual(residual, var, trialvar, constant_jacobian=False, solver_parameters={}, options_prefix=''):
+    """Create a Firedrake LinearVariationalSolver for residual(var) = 0.
+
+    The bilinear form a is ``derivative(residual, var, trialvar)`` and the linear form L is
+    ``action(a, var) - residual``, so the solve finds the update to var that zeroes the
+    residual. Returns (solver, a, L).
+    """
     a = derivative(residual, var, trialvar)
     L = action(a, var) - residual
     problem = LinearVariationalProblem(a, L, var, constant_jacobian=constant_jacobian)
@@ -98,15 +138,35 @@ def create_linear_solver_from_residual(residual, var, trialvar, constant_jacobia
     return solver, a, L
 
 def extract_a_L_from_residual(residual, var, trialvar):
+    """Extract the bilinear form a and linear form L from a residual without building a solver.
+
+    Returns (a, L) where a = ``derivative(residual, var, trialvar)`` and
+    L = ``action(a, var) - residual``.
+    """
     a = derivative(residual, var, trialvar)
     L = action(a, var) - residual
     return a, L
 
 
 class TimeStepper():
+    """Base class for DIMSWE time integrators, holding shared state and coefficient variables.
 
+    Subclasses (GeneralRK, LieSplittingIntegrator) add their own stage variables and solvers.
+
+    Args:
+        model: the DIMSWE model object (provides spaces, variable factories and the residual).
+        logger: logger instance (passed through to sub-integrators).
+        solver_parameters: dict of Firedrake solver parameters keyed by equation role.
+        terms: which model terms to include ('all' or a subset identifier).
+    """
 
     def __init__(self, model, logger, solver_parameters, terms='all'):
+        """Set up shared state and coefficient variables for all time integrators.
+
+        Creates Firedrake Functions for the step state xk, the first-order adjoint
+        lambda / delta_lambda, model coefficients coeff / delta_grad / coeff_dir, and test/trial
+        functions; sets the time Constant t and step-size Constant dt.
+        """
         self.model = model
         self.logger = logger
         self.terms = terms
@@ -128,10 +188,12 @@ class TimeStepper():
         self.dt = Constant(1.)
 
     def set_coeff(self, coeff_val):
+        """Assign model coefficients from a Firedrake Function (no-op when the model has none)."""
         if self.model.has_coeff():
             self.coeff.assign(coeff_val)
 
     def set_numpy_coeff(self, coeff_val_arr):
+        """Assign model coefficients from a rank-local flattened numpy array."""
         set_mixed_function_from_flattened_array(self.coeff, coeff_val_arr)
 
     def set_coeff_direction(self, coeff_dir_val):
@@ -151,7 +213,27 @@ class TimeStepper():
                 set_mixed_function_from_flattened_array(self.coeff_dir, coeff_dir_arr)
 
 class AdditiveGeneralRK(TimeStepper):
+    """General additive Runge-Kutta integrator with two separate Butcher tableaux.
+
+    Holds the two tableaux (A1/b1/c1 and A2/b2/c2) and classifies each as explicit or DIRK.
+    Not currently used by any production method; serves as a base for future IMEX schemes.
+
+    Args:
+        model: DIMSWE model object.
+        logger: logger instance.
+        A1: Butcher matrix for the first operator.
+        A2: Butcher matrix for the second operator.
+        b1: weight vector for the first operator.
+        b2: weight vector for the second operator.
+        c1: abscissa vector for the first operator.
+        c2: abscissa vector for the second operator.
+        nstages: number of stages.
+        solver_parameters: solver parameters dict.
+        terms: subset of model terms to include.
+    """
+
     def __init__(self, model, logger, A1, A2, b1, b2, c1, c2, nstages, solver_parameters, terms='all'):
+        """Store both Butcher tableaux and classify each as explicit or DIRK."""
         TimeStepper.__init__(self, model, logger, solver_parameters, terms=terms)
         self.A1 = A1
         self.b1 = b1
@@ -173,7 +255,35 @@ class AdditiveGeneralRK(TimeStepper):
         self.is_dirk2 = triangular2 and (not zero_diag2)
 
 class GeneralRK(TimeStepper):
+    """General Runge-Kutta integrator for the DIMSWE semi-discrete system.
+
+    Builds stage solvers, first-order adjoint solvers, and (lazily) tangent-linear and
+    second-order adjoint solvers from a Butcher tableau. Only explicit RK (lower-triangular A
+    with zero diagonal) is fully implemented; DIRK and fully implicit RK raise
+    ``NotImplementedError`` at construction time.
+
+    The main interface is ``take_forward_step``, ``take_adjoint_step``,
+    ``take_tangent_step`` and ``take_second_order_adjoint_step``.
+
+    Args:
+        model: DIMSWE model object.
+        logger: logger instance.
+        A: Butcher matrix (nstages x nstages).
+        b: Butcher weight vector (nstages,).
+        c: Butcher abscissa vector (nstages,).
+        nstages: number of stages.
+        solver_parameters: solver parameters dict.
+        terms: model terms to include.
+    """
+
     def __init__(self, model, logger, A, b, c, nstages, solver_parameters, terms='all'):
+        """Build all stage, adjoint and increment solvers from the Butcher tableau.
+
+        For explicit RK, constructs AffineSolvers for the forward stages (F_i, aux_i), their
+        first-order adjoints (mu_i, nu_i), and the lambda and grad increments. The tangent-linear
+        and second-order adjoint solvers are deferred to first use by _setup_second_order.
+        Raises ``NotImplementedError`` for DIRK and fully implicit RK.
+        """
         TimeStepper.__init__(self, model, logger, solver_parameters, terms=terms)
         self.A = A
         self.b = b
@@ -450,7 +560,12 @@ class GeneralRK(TimeStepper):
         return xi_splits
 
     def get_rhs_expr(self):
+        """Return the UFL right-hand side expressions for all stages at the current state.
 
+        Returns (rhs_F, rhs_W, rhs_Fis, rhs_Ws): the full-step rhs for F and W (at xk), and
+        per-stage lists rhs_Fis and rhs_Ws (at the stage quadrature points), evaluated by
+        replacing xk with the stage values via build_stage_substitutions.
+        """
         xhat, xhat_subs = self.model.get_full_test_vars(split_x_and_aux=self.is_explicit)
 
         xi_splits = self.build_stage_substitutions()
@@ -480,9 +595,20 @@ class GeneralRK(TimeStepper):
         return rhs_F, rhs_W, rhs_Fis, rhs_Ws
 
     def split_x_and_aux(self):
+        """Return True if the integrator splits x and aux variables into separate Functions.
+
+        This is always True for explicit RK integrators, since the aux variables of different
+        stages are stored in separate Functions.
+        """
         return self.is_explicit
 
     def reset_internal_vars(self):
+        """Zero all internal stage, adjoint and second-order-adjoint variables.
+
+        Zeroes xk, delta_lambda_var, lambda_var, delta_grad, all F_i, mu_i (and their aux
+        counterparts), and delegates to _reset_second_order_vars for the tangent/SOA variables.
+        Does not touch coeff_dir (a caller-managed input).
+        """
         self.xk[0].assign(0)
         self.delta_lambda_var.assign(0)
         self.lambda_var.assign(0)
@@ -638,7 +764,7 @@ class GeneralRK(TimeStepper):
 
         residual is affine in var with operator mass_form, so the solve is one assembly of the
         residual at var = 0 and a solve with the model's shared factorization of mass_form
-        (dimswe/assembly.py, plan item C1). With iterative solver parameters, or if the residual
+        (dimswe/assembly.py). With iterative solver parameters, or if the residual
         check of the first solves fails, it uses the old LinearVariationalSolver, which is only
         built then. returns_rhs: solve() returns the flattened dual increment (the old
         right-hand side L = action(a, var) - residual at any var), as the increments need.
@@ -701,7 +827,7 @@ class GeneralRK(TimeStepper):
             copy_function_values(value, func)
 
     def store_stages(self, slot, tangents=False):
-        """Copy the current stage values into storage slot (plan item A3).
+        """Copy the current stage values into storage slot.
 
         A LieSplit step solves each substep's stages while it recomputes the substep states, and
         the adjoint steps of the same substeps used to solve them again. The split integrator
@@ -729,7 +855,7 @@ class GeneralRK(TimeStepper):
         name is 'L_delta_grad' or 'L_delta_grad_dot' (the lambda increments are assembled by their
         AffineSolvers, see _solve_increment). A bare assemble() of these large forms repeats its per-call setup and
         cost 0.1-0.5 s per substep, so each form gets one PersistentAssembler that reuses its
-        assembler and output (plan item B0, docs/hvp_performance_plan.md). The result is a new
+        assembler and output. The result is a new
         array, as create_flattened_numpy_arr_from_mixed_function(assemble(form)) returned before.
         """
         assembler = self._increment_assemblers.get(name)
@@ -792,7 +918,7 @@ class GeneralRK(TimeStepper):
         """Advance xn by one step of size dt from time tn into xnp1.
 
         With store_slot, the stage values are also stored under that slot for the trajectory
-        stage checkpoint (plan items A1/A2): the adjoint, tangent and second-order adjoint steps
+        stage checkpoint: the adjoint, tangent and second-order adjoint steps
         of the same step then restore them via checkpoint_slot instead of solving them again.
         """
         self.t.assign(tn)
@@ -833,12 +959,12 @@ class GeneralRK(TimeStepper):
         Sets delta_lambda to the primal increment lambda_n - lambda_{n+1} and returns the dual
         increments (delta_lambda_rhs, delta_grad_rhs); delta_grad_rhs is None without
         coefficients. The forward stages are re-solved from xn, unless stages_slot names stage
-        values saved for exactly this step (store_stages, plan item A3, or take_forward_step's
+        values saved for exactly this step (store_stages, or take_forward_step's
         store_slot), which are restored instead. With store_slot, the first-order stage adjoints,
         lambda_{n+1} and the solved delta_lambda are stored under it for
         take_second_order_adjoint_step's adjoint_slot.
         checkpoint_slot is shorthand for stages_slot = store_slot = checkpoint_slot, the
-        trajectory stage checkpoint of plan items A1/A2.
+        trajectory stage checkpoint.
         """
         if checkpoint_slot is not None:
             stages_slot = store_slot = checkpoint_slot
@@ -894,7 +1020,7 @@ class GeneralRK(TimeStepper):
         With stages_slot, the forward stages are restored from that slot (stored by
         take_forward_step's store_slot) instead of being solved; with store_slot, the tangent
         stages are stored under it for take_second_order_adjoint_step. checkpoint_slot is
-        shorthand for both (plan items A1/A2). The restored stages are the ones the solve would
+        shorthand for both. The restored stages are the ones the solve would
         produce, so x_{n+1} is unchanged.
         """
         if checkpoint_slot is not None:
@@ -938,7 +1064,7 @@ class GeneralRK(TimeStepper):
         entries are None when the model has no coefficients.
 
         If stages_slot is given, the forward and tangent stages are restored from values saved
-        for exactly this step (store_stages(stages_slot, tangents=True), plan item A3, or the
+        for exactly this step (store_stages(stages_slot, tangents=True), or the
         store_slot of take_forward_step and take_tangent_step) instead of being re-solved.
 
         If adjoint_slot is given, the first-order stage adjoints, lambda_{n+1} and the solved
@@ -949,8 +1075,7 @@ class GeneralRK(TimeStepper):
         from the gradient sweep that stored them. Every Function the second-order forms can see
         has the value it has in the full step (delta_grad is never solved in either path), so
         the second-order increments are unchanged.
-        checkpoint_slot is shorthand for stages_slot = adjoint_slot = checkpoint_slot (plan items
-        A1/A2).
+        checkpoint_slot is shorthand for stages_slot = adjoint_slot = checkpoint_slot.
         """
         if checkpoint_slot is not None:
             stages_slot = adjoint_slot = checkpoint_slot
@@ -1008,21 +1133,30 @@ class GeneralRK(TimeStepper):
 
 
 class Euler(GeneralRK):
+    """Forward Euler integrator (1 stage, 1st-order explicit Runge-Kutta)."""
+
     def __init__(self, model, logger, solver_parameters, terms='all'):
+        """Initialize with the 1-stage forward Euler Butcher tableau."""
         A = np.array([[0.0,],])
         b = np.array([1.0,])
         c = np.array([0.0,])
         GeneralRK.__init__(self, model, logger, A, b, c, 1, solver_parameters, terms=terms)
 
 class RK4(GeneralRK):
+    """Classic 4-stage, 4th-order Runge-Kutta integrator."""
+
     def __init__(self, model, logger, solver_parameters, terms='all'):
+        """Initialize with the 4-stage, 4th-order classic Runge-Kutta Butcher tableau."""
         A = np.array([[0.0, 0.0, 0.0, 0.0,], [0.5, 0.0, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]])
         b = np.array([1./6., 1./3., 1./3., 1./6.])
         c = np.array([0.0, 0.5, 0.5, 1.0])
         GeneralRK.__init__(self, model, logger, A, b, c, 4, solver_parameters, terms=terms)
 
 class SSPRK3(GeneralRK):
+    """3-stage, 3rd-order strong stability-preserving Runge-Kutta integrator (Shu-Osher)."""
+
     def __init__(self, model, logger, solver_parameters, terms='all'):
+        """Initialize with the 3-stage SSPRK3 Butcher tableau."""
         A = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.25, 0.25, 0.0]])
         b = np.array([1./6., 1./6., 2./3.])
         c = np.array([0.0, 1.0, 0.5])
@@ -1030,7 +1164,10 @@ class SSPRK3(GeneralRK):
 
 
 class SSPRK43(GeneralRK):
+    """4-stage, 3rd-order strong stability-preserving Runge-Kutta integrator (SSP(4,3))."""
+
     def __init__(self, model, logger, solver_parameters, terms='all'):
+        """Initialize with the 4-stage SSPRK43 Butcher tableau."""
         A = np.array([[0.0, 0.0, 0.0, 0.0,], [0.5, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0], [1.0/6.0, 1.0/6.0, 1.0/6.0, 0.0]])
         b = np.array([1./6., 1./6., 1./6., 3./6.])
         c = np.array([0.0, 0.5, 1.0, 0.5])
@@ -1039,7 +1176,13 @@ class SSPRK43(GeneralRK):
 
 #ADD THESE!!!
 class KGRK2(GeneralRK):
+    """Placeholder for a 2nd-order kinetic-energy-preserving RK integrator (not yet implemented).
+
+    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
+    """
+
     def __init__(self, model, logger, solver_parameters, terms='all'):
+        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
         A = SOMETHING
         b = SOMETHING
         c = SOMETHING
@@ -1048,7 +1191,13 @@ class KGRK2(GeneralRK):
 
 
 class KGRK3(GeneralRK):
+    """Placeholder for a 3rd-order kinetic-energy-preserving RK integrator (not yet implemented).
+
+    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
+    """
+
     def __init__(self, model, logger, solver_parameters, terms='all'):
+        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
         A = SOMETHING
         b = SOMETHING
         c = SOMETHING
@@ -1056,7 +1205,13 @@ class KGRK3(GeneralRK):
         GeneralRK.__init__(self, model, logger, A, b, c, nstages, solver_parameters, terms=terms)
 
 class SOMEDIRK(GeneralRK):
+    """Placeholder for a diagonally implicit RK integrator (not yet implemented).
+
+    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
+    """
+
     def __init__(self, model, logger, solver_parameters, terms='all'):
+        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
         A = SOMETHING
         b = SOMETHING
         c = SOMETHING
@@ -1065,7 +1220,13 @@ class SOMEDIRK(GeneralRK):
 
 
 class SOMEIMPLICITRK(GeneralRK):
+    """Placeholder for a fully implicit RK integrator (not yet implemented).
+
+    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
+    """
+
     def __init__(self, model, logger, solver_parameters, terms='all'):
+        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
         A = SOMETHING
         b = SOMETHING
         c = SOMETHING
@@ -1076,10 +1237,29 @@ class SOMEIMPLICITRK(GeneralRK):
 
 
 class LieSplittingIntegrator():
+    """Lie-splitting time integrator composed of multiple GeneralRK sub-integrators.
+
+    The sub-integrators are applied in order; sub-integrator i advances its model terms (termlist[i])
+    over the whole time step dt, in subcycle_list[i] substeps of dt / subcycle_list[i]. The main interface matches GeneralRK:
+    ``take_forward_step``, ``take_adjoint_step``, ``take_tangent_step`` and
+    ``take_second_order_adjoint_step``.
+
+    Args:
+        model: DIMSWE model object.
+        logger: logger instance.
+        timestepper_list: list of integrator names (e.g. ['RK4', 'Euler']) for each substep.
+        termlist: list of term identifiers, one per sub-integrator.
+        subcycle_list: list of integers; sub-integrator i is called subcycle_list[i] times per step.
+        solver_parameters: solver parameters dict passed to every sub-integrator.
+        reuse_stages: if True (default), stage values computed during the substep recompute are
+            stored and restored in the substep adjoint steps instead of being re-solved, trading
+            memory for fewer solves; False reproduces the original recompute behaviour.
+    """
+
     def __init__(self, model, logger, timestepper_list, termlist, subcycle_list, solver_parameters, reuse_stages=True):
         """Compose explicit RK sub-integrators, each advancing its terms with subcycling.
 
-        reuse_stages (plan item A3, docs/hvp_performance_plan.md): the adjoint and second-order
+        reuse_stages: the adjoint and second-order
         adjoint steps recompute the substep states, which solves every substep's stages; with
         reuse_stages those stage values are kept per substep and restored in the substep adjoint
         steps instead of being solved a second time. False keeps the original recompute (one
@@ -1154,6 +1334,12 @@ class LieSplittingIntegrator():
                 copy_function_values(saved, funcs[0])
 
     def reset_internal_vars(self):
+        """Zero all split-step state and adjoint variables and reset every sub-integrator.
+
+        Zeroes lambda_k, delta_lambda, delta_grad_coeff, all substep states xks, lambda_dot_k,
+        delta_lambda_dot, all substep tangents wks, then calls reset_internal_vars on each
+        sub-integrator.
+        """
         self.lambda_k.assign(0)
         self.delta_lambda.assign(0)
         if self.model.has_coeff():
@@ -1171,7 +1357,7 @@ class LieSplittingIntegrator():
     def take_forward_step(self, xnp1, xnp1_sub, xn, tn, dt, store_slot=None):
         """Advance xn through all substeps into xnp1.
 
-        With store_slot (trajectory stage checkpoint, plan items A1/A2), every substep's stage
+        With store_slot (trajectory stage checkpoint), every substep's stage
         values are stored in its sub-integrator under (store_slot, l), and the substep states
         under (store_slot, l, 'x'), for the checkpoint_slot of the adjoint steps.
         """
@@ -1201,7 +1387,7 @@ class LieSplittingIntegrator():
         increments; delta_grad_rhs is None for a model without coefficients, in which case
         delta_grad_coeff (also None then) is not touched.
 
-        With checkpoint_slot (plan items A1/A2), the step was taken by take_forward_step with
+        With checkpoint_slot, the step was taken by take_forward_step with
         store_slot=checkpoint_slot: the substep states and stages are restored instead of
         recomputed, and every substep's stage adjoints and lambda are stored for
         take_second_order_adjoint_step(checkpoint_slot=...).
@@ -1263,8 +1449,8 @@ class LieSplittingIntegrator():
     def _recompute_substeps(self, xn, tnp1, dt):
         """Recompute the substep states xks of the step ending at tnp1 from xn (within-step recompute).
 
-        With reuse_stages, substep l's stage values are stored under slot l for its adjoint step
-        (plan item A3). Returns {slot: stored} for the substeps whose stages were stored.
+        With reuse_stages, substep l's stage values are stored under slot l for its adjoint step.
+        Returns {slot: stored} for the substeps whose stages were stored.
         """
         stored = {}
         with region("substep recompute"):
@@ -1289,7 +1475,7 @@ class LieSplittingIntegrator():
         l's forward and tangent stage values are stored under slot l for its second-order adjoint
         step. Returns {slot: stored} for the substeps whose stages were stored.
 
-        With checkpoint_slot (plan items A1/A2), the forward stages stored by take_forward_step
+        With checkpoint_slot, the forward stages stored by take_forward_step
         are restored instead of solved, and the tangent stages and substep tangents are stored
         under the slot for take_second_order_adjoint_step(checkpoint_slot=...).
         """
@@ -1336,7 +1522,7 @@ class LieSplittingIntegrator():
         lambda and lambda_dot are carried backward through the substeps in reverse order,
         summing the dual increments.
 
-        With checkpoint_slot (plan items A1/A2), the substep states, tangents, stages, tangent
+        With checkpoint_slot, the substep states, tangents, stages, tangent
         stages, stage adjoints and lambdas stored for this step by take_forward_step,
         take_adjoint_step and take_tangent_step are restored, so only the second-order stage
         adjoints and increments are solved. The first-order part is skipped as for
@@ -1398,11 +1584,13 @@ class LieSplittingIntegrator():
         return delta_lambda_rhs, delta_grad_rhs, delta_lambda_dot_rhs, delta_hess_coeff_rhs
 
     def set_coeff(self, coeff_val):
+        """Set the model coefficients from a Firedrake Function on every sub-integrator."""
         for time_integrator in self.time_integrators:
             time_integrator.set_coeff(coeff_val)
 
 
     def set_numpy_coeff(self, coeff_val_arr):
+        """Set the model coefficients from a flattened numpy array on every sub-integrator."""
         for time_integrator in self.time_integrators:
             time_integrator.set_numpy_coeff(coeff_val_arr)
 

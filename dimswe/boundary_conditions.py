@@ -1,4 +1,4 @@
-"""Boundary handling for elliptic problems on DIMSWE's box-shaped meshes (TODO-elliptic §4.2).
+"""Boundary handling for elliptic problems on DIMSWE's box-shaped meshes.
 
 Logical face names (independent of the Firedrake numbering)::
 
@@ -29,7 +29,7 @@ numbering of partially periodic meshes between versions, so get_boundary_registr
 actual marker of every face geometrically (detect_face_ids). verify_boundary_registry checks the numbering
 geometrically against the installed Firedrake.
 
-Each face carries exactly one BC type, 'essential' or 'natural' (TODO-elliptic §1.1, §1.3).
+Each face carries exactly one BC type, 'essential' or 'natural'.
 """
 from dataclasses import dataclass
 from typing import Tuple, Union
@@ -137,7 +137,7 @@ def get_boundary_registry(mesh, mesh_type, periodic_directions=None):
         periodic_directions: periodic directions; defaults to mesh.periodic_directions as
             recorded by dimswe.meshes.annotate_mesh.
 
-    'file' meshes have no logical faces; per-face BCs on them are deferred (TODO-elliptic §8).
+    'file' meshes have no logical faces; per-face BCs on them are not supported yet.
     """
     dim = get_mesh_type_dimension(mesh_type)
     if dim is None:
@@ -184,7 +184,7 @@ def _radial_candidates(mesh):
 
 
 def radial_face_registry(mesh, mesh_type):
-    """Faces of a disk/annulus/ball (TODO-elliptic §4.14), detected by radius about the origin.
+    """Faces of a disk/annulus/ball, detected by radius about the origin.
 
     Every non-empty boundary piece (_radial_candidates) belongs to 'outer' (disk, ball) or, for the
     annulus, to 'inner' or 'outer' depending on whether its mean radius is below or above the mean
@@ -408,7 +408,7 @@ def faces_of_type(registry, face_bcs, bc_type):
 def face_bcs_by_direction(registry, face_bcs):
     """Group the face BC types by direction: {direction: (type on side 0, type on side 1)}.
 
-    Periodic directions are absent. This is the form the harmonic-form rule (TODO-elliptic §1.4)
+    Periodic directions are absent. This is the form the harmonic-form rule
     needs.
     """
     grouped = {}
@@ -515,7 +515,7 @@ def _data_in_space(value, V):
 
 
 def build_natural_terms(tau, v, faces, g_u, g_du, k, dim, complex, n, degree=None):
-    """Weak boundary terms of the natural BCs (TODO-elliptic §1.1, §1.6).
+    """Weak boundary terms of the natural BCs.
 
     Returns the pair (sigma_term, u_term) with::
 

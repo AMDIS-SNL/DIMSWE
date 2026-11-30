@@ -187,7 +187,8 @@ timestepping:
 ## `hyperviscosity`
 
 Needed when `model.forcing_terms` contains `hyperviscosity` (required for stability of the H1 formulation).
-The coefficient is $c_0\,h^{s}$ with $h = \max(\Delta x, \Delta y)/r$.
+It is a biharmonic (fourth-order) term with coefficient $c_0\,h^{s}$, where
+$h = \max(\Delta x, \Delta y)/r$.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |

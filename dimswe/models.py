@@ -1,3 +1,16 @@
+"""Model factory and top-level model classes for DIMSWE.
+
+This module provides ``get_model`` (the main entry point), the abstract ``Model``
+base class, and two concrete subclasses:
+
+- ``AdvDensH1Model``: the H1 curl-form advected-density model (CG velocity, mixed
+  CG/DG densities, ``advdens-cf-h1`` type).
+- ``MetriplecticModel``: metriplectic (Poisson + metric bracket) advected-density
+  model for the CF and LP formulations (``metriplectic`` type).
+
+``get_forcing_terms`` assembles the list of ``ForcingBase`` objects requested in
+``model.forcing_terms``.
+"""
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
 from .variables import ThermalShallowWaterVariables_CF_H1, MoistThermalShallowWaterVariables_CF_H1
 from .variables import ThermalShallowWaterVariables_CF, MoistThermalShallowWaterVariables_CF
@@ -16,6 +29,21 @@ from .transport_operators import DG1LimiterTransport
 from firedrake import Constant, inner, assemble
 
 def get_forcing_terms(parameters, vars, spaces, initcond):
+    """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
+
+    Supported names are ``'hyperviscosity'``, ``'threewayphysics'`` and ``'dg1limiter'``.
+    The ``'cgtransport'`` branch refers to a class that is commented out in
+    transport_operators.py, so selecting it raises ``NameError`` at runtime.
+
+    Args:
+        parameters: nested config dict.
+        vars: variable-set object for the model.
+        spaces: Firedrake spaces object.
+        initcond: initial-condition object (passed to ``ThreeWayPhysics``).
+
+    Returns:
+        List of ``ForcingBase`` instances in the order given by ``model.forcing_terms``.
+    """
     forcing_terms = []
     for forcing_term in parameters['model']['forcing_terms']:
         if forcing_term == 'hyperviscosity':
@@ -33,119 +61,164 @@ def get_forcing_terms(parameters, vars, spaces, initcond):
     return forcing_terms
 
 class Model():
+    """Abstract base class for all DIMSWE time-dependent models.
+
+    Thin delegation layer: every public method forwards to ``self.dynamics``
+    (a ``Dynamics`` subclass), ``self.diagnostics`` or ``self.statistics``.
+    Concrete subclasses (``AdvDensH1Model``, ``MetriplecticModel``) build those
+    objects in their ``__init__`` and may override ``create_initcond``.
+    """
 
     def get_max_wavespeed(self):
+        """Return the maximum wavespeed estimate from the dynamics object."""
         return self.dynamics.get_max_wavespeed(name)
 
     def get_x_var(self, name):
+        """Allocate and return a new state (x) variable Function and its sub/split views."""
         return self.dynamics.get_x_var(name)
 
     def get_full_var(self, name, split_x_and_aux=False):
+        """Allocate and return a new full (state + auxiliary) variable Function and its views."""
         return self.dynamics.get_full_var(name, split_x_and_aux=split_x_and_aux)
 
     def get_aux_var(self, name):
+        """Allocate and return a new auxiliary variable Function and its sub/split views."""
         return self.dynamics.get_aux_var(name)
 
     def get_coeff_var(self, name):
+        """Allocate and return a new coefficient variable Function and its sub/split views."""
         return self.dynamics.get_coeff_var(name)
 
     def get_coeff_test_trial_vars(self):
+        """Return test and trial functions for the coefficient space."""
         return self.dynamics.get_coeff_test_trial_vars()
 
     def get_x_spaces(self,):
+        """Return the MixedFunctionSpace for the state variables."""
         return self.dynamics.get_x_spaces()
 
     def get_full_spaces(self):
+        """Return the MixedFunctionSpace for the full (state + auxiliary) variables."""
         return self.dynamics.get_full_spaces()
 
     def get_aux_spaces(self):
+        """Return the MixedFunctionSpace for the auxiliary variables."""
         return self.dynamics.get_aux_spaces()
 
     def get_coeff_spaces(self):
+        """Return the MixedFunctionSpace for the model coefficients."""
         return self.dynamics.get_coeff_spaces()
 
     def get_t_var(self):
+        """Return a new Firedrake Constant initialized to zero for the simulation time."""
         return Constant(0.)
 
     def has_aux(self):
+        """Return True if the dynamics has auxiliary variables."""
         return self.dynamics.has_aux
 
     def has_coeff(self):
+        """Return True if the dynamics has optimizable model coefficients."""
         return self.dynamics.has_coeff
 
     def get_x_test_vars(self):
+        """Return a dict of test functions for the state variables."""
         return self.dynamics.get_x_test_vars()
 
     def get_x_trial_vars(self):
+        """Return a dict of trial functions for the state variables."""
         return self.dynamics.get_x_trial_vars()
 
     def get_full_test_vars(self, split_x_and_aux=False):
+        """Return a dict of test functions for the full (state + auxiliary) variables."""
         return self.dynamics.get_full_test_vars(split_x_and_aux=split_x_and_aux)
 
     def get_full_trial_vars(self, split_x_and_aux=False):
+        """Return a dict of trial functions for the full (state + auxiliary) variables."""
         return self.dynamics.get_full_trial_vars(split_x_and_aux=split_x_and_aux)
 
     def get_aux_test_vars(self):
+        """Return a dict of test functions for the auxiliary variables."""
         return self.dynamics.get_aux_test_vars()
 
     def get_aux_trial_vars(self):
+        """Return a dict of trial functions for the auxiliary variables."""
         return self.dynamics.get_aux_trial_vars()
 
     def compute_aux_expressions(self, xk_sub, t, coeff_sub, xhats, terms='all'):
+        """Populate auxiliary-variable weak-form expressions via the dynamics object."""
         return self.dynamics.compute_aux_expressions(xk_sub, t, coeff_sub, xhats, terms=terms)
 
     def compute_q_expressions(self, xk_sub, aux, t, coeff_sub, xhats, terms='all'):
+        """Populate Hamiltonian-flux (q) weak-form expressions via the dynamics object."""
         return self.dynamics.compute_q_expressions(xk_sub, t, coeff_sub, xhats, terms=terms)
 
     def compute_dfdx_expressions(self, xk_sub, aux, t, coeff_sub, xhats, terms='all'):
+        """Populate Hamiltonian-derivative (dH/dx) weak-form expressions via the dynamics object."""
         return self.dynamics.compute_dfdx_expressions(xk_sub, t, coeff_sub, xhats, terms=terms)
 
     def rhs(self, xk_split, t, coeff_split, xhat_subs, terms='all'):
+        """Assemble and return the right-hand-side UFL form via the dynamics object."""
         return self.dynamics.rhs(xk_split, t, coeff_split, xhat_subs, terms=terms)
 
     def get_x_var_list(self):
+        """Return the list of state variable names."""
         return self.dynamics.get_x_var_list()
 
     def get_full_var_list(self):
+        """Return the list of full (state + auxiliary) variable names."""
         return self.dynamics.get_full_var_list()
 
     def get_coeff_list(self):
+        """Return the list of coefficient variable names."""
         return self.dynamics.get_coeff_list()
 
     def get_q_aux_var_list(self, terms='all'):
+        """Return the list of Hamiltonian-flux auxiliary variable names."""
         return self.dynamics.get_q_aux_var_list(terms=terms)
 
     def get_dfdx_aux_var_list(self, terms='all'):
+        """Return the list of Hamiltonian-derivative auxiliary variable names."""
         return self.dynamics.get_dfdx_aux_var_list(terms=terms)
 
     def get_aux_var_list(self, terms='all'):
+        """Return the combined list of all auxiliary variable names."""
         return self.dynamics.get_aux_var_list(terms=terms)
 
     def set_coeffs(self, parameters, coeff_sub):
+        """Set coefficient values from parameters into the coefficient Functions."""
         self.dynamics.set_coeffs(parameters, coeff_sub)
 
     def create_diagnostics(self, xn_sub, t, coeff):
+        """Create the diagnostic forms from the current state."""
         self.diagnostics.create_diagnostics(xn_sub, t, coeff)
 
     def create_statistics(self, xn_sub, t, coeff):
+        """Create the statistics forms from the current state."""
         self.statistics.create_statistics(xn_sub, t, coeff)
 
     def compute_diagnostics(self):
+        """Assemble and store all diagnostic values."""
         self.diagnostics.compute_diagnostics()
 
     def compute_statistics(self, step, stat_step):
+        """Assemble and store statistics at the given time step index."""
         self.statistics.compute_statistics(step, stat_step)
 
     def get_diagnostics_list(self):
+        """Return the list of diagnostic variable names."""
         return self.diagnostics.get_diagnostics_list()
 
     def get_statistics_list(self):
+        """Return the list of statistics variable names."""
         return self.statistics.get_statistics_list()
 
     def get_statistics(self):
+        """Return the assembled statistics values."""
         return self.statistics.get_statistics()
 
     def get_diagnostics(self):
+        """Return the assembled diagnostics values."""
         return self.diagnostics.get_diagnostics()
 
     def create_initcond(self, parameters):
@@ -168,6 +241,14 @@ class Model():
         return initcond.get_value(self.mesh, t)
 
     def initialize(self, xn, t, new_params=None):
+        """Initialize the model state from the initial condition.
+
+        Args:
+            xn: list of Firedrake Functions to initialize (state vector).
+            t: Firedrake Constant for the simulation time; set to ``t0``.
+            new_params: optional dict of new initial-condition parameters; if given,
+                the initial condition is updated before projecting the values.
+        """
         if not(new_params is None):
             self.initcond.set_params(new_params)
         t.assign(self.initcond.get_t0())
@@ -178,6 +259,7 @@ class Model():
             self.statistics.initialize(varexpr)
 
     def norm(self, v):
+        """Return the ``L^2`` norm of a Firedrake Function ``v`` using ``spaces.dx``."""
         expr = inner(v,v)*self.spaces.dx
         return assemble(expr)**(1./2.)
 
@@ -190,26 +272,43 @@ class Model():
 #ALONG WITH ANY MODEL CONSTANTS/COEFFICIENTS...
 
     def get_x_size(self):
+        """Return the total number of degrees of freedom in the state vector."""
         return self.dynamics.get_x_size()
 
     def get_coeff_size(self):
+        """Return the total number of optimizable coefficient degrees of freedom."""
         return self.dynamics.get_coeff_size()
 
     def get_coeff_bounds(self):
+        """Return lower and upper bounds for the optimizable coefficients as numpy arrays."""
         return self.dynamics.get_coeff_bounds()
 
     def get_ic_bounds(self):
+        """Return lower and upper bounds for the initial-condition parameters as numpy arrays."""
         return self.dynamics.get_ic_bounds()
 
     def get_coeff_scaling_factors(self):
+        """Return characteristic scaling factors for the optimizable coefficients."""
         return self.dynamics.get_coeff_scaling_factors()
 
 class AdvDensH1Model(Model):
+    """H1 curl-form advected-density model (``model.type: advdens-cf-h1``).
+
+    Builds a model with a CG velocity and CG/DG density fields using
+    ``AdvDensCF_H1_Dynamics``.  Supports the ``tswe`` and ``mtswe`` Hamiltonians.
+
+    Args:
+        parameters: nested config dict.
+        logger: Python logger for the dynamics object.
+        has_dynamics_statistics: if True, create diagnostics and statistics objects.
+        mesh: optional existing Firedrake mesh to reuse instead of building a new one.
+    """
     def create_initcond(self, parameters):
         """Advected-density initial conditions (shallow water and moist shallow water)."""
         return get_advdens_initcond(parameters)
 
     def __init__(self, parameters, logger, has_dynamics_statistics=True, mesh=None):
+        """Initialize the H1 curl-form advected-density model from parameters."""
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
 
@@ -230,6 +329,18 @@ class AdvDensH1Model(Model):
         self.dynamics = AdvDensCF_H1_Dynamics(parameters, self.mesh, self.spaces, vars, hamiltonian, forcing_terms, logger)
 
 class MetriplecticModel(Model):
+    """Metriplectic advected-density model (``model.type: metriplectic``).
+
+    Builds a model with a Poisson bracket (CF or LP, chosen by ``model.poisson_bracket``)
+    and an empty metric bracket via ``MetriplecticDynamics``.  Supports the ``tswe``
+    and ``mtswe`` Hamiltonians with either ``cf`` or ``lp`` Poisson brackets.
+
+    Args:
+        parameters: nested config dict.
+        logger: Python logger for the dynamics object.
+        has_dynamics_statistics: if True, create diagnostics and statistics objects.
+        mesh: optional existing Firedrake mesh to reuse instead of building a new one.
+    """
     def create_initcond(self, parameters):
         """Advected-density initial conditions for the advected-density Hamiltonians."""
         if parameters['model']['hamiltonian'] in ['tswe', 'mtswe', 'ce']:
@@ -237,6 +348,7 @@ class MetriplecticModel(Model):
         raise ValueError("no initial conditions for hamiltonian " + parameters['model']['hamiltonian'])
 
     def __init__(self, parameters, logger, has_dynamics_statistics=True, mesh=None):
+        """Initialize the metriplectic advected-density model from parameters."""
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
 

@@ -1,13 +1,65 @@
+"""Poisson bracket operators for advected quantities in DIMSWE.
+
+This module provides the two concrete Poisson bracket implementations used by
+``MetriplecticDynamics``:
+
+- ``LiePoisson_AdvectedQuantities_Bracket`` – the Lie-Poisson (LP) bracket, which
+  uses discontinuous-Galerkin momentum ``m`` and Lie-derivative transport operators
+  to advance advected scalar, vector-valued, and covector-valued differential forms.
+- ``CurlForm_AdvectedQuantities_Bracket`` – the curl-form (CF) bracket, which uses
+  ``H(div)`` velocity ``v`` and mass-flux ``F``, with potential vorticity ``q``
+  as an auxiliary variable when upwinding is disabled.
+
+Both classes inherit from ``PoissonBracket`` (and thereby ``BracketBase``).  The
+main entry point for time-stepping is ``rhs``; ``compute_q_expressions`` is called
+first by ``MetriplecticDynamics`` to solve for auxiliary variables.
+"""
 from firedrake import derivative, TestFunction, inner, TrialFunction, curl, as_vector, Function, grad, div, dot, sign
 from .ufl_helpers import skewgrad, curl2D, rot2D
 from .transport_operators import SVLieDerivative, VVLieDerivative, CVLieDerivative
 from .operators import BracketBase
 
 class PoissonBracket(BracketBase):
+    """Common base for Poisson bracket operators.
+
+    For Poisson brackets the linearized RHS is structurally the same as the nonlinear
+    RHS evaluated at the linearization point, so ``linear_rhs`` simply delegates to
+    ``rhs``.
+    """
+
     def linear_rhs(self, const_state, dfdx_linear_vars, xhats):
+        """Return the linearized bracket RHS by calling ``rhs`` on ``dfdx_linear_vars``.
+
+        Args:
+            const_state: dict of state variables at the linearization point.
+            dfdx_linear_vars: dict of linearized functional-derivative expressions,
+                used as the ``xvars`` argument to ``rhs``.
+            xhats: dict of test functions.
+
+        Returns:
+            The UFL form returned by ``self.rhs(const_state, dfdx_linear_vars, xhats)``.
+        """
         return self.rhs(const_state, dfdx_linear_vars, xhats)
 
 class LiePoisson_AdvectedQuantities_Bracket(PoissonBracket):
+    """Lie-Poisson bracket for momentum and advected differential forms.
+
+    Implements the LP bracket using DG momentum ``m`` and velocity ``u``.
+    Advected quantities (scalar ``'S'``, vector-valued ``'VV'``, or covector-valued
+    ``'CV'`` bundles) are transported via the appropriate Lie-derivative operators
+    (``SVLieDerivative``, ``VVLieDerivative``, ``CVLieDerivative``).  Coriolis
+    acceleration is included for 2-D meshes via a ``rot2D(u)`` term.
+
+    Args:
+        spaces: Firedrake spaces object (or ``None`` during symbolic tracing).
+        vars: variable-set object providing ``advected_quantity_names``,
+            ``advected_quantity_bundles``, ``advected_quantity_degrees``,
+            ``dhdx_var_list``, the inactive-quantity lists, and
+            ``get_total_density_expr``.
+        parameters: configuration dict; reads ``mesh.dim`` and
+            ``spatial-discretization.alpha_s``.
+    """
+
     def __init__(self, spaces, vars, parameters):
         self.spaces = spaces
         self.vars = vars
@@ -38,10 +90,32 @@ class LiePoisson_AdvectedQuantities_Bracket(PoissonBracket):
             self.order = spaces.order
 
     def initialize(self, varexpr):
+        """Interpolate the Coriolis field from ``varexpr``.
+
+        Args:
+            varexpr: dict of UFL expressions; reads ``varexpr['coriolis']``.
+        """
         if self.dim == 2 or self.dim == 3:
             self.coriolis.interpolate(varexpr['coriolis'])
 
     def rhs(self, xvars, t, coeff, xhats):
+        """Assemble the LP bracket's right-hand-side contribution.
+
+        Uses ``CVLieDerivative`` for the momentum ``m`` and the matching Lie-derivative
+        operator for each advected quantity based on its bundle type.  For 3-D meshes
+        this raises ``NotImplementedError``.
+
+        Args:
+            xvars: dict containing at minimum ``'m'``, ``'u'``, the advected quantity
+                fields, and their functional-derivative fields ``'B_<name>'``.
+            t: current time (a Firedrake ``Constant``); not used directly.
+            coeff: dict of coefficient functions; not used directly.
+            xhats: dict of test functions keyed like ``xvars``.
+
+        Returns:
+            A UFL form: the sum of all LP bracket terms tested against the
+            test functions in ``xhats``.
+        """
 
         m = xvars['m']
         u = xvars['u']
@@ -100,6 +174,26 @@ class LiePoisson_AdvectedQuantities_Bracket(PoissonBracket):
         return rhs_expr
 
 class CurlForm_AdvectedQuantities_Bracket(PoissonBracket):
+    """Curl-form Poisson bracket for velocity and advected differential forms.
+
+    Implements the CF bracket using ``H(div)`` velocity ``v`` and mass flux ``F``.
+    With ``upwind_v: true`` (the only setting that currently works) the bracket uses an upwind
+    interior-penalty scheme and no auxiliary variable. ``upwind_v: false`` would solve for the
+    potential vorticity ``q`` as an auxiliary variable (``compute_q_expressions``), but the
+    constructor raises ``NotImplementedError`` for it, since auxiliary variables with a
+    non-constant left-hand side are not supported by the time steppers.
+
+    For 3-D meshes ``rhs`` raises ``NotImplementedError``.
+
+    Args:
+        spaces: Firedrake spaces object (or ``None`` during symbolic tracing).
+        vars: variable-set object providing advected-quantity metadata and
+            ``get_total_density_expr``.
+        parameters: configuration dict; reads ``mesh.dim``,
+            ``spatial-discretization.upwind_v``, and
+            ``spatial-discretization.alpha_s``.
+    """
+
     def __init__(self, spaces, vars, parameters):
         self.spaces = spaces
         self.vars = vars
@@ -136,10 +230,24 @@ class CurlForm_AdvectedQuantities_Bracket(PoissonBracket):
 
 
     def initialize(self, varexpr):
+        """Interpolate the Coriolis field from ``varexpr``.
+
+        Args:
+            varexpr: dict of UFL expressions; reads ``varexpr['coriolis']``.
+        """
         if self.dim == 2 or self.dim == 3:
             self.coriolis.interpolate(varexpr['coriolis'])
 
     def get_aux_vars_list(self):
+        """Return the list of auxiliary variable names required by this bracket.
+
+        Returns ``['q']`` when ``upwind_v`` is ``False`` and the mesh dimension is
+        at least 2 (i.e. the standard CF path where ``q`` is solved implicitly);
+        returns an empty list when upwinding is enabled.
+
+        Returns:
+            A list containing ``'q'`` or an empty list.
+        """
         if self.dim >= 2 and not self.upwind_v:
             return ['q',]
         else:
@@ -147,6 +255,14 @@ class CurlForm_AdvectedQuantities_Bracket(PoissonBracket):
             return []
 
     def get_spacelist(self):
+        """Return the function spaces corresponding to the auxiliary variables.
+
+        Returns the CG (2-D) or CGV (3-D) space for ``q`` when ``upwind_v`` is
+        ``False``; returns an empty list otherwise.
+
+        Returns:
+            A list containing the ``q`` function space, or an empty list.
+        """
         if self.dim >= 2 and not self.upwind_v:
             return [self.q_space,]
         else:
@@ -154,6 +270,21 @@ class CurlForm_AdvectedQuantities_Bracket(PoissonBracket):
             return []
 
     def compute_q_expressions(self, xvars, t, coeff, xhats, expressions):
+        """Populate ``expressions`` with the weak-form pair for the potential vorticity ``q``.
+
+        Only active when ``upwind_v`` is ``False``.  Builds the mass-weighted ``q``
+        system: ``lhs = integral(qhat * total_dens * q)`` and
+        ``rhs = integral(-skewgrad(qhat) . v) + integral(qhat * coriolis)`` in 2-D,
+        or the 3-D analogue with ``curl``.
+
+        Args:
+            xvars: dict of state variables; reads ``'v'``, ``'q'``, and quantities
+                needed by ``total_density_func``.
+            t: current time; not used.
+            coeff: coefficient dict; not used.
+            xhats: dict of test functions; reads ``xhats['q']``.
+            expressions: dict updated in-place with key ``'q'``.
+        """
         if not self.upwind_v:
             v = xvars['v']
             q = xvars['q']
@@ -166,6 +297,25 @@ class CurlForm_AdvectedQuantities_Bracket(PoissonBracket):
                 expressions['q'] = [inner(qhat, total_dens * q)*self.dx, inner(-curl(qhat), v)*self.dx + inner(qhat, self.coriolis)*self.dx]
 
     def rhs(self, xvars, t, coeff, xhats):
+        """Assemble the CF bracket's right-hand-side contribution.
+
+        In 2-D with ``upwind_v = True`` uses an upwind interior-penalty scheme;
+        with ``upwind_v = False`` uses the pre-computed ``q`` field.  Advected
+        quantities are transported via the matching Lie-derivative operator.
+        For 3-D meshes raises ``NotImplementedError``.
+
+        Args:
+            xvars: dict containing at minimum ``'v'``, ``'F'``, the advected quantity
+                fields, their functional-derivative fields ``'B_<name>'``, and ``'q'``
+                when ``upwind_v`` is ``False``.
+            t: current time (a Firedrake ``Constant``); not used directly.
+            coeff: dict of coefficient functions; not used directly.
+            xhats: dict of test functions keyed like ``xvars``.
+
+        Returns:
+            A UFL form: the sum of all CF bracket terms tested against the test
+            functions in ``xhats``.
+        """
         v = xvars['v']
         F = xvars['F']
         vtest = xhats['v']

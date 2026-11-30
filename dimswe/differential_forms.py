@@ -1,4 +1,4 @@
-"""Differential-form utilities for the FEEC spaces of DIMSWE (see TODO-elliptic §1.2, §1.4, §4.3).
+"""Differential-form utilities for the FEEC spaces of DIMSWE.
 
 Forms are represented by their usual proxies (scalars for 0- and n-forms, vectors for the
 intermediate degrees). In 2D the 1-form proxy depends on the complex:
@@ -9,7 +9,7 @@ intermediate degrees). In 2D the 1-form proxy depends on the complex:
 In 1D (CG -d/dx-> DG) and 3D (CG -grad-> Hcurl -curl-> Hdiv -div-> DG) the complex argument is
 ignored.
 
-Operator table (TODO-elliptic §1.2). Each exterior derivative satisfies
+Operator table. Each exterior derivative satisfies
 (d w, z) = (w, delta z) + int_{boundary} B(w, z) ds::
 
     | case (w is a k-form)     | d w                  | delta z (z a (k+1)-form)      | B(w, z)              |
@@ -24,7 +24,7 @@ Operator table (TODO-elliptic §1.2). Each exterior derivative satisfies
 with skewgrad w = (-w_y, w_x) and curl2D w = w1_x - w0_y as in dimswe/ufl_helpers.py (whose API
 is unchanged). Every sign is verified by tests/unit/test_differential_forms.py.
 
-On an immersed 2-manifold in 3D (TODO-elliptic §4.14 stage 3) the proxies are tangential 3-vectors,
+On an immersed 2-manifold in 3D the proxies are tangential 3-vectors,
 grad/div are the surface operators (Firedrake computes them through the cell Jacobian for
 discrete functions), and with the outward unit cell normal n: skewgrad w = n x grad w,
 curl2D v = div(v x n) and the 2D cross product a x b = n . (a x b). On a flat mesh n = e_z and
@@ -237,14 +237,16 @@ def normalize_index_set(I, k, dim):
 
 
 def constant_form_values(I, k, dim, complex):
-    """Proxy values of the constant k-form dx^I (TODO-elliptic §1.4), as a float or tuple.
+    """Proxy values of the constant k-form dx^I, as a float or tuple.
 
     I is taken in increasing direction order (see normalize_index_set), so for example in 3D
     {x, z} means dx ^ dz = -(dz ^ dx). Proxy map:
+
     - k = 0 and k = dim: 1, except 2D curl-div k = 2, where dx^dy -> -1;
     - Hcurl 1-forms (2D grad-curl, 3D): dx_i -> e_i;
     - 2D curl-div 1-forms (Hdiv proxy, consistent with skewgrad): dx -> (0, 1), dy -> (-1, 0);
     - 3D 2-forms (Hdiv): dy^dz -> e_x, dx^dz -> -e_y, dx^dy -> e_z.
+
     Every value is fixed by requiring d(x_{i1} dx^{I'}) = dx^I with the exterior derivatives of
     this module. For 2D curl-div that forces the sign of the 2-form: d(x dy) = div(x (-1, 0)) = -1
     (flipping the 1-form map instead would break d x = skewgrad x = dx).

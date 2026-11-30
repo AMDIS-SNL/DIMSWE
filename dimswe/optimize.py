@@ -1,3 +1,11 @@
+"""ODE-constrained and steady-state optimization for the DIMSWE system.
+
+The main entry points are ``Lagrangian_ODEConstrainedOptimization`` (discrete adjoint gradient
+and Hessian-vector products for time-dependent problems) and
+``SteadyStateConstrainedOptimization`` (second-order-adjoint Hessian-vector products for
+elliptic problems). Both wrap their objective/gradient/HVP in a ``ReducedProblem`` that
+handles scaling, free masks and bounds for use with ``scipy.optimize.minimize``.
+"""
 from firedrake import assemble, inner, norm, LinearVariationalProblem, LinearVariationalSolver, Constant, derivative, split
 import numpy as np
 from .numpy_helpers import set_mixed_function_from_flattened_array, create_flattened_numpy_arr_from_mixed_function
@@ -5,6 +13,11 @@ import scipy as sp
 from .profiling import region, timed
 
 def create_states(model, nsteps):
+    """Allocate storage for a discrete trajectory of nsteps+1 states and their time levels.
+
+    Returns (xns, xn_subs, tns): lists of Firedrake Functions and time Constants indexed
+    0..nsteps, in the layout used by compute_states and the adjoint/HVP sweeps.
+    """
     xns = []
     xn_subs = []
     tns = []
@@ -20,7 +33,7 @@ def compute_states(xns, xn_subs, tns, model, timestepper, nsteps, dt, x0, t0, st
     """Integrate x0 from t0 over nsteps steps, storing every state in xns.
 
     With store_prefix, step n also stores its stage values in the timestepper under the slot
-    (store_prefix, n), for the trajectory stage checkpoint (plan items A1/A2).
+    (store_prefix, n), for the trajectory stage checkpoint.
     """
     xns[0][0].assign(x0[0])
 #DO WE NEED TO DO SOMETHING LIKE THIS?
@@ -54,8 +67,9 @@ def compute_states_and_tangents(xns, tns, wns, timestepper, nsteps, dt, x0, w0, 
     Function, or None for zero, as for coefficient-only directions), and t0 the start time. The
     coefficient direction must already be set on the timestepper with set_numpy_coeff_direction.
     take_tangent_step also writes the forward update, so the states cost no extra forward solves.
-    With checkpoint_prefix, step n restores its stage values from the slot (checkpoint_prefix,
-    n) stored by compute_states instead of solving them, and stores its tangent stages there.
+    With checkpoint_prefix, step n restores its stage values from the slot
+    (checkpoint_prefix, n) stored by compute_states instead of solving them,
+    and stores its tangent stages there.
     """
     xns[0][0].assign(x0[0])
     if w0 is None:
@@ -71,6 +85,12 @@ def compute_states_and_tangents(xns, tns, wns, timestepper, nsteps, dt, x0, w0, 
         tns[n+1].assign(tns[n] + dt)
 
 def compute_state_block(model, timestepper, nblocks, nsteps, dt, x0, t0):
+    """Integrate nblocks consecutive blocks of nsteps steps from x0 and t0, storing boundary states.
+
+    Each block starts from the last state of the previous one (or x0 for the first). Returns
+    (xns, xn_subs, steps, tns) where each list has nblocks entries containing the boundary
+    states (start and end of each block).
+    """
     xns = []
     xn_subs = []
     tns = []
@@ -115,7 +135,17 @@ class _Objective:
 
 #EVENTUALLY ADD REGULARIZED OBJECTIVE ALSO
 class L2Objective(_Objective):
+    """Simple L2 misfit objective comparing the final state of each block to target data.
+
+    Args:
+        data_blocks: list of [start_state, final_data] pairs (each an [x, aux] list).
+        t_blocks: list of start times for each block.
+        nsteps: number of time steps per block.
+        dx: integration measure for the loss.
+    """
+
     def __init__(self, data_blocks, t_blocks, nsteps, dx):
+        """Store data blocks, start times, number of steps and integration measure."""
         self.data_blocks = data_blocks
         self.t_blocks = t_blocks
         self.num_data_blocks = len(self.data_blocks)
@@ -125,20 +155,25 @@ class L2Objective(_Objective):
 #THIS IS A LITTLE WRONG, AND SHOULD REALLY BE PART OF ConstrainedOptimizer...
 ####
     def jac_x(self, x, coeffs):
+        """Return x (identity Jacobian action with respect to the state)."""
         return x
 
     def jacT_x(self, x, coeffs):
+        """Return x (identity transpose Jacobian action with respect to the state)."""
         return x
 ###
 
     def jac_coeffs(self, x, coeffs):
+        """Return zero (this objective has no coefficient dependence)."""
         return 0
 
 
     def jacT_coeffs(self, x, coeffs):
+        """Return zero (this objective has no coefficient dependence)."""
         return 0
 
     def evaluate(self, block_id, soln, tns):
+        """Evaluate ``0.5 * ||soln - data||^2`` for block block_id at the final observation step."""
 #THIS INCLUDES AUX VARIABLES FOR DIRK AND IRK CASES- PROBABLY TRY TO AVOID THOSE IF POSSIBLE?
         residual = soln[0] - self.data_blocks[block_id][1][0]
         return assemble(0.5*inner(residual,residual)*self.dx)
@@ -160,6 +195,7 @@ class ObservationL2Objective(_Objective):
     """Weighted L2 misfit at an arbitrary set of observation steps within each block.
 
     This covers the three loss types used by the optimization workflow:
+
     - final state only: one block, obs_steps = [nsteps]
     - windowed: several blocks restarted from data, obs_steps = [nsteps]
     - trajectory: one block, obs_steps = [K, 2K, ..., nsteps]
@@ -193,9 +229,15 @@ class ObservationL2Objective(_Objective):
                 raise ValueError('data block ' + str(i) + ' has ' + str(len(block)) + ' states, expected start state plus ' + str(len(self.obs_steps)) + ' observations')
 
     def get_observation_steps(self):
+        """Return the sorted list of observation step indices (obs_steps)."""
         return self.obs_steps
 
     def get_observation(self, block_id, obs_index):
+        """Return the data state at observation obs_index of block block_id.
+
+        data_blocks[block_id][0] is the start state, so the observation at index obs_index
+        is data_blocks[block_id][obs_index + 1].
+        """
         return self.data_blocks[block_id][obs_index+1]
 
     def build_forms(self, mismatch, mismatch_split, xtest, xtest_subs, dx):
@@ -349,7 +391,7 @@ class ParametricInitialCondition():
     parameters are replicated, so every rank hits or misses the cache together. clear_cache()
     drops the cached values, for example to time a cold evaluation.
 
-    Persistent projections (docs/hvp_performance_plan.md, section 2.3, first-call setup): every
+    Persistent projections: every
     projection of an expression onto a component of x0, a tangent or a second tangent is a
     PersistentProjector, built on first use and kept. Its mass matrix is factored once per space
     (shared with all other projectors through the model's mass-solver cache) and its right-hand
@@ -641,10 +683,12 @@ def resolve_hessp_use(method, use_hessp, use_jacobian, has_hessp, has_bounds):
     method consumes them and the problem provides them). has_hessp says whether the problem can
     compute HVPs, and has_bounds whether bounds would be passed to scipy. Raises ValueError for
     combinations scipy would reject or silently mishandle:
+
     - HVPs requested for a method that does not use them, or for a problem without them,
     - HVPs (or a gradient-based method) without a gradient,
     - trust-ncg / trust-krylov without HVPs,
     - bounds with an HVP-enabled method that ignores them (Newton-CG, trust-ncg, trust-krylov).
+
     First-order methods keep their previous behaviour: scipy warns about, and ignores, bounds it
     cannot handle (for example CG or BFGS), so existing configurations keep running unchanged.
     Returns True if hessp should be passed to scipy.
@@ -754,7 +798,7 @@ def resolve_checkpoint(checkpoint, timestepper):
     """Return the checkpoint mode to use for timestepper: checkpoint itself, or the default for None.
 
     None selects 'stages' when the timestepper supports the stage checkpoint (explicit GeneralRK
-    timesteppers, and LieSplit of those; profiled in docs/hvp_performance_plan.md, section 2.3)
+    timesteppers, and LieSplit of those)
     and 'states' otherwise. An explicit 'stages' for a timestepper without that support, or an
     unknown mode, raises ValueError.
     """
@@ -840,6 +884,20 @@ def run_scipy_minimize(problem, method='L-BFGS-B', use_jacobian=True, gtol=1e-5,
 
 
 class _ODEConstrainedOptimization():
+    """Base class for ODE-constrained optimization, holding the full-space infrastructure.
+
+    Allocates state trajectory storage, adjoint variables, observation solvers and checkpoint
+    machinery used by ``Lagrangian_ODEConstrainedOptimization``. Subclasses add ``jac`` and
+    optionally ``hessp``.
+
+    Args:
+        model: DIMSWE model object.
+        timestepper: a ``GeneralRK`` or ``LieSplittingIntegrator`` instance.
+        objective: an objective object (e.g. ``ObservationL2Objective``).
+        dt: time step size (float).
+        checkpoint: checkpoint mode ('states', 'stages', or None for the default).
+    """
+
     def __init__(self, model, timestepper, objective, dt, checkpoint=None):
         """Set up the reduced objective of an ODE-constrained problem.
 
@@ -1036,6 +1094,12 @@ class _ODEConstrainedOptimization():
 
     @timed("obj")
     def obj(self, coeffs_arr, ics_arr, coeffs0=None):
+        """Evaluate the total loss J by integrating each data block and summing over observations.
+
+        coeffs_arr is a flattened numpy array of model coefficients, or None to use coeffs0.
+        ics_arr is a (nblocks, local_x_size) array of initial states, or None to use the data
+        start states. Returns the scalar loss value.
+        """
         self._set_coeffs(coeffs_arr, coeffs0)
 
         l2loss = 0.0
@@ -1052,11 +1116,19 @@ class _ODEConstrainedOptimization():
 
 #EVENTUALLY ADD A CLASS WITH REGULARIZATION FOR CONSTRAINTS IE AUGMENTED LAGRANGIAN?
 class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
+    """ODE-constrained optimization driver based on the discrete adjoint, with HVP support.
+
+    Extends ``_ODEConstrainedOptimization`` with ``jac`` (discrete adjoint gradient),
+    ``hessp`` (second-order forward-over-adjoint Hessian-vector product) and ``optimize``
+    (wraps ``run_scipy_minimize`` with the same interface). The gradient and HVP can be
+    combined to avoid redundant forward passes when using second-order scipy methods.
+    """
+
     @timed("jac")
     def jac(self, coeffs_arr, ics_arr, coeffs0=None):
         """Gradient of the objective by the discrete adjoint, in the layout of the optimization type.
 
-        With checkpoint 'stages' (plan items A1/A2), the forward pass stores every step's stage
+        With checkpoint 'stages', the forward pass stores every step's stage
         values, the adjoint sweep restores them instead of recomputing the step and stores the
         stage adjoints and lambdas, and the point and gradient are remembered: an HVP at the
         same point (_hvp_sweep) then reuses all first-order work.
@@ -1250,7 +1322,7 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         per block; the coefficient blocks are summed over blocks. The gradient is a free
         by-product of the combined sweep and matches jac.
 
-        Stage checkpoint (checkpoint 'stages', plan items A1/A2): if the last jac ran at exactly
+        Stage checkpoint (checkpoint 'stages'): if the last jac ran at exactly
         this point, its stored stage values, stage adjoints and lambdas are restored instead of
         recomputed. Only the tangent and second-order adjoint stages are solved (2 passes per
         substep instead of 6), and the gradient is jac's stored one. At any other point the

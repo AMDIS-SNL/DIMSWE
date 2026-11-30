@@ -1,4 +1,4 @@
-"""Numerical harmonic forms (TODO-elliptic §4.13).
+"""Numerical harmonic forms.
 
 The discrete harmonic k-forms are the kernel of the mixed Hodge Laplacian with homogeneous BCs:
 the eigenvectors (sigma, u) = (0, h) of A x = lambda M x with lambda = 0 (dimswe.elliptic_eigen),

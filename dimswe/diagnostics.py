@@ -1,3 +1,19 @@
+"""Diagnostic fields for advected-density models.
+
+This module computes spatially resolved diagnostic fields—potential vorticity ``q``,
+absolute vorticity ``eta``, relative vorticity ``zeta``, per-density specific fields
+``<dens>_l``, cell-positivity fields, and (for moist models) relative humidity ``rh``
+and saturation specific humidity ``qsat``—for output at each diagnostic step.
+
+The main class is ``AdvDensDiagnostics``.  Three subclasses override
+``create_diagnostics`` to build the PV solvers appropriate for each formulation:
+
+- ``AdvDensDiagnostics_CF_H1``: H1 curl-form formulation (uses ``curl2D(v)``).
+- ``AdvDensDiagnostics_CF``: CF formulation (uses an integration-by-parts form
+  with ``skewgrad``/``curl``).
+- ``AdvDensDiagnostics_LP``: Lie-Poisson formulation (derives ``v`` from ``m`` and
+  the total density, then uses the same form as CF).
+"""
 from firedrake import Function, LinearVariationalProblem, LinearVariationalSolver
 from firedrake import FunctionSpace, TestFunction, TrialFunction, inner, curl, grad, div
 from .ufl_helpers import skewgrad, curl2D
@@ -16,7 +32,42 @@ from .positivity import CellPositivity
 #hamiltonian and variableset specific: temperature, pressure, specific entropy, probably some magnetic ones
 
 class AdvDensDiagnostics():
+    """Base class for advected-density diagnostic fields.
+
+    Allocates Firedrake ``Function`` objects for all diagnostic quantities and
+    sets up the linear problems needed to compute them.  Call ``initialize`` once
+    with the initial variable expressions, then ``create_diagnostics`` before each
+    output window to build the linear solvers, and ``compute_diagnostics`` at each
+    output step to solve them and update the diagnostic functions.
+
+    Subclasses override ``create_diagnostics`` to build PV, eta, and zeta solvers
+    appropriate for their formulation.
+
+    Args:
+        spaces: the ``Spaces`` object providing function spaces, mesh measures, etc.
+        hamiltonian: the ``Hamiltonian`` instance used by subclasses to get the total
+            density expression.
+        variableset: the ``VariableSet`` instance providing ``density_names`` and
+            ``varlist``.
+        initcond: the initial-condition object; used for moist physics parameters
+            ``q0``, ``H0``, and ``g``.
+        dim: spatial dimension (2 or 3), controls which function spaces and vorticity
+            operators are used.
+
+    Attributes:
+        var_list: list of string names of all diagnostic fields.
+        vars: dict mapping each name to its Firedrake ``Function``.
+    """
     def __init__(self, spaces, hamiltonian, variableset, initcond, dim):
+        """Allocate diagnostic Functions and configure the field list.
+
+        Args:
+            spaces: the ``Spaces`` object.
+            hamiltonian: the ``Hamiltonian`` instance.
+            variableset: the ``VariableSet`` instance.
+            initcond: the initial-condition object.
+            dim: spatial dimension (2 or 3).
+        """
         self.spaces = spaces
         self.hamiltonian = hamiltonian
         self.variableset = variableset
@@ -85,6 +136,12 @@ class AdvDensDiagnostics():
                 self.trialvars['qsat'] = TrialFunction(self.spaces.CG)
 
     def initialize(self, varexpr):
+        """Interpolate static fields (Coriolis, bottom topography) from initial expressions.
+
+        Args:
+            varexpr: dict of initial UFL expressions keyed by variable name; must include
+                ``'coriolis'`` and ``'bottom_topography'``.
+        """
         self.coriolis.interpolate(varexpr['coriolis'])
         self.bottom_topography.interpolate(varexpr['bottom_topography'])
 
@@ -92,6 +149,12 @@ class AdvDensDiagnostics():
 #ALSO UNCLEAR IF INTERPOLATE IS BEST, OR IF SOME SORT OF LINEAR SYSTEM SHOULD BE USED?
 
     def compute_diagnostics(self):
+        """Compute all diagnostic fields using the solvers assembled by ``create_diagnostics``.
+
+        Updates ``vars[dens + '_l']`` for every density, solves the PV/eta/zeta linear
+        systems (dim >= 2), and (for moist models) solves for relative humidity and
+        saturation specific humidity.  Also updates the positivity diagnostic fields.
+        """
         for dens in self.density_names:
             self.vars[dens + '_l'].interpolate(self.xn[dens] / self.total_dens)
         if self.dim >=2:
@@ -104,6 +167,18 @@ class AdvDensDiagnostics():
         self.positivity.compute()
 
     def create_diagnostics(self, xn, t, coeff):
+        """Build UFL expressions and linear solvers for diagnostics.
+
+        Stores ``xn`` and ``t`` for later use in ``compute_diagnostics``.  For moist
+        models, assembles the mass-matrix linear problems for relative humidity ``rh``
+        and saturation specific humidity ``qsat``.  Subclasses call this via ``super``
+        and then add the PV/eta/zeta solvers.
+
+        Args:
+            xn: dict of current state ``Function`` objects keyed by variable name.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of model coefficient ``Function`` objects.
+        """
         self.xn = xn
         self.t = t
         self.positivity.create(xn)
@@ -127,14 +202,41 @@ class AdvDensDiagnostics():
 
 
     def get_diagnostics_list(self):
+        """Return the list of diagnostic field names.
+
+        Returns:
+            List of string keys identifying each diagnostic field in ``vars``.
+        """
         return self.var_list
 
     def get_diagnostics(self):
+        """Return the diagnostic fields dict.
+
+        Returns:
+            Dict mapping each diagnostic name to its Firedrake ``Function``.
+        """
         return self.vars
 
 class AdvDensDiagnostics_CF_H1(AdvDensDiagnostics):
+    """Diagnostics for the H1 curl-form formulation.
+
+    Overrides ``create_diagnostics`` to build PV, absolute vorticity, and relative
+    vorticity solvers using ``curl2D(v)`` directly (since ``v`` lives in an H1 space).
+    """
 
     def create_diagnostics(self, xn, t, coeff):
+        """Build PV, eta, and zeta solvers using the H1 velocity ``v``.
+
+        Calls the base ``create_diagnostics``, then sets up three ``LinearVariationalSolver``
+        instances: ``pv_solver`` for ``q = (curl2D(v) + f) / h``,
+        ``eta_solver`` for ``eta = curl2D(v) + f``, and
+        ``zeta_solver`` for ``zeta = curl2D(v)``.
+
+        Args:
+            xn: dict of state ``Function`` objects; must include ``'v'``.
+            t: current time.
+            coeff: dict of model coefficient ``Function`` objects.
+        """
         AdvDensDiagnostics.create_diagnostics(self, xn, t, coeff)
         self.total_dens = self.hamiltonian.vars.get_total_density_expr(self.xn)
 
@@ -158,8 +260,26 @@ class AdvDensDiagnostics_CF_H1(AdvDensDiagnostics):
 
 
 class AdvDensDiagnostics_CF(AdvDensDiagnostics):
+    """Diagnostics for the curl-form (CF, H(div)) formulation.
+
+    Overrides ``create_diagnostics`` to build PV, absolute vorticity, and relative
+    vorticity solvers using an integration-by-parts form with ``skewgrad`` (2D) or
+    ``curl`` (3D) applied to the test function, matching the weak form used by the CF
+    Poisson bracket.
+    """
 
     def create_diagnostics(self, xn, t, coeff):
+        """Build PV, eta, and zeta solvers using the CF velocity ``v``.
+
+        Calls the base ``create_diagnostics``, then sets up ``pv_solver``, ``eta_solver``,
+        and ``zeta_solver`` using the integration-by-parts vorticity form
+        ``inner(-skewgrad(qhat), v)`` (2D) or ``inner(-curl(qhat), v)`` (3D).
+
+        Args:
+            xn: dict of state ``Function`` objects; must include ``'v'``.
+            t: current time.
+            coeff: dict of model coefficient ``Function`` objects.
+        """
         AdvDensDiagnostics.create_diagnostics(self, xn, t, coeff)
         self.total_dens = self.hamiltonian.vars.get_total_density_expr(self.xn)
 
@@ -188,7 +308,23 @@ class AdvDensDiagnostics_CF(AdvDensDiagnostics):
 #
 # #ADD M, U, V
 class AdvDensDiagnostics_LP(AdvDensDiagnostics):
+    """Diagnostics for the Lie-Poisson (LP, DG momentum) formulation.
+
+    Overrides ``create_diagnostics`` to derive the velocity ``v = m / total_dens``
+    from the DG momentum ``m`` before building the same integration-by-parts vorticity
+    form used by ``AdvDensDiagnostics_CF``.
+    """
     def create_diagnostics(self, xn, t, coeff):
+        """Build PV, eta, and zeta solvers from momentum ``m`` and total density.
+
+        Derives the velocity as ``v = m / total_dens``, then sets up the same
+        ``pv_solver``, ``eta_solver``, and ``zeta_solver`` as ``AdvDensDiagnostics_CF``.
+
+        Args:
+            xn: dict of state ``Function`` objects; must include ``'m'``.
+            t: current time.
+            coeff: dict of model coefficient ``Function`` objects.
+        """
         AdvDensDiagnostics.create_diagnostics(self, xn, t, coeff)
         self.total_dens = self.hamiltonian.vars.get_total_density_expr(self.xn)
 

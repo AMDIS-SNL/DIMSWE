@@ -1,3 +1,19 @@
+"""Variable sets (state, auxiliary, and dH/dx variables) for the DIMSWE shallow-water models.
+
+This module defines the class hierarchy that assigns Firedrake function spaces and variable
+lists for the three supported formulations:
+
+- **CF** (curl form): ``CFVariablesBase`` / ``AdvDensVariables_CF``;
+  state vector ``(v, densities)`` in ``H(div) x DG``.
+- **LP** (Lie-Poisson): ``LPVariablesBase`` / ``AdvDensVariables_LP``;
+  state vector ``(m, densities)`` in ``DGV x DG``.
+- **H1** (curl form with CG velocity): ``AdvDensVariables_CF_H1``;
+  state vector ``(v, CG-densities, DG1-densities)`` in ``CGV x CG x DG1``.
+
+Concrete model variable classes (``ThermalShallowWaterVariables_*``,
+``MoistThermalShallowWaterVariables_*``) hard-wire the density names for the
+thermal and moist thermal shallow water equations.
+"""
 from firedrake import Function, MixedFunctionSpace, TestFunction, TestFunctions, TrialFunction
 from firedrake import project, FunctionSpace
 
@@ -39,26 +55,54 @@ def get_diff_form_space(spaces, bundle, degree, dim, nm1):
         raise NotImplementedError('bundle ' + bundle + ' is not implemented')
 
 class VariablesBase():
+    """Abstract base for all variable-set classes in DIMSWE.
+
+    Subclasses populate ``varlist`` (state variable names), ``spacelist``
+    (matching Firedrake function spaces) and ``dhdx_var_list`` (names of the
+    Hamiltonian-derivative auxiliary variables such as ``'F'``, ``'B_h'``).
+    """
 
     def get_varlist(self):
+        """Return the list of state variable names."""
         return self.varlist
 
     def get_spacelist(self):
+        """Return the list of Firedrake function spaces corresponding to ``varlist``."""
         return self.spacelist
 
 #THIS SHOULD BE DONE VIA A FIXED LINEAR SYSTEM I THINK!
     def initialize(self, varexpr, vars):
+        """Project initial-condition expressions into the state functions.
+
+        Args:
+            varexpr: dict mapping variable names to UFL expressions (or 0 to skip).
+            vars: dict mapping variable names to Firedrake Functions.
+        """
         for var in self.varlist:
             if not varexpr[var] == 0:
                 vars[var].project(varexpr[var])
 
     def get_dhdx_var_list(self):
+        """Return the list of Hamiltonian-derivative (dH/dx) auxiliary variable names."""
         return self.dhdx_var_list
 
 
 
 
 class DiffFormVariablesBase(VariablesBase):
+    """Variables whose spaces are assigned by differential-form degree and bundle type.
+
+    This base resolves each ``(bundle, degree)`` pair to the correct Firedrake
+    function space (CG, DG, Hdiv, Hcurl, or their vector equivalents) using
+    ``get_diff_form_space``.
+
+    Args:
+        spaces: Firedrake spaces object containing the named function spaces (may be ``None``).
+        variablelist: list of state variable names.
+        bundlelist: list of bundle identifiers (``'S'``, ``'VV'``, or ``'CV'``) for each variable.
+        degreelist: list of differential-form degrees for each variable.
+        dim: spatial dimension.
+    """
     def __init__(self, spaces, variablelist, bundlelist, degreelist, dim):
         self.spaces = spaces
         self.varlist = variablelist
@@ -75,6 +119,25 @@ class DiffFormVariablesBase(VariablesBase):
 
 
 class LPVariablesBase(DiffFormVariablesBase):
+    """Variables for the Lie-Poisson (LP) formulation.
+
+    State vector is ``(m, active_quantities, inactive_quantities)`` where ``m``
+    is the DG covector momentum (a ``dim``-form with bundle ``'CV'``) and each
+    advected density is a DG scalar ``dim``-form.  Hamiltonian derivative
+    variables are ``['u'] + advected_quantity_dhdx_var_list``.
+
+    Args:
+        spaces: Firedrake spaces object (may be ``None``).
+        dim: spatial dimension.
+        advected_quantity_names: names of the actively transported densities.
+        advected_quantity_bundles: bundle type for each active density (typically ``'S'``).
+        advected_quantity_degrees: form degree for each active density (typically ``dim``).
+        advected_quantity_dhdx_var_list: dH/dx variable names for the active densities.
+        advected_quantity_dsdx_var_list: dS/dx variable names for the active densities.
+        inactive_advected_quantity_names: names of passively transported densities.
+        inactive_advected_quantity_bundles: bundle type for each inactive density.
+        inactive_advected_quantity_degrees: form degree for each inactive density.
+    """
     def __init__(self, spaces, dim,
         advected_quantity_names, advected_quantity_bundles, advected_quantity_degrees,
         advected_quantity_dhdx_var_list, advected_quantity_dsdx_var_list,
@@ -93,6 +156,25 @@ class LPVariablesBase(DiffFormVariablesBase):
         DiffFormVariablesBase.__init__(self, spaces, variablelist, bundlelist, degreelist, dim)
 
 class CFVariablesBase(DiffFormVariablesBase):
+    """Variables for the curl-form (CF) Hamiltonian formulation.
+
+    State vector is ``(v, active_quantities, inactive_quantities)`` where ``v``
+    is the ``H(div)`` velocity (a scalar ``(dim-1)``-form with bundle ``'S'``) and
+    each advected density is a DG scalar ``dim``-form.  Hamiltonian derivative
+    variables are ``['F'] + advected_quantity_dhdx_var_list``.
+
+    Args:
+        spaces: Firedrake spaces object (may be ``None``).
+        dim: spatial dimension.
+        advected_quantity_names: names of the actively transported densities.
+        advected_quantity_bundles: bundle type for each active density (typically ``'S'``).
+        advected_quantity_degrees: form degree for each active density (typically ``dim``).
+        advected_quantity_dhdx_var_list: dH/dx variable names for the active densities.
+        advected_quantity_dsdx_var_list: dS/dx variable names for the active densities.
+        inactive_advected_quantity_names: names of passively transported densities.
+        inactive_advected_quantity_bundles: bundle type for each inactive density.
+        inactive_advected_quantity_degrees: form degree for each inactive density.
+    """
     def __init__(self, spaces, dim,
         advected_quantity_names, advected_quantity_bundles, advected_quantity_degrees,
         advected_quantity_dhdx_var_list, advected_quantity_dsdx_var_list,
@@ -115,7 +197,19 @@ class CFVariablesBase(DiffFormVariablesBase):
 
 
 class AdvDensVariables_CF(CFVariablesBase):
+     """CF variables for models with advected scalar densities.
+
+     Active densities live in ``DG`` (``dim``-form, bundle ``'S'``).  Hamiltonian
+     derivative variables are ``['F'] + ['B_' + name for name in active_density_names]``.
+
+     Args:
+         spaces: Firedrake spaces object (may be ``None``).
+         active_density_names: names of the actively transported densities (enter the Poisson bracket).
+         inactive_density_names: names of passively transported densities (not in the bracket).
+         dim: spatial dimension.
+     """
      def __init__(self, spaces, active_density_names, inactive_density_names, dim):
+         """Initialize CF advected-density variables."""
          self.density_names = active_density_names + inactive_density_names
 
          advected_quantity_bundles = ['S',] * len(active_density_names)
@@ -130,7 +224,19 @@ class AdvDensVariables_CF(CFVariablesBase):
          inactive_density_names, inactive_advected_quantity_bundles, inactive_advected_quantity_degrees)
 
 class AdvDensVariables_LP(LPVariablesBase):
+     """LP variables for models with advected scalar densities.
+
+     Active densities live in ``DG`` (``dim``-form, bundle ``'S'``).  Hamiltonian
+     derivative variables are ``['u'] + ['B_' + name for name in active_density_names]``.
+
+     Args:
+         spaces: Firedrake spaces object (may be ``None``).
+         active_density_names: names of the actively transported densities (enter the Poisson bracket).
+         inactive_density_names: names of passively transported densities (not in the bracket).
+         dim: spatial dimension.
+     """
      def __init__(self, spaces, active_density_names, inactive_density_names, dim):
+         """Initialize LP advected-density variables."""
          self.density_names = active_density_names + inactive_density_names
 
          advected_quantity_bundles = ['S',] * len(active_density_names)
@@ -183,7 +289,23 @@ class AdvDensVariables_LP(LPVariablesBase):
 
 
 class AdvDensVariables_CF_H1(VariablesBase):
+    """Variables for the H1 curl-form formulation with CG velocity and mixed CG/DG densities.
+
+    State vector is ``(v, CG-densities, DG1-densities)`` where ``v`` is in ``CGV`` (H^1 vector),
+    active and CG-inactive densities are in ``CG``, and DG-inactive densities use a spectral
+    ``DG1`` space for the upwind limiter transport.  Hamiltonian derivative variables are
+    ``['F'] + ['B_' + name for name in active_density_names]``.
+
+    Args:
+        spaces: Firedrake spaces object (may be ``None``).
+        active_density_names: names of the actively transported CG densities.
+        cg_inactive_density_names: names of passively transported CG densities.
+        dg_inactive_density_names: names of passively transported DG1 densities (transported
+            by ``DG1LimiterTransport``).
+        dim: spatial dimension (must be 2 for the current H1 formulation).
+    """
     def __init__(self, spaces, active_density_names, cg_inactive_density_names, dg_inactive_density_names, dim):
+        """Initialize H1 curl-form advected-density variables."""
         self.spaces = spaces
         self.density_names = active_density_names + cg_inactive_density_names + dg_inactive_density_names
         self.active_density_names = active_density_names
@@ -288,41 +410,110 @@ class AdvDensVariables_CF_H1(VariablesBase):
 
 
 class ThermalShallowWaterBase():
+    """Mixin that provides the total-density expression for thermal shallow water models.
+
+    Returns ``h`` as the total fluid column depth.
+    """
 
     def get_total_density_expr(self, vars):
+        """Return ``vars['h']`` as the total density expression."""
         return vars['h']
 
 
 class ThermalShallowWaterVariables_CF(AdvDensVariables_CF, ThermalShallowWaterBase):
+    """CF variables for the thermal shallow water equations.
+
+    Active densities are ``h`` (column depth) and ``S`` (potential temperature density);
+    any additional CG tracers are treated as inactive.
+
+    Args:
+        spaces: Firedrake spaces object (may be ``None``).
+        tracer_names: list of names of additional passive CG tracer densities.
+    """
     def __init__(self, spaces, tracer_names):
+        """Initialize thermal shallow water CF variables."""
         AdvDensVariables_CF.__init__(self, spaces, ['h', 'S'], tracer_names, 2)
         self.entropy_name = 'S'
 
 
 class ThermalShallowWaterVariables_CF_H1(AdvDensVariables_CF_H1, ThermalShallowWaterBase):
+    """H1 curl-form variables for the thermal shallow water equations.
+
+    Active CG densities are ``h`` and ``S``; additional CG tracers are inactive;
+    DG tracers are transported by ``DG1LimiterTransport``.
+
+    Args:
+        spaces: Firedrake spaces object (may be ``None``).
+        tracer_names: list of names of passive CG tracer densities.
+        dg_tracer_names: list of names of DG1 tracer densities (default empty).
+    """
     def __init__(self, spaces, tracer_names, dg_tracer_names=[]):
+        """Initialize thermal shallow water H1 variables."""
         AdvDensVariables_CF_H1.__init__(self, spaces, ['h', 'S'], tracer_names, dg_tracer_names, 2)
         self.entropy_name = 'S'
 
 class ThermalShallowWaterVariables_LP(AdvDensVariables_LP, ThermalShallowWaterBase):
+    """LP variables for the thermal shallow water equations.
+
+    Active densities are ``h`` and ``S``; additional CG tracers are passive.
+
+    Args:
+        spaces: Firedrake spaces object (may be ``None``).
+        tracer_names: list of names of additional passive tracer densities.
+    """
     def __init__(self, spaces, tracer_names):
+        """Initialize thermal shallow water LP variables."""
         AdvDensVariables_LP.__init__(self, spaces, ['h', 'S'], tracer_names, 2)
         self.entropy_name = 'S'
 
 
 class MoistThermalShallowWaterVariables_CF(AdvDensVariables_CF, ThermalShallowWaterBase):
+    """CF variables for the moist thermal shallow water equations.
+
+    Active densities are ``h`` and ``S``; moisture variables ``Qv``, ``Qc``, ``Qr``
+    plus any additional tracers are added as inactive densities.
+
+    Args:
+        spaces: Firedrake spaces object (may be ``None``).
+        tracer_names: list of names of additional passive CG tracer densities.
+        dg_tracer_names: unused; present for interface compatibility.
+    """
     def __init__(self, spaces, tracer_names, dg_tracer_names=[]):
+        """Initialize moist thermal shallow water CF variables."""
         AdvDensVariables_CF.__init__(self, spaces, ['h', 'S'], tracer_names + ['Qv', 'Qc', 'Qr'], 2)
         self.entropy_name = 'S'
 
 
 class MoistThermalShallowWaterVariables_CF_H1(AdvDensVariables_CF_H1, ThermalShallowWaterBase):
+    """H1 curl-form variables for the moist thermal shallow water equations.
+
+    Active CG densities are ``h`` and ``S``; additional CG tracers are passive;
+    moisture variables ``Qv``, ``Qc``, ``Qr`` and any additional DG tracers are
+    placed in the DG1 group and transported by ``DG1LimiterTransport``.
+
+    Args:
+        spaces: Firedrake spaces object (may be ``None``).
+        tracer_names: list of names of passive CG tracer densities.
+        dg_tracer_names: list of names of additional DG1 tracer densities (default empty).
+    """
     def __init__(self, spaces, tracer_names, dg_tracer_names=[]):
+        """Initialize moist thermal shallow water H1 variables."""
         AdvDensVariables_CF_H1.__init__(self, spaces, ['h', 'S'], tracer_names, ['Qv', 'Qc', 'Qr'] + dg_tracer_names, 2)
         self.entropy_name = 'S'
 
 class MoistThermalShallowWaterVariables_LP(AdvDensVariables_LP, ThermalShallowWaterBase):
+    """LP variables for the moist thermal shallow water equations.
+
+    Active densities are ``h`` and ``S``; moisture variables ``Qv``, ``Qc``, ``Qr``
+    plus any additional tracers are added as inactive densities.
+
+    Args:
+        spaces: Firedrake spaces object (may be ``None``).
+        tracer_names: list of names of additional passive tracer densities.
+        dg_tracer_names: unused; present for interface compatibility.
+    """
     def __init__(self, spaces, tracer_names, dg_tracer_names=[]):
+        """Initialize moist thermal shallow water LP variables."""
         AdvDensVariables_LP.__init__(self, spaces, ['h', 'S'], tracer_names + ['Qv', 'Qc', 'Qr'], 2)
         self.entropy_name = 'S'
 
