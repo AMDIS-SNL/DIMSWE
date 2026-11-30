@@ -6,8 +6,7 @@
 
 This page lists the problems found in the code while writing this documentation. Every entry was checked
 against the source, but none of them has been fixed yet. They are grouped by how they affect a user:
-results that are silently wrong, options that fail when used, functionality that is not implemented, and
-dead code.
+results that are silently wrong, options that fail when used, and functionality that is not implemented.
 
 ## Silently wrong results
 
@@ -57,9 +56,3 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
 - **`mesh.scale_center_meshfile_coords`** has no effect.
 - **Ignored cfg keys:** some example cfgs set `model.metric_bracket`, `model.thermo`, `model.class`,
   `timestepping.avf_solver`, `timestepping.num_avf_quad` and `timestepping.kgrk2_name`, which no code reads.
-
-## Dead code
-
-- `AdvDensCF_H1_Dynamics.rhs` and `MetriplecticDynamics.rhs` have a logging call after `return`.
-- `AdvDensCF_H1_Dynamics.linear_rhs` has code after its `raise NotImplementedError` that uses names not
-  defined there.

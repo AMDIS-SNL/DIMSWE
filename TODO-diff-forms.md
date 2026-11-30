@@ -1,0 +1,664 @@
+# TODO: CF and LP models on the differential-forms infrastructure
+
+Goal: rewrite the curl-form (CF) and Lie–Poisson (LP) metriplectic models (variables, transport
+operators, Poisson brackets, Hamiltonian derivative spaces, diagnostics, Coriolis, boundary
+conditions) in terms of the form-degree-aware utilities built for the elliptic problems
+(`dimswe/differential_forms.py`, `dimswe/boundary_conditions.py`, `DeRhamComplex`). This removes the
+hard-coded 2D/planar operators (`rot2D`, `skewgrad`, `curl2D`, `dim == 3: raise`) and the
+"1-forms vs (n-1)-forms" hacks. It also adds essential and natural boundary conditions whose
+(possibly time-dependent) values come from the initial condition.
+
+Status: plan only, no code written yet. Per AGENTS.md, only `py_compile` can run in the authoring
+environment. Every test listed here has to be run by the user on a Firedrake install.
+
+Scope decisions (resolved):
+
+- The CF velocity stays in H(div) (the (n-1)-form proxy). There is **no** H(curl) velocity option.
+- The H1 model (`advdens-cf-h1`, `AdvDensVariables_CF_H1`, `AdvDensCF_H1_Dynamics`, its
+  diagnostics/statistics) is **out of scope** and must keep working unchanged.
+- Essential (Dirichlet) and natural BCs are in scope for CF and LP. Boundary values come from
+  `initcond.get_value(mesh, t)` and may depend on time.
+- `n`-forms (DG densities, the LP momentum) have no trace, so they reject essential faces. LP,
+  whose variables are all `n`-forms, therefore accepts only natural faces.
+- Boundary data are frozen for IC-parameter gradients. The time derivative of the boundary data
+  comes from `ufl.diff`. New code goes in new modules (`dg_forms.py`, `metriplectic_bcs.py`).
+- Transport of **scalar-valued k-forms for every k = 0, ..., dim** (1D: 0, 1; 2D: 0, 1, 2; 3D:
+  0, 1, 2, 3) is a core deliverable, in the conforming spaces `form_space(k)` only (no
+  broken-space option), for active and inactive advected quantities (§1.3, §4.3).
+- `linear_rhs` is **not** part of this push. It will be fixed together with the future time
+  stepper that uses it (§8).
+
+## 0. Current state (what is being generalized)
+
+| Piece | Where | Problem |
+| --- | --- | --- |
+| `get_diff_form_space(spaces, bundle, degree, dim, nm1)` | `variables.py` | Boolean `nm1` instead of the 2D complex. `DiffFormVariablesBase` always passes `nm1=True` ("NEED TO HANDLE 1-FORMS VS N-1 FORMS"). `VV`/`CV` bundles of degree 1..n-1 point at `HdivV`/`HcurlV`, which `DeRhamComplex` never sets. |
+| `CFVariablesBase`, `LPVariablesBase`, `AdvDensVariables_CF/_LP` | `variables.py` | Parallel lists (`names`, `bundles`, `degrees`, `dhdx`, `dsdx`) are passed around positionally. The momentum-like variable is hard-wired. |
+| `Hamiltonian_Base.get_spacelist` | `hamiltonians.py` | dH/dx spaces are the first `len(dhdx_var_list)` state spaces, which depends on variable order. |
+| `SVLieDerivative` | `transport_operators.py` | Only top forms (`degree == dim`). No `ds` terms. Facet/cell scaling goes through `afac_edge`/`afac`. |
+| `VVLieDerivative` | `transport_operators.py` | Every branch raises, and the function would otherwise hit `UnboundLocalError` (listed in `known_bugs.md`). |
+| `CVLieDerivative` | `transport_operators.py` | Only covector n-forms (LP momentum). No `ds` terms. |
+| `LiePoisson_AdvectedQuantities_Bracket` | `poisson_brackets.py` | Coriolis term is `rot2D(u)`, so 3D raises. Bundle dispatch is an `if` chain repeated twice. |
+| `CurlForm_AdvectedQuantities_Bracket` | `poisson_brackets.py` | The upwinded vorticity term is written out by hand with `rot2D`/`skewgrad`/`nperp` (2D planar only). The `q` aux equation uses `skewgrad`/`curl` by `dim`. 3D raises. |
+| `AdvDensDiagnostics_CF/_LP` | `diagnostics.py` | PV/vorticity use `skewgrad`/`curl` by `dim`, with spaces picked by hand (CG/Hcurl). |
+| Coriolis field | brackets, diagnostics | `Function(CG)` in 2D. In 3D it is `Function(CGV)` with the comment "PRETTY UNCLEAR ACTUALLY". Decision: keep it in 2D only, and drop it in 1D/3D (§1.5). |
+| Boundary conditions | transport code, time steppers | "MISSING BOUNDARY TERMS - ds". There is no DirichletBC support anywhere in `timestepping.py`/`assembly.py`. Only fully periodic meshes are correct. |
+
+Already available and reusable:
+
+- `differential_forms`: `normalize_complex`, `is_scalar_form`, `form_space`,
+  `exterior_derivative`, `codifferential`, `boundary_pairing` (the `B_k` of
+  `(dw, z) = (w, δz) + ∫ B_k(w, z)`), `constant_form_proxy`, `surface_normal` (manifold-aware
+  `skewgrad`/`curl2D`/2D cross product), `apply_weight`.
+- `boundary_conditions`: face registry (`get_boundary_registry`, `parse_boundary_conditions`,
+  `faces_of_type`, `measure_for`, `face_bcs_by_direction`), the essential-BC pattern of
+  `build_essential_bcs` (`DirichletBC` per face with the extruded `bottom`/`top` handling), and
+  `_data_in_space` for elements that cannot be interpolated (RTCF/NCF/BDMCF...).
+- `DeRhamComplex`: every FEEC family (Q, P-, P+, S), 1D/2D/3D, and immersed manifolds.
+- Initial conditions: `IC.get_value(mesh, t)` returns UFL expressions in the time `Constant` `t`.
+  The ERK stage substitution (`build_stage_substitutions`) already maps `t -> t + c_i dt` in every
+  stage form, so boundary data written in terms of `self.t` get stage times for free.
+
+## 1. Mathematical reference
+
+### 1.1 Lie derivative, interior product, diamond
+
+Cartan: `L_u a = i_u d a + d i_u a` for a scalar-valued k-form `a`.
+Diamond (dual of the Lie derivative): `⟨b ◇ a, w⟩ = -⟨b, L_w a⟩`. In the code the diamond is
+always "the Lie derivative with the test vector field in the velocity slot". The LP/CF brackets
+already do this: `-SVLieDerivative(..., mtest, a, B_a, ...)`. Writing it this way keeps the bracket
+antisymmetric by construction. It also means the "velocity slot" and the "upwinding velocity" stay
+separate arguments, as they are today.
+
+### 1.2 Interior-product proxy table (new; signs fixed by tests, §6)
+
+`i_u` maps a k-form proxy to a (k-1)-form proxy. The rows below are written so that the proxies stay
+the physical fields the code stores today. In particular, a density proxy `ρ` gives `i_u ρ ↔ ρu`, and
+then `d_{n-1}(ρu) = div(ρu) = L_u ρ`. This holds in **both** 2D complexes, even though curl-div maps
+`dx∧dy → -1`, because the sign cancels against the curl-div 1-form proxy map.
+
+| case (a is a k-form) | `i_u a` | adjoint `i_u^* b` (`(i_u a, b) = (a, i_u^* b)`) |
+| --- | --- | --- |
+| k = 0 | 0 | — |
+| k = n, scalar proxy ρ (all complexes) | `ρ u` (an (n-1)-form proxy; 1D: `ρ u`, a 0-form) | `u · b` (sign by test) |
+| Hcurl 1-form (2D grad-curl, 3D), proxy w | `u · w` | `b u` |
+| 2D curl-div 1-form (Hdiv proxy w) | `cross2d(u, w)` | `b rot(u)` (sign by test) |
+| 2D grad-curl k = 2 | `ρ rot(u)` (Hcurl proxy) | `cross2d(...)` |
+| 3D 2-form (Hdiv proxy B) | `B × u` (Hcurl proxy) | `u × b` |
+
+Sanity anchors: 2D `L_u ρ = div(ρu)`; 0-forms `L_u φ = u · grad φ`; the 3D induction equation
+`L_u B = curl(B × u) + u div B`; Hcurl 1-forms `L_u w = curl(w) × u + grad(u · w)` (3D).
+On manifolds, `rot`/`cross2d` go through `surface_normal` as `_skewgrad`/`_cross_2d` already do.
+
+### 1.3 Weak Lie derivative of scalar-valued k-forms (all k)
+
+For `a` in the conforming space of k-forms `V^k = form_space(k)` (CG, Hcurl/Hdiv, DG) and `â` a
+test function in the same space, the weak Lie derivative is built from Cartan's formula. The
+`d i_u a` part is applied *weakly and cellwise* with upwinded traces. The `i_u d a` part is written
+below in the same cellwise form, but for conforming spaces it is applied strongly (see below):
+
+```
+ℓ_h(u; a, â) = Σ_K (i_u a, δ â)_K + Σ_F Σ_± ∫_F B_{k-1}( \widetilde{i_u a}, â^± )      (d i_u a part)
+             + Σ_K (a, δ(i_u^* â))_K + Σ_F Σ_± ∫_F B_k( ã, (i_u^* â)^± )              (i_u d a part)
+             + exterior-facet terms (§1.6)
+```
+
+Here `ã` is the upwind trace `½((1+α)a⁺ + (1-α)a⁻)` with `α = alpha_s sign(v⁺·n⁺)`. For k = n the
+second line vanishes (`i_u^* â` would be an (n+1)-form). The first line then reproduces the current
+`SVLieDerivative` exactly:
+`Σ_± â^± (ū · n^±) ã dS - (grad â, a u) dx`, using `B_{n-1}(w, z) = (w·n) z` and `δ_n = -grad`.
+For k = 0 only the second line remains, which gives the advective form `u · grad a` (centred
+for CG, see below). The intermediate degrees follow the same template, in the spirit of the upwind DG
+schemes for Lie derivatives of differential forms (Heumann–Hiptmair):
+
+- 1-forms in 2D (both complexes) and 3D;
+- 2-forms in 3D (the induction-equation operator).
+
+One code path covers every (k, dim, complex) through `exterior_derivative`, `codifferential`,
+`boundary_pairing` and `interior_product`, with no per-case branches.
+
+Only conforming spaces are supported. The terms then simplify as follows:
+
+- **Second line (`i_u d a`).** `V^k` makes exactly the trace of `a` that enters `B_k` continuous
+  (the value for CG, tangential for Hcurl, normal for Hdiv), so `ã = a` there. The global `d a`
+  exists, and by cellwise integration by parts the second line equals the strong volume term
+  `Σ_K (d a, i_u^* â)_K`. Implement it in this strong form, with no facet terms, and test the
+  equivalence (§6). For k = n the term is absent.
+- **First line (`d i_u a`).** `i_u a` is not conforming in `V^{k-1}`. For example, `u · a` for an
+  Hcurl `a` jumps with the normal part of `a`, and `ρ u` for a DG density jumps entirely. This line
+  therefore keeps its facet terms, with the upwinded trace of `i_u a`, and **this is where upwinding
+  enters**. For k = n (DG) it is the current upwind DG scheme.
+- **k = 0 (CG).** The first line is absent, so the scheme is the centred Galerkin advection
+  `(u · grad a, â)`, with no upwind dissipation (energy-neutral, like the rest of the bracket) and
+  no upwinding available. Document this caveat. Stabilization (for example SUPG) is deferred (§9).
+
+Every (k, dim, complex) case is validated against the strong form and by convergence tests (§6)
+before the corresponding cfg is accepted. All cases are in scope.
+
+The same building block, "cellwise weak δ with an upwinded trace", is the CF upwinded vorticity
+term. In 2D, with `φ = (v̂ · F^⊥)/ρ` (the current `Fpart`):
+`∫ ζ φ = -(v, skewgrad φ)_K + Σ_± ∫ φ^± cross2d(n^±, ṽ)`, and the second term is exactly
+`boundary_pairing(φ, ṽ, 0, 2, 'curl-div', n)` (the current `nperp` term). In 3D the same call with
+k = n-2 = 1 gives `(n × φ) · ṽ`.
+
+### 1.4 Bundle-valued forms (CV, VV)
+
+`L_u (a ⊗ e)` = componentwise scalar Lie derivative + connection term:
+
+- CV (covector-valued, e.g. momentum m, an n-form): `(L_u m)_i = d_j(u_j m_i) + m_j ∂_i u_j`.
+- VV (vector-valued): `(L_u a)^i = (componentwise) - a^j ∂_j u^i`. Listed for reference only:
+  **VV is not implemented in this push** (§4.3).
+
+The current `CVLieDerivative` already has this structure. Its first facet/volume pair is the
+componentwise SV term. The `- (u·ã)(â_avg·n)` facet term and the `+ (a ⊗ â) : grad u` volume term
+are the connection term, integrated by parts for a discontinuous (DG) `u`. The plan is to split them explicitly
+(`componentwise_lie_derivative` + `connection_term(bundle, ...)`), so that a future VV
+implementation only needs the connection sign and transpose. Only CV k = n is implemented. CV of
+other degrees and VV of every degree raise `NotImplementedError`.
+
+### 1.5 CF velocity as an (n-1)-form, and Coriolis (2D only) as a 2-form
+
+The CF velocity `v ∈ H(div)` (stored as the physical velocity vector) is the **(n-1)-form proxy**.
+In 2D it lives in the 1-form space of the **curl-div** complex
+(`form_space(spaces, n-1, dim, 'curl-div')`, the existing `nm1=True`). The complex is therefore fixed
+for CF and LP (2D: `'curl-div'`, 1D/3D: `None`) and is not a cfg option. With this:
+
+- vorticity is weak in `V^{n-2}` (CG in 2D, Hcurl in 3D):
+  `(q̂, ρ q) = s (d_{n-2} q̂, v) + (q̂, f)`, which is the elliptic σ-equation pattern with sign `s`
+  fixed by the table (2D curl-div: `s = -1`, giving the current `-(skewgrad q̂, v)`);
+- `F = δH/δv` lives in `V^{n-1}` like `v`; density transport is `d_{n-1} F = div F`;
+- the vorticity term is written via `interior_product` (§1.2).
+
+**Coriolis is 2D only.** The 1D and 3D CF and LP models have **no Coriolis term**. In 2D, `f` is
+a 2-form: in CF it is added to the vorticity, so it lives in `V^{n-2} = CG` (as now), and in LP the
+term `fρ u^⊥` becomes `ρ i_u(f)` (`interior_product` of a 2-form, §1.2). This removes `rot2D` from
+both brackets. In 1D and 3D the brackets create no Coriolis `Function` and do not read
+`varexpr['coriolis']`. If an IC provides a nonzero `coriolis` there, log that it is ignored. The 3D
+`raise` goes away because the 3D brackets have only the vorticity and transport terms.
+
+### 1.6 Boundary conditions: what essential and natural mean per variable
+
+Faces use the elliptic registry and per-face types (`'essential' | 'natural'`). What a type means
+depends on the space of each variable, following the trace that the space carries:
+
+| variable (space) | trace | essential face | natural face |
+| --- | --- | --- | --- |
+| CF `v`, `F` (H(div), (n-1)-forms; 1D: CG) | normal component `v·n` | `DirichletBC` on the normal trace, data `g_v(t)·n` | no constraint; exterior-facet terms with the exterior state from the IC |
+| CF `q` (`V^{n-2}`, when `upwind_v: false`) | tangential trace | `DirichletBC` from the IC PV | weak |
+| LP `m`, `u` (DG vectors) | none | rejected (`n`-form, no trace): cfg error | same |
+| advected scalar k-forms of every degree in `form_space(k)` (densities, tracers), and their `B_a` | depends on the space, but never constrained | always weak: inflow/outflow with IC exterior state (on an essential CF face with `g_v·n = 0` the flux terms vanish identically). Essential faces do not create `DirichletBC`s for advected quantities, because imposing data on outflow parts would over-determine the transport problem. | same |
+
+Exterior-facet terms (`ds`, through `measure_for` for each face) are the interior-facet terms of
+§1.3 with `(+)` = interior trace and `(-)` = exterior state `a_ext(t)` taken from
+`initcond.get_value(mesh, t)`, upwinded with the normal velocity. This gives:
+
+- inflow faces: data from the IC;
+- outflow faces: the interior value;
+- wall faces (`g_v·n = 0`): no mass, entropy or tracer flux.
+
+Antisymmetry, and therefore energy conservation, holds exactly only for walls. Open (natural)
+boundaries give an energy budget with boundary fluxes. Natural BCs built this way are upwind
+(characteristic-free) data. They are not guaranteed to be well-posed for subcritical
+inflow/outflow, so document this and test only walls and supercritical/advective cases first.
+
+Boundary data provider (§4.7): `model.get_boundary_data(t)` evaluates `initcond.get_value(mesh, t)`
+for the state variables. Data for the dH/dx aux variables (CF `F` on essential faces) come from the
+Hamiltonian evaluated at that boundary state
+(`hamiltonian.compute_raw_dfdx_expressions(boundary_state)`, so `F_bc = h_ic v_ic`). This means the
+IC needs no extra keys.
+
+## 2. Design overview
+
+New/changed modules:
+
+1. `differential_forms.py` (extend): `interior_product`, `interior_product_adjoint`,
+   `lie_derivative_expr` (strong, via Cartan; for MMS and tests), and a `get_diff_form_space` that
+   takes `complex` instead of `nm1`.
+2. `dg_forms.py` (new, small composable functions):
+   - `upwind_trace(a_int, a_ext, v, n, alpha_s)`;
+   - `facet_pairing(...)`: `Σ_± B_k` on interior facets, via `boundary_pairing` with `('+','-')`
+     restrictions;
+   - `exterior_facet_pairing(...)`: registry faces with the IC exterior state (§1.6);
+   - `cellwise_weak_d(...)` / `cellwise_weak_codifferential(...)`: cellwise integration by parts
+     with an upwinded trace (§1.3; also the CF vorticity term).
+3. `transport_operators.py` (rewrite): one `lie_derivative(form, velocity, a, ahat, upwind, boundary)`
+   that dispatches on `form.bundle`. The SV branch is a single implementation of §1.3 for every
+   degree k = 0..dim in the conforming space `form_space(k)`; the CV branch adds the connection term
+   (§1.4); the VV branch raises `NotImplementedError` for every k. `SVLieDerivative`/`CVLieDerivative`
+   stay as thin deprecated wrappers so `tests/unit/test_transport_operators.py` keeps passing
+   unchanged.
+   `DG1LimiterTransport` (used by the H1 model) is **not touched**.
+4. `variables.py`: a `FormVariable` dataclass plus a `FormVariableSet` for CF/LP (§4.2).
+5. `poisson_brackets.py`: brackets written with the operators above (§4.4, §4.5).
+6. `metriplectic_bcs.py` (new): the cfg parsing, per-variable BC mapping (§1.6), and the IC-driven
+   boundary data. It reuses `boundary_conditions.py` and is shared by the brackets (natural terms)
+   and the time steppers (essential BCs).
+7. `timestepping.py`, `assembly.py`: essential BC support in the explicit RK solves (§4.8).
+8. `diagnostics.py`, `hamiltonians.py`, `models.py`: spaces from `FormVariable`, Coriolis (2D only) as a
+   form, and cfg keys (§3).
+
+Velocity as an object: replace `(u, afac_edge, afac)` with a small `TransportVelocity` dataclass
+(`cell`, `facet`, `upwind`): LP gives `cell = u`, `facet = avg(u)`; CF gives `cell = F/ρ`,
+`facet = avg(F)/avg(ρ)`, `upwind = v`. The formulas stay identical (linearity), but the calls are no
+longer positional. On exterior facets, `facet` uses the interior trace (CF, with `F·n` fixed by the
+essential BC) or the IC exterior state (natural).
+
+## 3. Configuration
+
+All new keys default to today's behaviour, so existing cfgs and truth checkpoints keep working.
+
+```yaml
+model:
+  tracer_degrees: {}           # optional {tracer_name: k}, 0 <= k <= dim; default k = dim (DG density)
+                               # Tracers always live in the conforming space form_space(k).
+  tracer_complexes: {}         # optional, 2D 1-form tracers only: {tracer_name: curl-div | grad-curl};
+                               # default curl-div (Hdiv). grad-curl puts the tracer in Hcurl.
+  boundary_conditions: {}      # per face, registry names (left/right/bottom/top/back/front,
+                               # inner/outer): essential | natural. Same parser as elliptic
+                               # (parse_boundary_conditions). Every non-periodic face needs an
+                               # entry; fully periodic meshes need none (default {}).
+  boundary_data: initial-condition   # initial-condition (default) | homogeneous
+                               # homogeneous: zero normal velocity on essential faces, and the
+                               # interior state as exterior state on natural faces
+```
+
+Validation lives in one dataclass (`MetriplecticBCConfig`, like `EllipticConfig`) at model build
+time:
+
+- non-periodic faces without a BC type are an error;
+- essential faces on `n`-forms are an error, since `n`-forms have no trace. In particular, an LP
+  model (DG momentum and densities) with any essential face is rejected. In CF an essential face
+  constrains only `v`/`F`, and the densities on it are handled by the flux terms (§1.6);
+- `boundary_data: initial-condition` with an IC that does not provide the needed keys is an error
+  that names the missing keys;
+- the H1 model rejects `model.boundary_conditions` (out of scope);
+- `tracer_degrees` outside `0..dim`, `tracer_degrees`/`tracer_complexes` for unknown tracers, and
+  `tracer_complexes` for anything but 2D 1-forms are errors.
+
+## 4. Implementation tasks
+
+### 4.1 Form utilities (`differential_forms.py`)
+
+- `interior_product(u, a, k, dim, complex)` and `interior_product_adjoint(u, b, k, dim, complex)`
+  per §1.2, manifold-aware through `surface_normal`.
+- `lie_derivative_expr(u, a, k, dim, complex)` = `d(i_u a) + i_u(d a)` (skipping absent terms, like
+  `hodge_laplacian_expr`).
+- `get_diff_form_space(spaces, bundle, degree, dim, complex)`: replace `nm1` with `complex`. Keep a
+  keyword-compatible shim for the boolean during the transition (`tests/unit/test_meshes.py` calls
+  it positionally with `False`; the H1 path does not use it). Raise a clear error for `VV`/`CV` of
+  intermediate degree, since `HdivV`/`HcurlV` do not exist (rather than an `AttributeError`).
+- `form_space` and `interior_product` take the complex **per variable** (a 2D 1-form tracer may use
+  `grad-curl` while the CF velocity uses `curl-div`).
+- Extend the module docstring's operator table with the `i_u` column.
+
+### 4.2 Variables (`variables.py`)
+
+- `@dataclass FormVariable`: `name`, `degree`, `bundle` (`'S'|'CV'|'VV'`), `role`
+  (`'momentum'|'active'|'inactive'`), `dfdx_name` (`'F'`, `'u'`, `'B_h'`, … or None), `dsdx_name`,
+  `complex` (per variable; 2D default `'curl-div'`).
+  - `space(spaces, dim)` resolves to the conforming space via `get_diff_form_space`.
+  - `has_trace(dim)` drives the BC mapping of §1.6.
+  - `is_density` is true for k = dim. Only densities go into `density_names`, `CellPositivity`
+    and the total-mass statistics. k < dim tracers get an L2-norm statistic instead (their proxies
+    are vectors for 0 < k < dim and need not be positive).
+- `FormVariableSet(VariablesBase)`: built from a list of `FormVariable` plus `dim` (complex fixed per
+  §1.5). It derives `varlist`, `spacelist`, `dhdx_var_list`, `dsdx_var_list`, `density_names`, and
+  the legacy `advected_quantity_*` / `inactive_advected_quantity_*` lists as read-only properties
+  (existing consumers: brackets, statistics, positivity, physics). It also provides
+  `dfdx_spacelist()`, the explicit space of each dH/dx variable, which replaces the ordering
+  assumption in `Hamiltonian_Base.get_spacelist`.
+- `CFVariablesBase`/`LPVariablesBase` become small factories: CF adds
+  `FormVariable('v', dim-1, 'S', 'momentum', 'F')`, LP adds
+  `FormVariable('m', dim, 'CV', 'momentum', 'u')`. `AdvDensVariables_CF/_LP` add densities as
+  `FormVariable(name, dim, 'S', ...)`. Tracers use `model.tracer_degrees` and `tracer_complexes`
+  (any k = 0..dim, conforming spaces).
+- **Invariant:** for default cfgs, `varlist` order, names and spaces are identical to today's (needed
+  for checkpoints, `ic_map_cache`, stage checkpoints, and optimization workflows).
+- `AdvDensVariables_CF_H1` and the H1 shallow-water classes stay as they are. They keep deriving
+  from `VariablesBase` and must not import anything new.
+- Delete the commented-out CF/LP legacy classes in `variables.py` once the new set covers them. The
+  MHD/Maxwell sketches move to §9 as form specs.
+
+### 4.3 Transport operators (`transport_operators.py`, `dg_forms.py`)
+
+- Implement `lie_derivative` for:
+  - **SV, every k = 0..dim, every dim = 1, 2, 3, both 2D complexes, conforming spaces:** one
+    implementation of §1.3. For k = n it reproduces the current form exactly. k = 0 gives
+    `u · grad a`; 2D 1-forms are Hdiv (curl-div) or Hcurl (grad-curl); 3D 1-forms are Hcurl and 3D
+    2-forms Hdiv (the induction operator). Manifolds go through `surface_normal`.
+  - **CV k = n:** exact reproduction of `CVLieDerivative`.
+  - **VV: nothing is implemented.**
+    - `VVLieDerivative` (and the VV branch of `lie_derivative`) raises `NotImplementedError` for
+      every k = 0..dim, as its first statement, with a message pointing to this file.
+    - This replaces the current per-degree `if` chain, which ends in an `UnboundLocalError` path.
+    - Keep the signature unchanged, so existing callers (the bracket loops) still resolve.
+
+  CV of degrees other than n also keeps raising `NotImplementedError`, because it needs
+  vector-valued Hcurl/Hdiv spaces, which do not exist.
+- Config validation rejects `VV` advected quantities at model build time, with the same message,
+  so a cfg never reaches the raise mid-assembly.
+- Both bracket slots work for every SV degree:
+  - the transport term `lie_derivative(a; u, â)`;
+  - the diamond term `-lie_derivative(a; m̂ or v̂ as velocity, B_a)` for **active** k-forms.
+
+  The diamond uses the test function in the velocity slot (§1.1). That slot is a DG vector (LP) or
+  an Hdiv function (CF), so the interior-product cell and facet terms must accept either.
+- The `i_u d a` part is the strong volume term `(d a, i_u^* â)` (§1.3). Keep the term list explicit
+  and tested against the cellwise-integrated form.
+- Every operator takes an optional `boundary` argument (from `metriplectic_bcs`) that adds the
+  exterior-facet terms of §1.6. With `boundary=None` (periodic) the forms are bit-identical to
+  today's.
+- Keep the `order > 1` shortcut generic: skip a cell term when the test function's `δ`/`d` vanishes
+  identically (piecewise-constant spaces), not by checking `order`. This keeps the "WHY IS SV LIE
+  DERIVATIVE FAILING? ONLY FOR ORDER > 1" comment from the CF bracket in view. Investigate and
+  either resolve or document it during this step.
+- `VVLieDerivative`: replace the body with an unconditional `raise NotImplementedError` (see above),
+  and update its docstring and the `known_bugs.md` entry accordingly.
+
+### 4.4 LP bracket (`poisson_brackets.py`)
+
+- `rhs` = `lie_derivative(m)` + Σ_active [`lie_derivative(a; u, â)` − `lie_derivative(a; m̂ as
+  velocity, B_a)`] + Σ_inactive `lie_derivative(a; u, â)` + (2D only) Coriolis `(m̂, ρ i_u f)` +
+  boundary terms.
+- A single loop over `FormVariable`s, with no bundle `if` chains.
+- Coriolis `Function` in CG, 2D only, as now. 1D and 3D have no Coriolis term (§1.5), so 3D no
+  longer raises. Whether 3D LP is *useful* depends on 3D ICs (§9).
+- Boundary terms: exterior state `(m_ext, a_ext)` from the IC. On walls (natural face with
+  `v_ic·n = 0`, or the `homogeneous` mode), mirror the normal momentum so the mass flux vanishes. Pin
+  down the exact wall flux in a test (no mass flux, energy conserved to round-off).
+
+### 4.5 CF bracket (`poisson_brackets.py`)
+
+- Upwinded vorticity term via `cellwise_weak_codifferential` (§1.3) with `φ = (v̂ · i-product of F)/ρ`.
+  This must reproduce the current 2D expression term by term, and gives 3D (NCF velocity, Hcurl
+  `φ`) from the same code. On boundary faces the trace of `v` is the IC exterior state (natural) or
+  the interior trace (essential: only the normal component is fixed, and the tangential trace is
+  upwinded with the IC state).
+- Coriolis term `(v̂, f/ρ i_F)` via `interior_product`, **2D only**. In 3D the vorticity term uses the
+  relative vorticity alone. 1D CF has neither (no vorticity, `n-2 < 0`), only the Bernoulli/diamond
+  and transport terms.
+- Density transport via `lie_derivative` with `TransportVelocity(F/ρ, avg F/avg ρ, upwind=v)`.
+- `compute_q_expressions` (`upwind_v: false`) is written with `exterior_derivative(q̂, n-2)`, with q
+  in `form_space(n-2)` plus the `B_{n-2}` boundary term with IC data. It still raises in the
+  constructor, because the timestepper limitation (aux vars with non-constant lhs) is unrelated to
+  this refactor.
+
+### 4.6 Hamiltonians and diagnostics
+
+- `Hamiltonian_Base.get_spacelist` uses `vars.dfdx_spacelist()` (only for `FormVariableSet`; the H1
+  variables keep the current slicing).
+- The TSWE Hamiltonians need no formula changes: they use `inner(v, v)`, `h * v`, and so on, and the
+  proxies are the physical fields. Add a docstring note that this relies on the proxy convention of
+  §1.2.
+- Diagnostics (`AdvDensDiagnostics_CF`/`_LP`): PV, η, ζ in `form_space(n-2)` using
+  `exterior_derivative`, plus the `B_{n-2}` boundary term with the IC velocity on non-periodic
+  meshes. This removes the hand-picked CG/Hcurl spaces and `skewgrad`/`curl` dispatch. The LP
+  diagnostics compute `v = m/h` first, as they do now. `AdvDensDiagnostics_CF_H1` is untouched.
+  Without Coriolis (3D), absolute vorticity η equals relative vorticity ζ, so PV is `ζ/ρ`. In 1D
+  there are no vorticity diagnostics (PV, η, ζ are not created).
+- Statistics: add the boundary energy/mass flux integrals on non-periodic meshes, so tests can check
+  budgets instead of conservation.
+- Fix along the way (independent but touched): `Hamiltonian.initialize` is never called, so
+  topography is zero (`known_bugs.md`). Call it from `MetriplecticDynamics.initialize`. **This changes
+  results for TC5-type ICs**, so do it as a separate, clearly labelled commit after the
+  equivalence tests (§6) pass.
+
+### 4.7 Boundary data and BC objects (`metriplectic_bcs.py`)
+
+- `MetriplecticBCConfig` (validated cfg, §3) holds the registry (`get_boundary_registry(mesh, ...)`)
+  and the parsed face types.
+- `BoundaryData`: built once with the model's time `Constant`. `state(t)` returns
+  `initcond.get_value(mesh, t)` restricted to the state keys. `dfdx(t)` returns
+  `hamiltonian.compute_raw_dfdx_expressions` at that state. Both are UFL in `t`, so the RK stage
+  substitution (`t -> t + c_i dt`) applies to them automatically, in the forms and in the
+  `DirichletBC` values.
+- Time derivative of the data, needed for the stage increments (§4.8): `ġ = ∂_t g`, computed
+  symbolically by evaluating `get_value(mesh, tv)` with `tv = ufl.variable(t)` and applying
+  `ufl.diff(g, tv)`. Verify this works with every IC: some build data with Python floats or
+  `conditional`s, and time-independent data just give `ġ = 0`. There is no finite-difference
+  fallback: an IC whose data cannot be differentiated this way is an error at model build time
+  that names the IC and key. Fix such ICs to build their data from `t`.
+- `essential_bcs(W, kind, t)` returns the `DirichletBC`s for the trace-carrying variables
+  (`v` and the aux `F`; `q` if ever enabled) on essential faces. It follows `build_essential_bcs`:
+  mixed sub-space indices, extruded `bottom`/`top`, and `_data_in_space` for RTCF/NCF, which cannot
+  be interpolated. `kind` is one of:
+  - `'state'`: data `g`;
+  - `'increment'`: data `ġ`;
+  - `'homogeneous'`: zero, for adjoint, tangent and second-order solves.
+- Performance: `_data_in_space` is an L2 projection. For time-dependent data on non-interpolable
+  elements it would run every stage. Cache the solver (persistent assembler + factored boundary mass
+  matrix) and skip it entirely when the data are time-independent (detect with `ġ == 0`).
+
+### 4.8 Essential BCs in the time steppers (`timestepping.py`, `assembly.py`)
+
+The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSolver`), with
+`x_{n+1} = x_n + dt Σ b_i F_i`. The design is:
+
+- **Forward stages:** solve the x-space increment `F_i` with `DirichletBC`s of kind
+  `'increment'` (data `ġ(t + c_i dt)`). Solve the aux block (`F`) with kind `'state'` at the stage
+  time.
+- **Step update:** after `x_{n+1}` is assembled, reset its essential boundary DOFs to `g(t_{n+1})`.
+  Without the reset, the RK sum of `ġ` only matches `g(t_{n+1})` to the order of the scheme. With
+  time-independent data (walls), `ġ = 0` and the reset is a no-op. Keep it anyway, for robustness
+  against round-off drift.
+- **Initialization:** project the IC, then apply the `'state'` BCs, so `x_0` satisfies the BCs
+  exactly.
+- **Adjoint / tangent-linear / second-order adjoint stages:** the BC data do not depend on the state
+  or the model coefficients, so all these solves use `'homogeneous'` BCs on the same constrained
+  operator. The final reset is an affine map `x -> P x + (I-P) g`, so its adjoint zeroes the boundary
+  DOFs of `λ_{n+1}`. Apply that in `take_adjoint_step` / `take_second_order_adjoint_step`, and the
+  corresponding `P` in `take_tangent_step`.
+- **IC-parameter gradients:** if IC parameters are optimized (`ParametricInitialCondition`), the
+  boundary data depend on them. The BC data are **frozen at the reference IC**. They are built once
+  from the model's own IC and are not rebuilt from `ParametricInitialCondition`, so IC-parameter
+  gradients/HVPs leave out the boundary sensitivity by design. Log a warning when IC parameters
+  are optimized with non-periodic BCs and `boundary_data: initial-condition`, and document it in
+  `theory/optimization.md`. Coefficient gradients are unaffected.
+- **Operators:**
+  - `MassSolver` and `mass_solver_key` (in `assembly.py`) gain a `bcs` argument. The matrix is
+    assembled with Firedrake's symmetric BC elimination (`assemble(a, bcs=...)`), and the key
+    includes the (face, sub-space) set. That way the LieSplit sharing still factors each
+    constrained operator once.
+  - The diagonal/cellwise fast paths only apply to L2 spaces. H(div) rows are not L2, so the
+    constrained x-space goes through the direct path.
+  - `AffineSolver`: the right-hand side gets lifted, and its BC rows get the data (or zero), before
+    the solve.
+  - The validation probe and the reference `LinearVariationalSolver` both take the same `bcs`, so the
+    existing self-check covers the BC path too.
+- **Only the explicit RK path gets BCs.** DIRK/implicit RK already raise, and `LieSplittingIntegrator`
+  passes BCs to each sub-integrator. Forcing terms (`threewayphysics`) act on DG variables only, so
+  they need no BCs. Document that a forcing term on `v` with essential faces would need them.
+- Lumped/GLL mass (`lump_mass: true`): the constrained rows stay diagonal (identity). Check that the
+  diagonal path handles the eliminated rows, or route BC runs to the direct path.
+- Output/checkpoints: no change (BCs are re-derived from the cfg and IC on restart).
+
+### 4.9 Models and cfg (`models.py`)
+
+- `MetriplecticModel` builds the `FormVariableSet` from the cfg via a small factory
+  (`get_metriplectic_variables(parameters, spaces)`). This replaces the nested
+  `poisson_bracket × hamiltonian` `if`s ("EVENTUALLY GENERALIZE THIS TO CF OR LP VARIABLES WITH
+  ARBITRARY ADVECTED QUANTITIES").
+- `MetriplecticModel` builds `MetriplecticBCConfig` + `BoundaryData` and passes them to the
+  brackets, diagnostics and statistics. It exposes `get_essential_bcs(kind, t)` /
+  `apply_state_bcs(x, t)` to the time steppers through `Model` (`AdvDensH1Model` returns no BCs).
+- Statistics/diagnostics selection keys off the bracket only.
+- Tracer initial conditions for k-forms: a helper
+  `tracer_form_value(profile, h, k, dim, complex, index_set)` in `initial_conditions.py`, used by
+  `IC1D.set_tracers`/`IC2D.set_tracers` (and any future 3D base). The value depends on k:
+  - `k = dim`: `h * profile`, as now;
+  - `k = 0`: `profile` (a scalar, not a density);
+  - `0 < k < dim`: `profile * constant_form_proxy(index_set, k, dim, complex)`.
+
+  The index set comes from `initial-conditions.tracer_index_sets: {name: [x, ...]}` and defaults to
+  the first k directions. Existing tracer ICs (k = dim) are unchanged. The boundary data for
+  tracers come from the same expressions.
+- Mesh: non-periodic mesh types (`rectangle`, `box`, radial meshes) are already built by
+  `build_mesh`/`get_mesh_and_spaces` for the elliptic problems. Check that the CF/LP ICs accept
+  them (domain bounds, `xs` conventions).
+
+### 4.10 Docs
+
+- `docs/sphinx/theory/metriplectic.md`: Lie derivative/diamond/interior-product section, the proxy
+  table, the DG formulation (§1.3), and the boundary conditions (§1.6, energy budget,
+  well-posedness caveat).
+- `docs/sphinx/theory/time_stepping.md`: essential BCs in the RK stages (increment data, final
+  reset, homogeneous adjoint BCs).
+- `docs/sphinx/user_guide/configuration.md`: `model.boundary_conditions`, `model.boundary_data`,
+  `model.tracer_degrees`, `model.tracer_complexes`.
+- `docs/sphinx/theory/metriplectic.md` also gets the weak k-form Lie derivative (§1.3), with the
+  the strong `i_u d a` term for conforming spaces, and the centred CG 0-form caveat.
+- `docs/sphinx/known_bugs.md`: move `VVLieDerivative` from "Options that fail" (`UnboundLocalError`)
+  to "Not implemented" (raises `NotImplementedError` for every k), and remove the "3D brackets", "Lie derivatives of
+  0-/1-/2-forms", and "missing boundary terms" entries as they are fixed, and the topography entry
+  when §4.6 lands.
+- API index: add `dimswe.dg_forms` and `dimswe.metriplectic_bcs`.
+
+## 5. Implementation order (each step py_compile-clean, independently reviewable; periodic results unchanged through step 4)
+
+1. **Form utilities**: `interior_product` (+ adjoint), `lie_derivative_expr`, and `complex` in
+   `get_diff_form_space` (with shim). Unit tests only.
+2. **DG building blocks + transport operators** (periodic): `dg_forms.py`, `lie_derivative` for
+   SV/CV k = n reproducing the old forms, old functions as wrappers. Equivalence tests.
+3. **Variables**: `FormVariable`/`FormVariableSet`, CF/LP factories, `dfdx_spacelist`,
+   `Hamiltonian_Base.get_spacelist`. Test that `varlist`/`spacelist` match the old classes exactly.
+4. **Brackets + diagnostics + Coriolis as a form** (periodic, 2D), with assembled-rhs equivalence
+   against frozen copies of the old brackets.
+5. **Scalar-valued k-form transport, k = 0..dim** (periodic):
+   - the general SV `lie_derivative` (conforming spaces, both 2D complexes, 1D/2D/3D);
+   - `tracer_degrees`/`tracer_complexes`;
+   - tracer ICs (§4.9);
+   - statistics for non-density tracers;
+   - strong-form, convergence and bracket tests for every case.
+6. **New capability on periodic meshes**: 3D CF (NCF velocity) and LP, 1D CF/LP (the Riemann-problem
+   ICs already provide `v`/`m`).
+7. **Natural BCs**: `metriplectic_bcs.py` (cfg, registry, `BoundaryData`), exterior-facet terms in the
+   transport operators (every SV degree), brackets and diagnostics, and boundary-flux statistics. This needs no
+   time-stepper changes, so it is testable on its own (LP walls, inflow/outflow advection).
+8. **Essential BCs**: `MassSolver`/`AffineSolver`/`mass_solver_key` with `bcs`, RK forward stages
+   (increment data + final reset), initialization, then the adjoint/tangent/second-order paths with
+   homogeneous BCs and their gradient/HVP tests. Frozen-data warning for IC-parameter optimization (§4.8).
+9. **Topography fix** (§4.6), separate commit.
+
+## 6. Testing plan
+
+Unit (`tests/unit/`):
+
+- `test_differential_forms.py` (extend):
+  - interior product against coordinate formulas for every (k, dim, complex), on flat meshes and on
+    the sphere;
+  - `i_u i_u = 0`;
+  - adjoint identity `(i_u a, b) = (a, i_u^* b)`;
+  - Cartan: `lie_derivative_expr` equals the classical formulas (§1.2 anchors);
+  - `L_u d = d L_u`.
+- `test_dg_forms.py` (new): `facet_pairing` against hand-written `('+','-')` expressions; upwind
+  trace limits (`alpha_s` = 0 and 1); exterior pairing with `a_ext = a_int` reduces to the
+  one-sided flux.
+- `test_transport_operators.py` (extend), parametrized over **every** SV case: k = 0..dim,
+  dim = 1, 2, 3, 2D complexes `curl-div`/`grad-curl` for k = 1 (conforming spaces), and the
+  Q and P- families (P+ where cheap):
+  - the weak form equals `∫ â · L_u a` (via `lie_derivative_expr`) for smooth fields, with DG and
+    Hdiv velocities (LP/CF slots). Run it periodic, and non-periodic with the exact field as
+    exterior state;
+  - the strong `i_u d a` term equals its cellwise-integrated form with `ã = a` (§1.3);
+  - translation by a constant velocity on a periodic mesh converges to the shifted exact proxy at
+    the expected rate. Record the rates per case (the centred CG 0-form case is expected to be
+    suboptimal);
+  - L2 norm: non-increasing with upwinding (`alpha_s = 1`) for k = dim; conserved with
+    `alpha_s = 0` and divergence-free `u` for k = 0 and k = dim. Intermediate degrees stretch, so
+    there is no norm check there;
+  - CV k = n: the strong-form comparison as now;
+  - `VVLieDerivative` and the VV branch of `lie_derivative` raise `NotImplementedError` for every
+    k = 0..dim and dim = 1, 2, 3, and cfg validation rejects VV quantities;
+  - antisymmetry in (velocity slot, test) where the bracket needs it;
+  - new == old for SV/CV k = n on random DG fields (to round-off);
+  - conservation: `ℓ_h(u; a, 1) = 0` for top forms on periodic meshes and with walls.
+- `test_form_variables.py` (new): `FormVariableSet` reproduces the old `varlist`/`spacelist`/
+  `dhdx_var_list`/`advected_quantity_*` for TSWE/MTSWE × CF/LP; dH/dx spaces; H1 classes unchanged.
+- `test_poisson_brackets.py` (new):
+  - assembled rhs of the new CF/LP brackets equals frozen copies of the current implementations
+    (copied into the test file) on random states, for orders 1 and 2, quads and triangles;
+  - discrete energy conservation `⟨δH, {·, H}⟩ = 0`, periodic and with walls, in 2D and 3D;
+  - an active k-form for every k: a synthetic test Hamiltonian `H = KE + ½∫|a|²` (CF and LP) gives
+    an antisymmetric bracket and conserves energy to round-off.
+- `test_metriplectic_bcs.py` (new):
+  - cfg validation (missing faces, essential faces on `n`-forms and any essential face in LP, H1
+    rejection, missing IC keys, ICs not differentiable in `t`);
+  - per-variable BC mapping (§1.6);
+  - `BoundaryData` time derivative: `ufl.diff` against a finite difference for a time-dependent
+    manufactured IC;
+  - DirichletBC sub-space indices on mixed spaces (2D quads, triangles, 3D extruded);
+  - RTCF/NCF data via projection.
+- `test_mass_inverse.py` / `test_affine_solver.py` (extend): constrained `MassSolver` (direct path,
+  BC rows identity, `mass_solver_key` distinguishes BC sets); `AffineSolver` validation probe and
+  reference fallback with BCs.
+- `test_timestepping_*` (extend):
+  - forward step with time-dependent essential data keeps `v·n = g(t_{n+1})` exactly;
+  - with walls, mass and energy match periodic-style conservation;
+  - adjoint/TLM/second-order Taylor tests (`tests/gradient_helpers.py`) with essential walls and
+    coefficients (hyperviscosity off; `threewayphysics` on);
+  - IC-parameter gradient Taylor test on a walled domain with time-independent wall data: the
+    frozen boundary data have zero sensitivity, so the test passes, and the warning is logged.
+
+Integration (`tests/integration/`):
+
+- Existing CF and LP cfgs (`tests/mtswe-cf.cfg`, `tests/mtswe-lp.cfg`) and H1 cfgs: statistics
+  identical to stored baselines before and after every phase.
+- New `test_metriplectic_forms.py`:
+  - 3D CF/LP short run on an extruded periodic box: energy and mass conservation, no
+    `NotImplementedError`, no Coriolis `Function` created (and an IC `coriolis` value logged as
+    ignored);
+  - 1D Sod-type run;
+  - CF and LP runs with one inactive tracer of every degree k = 0..dim (2D
+    1-forms in both complexes) in 1D, 2D and 3D: they run, and the tracers stay bounded;
+  - `run_model.py` CLI with `model.tracer_degrees`/`tracer_complexes` set.
+- New `test_metriplectic_boundaries.py`:
+  - 2D `rectangle` with all-essential walls (CF) and all-natural walls (LP): energy/mass conserved;
+  - a channel with time-dependent inflow from a manufactured IC (natural inflow/outflow for the
+    densities, essential `v·n` on the inflow face): boundary values tracked and boundary-flux budget
+    closed;
+  - CLI run through `run_model.py` with `model.boundary_conditions`;
+  - inflow of k-form tracers (k = 0..dim) through a natural face, with the inflow value taken from
+    the IC;
+  - optimizer workflow with coefficients on a walled domain runs end to end.
+
+## 7. Decisions (resolved)
+
+1. `n`-forms reject essential faces (no trace), so LP accepts only natural faces (walls are weak,
+   §4.4).
+2. Boundary data are frozen at the reference IC for IC-parameter gradients (§4.8).
+3. The time derivative of the boundary data comes from `ufl.diff` (§4.7), with no fallback.
+4. New code goes in the new modules `dg_forms.py` and `metriplectic_bcs.py`.
+5. `linear_rhs` is deferred to the future time stepper that will use it.
+6. The CF velocity is H(div) only, and the H1 model is out of scope.
+7. Scalar-valued k-form transport for every k = 0..dim is in scope, in the conforming spaces
+   `form_space(k)` only (no broken-space option). Advected quantities are never constrained by
+   essential faces (§1.6).
+
+## 8. Explicitly out of scope
+
+- An H(curl) CF velocity (decided: H(div) only).
+- The H1 model: variables, dynamics, `DG1LimiterTransport`, diagnostics, statistics, and BCs.
+- `linear_rhs` / `compute_dfdx_linear` (all models). These belong with the future time stepper that
+  uses them (for example a restored AVF2 quasi-Newton solver). Notes for that work:
+  - `PoissonBracket.linear_rhs` calls `rhs` with the wrong signature;
+  - `MetriplecticDynamics.linear_rhs` lacks `t`/`coeff`;
+  - the commented-out TSWE `compute_dfdx_linear` bodies are wrong;
+  - the `BracketBase`/`ForcingBase` defaults return `0.0` and silently drop terms;
+  - linearizing the upwinded fluxes about a rest state gives centred fluxes.
+
+  New brackets and forcing terms written in this push leave `linear_rhs` as it is.
+
+## 9. Deferred / future work
+
+- LP on manifolds: `DGV` on an immersed surface is an ambient 3-vector, not tangential. It needs a
+  tangential constraint or a different momentum space.
+- Characteristic (Riemann-invariant) natural BCs for subcritical open boundaries.
+- Stabilization (for example SUPG) for the centred CG 0-form transport (§1.3).
+- Hyperviscosity for forms: a biharmonic operator built from the elliptic weak Hodge Laplacian,
+  replacing the `grad`-only `Hyperviscosity`. That class reads `vars.active_density_names`, which
+  only the H1 variables define, so it does not currently work with CF/LP.
+- VV (vector-valued) Lie derivatives, using the CV structure of §1.4 with the connection sign and
+  transpose changed.
+- Compressible Euler (`ce`) Hamiltonian, MHD (`B` an Hdiv 2-form, transported by the 3D 2-form operator of §5 step 5; still needs its Hamiltonian and coupling), Maxwell and
+  Euler–Maxwell (the commented-out sketches), expressed as `FormVariable` specs.
+- `upwind_v: false` CF path (blocked on aux variables with a non-constant lhs in time stepping).

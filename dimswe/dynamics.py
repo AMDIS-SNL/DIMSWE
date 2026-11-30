@@ -757,7 +757,6 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             if terms == 'all' or term.name in terms:
                 rhs = rhs + term.rhs(xvars, t, coeff, xhats)
         return rhs
-        self.logger.output('computing rhs', 1)
 
     def linear_rhs(self, const_state, xstar, xhats, terms='all'):
         """Not implemented: raises NotImplementedError.
@@ -769,11 +768,6 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             terms: term filter (not used).
         """
         raise NotImplementedError
-
-
-
-
-        self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger)
 
 
 class MetriplecticDynamics(Dynamics):
@@ -1044,7 +1038,6 @@ class MetriplecticDynamics(Dynamics):
             if terms == 'all' or term.name in terms:
                 rhs = rhs + term.rhs(xvars, t, coeff, xhats)
         return rhs
-        self.logger.output('computing rhs', 1)
 
 #FIX THIS
     def linear_rhs(self, const_state, xstar, xhats, terms='all'):
