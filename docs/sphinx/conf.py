@@ -150,11 +150,22 @@ if _use_mocked_imports():
         "h5py",
         "pyvista",
     ]
+else:
+    # Real imports load Firedrake, which initializes PETSc from sys.argv. Sphinx's make mode passes
+    # "-M html", which PETSc then reports at exit as an unused option; -options_left no silences
+    # that report. One thread per process is what Firedrake recommends (it warns otherwise).
+    os.environ["PETSC_OPTIONS"] = (os.environ.get("PETSC_OPTIONS", "") + " -options_left no").strip()
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 napoleon_google_docstring = True
 napoleon_numpy_docstring = False
 napoleon_use_rtype = False
 napoleon_attr_annotations = True
+# Render "Attributes:" sections as :ivar: fields instead of separate attribute entries. Otherwise
+# every documented dataclass field (EllipticConfig, EigenConfig, BlockLayout, BoundaryFace, ...)
+# is described twice, once by napoleon and once by autodoc's undoc-members, and Sphinx warns
+# "duplicate object description".
+napoleon_use_ivar = True
 
 # ---------------------------------------------------------------------------------------------
 # MyST (Markdown)
@@ -209,6 +220,13 @@ intersphinx_mapping = {
     "ufl": ("https://docs.fenicsproject.org/ufl/main/", None),
     "petsc4py": ("https://petsc.org/release/petsc4py/", None),
 }
+
+# The inventories are downloaded at build time with `requests`. Behind a TLS-intercepting proxy,
+# point REQUESTS_CA_BUNDLE at the site's CA certificate. Without network access, set
+# DIMSWE_DOCS_NO_INTERSPHINX=1 to skip the downloads (and their warnings): external names are then
+# shown as plain text instead of links.
+if os.environ.get("DIMSWE_DOCS_NO_INTERSPHINX", "").strip().lower() in ("1", "true", "yes"):
+    intersphinx_mapping = {}
 
 # ---------------------------------------------------------------------------------------------
 # HTML output

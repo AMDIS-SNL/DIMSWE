@@ -593,8 +593,10 @@ class ParametricInitialCondition():
     def second_order_backward(self, grad_x0, direction):
         """Return the global curvature term of the reduced Hessian-vector product in p.
 
-        For J(p) = Jhat(x0(p)) the Hessian action is
+        For J(p) = Jhat(x0(p)) the Hessian action is::
+
             H_p v = T^T (H_x0 (T v)) + [ sum_j v_j (d^2 x0/dp_j dp_k) . dJ/dx0 ]_k,
+
         with T = dx0/dp. backward() gives the first term from H_x0 (T v); this returns the second
         one, from the rank-local dual gradient grad_x0 = dJ/dx0 and the direction v. Must be
         called after forward() at the same parameter values; summed across MPI ranks.
@@ -715,7 +717,7 @@ def scipy_options(method, maxiter, gtol, ftol, disp, xtol=None):
 def taylor_test(problem, direction, eps_list=None):
     """Taylor remainder test of a ReducedProblem gradient at its initial point.
 
-    Returns (eps, remainders, rates), where remainder = |f(z0 + eps*d) - f(z0) - eps*g.d|. A
+    Returns (eps, remainders, rates), where ``remainder = |f(z0 + eps*d) - f(z0) - eps*g.d|``. A
     correct gradient gives rates close to 2. direction must be in reduced variables and must be
     identical on every MPI rank when the parameters are replicated (coefficients, ic-params).
     """
@@ -1500,10 +1502,12 @@ class SteadyStateConstrainedOptimization():
         With R(w; m) = A(m) w - L linear in w (and L independent of m), each product needs two
         extra linear solves with the same symmetric operator (homogeneous BCs, same harmonic
         treatment as the forward solve):
+
         1. tangent:               A dw      = -(dR/dm)[dm]
         2. second-order adjoint:  A dlambda = J_ww dw - (dA/dm)[dm] lambda
         3. HVP = directional derivative of the gradient form -(dR/dm)^T lambda along
            (dlambda, dw, dm), plus regularization * dm.
+
         The forward solution and the adjoint are reused from jac at the same point.
         """
         self._forward_and_adjoint(coeffs_arr)

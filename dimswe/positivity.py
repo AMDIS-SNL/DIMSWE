@@ -1,9 +1,11 @@
 """Positivity measures of densities: cell means and whole-cell lower bounds, and their domain extrema.
 
 For every density, CellPositivity computes two DG0 fields:
+
 - <dens>_cellmean: the cell mean;
 - <dens>_cellmin: a lower bound of the density over the whole cell, its smallest Bernstein
   coefficient (exact for degree <= 1). Only available when the cells are axis-aligned boxes.
+
 The diagnostics output these fields, and the statistics record their domain minima and maxima,
 <dens>_cellmean_min, <dens>_cellmean_max, <dens>_cellmin_min and <dens>_cellmin_max.
 """

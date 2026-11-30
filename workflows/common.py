@@ -283,6 +283,7 @@ def expand_value_spec(spec: Any) -> list[Any]:
     """Expand one sweep parameter specification into a concrete list of values.
 
     Supported forms:
+
     - a list of literal values: ``[0.05, 0.07]``
     - ``{values: [...]}``: the same as a list
     - ``{linspace: [low, high, n]}``: n evenly spaced values including both ends
@@ -440,13 +441,15 @@ def build_observation_schedule(
     """Describe the data blocks and observations for one loss over one training window.
 
     The window starts at truth output index ``start_index`` and covers ``num_steps`` model steps.
-    Returns a mapping with
+    Returns a mapping with:
+
     - ``block_start_indices``: truth output index where each block starts (and is initialized from)
     - ``block_steps``: model steps per block
     - ``obs_steps``: observation steps within a block (1..block_steps)
     - ``block_obs_indices``: truth output indices compared, per block
 
     Loss types:
+
     - ``final``: one block over the window, compared only at its end
     - ``windowed``: blocks of ``window_steps`` steps, each restarted from the truth and compared
       at its end

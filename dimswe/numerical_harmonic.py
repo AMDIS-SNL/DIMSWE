@@ -7,6 +7,7 @@ does not depend on mu, kappa) and M the u-block mass. Their number is the Betti 
 (dimswe.topology.betti_number), which is computed independently and used as a check.
 
 Two methods (elliptic.harmonic_method):
+
 - 'eigen' (default): SLEPc shift-and-invert eigen-solve near 0 (target -1), keeping the eigenvalues
   below zero_tolerance times the largest computed eigenvalue. Without a known count the number of
   requested eigenpairs is doubled until a clearly non-zero eigenvalue is found.

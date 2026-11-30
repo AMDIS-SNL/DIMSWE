@@ -96,7 +96,7 @@ def direction_modes(length, kind, in_index_set, count):
 def exact_box_eigenvalues(k, dim, lengths, periodic_dirs, face_bcs, n):
     """The n smallest Hodge Laplacian eigenvalues of k-forms on a box, with multiplicities.
 
-    Eigenforms separate into components f(x) dx^I with |I| = k and f a product of 1D factors
+    Eigenforms separate into components f(x) dx^I with ``|I| = k`` and f a product of 1D factors
     (direction_modes), so lambda = sum_i lambda_i and the spectrum is the multiset union over I.
     The result does not depend on the 2D complex (the proxies are isometries).
 
@@ -141,10 +141,12 @@ def constant_coefficient_spectrum(k, dim, lengths, periodic_dirs, face_bcs, n, m
     """Exact spectrum of -(mu sigma, tau) + ... + (kappa du, dv) + (c u, v) = lambda (u, v) on a box.
 
     For constant scalar mu, kappa, c the eigenforms are those of the unweighted problem:
+
     - k = 0 (only d u): lambda = kappa lambda_0 + c;
     - k = dim (only delta u): lambda = lambda_0 / mu + c;
-    - 0 < k < dim: lambda_0 = |d u|^2 + |delta u|^2 splits into exact and coexact modes, which a
+    - 0 < k < dim: lambda_0 = ``|d u|^2 + |delta u|^2`` splits into exact and coexact modes, which a
       box spectrum does not separate; only kappa = 1/mu has a closed form (lambda_0 kappa + c).
+
     Returns the n smallest eigenvalues, or None when there is no closed form.
     """
     base = exact_box_eigenvalues(k, dim, lengths, periodic_dirs, face_bcs, n)
@@ -176,7 +178,7 @@ class EigenConfig:
         tolerance: SLEPc convergence tolerance.
         max_it: SLEPc iteration limit (None: default).
         deflate_harmonic: deflate the known harmonic forms (0, h) instead of computing them.
-        zero_tolerance: |lambda| below this counts as a zero eigenvalue.
+        zero_tolerance: ``|lambda|`` below this counts as a zero eigenvalue.
         bc_shift: eigenvalue given to essential-BC rows when the problem is not restricted
             (Firedrake LinearEigenproblem), chosen far above any target window.
     """
@@ -407,7 +409,7 @@ class HodgeLaplacianEigenproblem():
         return mode
 
     def num_zero_eigenvalues(self):
-        """Number of computed eigenvalues with |lambda| < zero_tolerance."""
+        """Number of computed eigenvalues with ``|lambda| < zero_tolerance``."""
         return sum(1 for value in self.eigenvalues if abs(value) < self.eigen.zero_tolerance)
 
     def exact_eigenvalues(self):
@@ -496,7 +498,7 @@ class HodgeLaplacianEigenproblem():
         self.statistics = {name: numpy.zeros(1) for name in self.get_statistics_list()}
 
     def compute_statistics(self, step=0, stat_step=0):
-        """Fill the statistics after solve(). eigenvalue_errors = |lambda_h - lambda| / max(1, lambda)."""
+        """Fill the statistics after solve(). ``eigenvalue_errors = |lambda_h - lambda| / max(1, lambda)``."""
         if not self.statistics:
             self.create_statistics()
         stats = self.statistics

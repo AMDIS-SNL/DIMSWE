@@ -4,7 +4,7 @@ EllipticProblem is a time-invariant model. It is not a subclass of the time-depe
 but implements the subset of its interface used by the driver and Output (see §2), plus solve().
 
 Weak form (AFW mixed formulation, TODO-elliptic §1.1), written with the sigma equation
-multiplied by -1 so that the operator is symmetric:
+multiplied by -1 so that the operator is symmetric::
 
     -(sigma, tau) + (u, d tau)                   = + int_{Gn} B_{k-1}(tau, g_u)
      (d sigma, v) + (d u, d v) + (p, v)          =   (f, v) + int_{Gn} B_k(v, g_du)
@@ -14,12 +14,14 @@ for sigma in V^{k-1} (absent for k = 0), u in V^k and p in the harmonic forms (a
 are none). Essential BCs are DirichletBCs on sigma and u; natural BCs are the boundary terms.
 
 The harmonic constraint is enforced in one of two ways (elliptic.harmonic_constraint, §1.5):
+
 - 'lagrange': p is an R-space unknown. Firedrake cannot assemble monolithic matrices with R
   blocks, so this solve is matrix-free GMRES with an assembled LU preconditioner
   (dimswe.harmonic_forms.lagrange_solver_parameters).
 - 'nullspace': no p block. The singular system is solved with the harmonic nullspace attached,
   after lifting the essential BCs and projecting the lifted rhs orthogonal to the harmonic
   forms; the harmonic part of u is removed afterwards, and p is reported from the projection.
+
 Either way, p is reported as a Function in V^k (sub['p']).
 """
 import copy
@@ -299,7 +301,7 @@ class BlockLayout:
 
 
 def build_block_layout(spaces, k, dim, complex, extra_spaces=()):
-    """Mixed space for the Hodge Laplacian of k-forms: [V^{k-1} (k > 0), V^k, *extra_spaces]."""
+    """Mixed space for the Hodge Laplacian of k-forms: ``[V^{k-1} (k > 0), V^k, *extra_spaces]``."""
     blocks = []
     Vsigma, sigma_index = None, None
     if k > 0:
@@ -749,6 +751,7 @@ class EllipticProblem():
         dJdx: Cofunction on W (the derivative of the objective with respect to the solution).
         The operator is symmetric, so the forward operator is reused, with homogeneous essential
         BCs (the BC values do not depend on the coefficients) and the same harmonic treatment:
+
         - lagrange: the bordered system (the multiplier rows of dJdx are zero);
         - nullspace: the forward map ends with u <- u - P_h u, whose adjoint is the same
           projection of the adjoint source, so dJdx is projected orthogonal to the harmonic forms
@@ -797,8 +800,10 @@ class EllipticProblem():
 
         G(lambda, w, m) = -dR/dm(w, m)^T lambda is the gradient form of coefficient_gradient; its
         directional derivative along (dlambda, dw, dm) is assembled in one go:
+
         - (dlambda) gives -(dR/dm)^T dlambda, (dw) gives -(d^2R/dm dx)[dw]^T lambda, and (dm)
           gives -(d^2R/dm^2)[dm]^T lambda (non-zero for log parametrizations and products).
+
         d2Jdm2_dm: optional explicit second derivative of the objective in m applied to dm.
         Returns a Cofunction on the coefficient space.
         """

@@ -139,7 +139,7 @@ def get_periodic_directions(mesh_parameters):
     mesh type, so for example 'rectangle' with periodic_directions [x] is periodic in x only, and
     'rectangle-periodic' with periodic_directions [] is not periodic at all. It may be a list of
     direction names, a single name ('x'), 'both'/'all' (every direction) or 'none'/[] (bounded).
-    Without the key, '*-periodic' types are periodic in every direction and the rest in none.
+    Without the key, ``'*-periodic'`` types are periodic in every direction and the rest in none.
     'file' meshes are never treated as periodic here.
 
     Raises ValueError for unknown or out-of-range directions, and for partial periodicity in 1D.
@@ -177,10 +177,12 @@ def get_domain_bounds(mesh_parameters, domain, periodic_directions):
 
     These are the bounds used when the mesh is constructed (see build_mesh), so this function is
     the single place that defines DIMSWE's coordinate conventions:
+
     - non-periodic line and rectangle meshes are centered at (domain.xc, domain.yc);
     - meshes with at least one periodic direction start at the origin, since Firedrake's
       periodic meshes do;
     - box meshes always occupy [0, Lx] x [0, Ly] x [0, Lz].
+
     Returns None for 'file' meshes.
     """
     spec = get_mesh_spec(mesh_parameters['type'])
@@ -655,13 +657,15 @@ def family_elements(family, dim, r):
     N1curl/RT/RTCE/RTCF/NCE/NCF/Sminus* of degree r are the trimmed spaces containing all
     polynomials of degree r - 1, and N2curl/BDM/BDMCE/BDMCF of degree s contain all of degree s.
 
-    | family | 0-forms | 1-forms (Hcurl)            | (n-1)-forms (Hdiv)           | n-forms   |
-    |--------|---------|----------------------------|------------------------------|-----------|
-    | Q      | CG r    | RTCE r / NCE r (extruded)  | RTCF r / NCF r (extruded)    | DG r-1    |
-    | P-     | CG r    | N1curl r                   | RT r                         | DG r-1    |
-    | P+     | CG r    | N2curl r-1                 | BDM r-(n-1)                  | DG r-n    |
-    | S-     | S r     | SminusCurl r (unusable)    | SminusDiv r (unusable)       | DPC r-1   |
-    | S      | S r     | BDMCE r-1 (2D only)        | BDMCF r-1 (2D only)          | DPC r-2   |
+    ::
+
+        | family | 0-forms | 1-forms (Hcurl)            | (n-1)-forms (Hdiv)           | n-forms   |
+        |--------|---------|----------------------------|------------------------------|-----------|
+        | Q      | CG r    | RTCE r / NCE r (extruded)  | RTCF r / NCF r (extruded)    | DG r-1    |
+        | P-     | CG r    | N1curl r                   | RT r                         | DG r-1    |
+        | P+     | CG r    | N2curl r-1                 | BDM r-(n-1)                  | DG r-n    |
+        | S-     | S r     | SminusCurl r (unusable)    | SminusDiv r (unusable)       | DPC r-1   |
+        | S      | S r     | BDMCE r-1 (2D only)        | BDMCF r-1 (2D only)          | DPC r-2   |
 
     (2D / 3D where they differ.) In 1D every family reduces to CG r -> DG r-1 and, as for the
     existing models, Hdiv is the CG space and Hcurl does not exist. Q keeps variant 'spectral'

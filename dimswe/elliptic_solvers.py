@@ -1,15 +1,17 @@
 """Solver-parameter builders for the elliptic Hodge Laplacian problems (TODO-elliptic §4.12).
 
 Pure Python (no Firedrake objects), so the option dictionaries are unit-testable. The block
-structure of the system is [sigma (k > 0), u, R multipliers (lagrange with harmonic forms)]:
+structure of the system is [sigma (k > 0), u, R multipliers (lagrange with harmonic forms)]::
 
     -(mu sigma, tau) + (u, d tau) + (d sigma, v) + (kappa du, dv) + (c u, v)   (symmetric, indefinite)
 
 Iterative solvers (names in ITERATIVE_SOLVERS):
+
 - riesz-amg / riesz-gmg / riesz-pmg: MINRES with the block-diagonal Riesz-map preconditioner of
   Arnold-Falk-Winther, P = diag(R_{k-1}, R_k), R_{k-1} = (mu sigma, tau) + (d sigma, d tau) and
   R_k = ((1 + c) u, v) + (kappa du, dv) (dimswe.elliptic.riesz_form), split with an additive
   PETSc fieldsplit. The blocks are solved approximately:
+
   - riesz-amg: algebraic. H1: BoomerAMG (or GAMG); H(curl)/H(div): Hypre AMS/ADS where the
     installed Firedrake supports them (lowest-order N1curl/RT on simplices, see
     hypre_auxiliary_space), LU otherwise; L2: block Jacobi with exact LU of the (block-diagonal)
@@ -19,6 +21,7 @@ Iterative solvers (names in ITERATIVE_SOLVERS):
     meshes) for H(curl)/H(div), the AFW smoother; LU on the coarsest level.
   - riesz-pmg: p-multigrid (firedrake.PMGPC) down to degree 1 with the same smoothers and LU on
     the degree-1 level (order >= 2).
+
   With 'lagrange' and harmonic forms the system has R blocks; it is then solved matrix-free with
   MINRES, each non-R block preconditioned by firedrake.AssembledPC + its block solver and the R
   blocks by the identity (their Riesz block is sum_i p_i q_i). This works but the R rows are dense,
@@ -27,8 +30,8 @@ Iterative solvers (names in ITERATIVE_SOLVERS):
   with the 'selfp' approximation S ~ A11 - A10 diag(A00)^{-1} A01 (a diagonal-mass approximation),
   GMRES on the mass block and BoomerAMG on S, inside FGMRES.
 
-block_solvers (elliptic.block_solvers) selects per-space variants: {'H1': 'hypre'|'gamg'|'lu',
-'Hcurl': 'auto'|'lu', 'Hdiv': 'auto'|'lu', 'L2': 'bjacobi'|'lu'} ('auto' = the solver's default).
+block_solvers (elliptic.block_solvers) selects per-space variants: ``{'H1': 'hypre'|'gamg'|'lu',
+'Hcurl': 'auto'|'lu', 'Hdiv': 'auto'|'lu', 'L2': 'bjacobi'|'lu'}`` ('auto' = the solver's default).
 'lu' always forces an exact block solve; the other values only matter for riesz-amg.
 """
 from dataclasses import dataclass, field
@@ -114,10 +117,11 @@ class SolverContext:
 class SolverSetup:
     """Result of get_elliptic_solver_parameters.
 
-    parameters: PETSc options for the solve.
-    preconditioner: which preconditioner form the model must build: 'riesz', 'riesz+R' (Riesz
-        blocks plus sum_i p_i q_i for the R blocks) or None (the operator itself).
-    block_types: space types of the non-R blocks, in block order.
+    Attributes:
+        parameters: PETSc options for the solve.
+        preconditioner: which preconditioner form the model must build: 'riesz', 'riesz+R' (Riesz
+            blocks plus sum_i p_i q_i for the R blocks) or None (the operator itself).
+        block_types: space types of the non-R blocks, in block order.
     """
     parameters: dict
     preconditioner: Optional[str]
@@ -295,7 +299,7 @@ def algebraic_block_pc_options(stype):
 
 
 def eigen_inner_solver_options(k, dim, complex, rtol=1e-12, max_it=1000):
-    """SLEPc ST options for an iterative shift-and-invert inner solve (prefix 'st_').
+    """SLEPc ST options for an iterative shift-and-invert inner solve (prefix ``st_``).
 
     GMRES on A - target M, preconditioned by the assembled Riesz matrix (set as the ST
     preconditioner matrix) with an additive fieldsplit of algebraic block solvers (the fields are

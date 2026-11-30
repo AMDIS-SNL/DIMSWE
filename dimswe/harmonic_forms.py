@@ -4,10 +4,12 @@ For the box-shaped meshes DIMSWE builds (each direction periodic, or bounded wit
 face), the discrete harmonic k-forms are spanned by constant forms dx^I (Künneth). With
 P = periodic directions, E = directions whose two faces are both essential and N = directions
 whose two faces are both natural:
-- if a bounded direction has different BC types on its two faces, there are none;
-- otherwise they are dx^I for E ⊆ I ⊆ E ∪ P, |I| = k (dimension C(|P|, k - |E|)).
 
-This module provides
+- if a bounded direction has different BC types on its two faces, there are none;
+- otherwise they are dx^I for E ⊆ I ⊆ E ∪ P, ``|I| = k`` (dimension ``C(|P|, k - |E|)``).
+
+This module provides:
+
 - the selection rule (pure Python): harmonic_index_sets, get_harmonic_index_sets;
 - the basis: harmonic_basis (UFL constant proxies), orthonormalize_harmonic_basis (L2-orthonormal
   Functions in V^k);
@@ -70,7 +72,7 @@ def harmonic_index_sets(k, dim, periodic_dirs, face_bcs):
             faces, periodic directions none.
 
     Returns:
-        list of tuples I with E ⊆ I ⊆ E ∪ P and |I| = k, in lexicographic order of the
+        list of tuples I with E ⊆ I ⊆ E ∪ P and ``|I| = k``, in lexicographic order of the
         direction indices; empty if a bounded direction has mismatched BC types.
     """
     if dim not in (1, 2, 3):
@@ -277,6 +279,7 @@ def project_rhs_orthogonal_to_harmonic(rhs, basis, u_index=None, bcs=(), measure
     Returns:
         (projected, coefficients), with coefficients c_i = (f, h_i) or c_i = b(h_i) before the
         projection:
+
         - UFL source: projected = f - sum_i c_i h_i (a new UFL expression);
         - Cofunction: the rhs itself, modified in place by b <- b - sum_i b(h_i) M h_i, where M
           is the V^k mass matrix, so that b(h_i) = 0 for every i afterwards.
@@ -349,7 +352,7 @@ def harmonic_multiplier_space(mesh, m):
 
     Firedrake supports neither arguments on vector-valued R spaces nor monolithic matrices with R
     blocks, so each coefficient p_i gets its own scalar R block; append them to the mixed space
-    (e.g. MixedFunctionSpace([V_sigma, V_u, *harmonic_multiplier_space(mesh, m)])).
+    (e.g. ``MixedFunctionSpace([V_sigma, V_u, *harmonic_multiplier_space(mesh, m)])``).
     """
     return [FunctionSpace(mesh, "R", 0) for _ in range(m)]
 
@@ -388,7 +391,7 @@ def lagrange_preconditioner_form(u, v, p, q, regularization=1.0, measure=dx):
 
     On non-harmonic modes the preconditioned operator has eigenvalues lambda / (lambda + eps)
     (lambda the Hodge Laplacian eigenvalues), and the m harmonic directions coupled to p add 2m
-    eigenvalues +-(eps |Omega|)^(-1/2), so GMRES converges in few iterations. eps should be small
+    eigenvalues ``+-(eps |Omega|)^(-1/2)``, so GMRES converges in few iterations. eps should be small
     compared to the smallest non-zero eigenvalue (pi^2 / L^2 for a domain of size L).
     """
     form = regularization * inner(u, v)

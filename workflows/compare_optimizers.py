@@ -7,7 +7,7 @@ subdirectories are jobs.
 
 Jobs solve the same problem when they share target and job name (<truth-run>__<loss-label>).
 This holds for the paired first- and second-order examples in workflows/examples/, which differ
-only in optimization_name and optimizer settings. Each row records:
+only in optimization_name and optimizer settings. Each row records::
 
     optimization, job, problem          where the job came from and which problem it solves
     target, loss, truth_runs
@@ -31,7 +31,7 @@ optimizer-comparison.yaml, which groups the rows by problem and records, per pro
 methods with the lowest final loss, the fewest gradients and the shortest optimizer time.
 format_comparison_table renders the rows as a plain-text table for printing.
 
-Command line (no Firedrake or MPI needed):
+Command line (no Firedrake or MPI needed)::
 
     bash workflows/compare_optimizers.sh <job-dir-or-root> [<job-dir-or-root> ...]
         [--output-dir DIR] [--no-save] [--only SUBSTRING ...] [--columns COLUMN ...]
@@ -306,14 +306,16 @@ def check_against_baseline(rows: list[dict[str, Any]], baseline: dict[str, Any],
     """Compare comparison rows with a saved baseline and return (regressions, notes).
 
     Each job of the baseline is looked up by '<optimization>/<job>'. A job regresses if
-      - it is missing from rows,
-      - its method or target changed (the comparison would be meaningless),
-      - it converged (success true) in the baseline but not now,
-      - any of nit, nfev, njev, nhvp exceeds the baseline value by more than count_rtol
-        (relatively) plus one evaluation, which absorbs round-off changes in the line searches,
-      - its final loss exceeds loss_factor times the baseline final loss (final losses near
-        convergence are dominated by round-off, so a factor is used instead of a tolerance),
-      - with time_factor given, optimize_seconds exceeds time_factor times the baseline.
+
+    - it is missing from rows,
+    - its method or target changed (the comparison would be meaningless),
+    - it converged (success true) in the baseline but not now,
+    - any of nit, nfev, njev, nhvp exceeds the baseline value by more than count_rtol
+      (relatively) plus one evaluation, which absorbs round-off changes in the line searches,
+    - its final loss exceeds loss_factor times the baseline final loss (final losses near
+      convergence are dominated by round-off, so a factor is used instead of a tolerance),
+    - with time_factor given, optimize_seconds exceeds time_factor times the baseline.
+
     Notes record jobs that are new, that use fewer evaluations, that reach a lower loss, and the
     wall-time ratio, none of which fail the check.
     """

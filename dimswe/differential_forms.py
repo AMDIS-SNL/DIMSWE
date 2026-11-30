@@ -2,22 +2,24 @@
 
 Forms are represented by their usual proxies (scalars for 0- and n-forms, vectors for the
 intermediate degrees). In 2D the 1-form proxy depends on the complex:
+
 - 'grad-curl': CG -grad-> Hcurl -curl2D-> DG
 - 'curl-div' : CG -skewgrad-> Hdiv -div-> DG
+
 In 1D (CG -d/dx-> DG) and 3D (CG -grad-> Hcurl -curl-> Hdiv -div-> DG) the complex argument is
 ignored.
 
 Operator table (TODO-elliptic §1.2). Each exterior derivative satisfies
-(d w, z) = (w, delta z) + int_{boundary} B(w, z) ds:
+(d w, z) = (w, delta z) + int_{boundary} B(w, z) ds::
 
-| case (w is a k-form)     | d w                  | delta z (z a (k+1)-form)      | B(w, z)              |
-|--------------------------|----------------------|-------------------------------|----------------------|
-| 1D, k=0                  | dw/dx                | -dz/dx                        | w z n                |
-| 2D grad-curl / 3D, k=0   | grad w               | -div z                        | w (z . n)            |
-| 2D curl-div, k=0         | skewgrad w           | -curl2D z                     | w (n x z) (2D cross) |
-| 2D grad-curl, k=1        | curl2D w             | -skewgrad z = (z_y, -z_x)     | (n x w) z            |
-| 3D, k=1                  | curl w               | curl z                        | (n x w) . z          |
-| 2D curl-div k=1, 3D k=2  | div w                | -grad z                       | (w . n) z            |
+    | case (w is a k-form)     | d w                  | delta z (z a (k+1)-form)      | B(w, z)              |
+    |--------------------------|----------------------|-------------------------------|----------------------|
+    | 1D, k=0                  | dw/dx                | -dz/dx                        | w z n                |
+    | 2D grad-curl / 3D, k=0   | grad w               | -div z                        | w (z . n)            |
+    | 2D curl-div, k=0         | skewgrad w           | -curl2D z                     | w (n x z) (2D cross) |
+    | 2D grad-curl, k=1        | curl2D w             | -skewgrad z = (z_y, -z_x)     | (n x w) z            |
+    | 3D, k=1                  | curl w               | curl z                        | (n x w) . z          |
+    | 2D curl-div k=1, 3D k=2  | div w                | -grad z                       | (w . n) z            |
 
 with skewgrad w = (-w_y, w_x) and curl2D w = w1_x - w0_y as in dimswe/ufl_helpers.py (whose API
 is unchanged). Every sign is verified by tests/unit/test_differential_forms.py.

@@ -120,6 +120,8 @@ docs/
    5. Workflows: `workflows/*.py`.
    6. Completing the partially documented modules: `timestepping.py`, `optimize.py`, `assembly.py`, `meshes.py` and the `elliptic*` modules.
 
+   - Done ahead of step 7, after the first real build (Sphinx 9.1.1, 142 warnings): fixed the reStructuredText markup of the flagged docstrings in 19 files of `dimswe/` and `workflows/`. Only markup changed: blank lines around lists, `::` literal blocks for formulas and tables, and ``` `` ``` literals around `|x|` and `*x`. The code is unchanged (AST comparison).
+   - Keep that style for new docstrings, since the strict build fails on these warnings: formulas in ``` `` ``` or `.. math::`, a blank line before and after every list, and tables as literal blocks.
    Only docstrings and comments change; no behavior changes. Where the code has questions (for example the `#WHY IS SV LIE DERIVATIVE FAILING?` notes), leave them as they are and record them rather than "fixing" them.
 8. **CI.** Add `.github/workflows/docs.yml`, running in the same Firedrake container as the tests:
    - Run `sphinx-build -W --keep-going -b html` so warnings fail the build.

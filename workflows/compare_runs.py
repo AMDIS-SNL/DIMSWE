@@ -280,7 +280,7 @@ def load_field_panels(
 
     Each panel is a dict with `kind` ("value" or "difference"), `title`, and either `function`
     or, for sampled differences, `grid` and `extent`. Scalar differences are signed; vector
-    differences are drawn as |run - reference|. Differences are exact finite element differences
+    differences are drawn as ``|run - reference|``. Differences are exact finite element differences
     when the meshes are numbered identically, and are sampled on a regular grid otherwise.
     """
     from firedrake import CheckpointFile, Function
