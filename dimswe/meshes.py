@@ -1,3 +1,11 @@
+"""Mesh construction and de Rham complex assembly for DIMSWE.
+
+``build_mesh`` constructs Firedrake meshes for all supported types (box, radial, manifold,
+'file'). ``get_mesh_and_spaces`` builds the mesh together with a ``DeRhamComplex`` of FEEC
+function spaces (CG, Hcurl, Hdiv, DG and their vector counterparts). The ``DeRhamComplex``
+is the foundation for all discretizations in DIMSWE and exposes the five FEEC families Q,
+P-, P+, S- and S.
+"""
 from firedrake import IntervalMesh, PeriodicIntervalMesh, RectangleMesh, PeriodicRectangleMesh, BoxMesh, PeriodicBoxMesh, Mesh, FacetNormal
 from firedrake import FunctionSpace, VectorFunctionSpace, dx, ds, dS, ExtrudedMesh
 from firedrake import Function, CellDiameter
@@ -11,7 +19,7 @@ DIRECTIONS = ('x', 'y', 'z')
 
 
 class MeshSpec:
-    """Description of a mesh type (TODO-elliptic §4.14).
+    """Static description of a mesh type: its dimension, topology and default periodicity.
 
     Attributes:
         dim: topological dimension (the form degrees run 0..dim).
@@ -19,7 +27,7 @@ class MeshSpec:
         topology: 'box' (axis-aligned box, possibly periodic: the face registry, Künneth harmonic
             forms and box problem data apply) or 'radial' (disk, annulus, ball: faces 'outer' and
             'inner' detected by radius, numerical harmonic forms). Firedrake's CylinderMesh and the
-            sphere/torus meshes are immersed surfaces (stage 3 of TODO-elliptic §4.14).
+            sphere/torus meshes are immersed 2-manifolds in 3D (topology 'manifold').
         base: for box aliases, the canonical box type ('line', 'rectangle', 'box') it maps to.
         periodic: for box aliases, the default periodic directions ('all' or a tuple).
         unit: for box aliases, True if the domain is fixed to the unit box (Lx = Ly = Lz = 1,
@@ -95,6 +103,16 @@ def is_box_mesh_type(mesh_type):
 SERENDIPITY_FAMILIES = ('S-', 'S')
 
 def gauss_lobatto_legendre_cube_rule(dimension, degree):
+    """Return a tensor-product GLL quadrature rule for a d-dimensional cube of the given degree.
+
+    Args:
+        dimension: spatial dimension of the cube (1, 2 or 3).
+        degree: polynomial degree; the rule has degree+1 points per direction.
+
+    Returns:
+        A finat ``QuadratureRule`` (or ``TensorProductQuadratureRule``) suitable for use in
+        Firedrake's ``dx``, ``ds`` and ``dS`` measures.
+    """
     make_tensor_rule = finat.quadrature.TensorProductQuadratureRule
     result = gauss_lobatto_legendre_line_rule(degree)
     for _ in range(1, dimension):
@@ -103,6 +121,14 @@ def gauss_lobatto_legendre_cube_rule(dimension, degree):
     return result
 
 def gauss_lobatto_legendre_line_rule(degree):
+    """Return a GLL quadrature rule on the reference interval with degree+1 points.
+
+    Args:
+        degree: polynomial degree; the rule integrates degree-exact polynomials exactly.
+
+    Returns:
+        A finat ``QuadratureRule`` with the GLL point set and weights.
+    """
     fiat_make_rule = FIAT.quadrature.GaussLobattoLegendreQuadratureLineRule
     fiat_rule = fiat_make_rule(FIAT.ufc_simplex(1), degree + 1)
     finat_ps = finat.point_set.GaussLobattoLegendrePointSet
@@ -139,7 +165,7 @@ def get_periodic_directions(mesh_parameters):
     mesh type, so for example 'rectangle' with periodic_directions [x] is periodic in x only, and
     'rectangle-periodic' with periodic_directions [] is not periodic at all. It may be a list of
     direction names, a single name ('x'), 'both'/'all' (every direction) or 'none'/[] (bounded).
-    Without the key, '*-periodic' types are periodic in every direction and the rest in none.
+    Without the key, ``'*-periodic'`` types are periodic in every direction and the rest in none.
     'file' meshes are never treated as periodic here.
 
     Raises ValueError for unknown or out-of-range directions, and for partial periodicity in 1D.
@@ -177,10 +203,12 @@ def get_domain_bounds(mesh_parameters, domain, periodic_directions):
 
     These are the bounds used when the mesh is constructed (see build_mesh), so this function is
     the single place that defines DIMSWE's coordinate conventions:
+
     - non-periodic line and rectangle meshes are centered at (domain.xc, domain.yc);
     - meshes with at least one periodic direction start at the origin, since Firedrake's
       periodic meshes do;
     - box meshes always occupy [0, Lx] x [0, Ly] x [0, Lz].
+
     Returns None for 'file' meshes.
     """
     spec = get_mesh_spec(mesh_parameters['type'])
@@ -296,7 +324,7 @@ def _build_box_mesh(mp, domain, periodic, family):
       periodic in z if requested. H(curl)/H(div) elements (NCE/NCF) on hexahedra are only
       supported on extruded meshes, and this covers all 8 periodicity combinations. Faces: base
       ids via ds_v, z faces via ds_b/ds_t ("bottom"/"top" for DirichletBC).
-    - hexahedral cells, serendipity families (TODO-elliptic §4.9): genuine BoxMesh when bounded,
+    - hexahedral cells, serendipity families (S-, S): genuine BoxMesh when bounded,
       PeriodicBoxMesh(directions=..., hexahedral=True) otherwise, which covers all 8
       periodicity combinations too. PeriodicBoxMesh keeps the fixed boundary ids 1-6 (x0, x1,
       y0, y1, z0, z1) for the remaining faces, and needs >= 3 cells per direction.
@@ -369,7 +397,7 @@ def _radial_value(mp, key, default):
 
 
 def _build_radial_mesh(mp):
-    """Disk, annulus or ball (TODO-elliptic §4.14).
+    """Build a radial volume mesh: unit-disk, annulus or unit-ball.
 
     cfg entries (all optional):
     - unit-disk, unit-ball: refinement (Firedrake refinement_level, default 3 for the disk, 2 for
@@ -404,7 +432,7 @@ def _build_radial_mesh(mp):
 
 
 def _build_manifold_mesh(mp):
-    """Immersed surface meshes (TODO-elliptic §4.14 stage 3), with outward cell orientations.
+    """Build an immersed 2-manifold mesh (sphere, torus, cylinder surface) with outward cell orientations.
 
     cfg entries (all optional): radius (1; spheres, cylinder), refinement (Firedrake
     refinement_level, default 3 for spheres), degree (coordinate degree, default 1);
@@ -461,7 +489,7 @@ def get_refinement_levels(mesh_parameters):
 
 
 def _build_hierarchy_mesh(parameters, domain, dim, periodic, levels):
-    """Finest mesh of a uniform refinement hierarchy for geometric multigrid (TODO-elliptic §4.12).
+    """Build the finest mesh of a uniform refinement hierarchy for geometric multigrid.
 
     nx, ny, nz describe the coarsest mesh; every level halves the cells (so the finest mesh has
     nx * 2**levels cells per direction). Box meshes of the Q family use an ExtrudedMeshHierarchy
@@ -495,16 +523,18 @@ def _build_hierarchy_mesh(parameters, domain, dim, periodic, levels):
 
 
 def snap_to_geometry(mesh, mesh_type, mp):
-    """Move a refined mesh's vertices onto the exact curved geometry (TODO-elliptic §4.14 stage 4).
+    """Move the refined mesh's vertices onto the exact curved geometry after uniform refinement.
 
     Uniform refinement places new vertices on the coarse polygon/polyhedron, so without snapping
     the fine meshes do not approximate the circle/sphere better. Snapping moves coordinates only
     (topology and multigrid transfers are unchanged):
+
     - spheres: every vertex to radius R;
     - torus: every vertex to the tube of radius r around the core circle of radius R;
     - cylinder-surface: every vertex to radius R about the z axis;
     - unit-disk, unit-ball: boundary vertices to radius 1;
     - annulus: boundary vertices to the nearer of the inner/outer radii.
+
     Works on degree-1 coordinates; higher-degree coordinate fields are snapped at every node.
     """
     import numpy
@@ -655,13 +685,15 @@ def family_elements(family, dim, r):
     N1curl/RT/RTCE/RTCF/NCE/NCF/Sminus* of degree r are the trimmed spaces containing all
     polynomials of degree r - 1, and N2curl/BDM/BDMCE/BDMCF of degree s contain all of degree s.
 
-    | family | 0-forms | 1-forms (Hcurl)            | (n-1)-forms (Hdiv)           | n-forms   |
-    |--------|---------|----------------------------|------------------------------|-----------|
-    | Q      | CG r    | RTCE r / NCE r (extruded)  | RTCF r / NCF r (extruded)    | DG r-1    |
-    | P-     | CG r    | N1curl r                   | RT r                         | DG r-1    |
-    | P+     | CG r    | N2curl r-1                 | BDM r-(n-1)                  | DG r-n    |
-    | S-     | S r     | SminusCurl r (unusable)    | SminusDiv r (unusable)       | DPC r-1   |
-    | S      | S r     | BDMCE r-1 (2D only)        | BDMCF r-1 (2D only)          | DPC r-2   |
+    ::
+
+        | family | 0-forms | 1-forms (Hcurl)            | (n-1)-forms (Hdiv)           | n-forms   |
+        |--------|---------|----------------------------|------------------------------|-----------|
+        | Q      | CG r    | RTCE r / NCE r (extruded)  | RTCF r / NCF r (extruded)    | DG r-1    |
+        | P-     | CG r    | N1curl r                   | RT r                         | DG r-1    |
+        | P+     | CG r    | N2curl r-1                 | BDM r-(n-1)                  | DG r-n    |
+        | S-     | S r     | SminusCurl r (unusable)    | SminusDiv r (unusable)       | DPC r-1   |
+        | S      | S r     | BDMCE r-1 (2D only)        | BDMCF r-1 (2D only)          | DPC r-2   |
 
     (2D / 3D where they differ.) In 1D every family reduces to CG r -> DG r-1 and, as for the
     existing models, Hdiv is the CG space and Hcurl does not exist. Q keeps variant 'spectral'

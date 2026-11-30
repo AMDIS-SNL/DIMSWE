@@ -2,12 +2,12 @@
 
 On each cell a polynomial field a of degree p (tensor-product Q_p, continuous or discontinuous) is
 written in the Bernstein basis of the local box coordinates xi in [0, 1]^d. The Bernstein basis is
-non-negative and a partition of unity, so the coefficients bound the field on the whole cell:
+non-negative and a partition of unity, so the coefficients bound the field on the whole cell::
 
     min_k b_k <= a(x) <= max_k b_k   for every x in the cell,
 
 with equality of the minimum for p <= 1 (the coefficients are then the vertex values). The cell mean
-is the average of the coefficients. The coefficients are linear in a,
+is the average of the coefficients. The coefficients are linear in a::
 
     b_k = (1/|K|) int_K a psi_k dx,
 
@@ -116,7 +116,7 @@ class CellBoxGeometry():
         self.xi = [(X[d] - self.lower[d]) / self.widths[d] for d in range(self.dim)]
 
     def cell_mean(self, f):
-        """Return the cell means (1/|K|) int_K f dx as a local array (exact up to quadrature)."""
+        """Return the cell means ``(1/|K|) int_K f dx`` as a local array (exact up to quadrature)."""
         return assemble(TestFunction(self.V0) * f * ufl.dx(domain=self.mesh)).dat.data_ro / self.cell_volume
 
     def check_axis_aligned(self, X, centres, widths):

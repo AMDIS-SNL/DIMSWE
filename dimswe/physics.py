@@ -1,3 +1,10 @@
+"""Three-way moist physics forcing term for the moist thermal shallow water equations.
+
+This module provides ``ThreeWayPhysics``, a ``ForcingBase`` subclass that implements
+the vapour-cloud-rain moisture source terms for the ``mtswe`` Hamiltonian.  It is listed
+in ``model.forcing_terms`` as ``'threewayphysics'`` and configured via the
+``threewayphysics`` config block.
+"""
 
 from .operators import ForcingBase
 from firedrake import exp, Function, FunctionSpace, inner
@@ -5,9 +12,37 @@ import ufl
 import numpy as np
 
 def qsat(h, s, B, q0, H0, g):
+    """Return the saturation specific humidity as a UFL expression.
+
+    Args:
+        h: fluid-column depth (UFL expression).
+        s: specific entropy ``S/h`` (UFL expression).
+        B: bottom topography (UFL expression or Function).
+        q0: reference saturation specific humidity (scalar).
+        H0: reference depth (scalar).
+        g: gravitational acceleration (scalar).
+
+    Returns:
+        UFL expression for the saturation specific humidity.
+    """
     return q0 * H0 / (h + B) * exp(20.*(1.-s/g))
 
 class ThreeWayPhysics(ForcingBase):
+    """Moist-physics forcing term for the moist thermal shallow water equations.
+
+    Implements the three-way vapour (Qv), cloud (Qc) and rain (Qr) source terms
+    together with the matching entropy (S) source.  Source magnitudes are controlled
+    by the rain conversion rate ``gamma_r``, the precipitation threshold ``qprecip``,
+    and the latent-heat scaling ``L``; these may optionally be treated as optimizable
+    model coefficients (``treat_as_coeffs``).
+
+    Args:
+        parameters: nested config dict; reads ``timestepping.dt``,
+            ``threewayphysics.*`` and ``spatial-discretization.lump_mass``.
+        vars: variable-set object (must expose ``'h'``, ``'S'``, ``'Qv'``, ``'Qc'``, ``'Qr'``).
+        spaces: Firedrake spaces object (may be ``None`` for adjoint-only use).
+        initcond: initial-condition object; provides ``g``, ``q0``, ``H0``.
+    """
     def __init__(self, parameters, vars, spaces, initcond):
         self.vars = vars
         self.spaces = spaces
@@ -59,9 +94,16 @@ class ThreeWayPhysics(ForcingBase):
         return self.dx(degree=degree)
 
     def has_coeff(self):
+        """Return True when ``gamma_r``, ``qprecip`` and ``L`` are optimizable coefficients."""
         return self.treat_as_coeffs
 
     def set_coeffs(self, parameters, coeff):
+        """Assign ``gamma_r``, ``qprecip`` and ``L`` from parameters into the coefficient Functions.
+
+        Args:
+            parameters: dict with keys ``'gamma_r'``, ``'qprecip'`` and ``'L'``.
+            coeff: dict of Firedrake Functions keyed by coefficient name.
+        """
         gamma_r = parameters['gamma_r']
         qprecip = parameters['qprecip']
         L = parameters['L']
@@ -72,18 +114,48 @@ class ThreeWayPhysics(ForcingBase):
 
 #WHAT ARE SOME REASONABLE BOUNDS HERE?
     def get_coeff_bounds(self):
+        """Return lower and upper bounds for ``[gamma_r, qprecip, L]`` as numpy arrays."""
         return np.array([1e-6, 1e-6, 1e-6]), np.array([np.inf, np.inf, np.inf])
 
     def get_coeff_scaling_factors(self):
+        """Return characteristic scaling factors for ``[gamma_r, qprecip, L]`` used by the optimizer."""
         return np.array([.001, .0001, 10.])
 
     def get_coeff(self):
+        """Return the list of ``[name, FunctionSpace]`` pairs for the three physics coefficients.
+
+        Returns:
+            List of ``['gamma_r', space]``, ``['qprecip', space]``, ``['L', space]`` pairs,
+            each using a scalar ``'R'`` (global constant) FunctionSpace.
+        """
         return [['gamma_r', self.gamma_r_space], ['qprecip', self.qprecip_space], ['L', self.L_space]]
 
     def initialize(self, varexpr):
+        """Interpolate the bottom topography into the internal ``B`` Function.
+
+        Args:
+            varexpr: dict of initial-condition expressions; must contain ``'bottom_topography'``.
+        """
         self.B.interpolate(varexpr['bottom_topography'])
 
     def rhs(self, xvars, t, coeff, xhats):
+        """Assemble the moist-physics source terms as a negative UFL form.
+
+        Computes the saturation specific humidity ``q_sat``, the condensation
+        rate ``Dqv``, evaporation rate ``Dqc`` and rain-formation rate ``Dqr``,
+        and assembles the corresponding source integrals for Qv, Qc, Qr and S.
+        The four source terms share a single quadrature measure so that the
+        pointwise cancellation ``Sv + Sc + Sr = 0`` is preserved discretely.
+
+        Args:
+            xvars: dict of state functions; must contain ``'h'``, ``'S'``, ``'Qv'``, ``'Qc'``, ``'Qr'``.
+            t: current time (unused, present for interface compatibility).
+            coeff: dict of coefficient Functions (used when ``treat_as_coeffs`` is True).
+            xhats: dict of test functions keyed by variable name.
+
+        Returns:
+            A UFL form: the negated sum of the four physics source integrals.
+        """
         h = xvars['h']
         S = xvars['S']
         Qv = xvars['Qv']
@@ -127,4 +199,5 @@ class ThreeWayPhysics(ForcingBase):
 
 #THIS IS BROKEN!
     def linear_rhs(self, const_state, xvars, xhats):
+        """Not implemented: raises NotImplementedError."""
         raise NotImplementedError

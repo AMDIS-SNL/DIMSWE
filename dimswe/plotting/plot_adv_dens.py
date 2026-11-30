@@ -1,3 +1,9 @@
+"""Plotting driver for advection-density model runs.
+
+Reads a saved checkpoint file, plots diagnostic statistics, produces animations of all
+state/diagnostic variables, and optionally saves static snapshots. The entry point is
+``plot_adv_dens``.
+"""
 from ..models import get_model
 from ..logger import Logger
 
@@ -13,6 +19,14 @@ def is_positivity_field(name):
 
 
 def plot_adv_dens(parameters):
+    """Load an advection-density model checkpoint and produce all configured plots and animations.
+
+    Reads the HDF5 checkpoint named by parameters['output']['outfile_name'], plots each
+    statistic with ``plot_statistic`` (and positivity statistics with
+    ``plot_positivity_statistics``), animates every state and diagnostic variable with
+    ``animate_scalar2D``, and, when parameters['plot']['static_plots'] is True, also saves
+    per-step PNG images with ``plot_variable``.
+    """
     #load mesh
     logger = Logger(parameters)
     set_dimension(parameters)

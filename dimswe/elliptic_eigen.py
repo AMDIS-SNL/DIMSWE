@@ -1,6 +1,8 @@
-"""Hodge Laplacian eigenproblems for k-forms (TODO-elliptic §4.11), with the variable coefficients of §4.10.
+"""Hodge Laplacian eigenproblems for k-forms, with variable coefficients.
 
-Find lambda and (sigma, u) != 0 with (in the symmetric sign convention of dimswe.elliptic)
+The coefficients are those of dimswe.elliptic_coefficients.
+
+Find lambda and (sigma, u) != 0 with (in the symmetric sign convention of dimswe.elliptic)::
 
     -(sigma, tau) + (u, d tau)              = 0
      (d sigma, v) + (d u, d v)              = lambda (u, v)
@@ -15,7 +17,7 @@ eigenvalues of the singular M are mapped to 0 by shift-and-invert, far from the 
 Only homogeneous BCs: essential ones are DirichletBCs on sigma and u (restricted out of the
 problem, or shifted far away with bc_shift), natural ones need no terms; periodic directions are
 handled by the mesh. Harmonic forms are the eigenvalue-0 eigenvectors (0, h); they are either
-kept (their count is reported and compared with the Kunneth rule of §1.4) or deflated.
+kept (their count is reported and compared with the Kunneth rule of dimswe.harmonic_forms) or deflated.
 
 exact_box_eigenvalues gives the exact spectrum on boxes with one BC type per face (pure Python).
 """
@@ -72,7 +74,8 @@ def _direction_kinds(dim, periodic_dirs, face_bcs):
 def direction_modes(length, kind, in_index_set, count):
     """The `count` smallest 1D eigenvalues (with multiplicity) of one direction's factor.
 
-    For the component dx^I and direction x_i (TODO-elliptic §4.11):
+    For the component dx^I and direction x_i:
+
     - periodic: (2 pi m / L)^2, m >= 0, one mode at m = 0 and two (cos, sin) otherwise;
     - both faces essential: i in I -> cos, m >= 0; i not in I -> sin, m >= 1, value (m pi / L)^2;
     - both faces natural: i in I -> sin, m >= 1; i not in I -> cos, m >= 0;
@@ -96,7 +99,7 @@ def direction_modes(length, kind, in_index_set, count):
 def exact_box_eigenvalues(k, dim, lengths, periodic_dirs, face_bcs, n):
     """The n smallest Hodge Laplacian eigenvalues of k-forms on a box, with multiplicities.
 
-    Eigenforms separate into components f(x) dx^I with |I| = k and f a product of 1D factors
+    Eigenforms separate into components f(x) dx^I with ``|I| = k`` and f a product of 1D factors
     (direction_modes), so lambda = sum_i lambda_i and the spectrum is the multiset union over I.
     The result does not depend on the 2D complex (the proxies are isometries).
 
@@ -141,10 +144,12 @@ def constant_coefficient_spectrum(k, dim, lengths, periodic_dirs, face_bcs, n, m
     """Exact spectrum of -(mu sigma, tau) + ... + (kappa du, dv) + (c u, v) = lambda (u, v) on a box.
 
     For constant scalar mu, kappa, c the eigenforms are those of the unweighted problem:
+
     - k = 0 (only d u): lambda = kappa lambda_0 + c;
     - k = dim (only delta u): lambda = lambda_0 / mu + c;
-    - 0 < k < dim: lambda_0 = |d u|^2 + |delta u|^2 splits into exact and coexact modes, which a
+    - 0 < k < dim: lambda_0 = ``|d u|^2 + |delta u|^2`` splits into exact and coexact modes, which a
       box spectrum does not separate; only kappa = 1/mu has a closed form (lambda_0 kappa + c).
+
     Returns the n smallest eigenvalues, or None when there is no closed form.
     """
     base = exact_box_eigenvalues(k, dim, lengths, periodic_dirs, face_bcs, n)
@@ -176,7 +181,7 @@ class EigenConfig:
         tolerance: SLEPc convergence tolerance.
         max_it: SLEPc iteration limit (None: default).
         deflate_harmonic: deflate the known harmonic forms (0, h) instead of computing them.
-        zero_tolerance: |lambda| below this counts as a zero eigenvalue.
+        zero_tolerance: ``|lambda|`` below this counts as a zero eigenvalue.
         bc_shift: eigenvalue given to essential-BC rows when the problem is not restricted
             (Firedrake LinearEigenproblem), chosen far above any target window.
     """
@@ -381,7 +386,7 @@ class HodgeLaplacianEigenproblem():
         return self.eigenvalues
 
     def _setup_iterative_inner_solve(self, solver):
-        """Riesz-map preconditioner for the shift-and-invert inner solve (TODO-elliptic §4.12).
+        """Riesz-map preconditioner for the shift-and-invert inner solve.
 
         The ST's KSP solves (A - target M) x = b. Its preconditioner matrix is the assembled,
         weighted Riesz matrix (riesz_form: SPD, with the essential BC rows set to the identity), and
@@ -407,7 +412,7 @@ class HodgeLaplacianEigenproblem():
         return mode
 
     def num_zero_eigenvalues(self):
-        """Number of computed eigenvalues with |lambda| < zero_tolerance."""
+        """Number of computed eigenvalues with ``|lambda| < zero_tolerance``."""
         return sum(1 for value in self.eigenvalues if abs(value) < self.eigen.zero_tolerance)
 
     def exact_eigenvalues(self):
@@ -496,7 +501,7 @@ class HodgeLaplacianEigenproblem():
         self.statistics = {name: numpy.zeros(1) for name in self.get_statistics_list()}
 
     def compute_statistics(self, step=0, stat_step=0):
-        """Fill the statistics after solve(). eigenvalue_errors = |lambda_h - lambda| / max(1, lambda)."""
+        """Fill the statistics after solve(). ``eigenvalue_errors = |lambda_h - lambda| / max(1, lambda)``."""
         if not self.statistics:
             self.create_statistics()
         stats = self.statistics

@@ -1,3 +1,8 @@
+"""Plotting driver for Maxwell model runs.
+
+Reads a saved checkpoint file and plots diagnostic statistics. The entry point is
+``plot_maxwell``, which requires ``pyvista`` at runtime.
+"""
 from ..models import get_model
 from ..logger import Logger
 from ..parameters import get_parameters
@@ -9,6 +14,13 @@ import numpy as np
 
 
 def plot_maxwell(parameters):
+    """Load a Maxwell-model checkpoint and plot all statistics to PNG files.
+
+    Imports ``pyvista`` lazily so that importing ``dimswe.plotting`` does not require it.
+    Reads statistics from the HDF5 checkpoint file named by parameters['output']['outfile_name']
+    and calls ``plot_statistic`` for each. Note: ``get_initial_condition`` and ``get_dynamics``
+    referenced in the function body are not imported; this function raises ``NameError`` if called.
+    """
     # imported here so that importing dimswe.plotting does not require pyvista
     import pyvista as pv
 

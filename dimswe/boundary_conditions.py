@@ -1,17 +1,18 @@
-"""Boundary handling for elliptic problems on DIMSWE's box-shaped meshes (TODO-elliptic §4.2).
+"""Boundary handling for elliptic problems on DIMSWE's box-shaped meshes.
 
-Logical face names (independent of the Firedrake numbering):
+Logical face names (independent of the Firedrake numbering)::
 
-| direction | side 0 (low coordinate) | side 1 (high coordinate) |
-|-----------|-------------------------|--------------------------|
-| x         | left                    | right                    |
-| y         | bottom                  | top                      |
-| z         | back                    | front                    |
+    | direction | side 0 (low coordinate) | side 1 (high coordinate) |
+    |-----------|-------------------------|--------------------------|
+    | x         | left                    | right                    |
+    | y         | bottom                  | top                      |
+    | z         | back                    | front                    |
 
 Note that in 3D the logical 'bottom'/'top' are the y faces; the z faces are 'back'/'front' even
 though, on extruded meshes, Firedrake calls them "bottom"/"top" (ds_b/ds_t).
 
 Firedrake subdomain ids, for the meshes built by dimswe.meshes.build_mesh:
+
 - 1D/2D ("consecutive" numbering): ids are numbered 1, 2, ... over the *bounded*
   (non-periodic) directions in x, y order, low side first. This matches IntervalMesh
   (1: x0, 2: x1), RectangleMesh (1-4: x0, x1, y0, y1) and PeriodicRectangleMesh(direction='x')
@@ -22,12 +23,13 @@ Firedrake subdomain ids, for the meshes built by dimswe.meshes.build_mesh:
 - 3D extruded (Q-family hexahedra): the base mesh ids (consecutive rule over x, y) are used with
   ds_v, and the z faces are ds_b/ds_t ("bottom"/"top" for DirichletBC).
 - fully periodic meshes: no boundary.
+
 These rules (build_face_registry) are only the expected layout: Firedrake has changed the
 numbering of partially periodic meshes between versions, so get_boundary_registry detects the
 actual marker of every face geometrically (detect_face_ids). verify_boundary_registry checks the numbering
 geometrically against the installed Firedrake.
 
-Each face carries exactly one BC type, 'essential' or 'natural' (TODO-elliptic §1.1, §1.3).
+Each face carries exactly one BC type, 'essential' or 'natural'.
 """
 from dataclasses import dataclass
 from typing import Tuple, Union
@@ -135,7 +137,7 @@ def get_boundary_registry(mesh, mesh_type, periodic_directions=None):
         periodic_directions: periodic directions; defaults to mesh.periodic_directions as
             recorded by dimswe.meshes.annotate_mesh.
 
-    'file' meshes have no logical faces; per-face BCs on them are deferred (TODO-elliptic §8).
+    'file' meshes have no logical faces; per-face BCs on them are not supported yet.
     """
     dim = get_mesh_type_dimension(mesh_type)
     if dim is None:
@@ -182,7 +184,7 @@ def _radial_candidates(mesh):
 
 
 def radial_face_registry(mesh, mesh_type):
-    """Faces of a disk/annulus/ball (TODO-elliptic §4.14), detected by radius about the origin.
+    """Faces of a disk/annulus/ball, detected by radius about the origin.
 
     Every non-empty boundary piece (_radial_candidates) belongs to 'outer' (disk, ball) or, for the
     annulus, to 'inner' or 'outer' depending on whether its mean radius is below or above the mean
@@ -406,7 +408,7 @@ def faces_of_type(registry, face_bcs, bc_type):
 def face_bcs_by_direction(registry, face_bcs):
     """Group the face BC types by direction: {direction: (type on side 0, type on side 1)}.
 
-    Periodic directions are absent. This is the form the harmonic-form rule (TODO-elliptic §1.4)
+    Periodic directions are absent. This is the form the harmonic-form rule
     needs.
     """
     grouped = {}
@@ -513,11 +515,13 @@ def _data_in_space(value, V):
 
 
 def build_natural_terms(tau, v, faces, g_u, g_du, k, dim, complex, n, degree=None):
-    """Weak boundary terms of the natural BCs (TODO-elliptic §1.1, §1.6).
+    """Weak boundary terms of the natural BCs.
 
-    Returns the pair (sigma_term, u_term) with
+    Returns the pair (sigma_term, u_term) with::
+
         sigma_term = - sum_faces int_face B_{k-1}(tau, g_u)   (rhs of the sigma equation)
         u_term     = + sum_faces int_face B_k(v, g_du)        (rhs of the u equation)
+
     where B_j is dimswe.differential_forms.boundary_pairing. Either entry is the integer 0 when
     it vanishes: homogeneous data, no natural faces, k = 0 (no sigma, tau is ignored) or k = n
     (d u = 0).
@@ -526,9 +530,9 @@ def build_natural_terms(tau, v, faces, g_u, g_du, k, dim, complex, n, degree=Non
         tau: test function for sigma ((k-1)-form), ignored when k = 0.
         v: test function for u (k-form).
         faces: iterable of natural BoundaryFaces.
-        g_u: data for tr *u, given as the full k-form field u_D; None, one expression, or dict
+        g_u: data for ``tr *u``, given as the full k-form field u_D; None, one expression, or dict
             face name -> expression.
-        g_du: data for tr *du, given as the full (k+1)-form field (du)_D; same conventions.
+        g_du: data for ``tr *du``, given as the full (k+1)-form field (du)_D; same conventions.
         k, dim, complex: form degree, dimension and 2D complex.
         n: outward unit normal (FacetNormal of the mesh).
         degree: optional quadrature degree for the facet integrals.

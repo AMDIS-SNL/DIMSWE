@@ -1,3 +1,24 @@
+"""Dynamics classes that assemble brackets, Hamiltonians, and forcings into evolution equations.
+
+This module provides the top-level objects consumed by the time-stepping layer.  A
+dynamics object owns the full mixed function space (state variables plus auxiliary
+variables), handles coefficient management, and exposes ``rhs`` / ``linear_rhs``
+methods that the time stepper calls at each stage.
+
+``Dynamics`` – abstract base class providing space and variable bookkeeping:
+mixed-space construction, test/trial function factories, coefficient accessors, and
+helpers consumed by the time stepper (``get_x_var``, ``get_full_var``, etc.).
+
+``AdvDensCF_H1_Dynamics`` – the H1 (CG velocity) curl-form formulation for advected
+densities.  Assembles the vorticity/rotation flux term directly (without a Poisson
+bracket object) and delegates to a list of forcing terms.  ``linear_rhs`` raises
+``NotImplementedError``.
+
+``MetriplecticDynamics`` – the metriplectic (CF or LP) formulation.  Holds lists of
+Poisson brackets, metric brackets, a Hamiltonian, and an entropy functional, plus
+forcing terms.  Auxiliary variables from all components are merged into a single mixed
+auxiliary space.  ``linear_rhs`` raises ``NotImplementedError``.
+"""
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF
 from firedrake import Function, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
 from .ufl_helpers import skewgrad, curl2D, rot2D
@@ -6,8 +27,45 @@ import numpy as np
 import scipy as sp
 
 class Dynamics():
+    """Abstract base providing function-space and variable bookkeeping for dynamics objects.
+
+    Concrete subclasses must populate the following attributes before any accessor is
+    called (typically in ``__init__``):
+
+    Attributes:
+        xspacelist: list of Firedrake ``FunctionSpace`` objects for the state variables.
+        xvarlist: list of state variable name strings.
+        auxspacelist: list of Firedrake ``FunctionSpace`` objects for auxiliary variables.
+        auxvarlist: list of auxiliary variable name strings.
+        fullspacelist: ``xspacelist + auxspacelist``.
+        fullvarlist: ``xvarlist + auxvarlist``.
+        coeffspacelist: list of Firedrake ``FunctionSpace`` objects for optimizable
+            coefficients.
+        coefflist: list of coefficient name strings.
+        has_aux: ``True`` if ``auxspacelist`` is non-empty.
+        has_coeff: ``True`` if ``coeffspacelist`` is non-empty.
+        xspace: ``MixedFunctionSpace`` over ``xspacelist`` (or ``None``).
+        auxspace: ``MixedFunctionSpace`` over ``auxspacelist`` (or ``None``).
+        fullspace: ``MixedFunctionSpace`` over ``fullspacelist`` (or ``None``).
+        coeffspace: ``MixedFunctionSpace`` over ``coeffspacelist`` (or ``None``).
+        x_size: dimension of ``xspace``.
+        forcing_terms: list of ``ForcingBase`` objects used by ``set_coeffs`` and
+            ``get_coeff_bounds`` / ``get_coeff_scaling_factors``.
+    """
 
     def get_x_var(self, varname):
+        """Allocate a new state Function and return split sub-functions.
+
+        Args:
+            varname: string label passed to the Firedrake ``Function`` constructor.
+
+        Returns:
+            A tuple ``(x, x_sub, x_split)`` where ``x`` is the monolithic
+            ``MixedFunctionSpace`` Function, ``x_sub`` maps variable names to
+            ``x.sub(i)`` (for assignment), and ``x_split`` maps variable names to
+            UFL ``split(x)[i]`` (for form assembly).  Returns ``(None, {}, {})``
+            when ``xspace`` is ``None``.
+        """
 
         if not (self.xspace is None):
             x = Function(self.xspace, name=varname)
@@ -26,6 +84,22 @@ class Dynamics():
 
 
     def get_full_var(self, varname, split_x_and_aux=False):
+        """Allocate a new full (state + aux) Function and return split sub-functions.
+
+        Args:
+            varname: string label for the Firedrake Function.
+            split_x_and_aux: if ``True``, allocate separate Functions for the state
+                and auxiliary blocks and return them as a two-element list; if
+                ``False`` (default), allocate a single monolithic Function over the
+                full space.
+
+        Returns:
+            A tuple ``(funcs, sub, split_vars)`` where ``funcs`` is a list of one
+            or two Firedrake Functions, ``sub`` maps all variable names to
+            ``.sub(i)`` views, and ``split_vars`` maps all variable names to UFL
+            split components.  Returns ``(None, {}, {})`` when ``fullspace`` is
+            ``None``.
+        """
 
         if not (self.fullspace is None):
             if split_x_and_aux:
@@ -63,6 +137,15 @@ class Dynamics():
             return None, {}, {}
 
     def get_aux_var(self, varname):
+        """Allocate a new auxiliary-variable Function and return split sub-functions.
+
+        Args:
+            varname: string label for the Firedrake Function.
+
+        Returns:
+            A tuple ``(aux, aux_sub, aux_split)`` analogous to ``get_x_var``.
+            Returns ``(None, {}, {})`` when ``auxspace`` is ``None``.
+        """
         if not (self.auxspace is None):
             aux = Function(self.auxspace, name=varname)
             aux_sub = {}
@@ -81,6 +164,15 @@ class Dynamics():
 #THIS IGNORES THAT THERE MIGHT BE PARAMETERS IN DYNAMICS (ex. through the Hamiltonian, etc.)
 #THIS IS AN EASY EXTENSION AS NEEDED...
     def get_coeff_var(self, varname):
+        """Allocate a new coefficient Function and return split sub-functions.
+
+        Args:
+            varname: string label for the Firedrake Function.
+
+        Returns:
+            A tuple ``(coeff, coeff_sub, coeff_split)`` analogous to ``get_x_var``.
+            Returns ``(None, {}, {})`` when ``coeffspace`` is ``None``.
+        """
 
         if not (self.coeffspace is None):
             coeff = Function(self.coeffspace, name=varname)
@@ -97,6 +189,14 @@ class Dynamics():
             return None, {}, {}
 
     def get_coeff_test_trial_vars(self):
+        """Return test and trial functions for the coefficient space.
+
+        Returns:
+            A tuple ``(coeff_test, coeff_test_subs, coeff_trial, coeff_trial_subs)``
+            where ``coeff_test_subs`` and ``coeff_trial_subs`` map coefficient names
+            to individual ``TestFunctions`` / ``TrialFunctions`` components.
+            Returns ``(None, {}, None, {})`` when ``coeffspace`` is ``None``.
+        """
         if not (self.coeffspace is None):
             coeff_trial = TrialFunction(self.coeffspace)
             coeff_trials = TrialFunctions(self.coeffspace)
@@ -112,27 +212,41 @@ class Dynamics():
             return None, {}, None, {}
 
     def get_x_spaces(self,):
+        """Return the list of state-variable function spaces."""
         return self.xspacelist
 
     def get_full_spaces(self,):
+        """Return the list of full (state + aux) function spaces."""
         return self.fullspacelist
 
     def get_aux_spaces(self):
+        """Return the list of auxiliary-variable function spaces."""
         return self.auxspacelist
 
     def get_coeff_spaces(self):
+        """Return the list of optimizable coefficient function spaces."""
         return self.coeffspacelist
 
     def get_x_var_list(self):
+        """Return the ordered list of state variable name strings."""
         return self.xvarlist
 
     def get_full_var_list(self):
+        """Return the ordered list of full (state + aux) variable name strings."""
         return self.fullvarlist
 
     def get_coeff_list(self):
+        """Return the ordered list of optimizable coefficient name strings."""
         return self.coefflist
 
     def get_x_test_vars(self):
+        """Return a ``TestFunction`` and a dict of per-component test functions for the state space.
+
+        Returns:
+            A tuple ``(xhat, xhat_subs)`` where ``xhat`` is a single ``TestFunction``
+            over the full mixed state space and ``xhat_subs`` maps variable names to
+            the corresponding ``TestFunctions`` components.
+        """
         xhat = TestFunction(self.xspace)
         xhats = TestFunctions(self.xspace)
         xhat_subs = {}
@@ -141,6 +255,13 @@ class Dynamics():
         return xhat, xhat_subs
 
     def get_x_trial_vars(self):
+        """Return a ``TrialFunction`` and a dict of per-component trial functions for the state space.
+
+        Returns:
+            A tuple ``(xtrial, xtrial_subs)`` where ``xtrial`` is a single
+            ``TrialFunction`` and ``xtrial_subs`` maps variable names to
+            ``TrialFunctions`` components.
+        """
         xtrial = TrialFunction(self.xspace)
         xtrials = TrialFunctions(self.xspace)
         xtrial_subs = {}
@@ -149,6 +270,18 @@ class Dynamics():
         return xtrial, xtrial_subs
 
     def get_full_test_vars(self, split_x_and_aux=False):
+        """Return test functions for the full (state + aux) space.
+
+        Args:
+            split_x_and_aux: if ``True``, return separate ``TestFunction`` objects
+                for the state and auxiliary blocks; if ``False`` (default), return a
+                single ``TestFunction`` over the full mixed space.
+
+        Returns:
+            A tuple ``(hats, hat_subs)`` where ``hats`` is a list of one or two
+            Firedrake ``TestFunction`` objects and ``hat_subs`` maps all variable
+            names to their individual test-function components.
+        """
         if split_x_and_aux:
             xhat = TestFunction(self.xspace)
             xhats = TestFunctions(self.xspace)
@@ -174,6 +307,16 @@ class Dynamics():
             return [xhat,], xhat_subs
 
     def get_full_trial_vars(self, split_x_and_aux=False):
+        """Return trial functions for the full (state + aux) space.
+
+        Args:
+            split_x_and_aux: if ``True``, return separate ``TrialFunction`` objects
+                for the state and auxiliary blocks; if ``False`` (default), return a
+                single ``TrialFunction`` over the full mixed space.
+
+        Returns:
+            A tuple ``(trials, trial_subs)`` analogous to ``get_full_test_vars``.
+        """
         if split_x_and_aux:
             xtrial = TrialFunction(self.xspace)
             xtrials = TrialFunctions(self.xspace)
@@ -199,6 +342,12 @@ class Dynamics():
             return [xtrial,], xtrial_subs
 
     def get_aux_test_vars(self):
+        """Return a ``TestFunction`` and per-component dict for the auxiliary space.
+
+        Returns:
+            A tuple ``(auxhat, auxhat_subs)``; returns ``(None, {})`` when there
+            are no auxiliary variables.
+        """
         if self.has_aux:
             auxhat = TestFunction(self.auxspace)
             auxhats = TestFunctions(self.auxspace)
@@ -210,6 +359,12 @@ class Dynamics():
             return None, {}
 
     def get_aux_trial_vars(self):
+        """Return a ``TrialFunction`` and per-component dict for the auxiliary space.
+
+        Returns:
+            A tuple ``(auxtrial, auxtrial_subs)``; returns ``(None, {})`` when there
+            are no auxiliary variables.
+        """
         if self.has_aux:
             auxtrial = TrialFunction(self.auxspace)
             auxtrials = TrialFunctions(self.auxspace)
@@ -223,18 +378,37 @@ class Dynamics():
 #THIS IGNORES THAT THERE MIGHT BE PARAMETERS IN DYNAMICS (ex. through the Hamiltonian, etc.)
 #THIS IS AN EASY EXTENSION AS NEEDED..
     def set_coeffs(self, parameters, coeff):
+        """Distribute parameter values to all forcing terms that own coefficients.
+
+        Iterates over ``forcing_terms`` and calls ``term.set_coeffs`` for each term
+        that reports ``has_coeff() == True``.
+
+        Args:
+            parameters: dict of parameter dicts, keyed by ``term.name``.
+            coeff: dict of Firedrake coefficient Functions updated in-place.
+        """
         if self.has_coeff:
             for term in self.forcing_terms:
                 if term.has_coeff():
                     term.set_coeffs(parameters[term.name], coeff)
 
     def get_x_size(self):
+        """Return the total number of degrees of freedom in the state space."""
         return self.x_size
 
     def get_coeff_size(self):
+        """Return the total number of degrees of freedom in the coefficient space."""
         return self.coeff_size
 
     def get_coeff_bounds(self):
+        """Return concatenated lower and upper bounds for all optimizable coefficients.
+
+        Collects bounds from every forcing term that reports ``has_coeff() == True``
+        and stacks them into a pair of numpy arrays.
+
+        Returns:
+            A tuple ``(lbs, ubs)`` of 1-D numpy arrays.
+        """
         lbs = []
         ubs = []
         for term in self.forcing_terms:
@@ -245,6 +419,12 @@ class Dynamics():
         return np.hstack(lbs), np.hstack(ubs)
 
     def get_coeff_scaling_factors(self):
+        """Return concatenated scaling factors for all optimizable coefficients.
+
+        Returns:
+            A 1-D numpy array of scaling factors, one per coefficient degree of
+            freedom, collected from all forcing terms that have coefficients.
+        """
         scales = []
         for term in self.forcing_terms:
             if term.has_coeff():
@@ -253,6 +433,12 @@ class Dynamics():
         return np.hstack(scales)
 #FIGURE OUT SOMETHING BETTER HERE...
     def get_ic_bounds(self):
+        """Return initial-condition bounds for PDE-constrained optimization.
+
+        Returns:
+            ``None`` (not yet implemented; a future version will return
+            ``scipy.optimize.Bounds`` objects).
+        """
         return None
         #SOMETHING LIKE THIS, WITH LB/RB AS DENSE ARRAYS!
         #sp.optimize.Bounds(lb=-inf,rb=inf,keep_feasible=True)
@@ -350,6 +536,33 @@ class Dynamics():
 
 
 class AdvDensCF_H1_Dynamics(Dynamics):
+    """H1 (CG velocity) curl-form dynamics for advected densities.
+
+    Implements the curl-form formulation for advected-density shallow-water models
+    using continuous-Galerkin velocity ``v`` (the H1 formulation).  The momentum
+    equation uses a vorticity-flux term assembled directly from the Hamiltonian
+    functional derivatives (no Poisson bracket object), and each density is
+    advected via a divergence form with an optional split-form stabilization.
+
+    Auxiliary variables are collected from the ``forcing_terms`` list; the
+    Hamiltonian's functional derivatives are computed on the fly in ``_rhs``
+    rather than stored as auxiliary variables.
+
+    ``linear_rhs`` raises ``NotImplementedError``.
+
+    Args:
+        parameters: configuration dict; reads ``mesh.dim`` and
+            ``spatial-discretization.use_split_form``.
+        mesh: Firedrake ``Mesh`` object.
+        spaces: Firedrake spaces object.
+        vars: variable-set object providing the active density names, variable
+            list, and ``get_total_density_expr``.
+        hamiltonian: a ``ThermalShallowWater_Hamiltonian_CF`` instance used to
+            compute ``F``, ``B_h``, and ``B_S`` via ``compute_raw_dfdx_expressions``.
+        forcing_terms: list of ``ForcingBase`` instances (e.g. ``Hyperviscosity``).
+        logger: logging object with an ``output(message, level)`` method.
+    """
+
     def __init__(self, parameters, mesh, spaces, vars, hamiltonian, forcing_terms, logger):
         self.mesh = mesh
         self.spaces = spaces
@@ -415,6 +628,15 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             self.fullsize = self.fullspace.dim()
 
     def initialize(self, x, varexpr):
+        """Initialize all state variables, forcing terms, coriolis, and bottom topography.
+
+        Args:
+            x: dict of Firedrake Functions for the state variables, passed to
+                ``variableset.initialize``.
+            varexpr: dict of UFL expressions; reads ``'coriolis'`` and
+                ``'bottom_topography'`` directly, and passes everything to
+                ``variableset.initialize`` and each forcing term's ``initialize``.
+        """
         self.variableset.initialize(varexpr, x)
         for term in self.forcing_terms:
             term.initialize(varexpr)
@@ -424,6 +646,15 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
 
     def get_aux_var_list(self, terms='all'):
+        """Return auxiliary variable names from the selected forcing terms.
+
+        Args:
+            terms: ``'all'`` to collect from every forcing term, or a list of term
+                name strings to restrict the query.
+
+        Returns:
+            A flat list of auxiliary variable name strings.
+        """
         aux_var_list = []
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:
@@ -432,6 +663,18 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
 
     def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
+        """Collect auxiliary-variable weak-form pairs from the selected forcing terms.
+
+        Args:
+            x: dict of current state variables.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of coefficient functions.
+            xhats: dict of test functions.
+            terms: ``'all'`` or a list of forcing term name strings.
+
+        Returns:
+            A dict mapping auxiliary variable names to ``[lhs_form, rhs_form]`` pairs.
+        """
         expressions = {}
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:
@@ -442,6 +685,24 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
 
     def _rhs(self, xvars, t, coeff, xhats):
+        """Assemble the core H1 curl-form model RHS (without forcing terms).
+
+        Computes the vorticity/rotation flux term for the velocity equation and the
+        density advection terms.  For 1-D and 3-D meshes this raises
+        ``NotImplementedError``.  Uses ``hamiltonian.compute_raw_dfdx_expressions``
+        to obtain ``F``, ``B_h``, and ``B_S`` without a separate auxiliary-variable
+        solve.
+
+        Args:
+            xvars: dict of state UFL functions; reads ``'v'``, the density fields,
+                and quantities needed by ``total_density_func``.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of coefficient functions.
+            xhats: dict of test functions keyed like ``xvars``.
+
+        Returns:
+            A UFL form for the H1 model contribution to the evolution equations.
+        """
 
         v = xvars['v']
         total_dens = self.total_density_func(xvars)
@@ -473,6 +734,21 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         return rhs_expr
 
     def rhs(self, xvars, t, coeff, xhats, terms='all'):
+        """Assemble the full H1 dynamics RHS, including all selected forcing terms.
+
+        Calls ``_rhs`` for the core model contribution, then accumulates ``term.rhs``
+        for each selected forcing term.
+
+        Args:
+            xvars: dict of state UFL functions.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of coefficient functions.
+            xhats: dict of test functions.
+            terms: ``'all'`` or a list of term name strings to include.
+
+        Returns:
+            A UFL form: the sum of the model and selected forcing contributions.
+        """
         self.logger.output('computing rhs', 1)
         rhs = 0
         if terms == 'all' or 'model' in terms:
@@ -484,6 +760,14 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         self.logger.output('computing rhs', 1)
 
     def linear_rhs(self, const_state, xstar, xhats, terms='all'):
+        """Not implemented: raises NotImplementedError.
+
+        Args:
+            const_state: linearization-point state dict.
+            xstar: perturbation state dict.
+            xhats: dict of test functions.
+            terms: term filter (not used).
+        """
         raise NotImplementedError
 
 
@@ -493,6 +777,38 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
 
 class MetriplecticDynamics(Dynamics):
+    """Metriplectic dynamics assembling Poisson brackets, metric brackets, Hamiltonian, entropy, and forcings.
+
+    This is the main dynamics class for the CF and LP formulations.  It holds:
+
+    - ``poisson_brackets`` – list of ``PoissonBracket`` instances contributing the
+      Hamiltonian (conservative) part of the RHS.
+    - ``metric_brackets`` – list of ``BracketBase`` instances contributing the
+      dissipative (entropy-producing) part.
+    - ``hamiltonian`` – a ``FunctionalBase`` instance whose functional derivatives
+      are computed as auxiliary variables before each RHS assembly.
+    - ``entropy`` – a ``FunctionalBase`` instance (typically ``EmptyEntropy``);
+      its derivatives are also auxiliary variables.
+    - ``forcing_terms`` – list of ``ForcingBase`` instances for physics outside the
+      geometric-mechanics framework.
+
+    Auxiliary variables from all components are merged into a single mixed space.
+    ``linear_rhs`` raises ``NotImplementedError``.
+
+    Args:
+        parameters: configuration dict; not used directly in ``__init__`` beyond
+            coefficient/space setup.
+        mesh: Firedrake ``Mesh`` object.
+        spaces: Firedrake spaces object (or ``None`` during symbolic tracing).
+        vars: variable-set object.
+        poisson_brackets: list of ``PoissonBracket`` instances.
+        metric_brackets: list of metric ``BracketBase`` instances.
+        hamiltonian: Hamiltonian ``FunctionalBase`` instance.
+        entropy: entropy ``FunctionalBase`` instance.
+        forcing_terms: list of ``ForcingBase`` instances.
+        logger: logging object with an ``output(message, level)`` method.
+    """
+
     def __init__(self, parameters, mesh, spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger):
 
         self.mesh = mesh
@@ -564,9 +880,23 @@ class MetriplecticDynamics(Dynamics):
 
 #THIS IS A HORRIBLE HACK FOR MAXWELL
     def get_max_wavespeed(self):
+        """Return the speed of light as a placeholder maximum wave speed.
+
+        Returns:
+            ``scipy.constants.c`` (the speed of light in m/s); this is a temporary
+            stand-in and is not meaningful for shallow-water models.
+        """
         return sp.constants.c
 
     def initialize(self, x, varexpr):
+        """Initialize the variable set, all brackets, and all forcing terms.
+
+        Args:
+            x: dict of Firedrake Functions for the state variables.
+            varexpr: dict of UFL initialization expressions passed to
+                ``vars.initialize``, each bracket's ``initialize``, and each
+                forcing term's ``initialize``.
+        """
 
         self.vars.initialize(varexpr, x)
         for bracket in self.poisson_brackets:
@@ -577,6 +907,19 @@ class MetriplecticDynamics(Dynamics):
             term.initialize(varexpr)
 
     def get_aux_var_list(self, terms='all'):
+        """Return all auxiliary variable names for the selected terms.
+
+        Combines the ``q``-type auxiliary variables from brackets (via
+        ``get_q_aux_var_list``) with the functional-derivative auxiliary variables
+        from the Hamiltonian and entropy (via ``get_dfdx_aux_var_list``), plus
+        variables from any selected forcing terms.
+
+        Args:
+            terms: ``'all'`` or a list of term name strings.
+
+        Returns:
+            A flat list of auxiliary variable name strings.
+        """
         aux_var_list = []
         if terms == 'all' or 'model' in terms:
             aux_var_list += self.get_q_aux_var_list()
@@ -588,6 +931,22 @@ class MetriplecticDynamics(Dynamics):
 
 
     def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
+        """Collect all auxiliary-variable weak-form pairs from selected model components.
+
+        Calls ``compute_q_expressions`` and ``compute_dfdx_expressions`` for the
+        model (when ``'model' in terms``), then each selected forcing term's
+        ``compute_aux_expressions``.
+
+        Args:
+            x: dict of current state variables.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of coefficient functions.
+            xhats: dict of test functions.
+            terms: ``'all'`` or a list of term name strings.
+
+        Returns:
+            A dict mapping auxiliary variable names to ``[lhs_form, rhs_form]`` pairs.
+        """
         expressions = {}
         if terms == 'all' or 'model' in terms:
             self.compute_q_expressions(x, t, coeff, xhats, expressions)
@@ -598,6 +957,12 @@ class MetriplecticDynamics(Dynamics):
         return expressions
 
     def get_q_aux_var_list(self):
+        """Return auxiliary variable names owned by the Poisson and metric brackets.
+
+        Returns:
+            A flat list of name strings from all Poisson and metric bracket
+            ``get_aux_vars_list()`` calls (e.g. ``['q']`` for the CF bracket).
+        """
         q_aux_var_list = []
         for bracket in self.poisson_brackets:
             q_aux_var_list = q_aux_var_list + bracket.get_aux_vars_list()
@@ -606,16 +971,44 @@ class MetriplecticDynamics(Dynamics):
         return q_aux_var_list
 
     def get_dfdx_aux_var_list(self):
+        """Return auxiliary variable names owned by the Hamiltonian and entropy.
+
+        Returns:
+            A flat list of name strings from the Hamiltonian's and entropy's
+            ``get_aux_vars_list()`` calls (e.g. ``['u', 'B_h', 'B_S']`` for the
+            LP Hamiltonian).
+        """
         dfdx_aux_var_list = []
         dfdx_aux_var_list = dfdx_aux_var_list + self.hamiltonian.get_aux_vars_list()
         dfdx_aux_var_list = dfdx_aux_var_list + self.entropy.get_aux_vars_list()
         return dfdx_aux_var_list
 
     def compute_dfdx_expressions(self, x, t, coeff, xhats, expressions):
+        """Compute functional-derivative auxiliary expressions for the Hamiltonian and entropy.
+
+        Args:
+            x: dict of current state variables.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of coefficient functions.
+            xhats: dict of test functions.
+            expressions: dict updated in-place with ``[lhs_form, rhs_form]`` pairs.
+        """
         self.hamiltonian.compute_dfdx_expressions(x, t, coeff, xhats, expressions)
         self.entropy.compute_dfdx_expressions(x, t, coeff, xhats, expressions)
 
     def compute_q_expressions(self, x, t, coeff, xhats, expressions):
+        """Compute auxiliary expressions for all Poisson and metric bracket auxiliary variables.
+
+        Delegates to ``bracket.compute_q_expressions`` for each bracket in
+        ``poisson_brackets`` and ``metric_brackets``.
+
+        Args:
+            x: dict of current state variables.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of coefficient functions.
+            xhats: dict of test functions.
+            expressions: dict updated in-place with ``[lhs_form, rhs_form]`` pairs.
+        """
         for bracket in self.poisson_brackets:
             bracket.compute_q_expressions(x, t, coeff, xhats, expressions)
         for metric_bracket in self.metric_brackets:
@@ -624,6 +1017,22 @@ class MetriplecticDynamics(Dynamics):
 #MIGHT NEED SOME GENERALIZATION FOR HIGHER ORDER EC INTEGRATORS?
 
     def rhs(self, xvars, t, coeff, xhats, terms='all'):
+        """Assemble the full metriplectic RHS, including brackets and forcing terms.
+
+        Sums contributions from all selected Poisson brackets, metric brackets, and
+        forcing terms.  The functional-derivative auxiliary variables (``u``, ``B_h``,
+        etc.) must already have been solved for before this method is called.
+
+        Args:
+            xvars: dict of state and auxiliary UFL functions.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of coefficient functions.
+            xhats: dict of test functions.
+            terms: ``'all'`` or a list of term name strings.
+
+        Returns:
+            A UFL form: the sum of all selected bracket and forcing contributions.
+        """
         self.logger.output('computing rhs', 1)
         rhs = 0
         if terms == 'all' or 'model' in terms:
@@ -639,6 +1048,14 @@ class MetriplecticDynamics(Dynamics):
 
 #FIX THIS
     def linear_rhs(self, const_state, xstar, xhats, terms='all'):
+        """Not implemented: raises NotImplementedError.
+
+        Args:
+            const_state: linearization-point state dict.
+            xstar: perturbation state dict.
+            xhats: dict of test functions.
+            terms: term filter (not used).
+        """
         raise NotImplementedError
 #         self.logger.output('computing linear rhs', 1)
 #         linear_rhs = 0
@@ -656,4 +1073,3 @@ class MetriplecticDynamics(Dynamics):
 #                 linear_rhs = linear_rhs + term.linear_rhs(const_state, xstar, xhats)
 #         self.logger.output('computed linear rhs', 1)
 #         return linear_rhs
-

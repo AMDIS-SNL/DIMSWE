@@ -1,4 +1,4 @@
-"""Plots for elliptic Hodge Laplacian runs (TODO-elliptic §4.8).
+"""Plots for elliptic Hodge Laplacian runs.
 
 - plot_elliptic(parameters): static plots of the fields in an elliptic run's sim.h5:
   1D line plots (u_h overlaid with u_exact when known, sigma, p, d u, errors); 2D scalar plots for

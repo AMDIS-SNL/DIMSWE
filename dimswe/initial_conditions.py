@@ -1,3 +1,27 @@
+"""Initial condition classes and factory functions for DIMSWE models.
+
+This module defines initial conditions (ICs) for 1D and 2D advected-density models,
+as well as for the Maxwell (plane-wave) model.  Each IC class inherits from ``IC``
+(the common base) and specifies the domain size (``Lx``, ``Ly``, ``xc``, ``yc``) used
+to build box meshes, the ``const_state`` dict of background values, and ``t0``
+(the initial time).  The two factory functions ``get_advdens_initcond`` and
+``get_maxwell_initcond`` dispatch on ``parameters['initial-conditions']['name']`` and
+return the corresponding IC object.
+
+**1D classes** (all inherit from ``IC1D``):
+
+- ``Gaussian``: smooth bell-shaped fluid-height perturbation.
+- ``RiemannProblem`` (and subclasses): piecewise-constant left/right states for
+  compressible-Euler Riemann problems (Sod, Toro, LeBlanc, etc.).
+
+**2D classes** (all inherit from ``IC2D``):
+
+- ``DensityWave``: geostrophic density wave on a doubly periodic box.
+- ``DoubleVortex``: two Gaussian vortices with Coriolis forcing and optional moist fields.
+- ``TC2``/``TC5``: Williamson/Galewsky-style test cases on a flat-Earth beta-plane.
+- ``IsolatedVortices``, ``GeostrophicTurbulence``, ``GravityWave``, ``Galewsky``:
+  additional 2D test cases (some currently incomplete).
+"""
 from firedrake import as_vector, Constant, SpatialCoordinate, exp, pi, sin, cos, sqrt
 import ufl
 from .physics import qsat
@@ -7,6 +31,32 @@ import scipy as sp
 #AND ACTUALLY CREATE VARIOUS MODELS CLASSES IE MAXWELL, ADV DENS, EULER MAXWELL, ETC.
 #THIS WOULD SIMPLIFY HOW DYNAMICS WORKS...
 def get_advdens_initcond(parameters):
+    """Return the advected-density IC object for the given configuration.
+
+    Dispatches on ``parameters['initial-conditions']['name']`` and constructs the
+    appropriate IC class.  The following names are recognised:
+
+    - ``'gaussian'``, ``'doublevortex'``, ``'TC2'``, ``'TC5'``, ``'galewsky'``,
+      ``'densitywave'``, ``'isolatedvortices'``, ``'geostrophicturbulence'``,
+      ``'gravitywave'``: pass ``parameters`` to the class constructor.
+    - ``'RP1'``, ``'RP2'``, ``'RP3'``: 1D Riemann problems, also pass ``parameters``.
+    - ``'ModifiedSod'``, ``'ToroTest3'``, ``'StationaryContact'``, ``'SlowShock'``,
+      ``'PeakProblem'``, ``'LeBlanc'``, ``'StreamCollision'``, ``'RCVCR'``,
+      ``'VaccumExpansionRight'``, ``'VaccumExpansionLeft'``, ``'ToroTest4'``: these
+      branches reference the undefined name ``params`` instead of ``parameters`` and
+      will raise ``NameError`` if reached.
+
+    Args:
+        parameters: the full cfg dict; reads ``parameters['initial-conditions']['name']``.
+
+    Returns:
+        An IC instance whose ``get_value`` method returns the initial condition fields.
+
+    Raises:
+        ValueError: if the name is not recognised (note: the error message reads
+            ``parameters['initial-condition']['name']``, which is a typo and will itself
+            raise ``KeyError``).
+    """
     if parameters['initial-conditions']['name'] == 'gaussian': return Gaussian(parameters)
     elif parameters['initial-conditions']['name'] == 'doublevortex': return DoubleVortex(parameters)
     elif parameters['initial-conditions']['name'] == 'TC2': return TC2(parameters)
@@ -38,6 +88,22 @@ def get_advdens_initcond(parameters):
     return None
 
 def get_maxwell_initcond(parameters):
+    """Return the Maxwell IC object for the given configuration.
+
+    Dispatches on ``parameters['initial-conditions']['name']``.  Currently only
+    ``'planewave'`` is supported.
+
+    Args:
+        parameters: the full cfg dict; reads ``parameters['initial-conditions']['name']``.
+
+    Returns:
+        A ``PlaneWave`` instance.
+
+    Raises:
+        ValueError: if the name is not ``'planewave'`` (note: the error message reads
+            ``parameters['initial-condition']['name']``, which is a typo and will itself
+            raise ``KeyError``).
+    """
     if parameters['initial-conditions']['name'] == 'planewave': return PlaneWave(parameters)
     else:
         raise ValueError('unknown initial condition ' + parameters['initial-condition']['name'])
@@ -46,14 +112,43 @@ def get_maxwell_initcond(parameters):
 
 
 class IC():
+    """Abstract base class for all initial conditions.
+
+    Subclasses should set ``self.t0`` (initial time), ``self.Lx`` / ``self.Ly`` /
+    ``self.xc`` / ``self.yc`` (domain size and centre), and implement ``get_value``.
+    """
     def set_thermo(self, thermo):
+        """Attach a thermodynamics object used by some IC subclasses.
+
+        Args:
+            thermo: a thermodynamics object (e.g. providing ``get_eta``).
+        """
         self.thermo = thermo
 
     def get_t0(self):
+        """Return the initial time.
+
+        Returns:
+            The initial time ``t0`` as set by the subclass constructor.
+        """
         return self.t0
 
 class PlaneWave(IC):
+    """Electromagnetic plane wave propagating in the z direction, for Maxwell models.
+
+    The wave propagates in the ``+z`` direction with wave number ``k = 2*pi`` and
+    angular frequency ``w = k*c``.  The electric-field amplitudes ``E0x`` and ``E0y``
+    are hard-coded to 1000 V/m.  The domain is the unit cube.
+
+    Args:
+        parameters: the full cfg dict (stored but not read by this constructor).
+    """
     def __init__(self, parameters):
+        """Set up plane-wave parameters and domain size.
+
+        Args:
+            parameters: the full cfg dict.
+        """
         self.parameters = parameters
         self.Lx = 1.0
         self.Ly = 1.0
@@ -75,6 +170,18 @@ class PlaneWave(IC):
         self.t0 = 0.
 
     def get_value(self, mesh, t):
+        """Return the initial electric displacement ``D`` and magnetic field ``B``.
+
+        The fields are ``D = epsilon0 * E`` and ``B = [-Ey, Ex, 0] / c`` where
+        ``Ex = E0x * cos(k*z - w*t + alpha_x)`` and similarly for ``Ey``.
+
+        Args:
+            mesh: Firedrake mesh.
+            t: current time (a Firedrake ``Constant`` or float).
+
+        Returns:
+            Dict with keys ``'D'`` and ``'B'``, each a UFL vector expression.
+        """
         xs = SpatialCoordinate(mesh)
         initcond = {}
         Ex = self.E0x * cos(self.k*xs[2] - self.w*t + self.alpha_x)
@@ -85,16 +192,62 @@ class PlaneWave(IC):
         return initcond
 
 class IC1D(IC):
+    """Base class for 1D initial conditions with tracer support.
+
+    Provides ``gaussian_tracer``, ``square_tracer``, and ``set_tracers`` helpers
+    shared by all 1D IC subclasses.  Subclasses must set ``self.Lx``, ``self.xc``,
+    and ``self.t0``.
+    """
 
     def gaussian_tracer(self, h, x, t):
+        """Return a Gaussian tracer field proportional to the fluid height ``h``.
+
+        The tracer has background value ``0.1*h`` plus a small Gaussian bump centred
+        at ``xc``.
+
+        Args:
+            h: UFL expression for the fluid height.
+            x: tuple of spatial coordinates from ``SpatialCoordinate``.
+            t: current time.
+
+        Returns:
+            UFL expression for the tracer field.
+        """
         s = 0.1 * (1. + 0.05 * exp(-((x[0]-self.xc)*(x[0]-self.xc))/(1./9*0.5*0.5*self.Lx*self.Lx)))
         return s * h
 
     def square_tracer(self, h, x, t):
+        """Return a square (top-hat) tracer field proportional to ``h``.
+
+        The tracer equals ``0.1*h`` in the central third of the domain and zero outside.
+
+        Args:
+            h: UFL expression for the fluid height.
+            x: tuple of spatial coordinates from ``SpatialCoordinate``.
+            t: current time.
+
+        Returns:
+            UFL expression for the tracer field.
+        """
         xscaled = (x[0] - self.xc + self.Lx/2.)/self.Lx
         return ufl.conditional(ufl.gt(xscaled,2./3.), 0.0, ufl.conditional(ufl.lt(xscaled,1./3.), 0.0, 0.1*h))
 
     def set_tracers(self, x, t, initcond):
+        """Populate tracer and DG-tracer entries in ``initcond`` from the cfg.
+
+        Reads ``parameters['model']['tracer_names']`` and ``parameters['model']['dg_tracer_names']``
+        and their corresponding ``initial-conditions`` init-cond keys (``'block'`` or
+        ``'gaussian'``), then adds each tracer field to ``initcond``.
+
+        Args:
+            x: tuple of spatial coordinates from ``SpatialCoordinate``.
+            t: current time.
+            initcond: dict of initial condition fields; must already contain ``'h'``; modified
+                in place to add tracer fields.
+
+        Raises:
+            ValueError: if a tracer init-cond name is not ``'block'`` or ``'gaussian'``.
+        """
         for i,name in enumerate(self.parameters['model']['tracer_names']):
             if self.parameters['initial-conditions']['tracer_init_conds'][i] == 'block':
                 initcond[name] = self.square_tracer(initcond['h'], x, t)
@@ -113,7 +266,22 @@ class IC1D(IC):
 
 
 class RiemannProblem(IC1D):
+    """Base class for 1D Riemann problem initial conditions.
+
+    Defines piecewise-constant left/right states for the compressible Euler equations
+    (density ``rho``, velocity ``v`` / momentum ``m``, and entropy density ``S``).
+    Subclasses set the left/right primitive states (``rhol``, ``rhor``, ``ul``, ``ur``,
+    ``pl``, ``pr``) and the discontinuity position ``xc_discont``.
+
+    Args:
+        parameters: the full cfg dict.
+    """
     def __init__(self, parameters):
+        """Set domain geometry and default thermodynamic parameters.
+
+        Args:
+            parameters: the full cfg dict.
+        """
         self.Lx = 1.0
         self.xc = 0.0
         self.parameters = parameters
@@ -122,6 +290,18 @@ class RiemannProblem(IC1D):
         self.t0 = 0.
 
     def get_value(self, mesh, t):
+        """Return the initial Riemann-problem fields on the mesh.
+
+        Builds piecewise-constant UFL expressions for ``rho``, ``v``, ``m``, and
+        ``S = rho * eta`` using the thermodynamics object ``self.thermo``.
+
+        Args:
+            mesh: Firedrake mesh.
+            t: current time.
+
+        Returns:
+            Dict with keys ``'rho'``, ``'v'``, ``'m'``, ``'S'``.
+        """
         xs = SpatialCoordinate(mesh)
         initcond = {}
         initcond['rho'] = ufl.conditional(ufl.le(xs[0], self.xc_discont), self.rhol, self.rhor)
@@ -133,7 +313,21 @@ class RiemannProblem(IC1D):
         return initcond
 
 class Gaussian(IC1D):
+    """1D Gaussian fluid-height perturbation on a periodic domain.
+
+    Sets up a smooth bell-shaped perturbation ``dh * exp(...)`` on a background
+    height ``H0 = 750 m``, zero velocity, and a Gaussian potential-temperature
+    perturbation ``S = s * h``.
+
+    Args:
+        parameters: the full cfg dict.
+    """
     def __init__(self, parameters):
+        """Initialise the Gaussian IC parameters and domain size.
+
+        Args:
+            parameters: the full cfg dict.
+        """
         self.xc = 0.5
         self.Lx = 1.0
         self.parameters = parameters
@@ -148,6 +342,18 @@ class Gaussian(IC1D):
         self.t0 = 0.
 
     def get_value(self, mesh, t):
+        """Return the initial Gaussian IC fields on the mesh.
+
+        Returns ``h`` (Gaussian height), zero velocity ``v`` and momentum ``m``,
+        entropy density ``S``, and any tracers specified in the cfg.
+
+        Args:
+            mesh: Firedrake mesh.
+            t: current time.
+
+        Returns:
+            Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, plus any tracer names.
+        """
         xs = SpatialCoordinate(mesh)
         initcond = {}
         xprime1 = self.Lx / (pi * self.sigmax) * sin(pi / self.Lx * (xs[0] - self.xc1))
@@ -162,7 +368,17 @@ class Gaussian(IC1D):
 
 #Sod Shock Tube
 class RiemannProblem1(RiemannProblem):
+    """Sod shock tube (Toro Test 1): classic low-to-high density left-right states.
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set Sod shock-tube left/right states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -178,7 +394,17 @@ class RiemannProblem1(RiemannProblem):
 #Toro Test 5
 #DOES THIS HAVE ANOTHER NAME?
 class RiemannProblem2(RiemannProblem):
+    """Toro Test 5: two high-speed colliding streams.
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set Toro Test 5 left/right states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0 #-0.2
@@ -191,7 +417,17 @@ class RiemannProblem2(RiemannProblem):
 
 #Enfield123 ie VaccumExpansion
 class RiemannProblem3(RiemannProblem):
+    """Vacuum-expansion (two rarefactions) Riemann problem.
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set vacuum-expansion left/right states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -203,7 +439,17 @@ class RiemannProblem3(RiemannProblem):
         self.pr = 0.4
 
 class ModifiedSod(RiemannProblem):
+    """Modified Sod shock tube with a non-zero left-state velocity.
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set modified Sod left/right states (left velocity = 0.75).
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -217,7 +463,17 @@ class ModifiedSod(RiemannProblem):
 
 #T = 0.012
 class ToroTest3(RiemannProblem):
+    """Toro Test 3: blast-wave problem with a large pressure ratio (T = 0.012).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set Toro Test 3 blast-wave states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -231,7 +487,17 @@ class ToroTest3(RiemannProblem):
 
 #T = 0.035
 class ToroTest4(RiemannProblem):
+    """Toro Test 4: reverse blast-wave (high pressure on the right, T = 0.035).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set Toro Test 4 reverse blast-wave states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -245,7 +511,17 @@ class ToroTest4(RiemannProblem):
 
 #T = 0.75
 class VaccumExpansionLeft(RiemannProblem):
+    """Vacuum on the left, uniform gas on the right (T = 0.75).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set vacuum-left states (left density and pressure are zero).
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -259,7 +535,17 @@ class VaccumExpansionLeft(RiemannProblem):
 
 #T = 0.75
 class VaccumExpansionRight(RiemannProblem):
+    """Uniform gas on the left, vacuum on the right (T = 0.75).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set vacuum-right states (right density and pressure are zero).
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -273,7 +559,17 @@ class VaccumExpansionRight(RiemannProblem):
 
 #T = 0.75
 class RCVCR(RiemannProblem):
+    """Rarefaction-Contact-Vacuum-Contact-Rarefaction problem (T = 0.75).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set RCVCR left/right states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -288,7 +584,17 @@ class RCVCR(RiemannProblem):
 
 #T = 0.8
 class StreamCollision(RiemannProblem):
+    """Two counter-propagating streams colliding at the centre (T = 0.8).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set stream-collision left/right states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -302,7 +608,17 @@ class StreamCollision(RiemannProblem):
 
 #T = 0.5
 class LeBlanc(RiemannProblem):
+    """LeBlanc shock tube: extreme density and pressure contrast (T = 0.5).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set LeBlanc left/right states with large pressure ratio.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -316,7 +632,17 @@ class LeBlanc(RiemannProblem):
 
 #T = 3.9e-3
 class PeakProblem(RiemannProblem):
+    """Peak problem: interacting shock and rarefaction (T = 3.9e-3).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set peak-problem left/right states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -330,7 +656,17 @@ class PeakProblem(RiemannProblem):
 
 #T = 2.
 class SlowShock(RiemannProblem):
+    """Slow-shock Riemann problem (T = 2.0).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set slow-shock left/right states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -343,7 +679,17 @@ class SlowShock(RiemannProblem):
 
 #T = 0.012
 class StationaryContact(RiemannProblem):
+    """Stationary-contact Riemann problem with equal densities (T = 0.012).
+
+    Args:
+        params: the full cfg dict, forwarded to ``RiemannProblem.__init__``.
+    """
     def __init__(self, params):
+        """Set stationary-contact left/right states.
+
+        Args:
+            params: the full cfg dict.
+        """
         RiemannProblem.__init__(self, params)
 
         self.xc_discont = 0.0
@@ -362,19 +708,74 @@ class StationaryContact(RiemannProblem):
 
 
 class IC2D(IC):
+    """Base class for 2D initial conditions with tracer support.
+
+    Provides ``gaussian_tracer``, ``square_tracer``, and ``set_tracers`` helpers
+    shared by all 2D IC subclasses.  Subclasses must set ``self.Lx``, ``self.Ly``,
+    ``self.xc``, ``self.yc``, and ``self.t0``.
+
+    Args:
+        parameters: the full cfg dict.
+    """
     def __init__(self, parameters):
+        """Store the cfg dict.
+
+        Args:
+            parameters: the full cfg dict.
+        """
         self.parameters = parameters
 
     def gaussian_tracer(self, h, xs, t):
+        """Return a 2D Gaussian tracer field proportional to ``h``.
+
+        The tracer has background value ``0.1*h`` plus a small Gaussian bump centred
+        at ``(xc, yc)``.
+
+        Args:
+            h: UFL expression for the fluid height.
+            xs: tuple of spatial coordinates from ``SpatialCoordinate``.
+            t: current time.
+
+        Returns:
+            UFL expression for the 2D Gaussian tracer.
+        """
         s = 0.1 * (1. + 0.05 * exp(-((xs[0]-self.xc)*(xs[0]-self.xc) + (xs[1]-self.yc)*(xs[1]-self.yc))/(1./9.*0.5*0.5*self.Lx*self.Ly)))
         return s * h
 
     def square_tracer(self, h, xs, t):
+        """Return a 2D square (top-hat) tracer field proportional to ``h``.
+
+        The tracer equals ``0.1*h`` in the central ninth of the domain (middle third in
+        each direction) and zero outside.
+
+        Args:
+            h: UFL expression for the fluid height.
+            xs: tuple of spatial coordinates from ``SpatialCoordinate``.
+            t: current time.
+
+        Returns:
+            UFL expression for the 2D square tracer.
+        """
         xscaled = (xs[0] - self.xc + self.Lx/2.)/self.Lx
         yscaled = (xs[1] - self.yc + self.Ly/2.)/self.Ly
         return ufl.conditional(ufl.gt(xscaled,2./3.), 0.0, ufl.conditional(ufl.lt(xscaled,1./3.), 0.0, ufl.conditional(ufl.gt(yscaled,2./3.), 0.0, ufl.conditional(ufl.lt(yscaled,1./3.), 0.0, 0.1*h))))
 
     def set_tracers(self, x, t, initcond):
+        """Populate tracer and DG-tracer entries in ``initcond`` from the cfg.
+
+        Reads ``parameters['model']['tracer_names']`` and ``parameters['model']['dg_tracer_names']``
+        and adds each tracer field to ``initcond`` using the type specified in
+        ``initial-conditions.tracer_init_conds`` / ``dg_tracer_init_conds``.
+
+        Args:
+            x: tuple of spatial coordinates from ``SpatialCoordinate``.
+            t: current time.
+            initcond: dict of initial condition fields; must already contain ``'h'``; modified
+                in place to add tracer fields.
+
+        Raises:
+            ValueError: if a tracer init-cond name is not ``'block'`` or ``'gaussian'``.
+        """
         for i,name in enumerate(self.parameters['model']['tracer_names']):
             if self.parameters['initial-conditions']['tracer_init_conds'][i] == 'block':
                 initcond[name] = self.square_tracer(initcond['h'], x, t)
@@ -393,7 +794,21 @@ class IC2D(IC):
 
 
 class DensityWave(IC2D):
+    """2D geostrophically balanced density wave on a doubly periodic unit box.
+
+    Sets a sinusoidal height field ``h = 1 + (f / (4*pi*g)) * sin(4*pi*y)`` and
+    a purely meridional velocity ``v = sin(2*pi*x)`` with the corresponding momentum
+    ``m = h*v`` and entropy density ``S = h*g``.
+
+    Args:
+        params: the full cfg dict.
+    """
     def __init__(self, params):
+        """Set density-wave parameters and domain size.
+
+        Args:
+            params: the full cfg dict.
+        """
         IC2D.__init__(self, params)
 
         self.coriolis = 5.0
@@ -413,6 +828,16 @@ class DensityWave(IC2D):
         self.t0 = 0.
 
     def get_value(self, mesh, t):
+        """Return the density-wave fields on the mesh.
+
+        Args:
+            mesh: Firedrake mesh.
+            t: current time.
+
+        Returns:
+            Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``,
+            ``'coriolis'``, ``'bottom_topography'``.
+        """
         xs = SpatialCoordinate(mesh)
 
         initcond = {}
@@ -427,7 +852,21 @@ class DensityWave(IC2D):
         return initcond
 
 class DoubleVortex(IC2D):
+    """Two Gaussian height-depression vortices with Coriolis forcing and optional moist fields.
+
+    The two vortices are symmetric about the domain centre and separated by offsets
+    ``ox * Lx`` and ``oy * Ly`` (read from the cfg).  The velocity is computed from
+    geostrophic balance.  The domain is a 5000 km × 5000 km box.
+
+    Args:
+        params: the full cfg dict; reads ``initial-conditions.ox`` and ``initial-conditions.oy``.
+    """
     def set_params(self, params):
+        """Update the vortex centre offsets from the cfg.
+
+        Args:
+            params: the full cfg dict; reads ``initial-conditions.ox`` and ``initial-conditions.oy``.
+        """
         self.ox = params['initial-conditions']['ox'] #0.1 #0.1
         self.oy = params['initial-conditions']['oy'] #0.1 #0.1
         self.xc1 = (0.5-self.ox) * self.Lx
@@ -436,6 +875,12 @@ class DoubleVortex(IC2D):
         self.yc2 = (0.5+self.oy) * self.Ly
 
     def __init__(self, params):
+        """Set double-vortex parameters, domain size, and constant background state.
+
+        Args:
+            params: the full cfg dict; reads ``initial-conditions.ox`` and
+                ``initial-conditions.oy`` for the vortex offsets.
+        """
         IC2D.__init__(self, params)
 
         self.Lx = 5000. * 1000.
@@ -470,6 +915,20 @@ class DoubleVortex(IC2D):
         self.t0 = 0.
 
     def get_value(self, mesh, t):
+        """Return the double-vortex fields on the mesh.
+
+        Computes the two Gaussian height depressions, the geostrophically balanced
+        velocity via scaled-sine transforms, the entropy density ``S = h * s``,
+        and (for moist models) initial water vapour ``Qv``, ``Qr = 0``, ``Qc = 0``.
+
+        Args:
+            mesh: Firedrake mesh.
+            t: current time.
+
+        Returns:
+            Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, ``'coriolis'``,
+            ``'bottom_topography'``, ``'Qv'``, ``'Qr'``, ``'Qc'``, plus any tracers.
+        """
         xs = SpatialCoordinate(mesh)
         xprime1 = self.Lx / (pi * self.sigmax) * sin(pi / self.Lx * (xs[0] - self.xc1))
         yprime1 = self.Ly / (pi * self.sigmay) * sin(pi / self.Ly * (xs[1] - self.yc1))
@@ -498,7 +957,21 @@ class DoubleVortex(IC2D):
 
 
 class TC2(IC2D):
+    """Williamson TC2-style zonal flow test case on a 2D flat-Earth beta-plane.
+
+    Sets up a zonal jet ``u = u0 * cos(y/a)`` in geostrophic balance with a
+    height field that varies sinusoidally in ``y``.  The domain is ``2*pi*a × 2*pi*a``
+    where ``a = 6371120 m`` (Earth radius).
+
+    Args:
+        params: the full cfg dict.
+    """
     def __init__(self, params):
+        """Set TC2 physical parameters and domain size.
+
+        Args:
+            params: the full cfg dict.
+        """
         IC2D.__init__(self, params)
 
         self.a = 6371120.0
@@ -517,6 +990,21 @@ class TC2(IC2D):
         self.t0 = 0.
 
     def get_value(self, mesh, t, initcond=None):
+        """Return the TC2 zonal-flow fields on the mesh.
+
+        If ``initcond`` is provided (e.g. with ``'bottom_topography'`` already set, as
+        done by ``TC5``), those values are reused; otherwise ``'bottom_topography'`` is
+        set to zero.
+
+        Args:
+            mesh: Firedrake mesh.
+            t: current time.
+            initcond: optional dict with pre-set fields (used by ``TC5``).
+
+        Returns:
+            Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, ``'coriolis'``,
+            ``'bottom_topography'``, ``'Qv'``, ``'Qr'``, ``'Qc'``, plus any tracers.
+        """
         xs = SpatialCoordinate(mesh)
         if initcond is None:
             initcond = {}
@@ -536,8 +1024,21 @@ class TC2(IC2D):
         return initcond
 
 class TC5(TC2):
+    """TC5 zonal flow over an isolated mountain (extends TC2).
+
+    Adds a conical mountain with height ``h0 = 2000 m`` centred at ``(xm, ym)``
+    to the TC2 background state.  The mountain shape is a cone with radius ``R``.
+
+    Args:
+        params: the full cfg dict, forwarded to ``TC2.__init__``.
+    """
 
     def __init__(self, params):
+        """Set TC5 mountain parameters on top of the TC2 base state.
+
+        Args:
+            params: the full cfg dict.
+        """
         TC2.__init__(self, params)
         self.h0 = 2000.
         self.R = pi/9. * self.a
@@ -545,6 +1046,20 @@ class TC5(TC2):
         self.ym = self.Ly * 2. /3. #pi/6. * self.a
 
     def get_value(self, mesh, t):
+        """Return the TC5 fields on the mesh (TC2 state plus mountain topography).
+
+        Computes the conical mountain ``bottom_topography``, then delegates to
+        ``TC2.get_value`` with that topography pre-set so that the height field
+        accounts for the mountain.
+
+        Args:
+            mesh: Firedrake mesh.
+            t: current time.
+
+        Returns:
+            Dict with the same keys as ``TC2.get_value``, with non-zero
+            ``'bottom_topography'``.
+        """
         xs = SpatialCoordinate(mesh)
         initcond = {}
         dist = sqrt((xs[0] - self.xm) * (xs[0] - self.xm) + (xs[1] - self.ym) * (xs[1] - self.ym))
@@ -554,7 +1069,22 @@ class TC5(TC2):
 
 
 class IsolatedVortices(IC2D):
+    """Placeholder for an isolated-vortex initial condition on a 5000 km domain.
+
+    The constructor sets up the domain geometry but does not define the vortex
+    parameters needed by ``get_value`` (``self.H0``, ``self.a``, ``self.f``,
+    ``self.u0``, ``self.g``, ``self.c``, ``self.zeta``, ``self.q0``).  Calling
+    ``get_value`` will raise ``AttributeError``.
+
+    Args:
+        params: the full cfg dict.
+    """
     def __init__(self, params):
+        """Set domain geometry for the isolated-vortex IC.
+
+        Args:
+            params: the full cfg dict.
+        """
         IC2D.__init__(self, params)
 
         self.Lx = 5000. * 1000.
@@ -565,6 +1095,20 @@ class IsolatedVortices(IC2D):
         self.t0 = 0.
 
     def get_value(self, mesh, t):
+        """Return the isolated-vortex fields on the mesh.
+
+        Note: this method references several attributes (``self.H0``, ``self.a``,
+        ``self.f``, ``self.u0``, ``self.g``, ``self.c``, ``self.zeta``, ``self.q0``)
+        that are not set in ``__init__`` and will raise ``AttributeError`` when called.
+
+        Args:
+            mesh: Firedrake mesh.
+            t: current time.
+
+        Returns:
+            Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, ``'coriolis'``,
+            ``'bottom_topography'``, ``'Qv'``, ``'Qr'``, ``'Qc'``, plus any tracers.
+        """
         xs = SpatialCoordinate(mesh)
         initcond = {}
         initcond['bottom_topography'] = 0.0
@@ -584,7 +1128,19 @@ class IsolatedVortices(IC2D):
 
 
 class GeostrophicTurbulence(IC2D):
+    """Placeholder for a geostrophic-turbulence initial condition on a 5000 km domain.
+
+    Only domain geometry is set; ``get_value`` is not defined.
+
+    Args:
+        params: the full cfg dict.
+    """
     def __init__(self, params):
+        """Set domain geometry for the geostrophic-turbulence IC.
+
+        Args:
+            params: the full cfg dict.
+        """
         IC2D.__init__(self, params)
 
         self.Lx = 5000. * 1000.
@@ -595,7 +1151,19 @@ class GeostrophicTurbulence(IC2D):
         self.t0 = 0.
 
 class GravityWave(IC2D):
+    """Placeholder for a gravity-wave initial condition on a 5000 km domain.
+
+    Only domain geometry is set; ``get_value`` is not defined.
+
+    Args:
+        params: the full cfg dict.
+    """
     def __init__(self, params):
+        """Set domain geometry for the gravity-wave IC.
+
+        Args:
+            params: the full cfg dict.
+        """
         IC2D.__init__(self, params)
 
         self.Lx = 5000. * 1000.
@@ -607,5 +1175,18 @@ class GravityWave(IC2D):
 
 #EVENTUALLY ADD AND FIX THIS
 class Galewsky(IC2D):
+    """Placeholder for the Galewsky barotropic instability initial condition.
+
+    Only domain geometry and base-class initialisation are performed;
+    ``get_value`` is not yet implemented.
+
+    Args:
+        params: the full cfg dict.
+    """
     def __init__(self, params):
+        """Set up the Galewsky IC (domain geometry only; incomplete).
+
+        Args:
+            params: the full cfg dict.
+        """
         IC2D.__init__(self, params)

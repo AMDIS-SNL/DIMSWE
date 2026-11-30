@@ -1,8 +1,8 @@
-"""Steady-state (time-invariant) coefficient optimization for optimize_params.py (TODO-elliptic §4.10).
+"""Steady-state (time-invariant) coefficient optimization for optimize_params.py.
 
 Used when the truth runs are elliptic models (model.type: elliptic). One forward solve per loss
 evaluation and one adjoint solve per gradient, via dimswe.optimize.SteadyStateConstrainedOptimization;
-there is no time window. Spec (same file format as the time-dependent optimizations):
+there is no time window. Spec (same file format as the time-dependent optimizations)::
 
     optimization_name: kappa-recovery
     truth: {runs: [runs/elliptic-truth], mode: per-run}

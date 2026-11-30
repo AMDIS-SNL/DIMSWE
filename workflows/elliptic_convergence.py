@@ -1,7 +1,7 @@
 """Run an nx refinement sweep of an elliptic cfg and summarize the observed convergence rates.
 
 For each nx the template cfg (with optional dotted overrides) is run through run_model into
-runs/<name>/nx<nx>/sim.h5 (with run.cfg provenance). The error statistics ('*_error') are read
+runs/<name>/nx<nx>/sim.h5 (with run.cfg provenance). The error statistics (``'*_error'``) are read
 back from each sim.h5, observed rates log(e_coarse / e_fine) / log(nx_fine / nx_coarse) are
 computed between consecutive resolutions, and summary.yaml / summary.csv are written to the
 sweep directory, together with a log-log convergence plot (convergence.png, unless --no-plot).
@@ -84,7 +84,7 @@ def refinement_parameters(template: dict[str, Any], nx: int, overrides: dict[str
 
 
 def read_error_statistics(h5_path: str | Path) -> dict[str, float]:
-    """Read the scalar '*_error' statistics (first entry of each dataset) from a sim.h5."""
+    """Read the scalar ``'*_error'`` statistics (first entry of each dataset) from a sim.h5."""
     import h5py
 
     errors: dict[str, float] = {}

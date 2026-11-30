@@ -1,4 +1,4 @@
-"""Numerical harmonic forms (TODO-elliptic §4.13).
+"""Numerical harmonic forms.
 
 The discrete harmonic k-forms are the kernel of the mixed Hodge Laplacian with homogeneous BCs:
 the eigenvectors (sigma, u) = (0, h) of A x = lambda M x with lambda = 0 (dimswe.elliptic_eigen),
@@ -7,6 +7,7 @@ does not depend on mu, kappa) and M the u-block mass. Their number is the Betti 
 (dimswe.topology.betti_number), which is computed independently and used as a check.
 
 Two methods (elliptic.harmonic_method):
+
 - 'eigen' (default): SLEPc shift-and-invert eigen-solve near 0 (target -1), keeping the eigenvalues
   below zero_tolerance times the largest computed eigenvalue. Without a known count the number of
   requested eigenpairs is doubled until a clearly non-zero eigenvalue is found.

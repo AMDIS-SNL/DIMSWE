@@ -1,8 +1,8 @@
 """Measure where objective, gradient and Hessian-vector-product evaluations spend their time.
 
-Step 20, part 2 of TODO-hvp.md (docs/hvp_performance_plan.md, section 2). For one job of an
+For one job of an
 optimization spec (the same model, truth data and objective optimize_params.py would build),
-this evaluates at the starting point, in this order,
+this evaluates at the starting point, in this order::
 
     obj-1, obj-2 ..        objective; the first call includes TSFC compilation of the forward forms
     jac-1, jac-2 ..        gradient; the first call compiles the first-order adjoint forms
@@ -15,7 +15,8 @@ whole and through the profiling regions of dimswe/profiling.py, which split it i
 pass, the substep recomputes, the forward/tangent/adjoint/SOA stage solves, the increment
 assemblies, the observation sources and the initial-condition map, per sub-integrator.
 
-The report (printed, and written to <output-dir>/profile.yaml and profile-tree.txt) contains
+The report (printed, and written to <output-dir>/profile.yaml and profile-tree.txt) contains:
+
 - first-call and steady-state seconds per evaluation type, and their difference (setup cost);
 - the steady-state ratios jac/obj and hessp/jac, next to the cost model of the plan;
 - the number of stage passes per time step and substep, checked against the cost model;
@@ -394,8 +395,10 @@ def optimizer_estimate(result: dict[str, Any], seconds: dict[str, dict[str, floa
 
     optimize_params.run_job evaluates the loss and gradient once before it starts the optimizer
     clock (initial_gradient_report), so those first calls, and their compilation, are not part
-    of optimize_seconds; the one-off HVP setup is, if HVPs were used. The estimate is
+    of optimize_seconds; the one-off HVP setup is, if HVPs were used. The estimate is::
+
         (nfev - 1) obj + (njev - 1) jac + nhvp hessp + hessp setup (if nhvp > 0),
+
     with steady-state costs. A large gap to optimize_seconds points at costs outside the
     evaluations, or at a machine that was loaded differently.
     """

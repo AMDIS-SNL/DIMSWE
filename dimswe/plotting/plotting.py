@@ -1,3 +1,10 @@
+"""Low-level 2D/1D plotting and animation utilities for DIMSWE run outputs.
+
+Functions work directly with Firedrake Functions and matplotlib. They are called by the
+higher-level drivers ``plot_adv_dens`` and ``plot_maxwell``. The key public helpers are
+``plot_variable`` (dispatch by dimension and type), ``animate_scalar2D`` (animation over
+all saved time steps) and ``plot_statistic`` / ``plot_positivity_statistics`` for diagnostics.
+"""
 import matplotlib.pyplot as plt
 from firedrake.pyplot import tricontourf, tricontour, tripcolor, quiver, triplot, plot
 import matplotlib.animation as animation
@@ -19,6 +26,7 @@ def centred_color_kwargs(values):
     return {"cmap": DIVERGING_CMAP, "vmin": -limit, "vmax": limit}
 
 def plot_mesh(mesh):
+    """Plot the mesh triangulation and save to mesh.png."""
     fig, axes = plt.subplots()
     triplot(mesh, axes=axes)
     axes.legend()
@@ -64,6 +72,7 @@ def animate_scalar2D(chkpoint_file, mesh, varname, noutput, name, is_vector, cen
     ani.save(filename=name +'.webp', writer="pillow")
 
 def plot_vector2D_quiver(func, name):
+    """Save a quiver (arrow) plot of a 2D vector Firedrake Function to name.png."""
     fig, axes = plt.subplots()
     contours = quiver(func, axes=axes)
     axes.set_aspect("equal")
@@ -72,6 +81,7 @@ def plot_vector2D_quiver(func, name):
     plt.close()
 
 def plot_vector2D_mag(func, name):
+    """Save a magnitude color plot of a 2D vector Firedrake Function to name-mag.png."""
     fig, axes = plt.subplots()
     contours = tripcolor(func, axes=axes)
     # contours = tricontourf(func, axes=axes, cmap="inferno")
@@ -81,13 +91,19 @@ def plot_vector2D_mag(func, name):
     plt.close()
 
 def plot_scalar1D(func, name):
-
+    """Save a line plot of a 1D scalar Firedrake Function to name.png."""
     fig, axes = plt.subplots()
     plot(func, axes=axes)
     fig.savefig(name + '.png')
     plt.close()
 
 def plot_variable(data, name, dim, is_vector, center_negative=False):
+    """Dispatch to the appropriate plot function for a field's dimension and type.
+
+    For 1D fields, calls plot_scalar1D. For 2D vector fields, calls plot_vector2D_quiver;
+    for 2D scalar fields, calls plot_scalar2D. center_negative is passed through to
+    plot_scalar2D for positivity diagnostics.
+    """
     if dim == 1:
         plot_scalar1D(data, name)
     if dim == 2:

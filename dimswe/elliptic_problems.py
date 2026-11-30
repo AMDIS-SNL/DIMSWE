@@ -1,14 +1,16 @@
-"""Problem data for the elliptic Hodge Laplacian problems (TODO-elliptic §4.5).
+"""Problem data for the elliptic Hodge Laplacian problems.
 
 Mirrors dimswe/initial_conditions.py: get_elliptic_problem(parameters) dispatches on
-parameters['elliptic-problem']['name'] to a class that provides
+parameters['elliptic-problem']['name'] to a class that provides:
+
 - the box-shaped domain (Lx, Ly, Lz, xc, yc, zc), so the object can be passed to
   dimswe.meshes.get_mesh_and_spaces in place of initial conditions;
 - the source f (get_source) and, when known, the exact solution (get_exact);
 - per-face boundary data (get_essential_data, get_natural_data), by default derived from the
   exact solution.
 
-Conventions
+Conventions:
+
 - Problems are written in normalized coordinates s_i = (x_i - x_i0) / (x_i1 - x_i0) in [0, 1]
   taken from mesh.domain_bounds, so they do not depend on where the mesh is placed.
 - Forms are proxies as in dimswe/differential_forms.py: scalars for k = 0 and k = dim, vectors
@@ -284,7 +286,7 @@ class PolynomialProblem(EllipticProblemData):
 
 
 class IncompatibleSourceProblem(SineProblem):
-    """SineProblem with a harmonic component added to f (tests §1.5/§1.6).
+    """SineProblem with a harmonic component added to f.
 
     f = Delta u_sine + sum_I a_I dx^I over the harmonic index sets passed to get_exact/get_source
     (amplitudes a_I = cfg 'amplitude' (default 1) times 1, 1/2, 1/3, ...). The exact u is that
@@ -309,7 +311,7 @@ class TwoMaterialSineProblem(SineProblem):
     """SineProblem with a piecewise-constant scalar coefficient: 1 on the left half, cfg 'contrast'
     (default 1000) on the right half of the domain (in normalized x).
 
-    For solver robustness studies (TODO-elliptic §4.12): the MMS source is the weighted one, so it
+    For solver robustness studies: the MMS source is the weighted one, so it
     is discontinuous; meshes with an even number of cells in x align the jump with cell faces.
     """
 
@@ -331,9 +333,11 @@ class VariableCoefficientSineProblem(SineProblem):
     """SineProblem with smooth, non-constant (and, for tensors, anisotropic) coefficients.
 
     coefficient(name, ..., rank) gives, in normalized coordinates s:
+
     - scalar: a_name (1 + 0.5 sin(2 pi s_x) cos(2 pi s_y) ...) > 0 (c: 0.5 times that, so > 0);
     - tensor: R diag(1 + 0.4 sin(2 pi s_x), 2 + 0.6 cos(2 pi s_y), ...) R^T with a fixed rotation
       in the x-y plane, so it is SPD and not diagonal.
+
     Use with elliptic.coefficients entries of kind: problem (or kind: field, init: problem).
     """
 
@@ -365,19 +369,21 @@ class VariableCoefficientSineProblem(SineProblem):
 # ---------------------------------------------------------------------------------------------
 
 class SphericalHarmonicProblem(EllipticProblemData):
-    """Exact solutions on a sphere of radius R centered at the origin (TODO-elliptic §4.14 stage 3).
+    """Exact solutions on a sphere of radius R centered at the origin.
 
     UFL's grad of a SpatialCoordinate expression is the ambient gradient, so on a surface the exact
     fields are given in closed form instead of derived symbolically. With the degree-3 spherical
     harmonic psi = x y z / R^3 (Delta_S psi = -lam psi, lam = l (l + 1) / R^2 = 12 / R^2), the
     tangential surface gradient g = grad_S psi = a - (a . n) n (ambient a = (yz, xz, xy) / R^3,
-    outward n = x / |x|) and s = skewgrad psi = n x g, using the operator table of
+    outward ``n = x / |x|``) and s = skewgrad psi = n x g, using the operator table of
     dimswe.differential_forms (curl-div: d_0 = skewgrad, d_1 = div, delta_1 = -curl2D,
     delta_2 = -grad; grad-curl: d_0 = grad, delta_1 = -div), curl2D(s) = div(g) = Delta_S psi:
+
     - k = 0: u = psi, du = g (grad-curl) or s (curl-div), f = lam psi;
     - k = 1 (curl-div): u = s, sigma = -curl2D(s) = lam psi, d sigma = lam s, du = div(s) = 0,
       f = lam s;
     - k = 2 (curl-div): u = psi, sigma = -grad_S psi = -g, d sigma = -div(g) = lam psi, f = lam psi.
+
     psi is orthogonal to the constants (the sphere's 0- and 2-form harmonics), and the sphere has
     no harmonic 1-forms, so errors compare with u directly. k > 0 is only provided for curl-div.
     Constant scalar coefficients mu, kappa, c are supported (the fields above are rescaled).
@@ -435,7 +441,7 @@ class SphericalHarmonicProblem(EllipticProblemData):
 
 
 class RadialProblem(EllipticProblemData):
-    """Manufactured solution for non-box domains (disk, annulus, ball; TODO-elliptic §4.14).
+    """Manufactured solution for non-box domains (disk, annulus, ball).
 
     In Cartesian coordinates x about the origin (the center of every radial mesh), component j of
     the proxy is sin(m (x_0 + 0.3 j) + 0.5) cos(m x_1 + 0.2 j) (and cos(m x_2 + 0.1 j) in 3D) times
@@ -464,7 +470,7 @@ class RadialProblem(EllipticProblemData):
 class GaussianSourceProblem(EllipticProblemData):
     """Gaussian bump source with homogeneous BCs and no exact solution (demos and plots).
 
-    f = exp(-|s - c|^2 / w^2) times a fixed direction for vector proxies, with center c = cfg
+    ``f = exp(-|s - c|^2 / w^2)`` times a fixed direction for vector proxies, with center c = cfg
     'center' (default the domain center) and width w = cfg 'width' (default 0.1), in normalized
     coordinates. Any harmonic part of f goes into p (lagrange) or is projected out (nullspace).
     """

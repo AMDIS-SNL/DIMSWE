@@ -1,13 +1,15 @@
-"""Harmonic forms for the elliptic Hodge Laplacian problems (TODO-elliptic §1.4, §1.5, §4.4).
+"""Harmonic forms for the elliptic Hodge Laplacian problems.
 
 For the box-shaped meshes DIMSWE builds (each direction periodic, or bounded with one BC type per
 face), the discrete harmonic k-forms are spanned by constant forms dx^I (Künneth). With
 P = periodic directions, E = directions whose two faces are both essential and N = directions
 whose two faces are both natural:
-- if a bounded direction has different BC types on its two faces, there are none;
-- otherwise they are dx^I for E ⊆ I ⊆ E ∪ P, |I| = k (dimension C(|P|, k - |E|)).
 
-This module provides
+- if a bounded direction has different BC types on its two faces, there are none;
+- otherwise they are dx^I for E ⊆ I ⊆ E ∪ P, ``|I| = k`` (dimension ``C(|P|, k - |E|)``).
+
+This module provides:
+
 - the selection rule (pure Python): harmonic_index_sets, get_harmonic_index_sets;
 - the basis: harmonic_basis (UFL constant proxies), orthonormalize_harmonic_basis (L2-orthonormal
   Functions in V^k);
@@ -19,7 +21,7 @@ This module provides
   lagrange_solver_parameters.
 
 Everything below takes the basis as a list of L2-orthonormal Functions in V^k (the output of
-orthonormalize_harmonic_basis), so it also works unchanged for numerical bases (§8).
+orthonormalize_harmonic_basis), so it also works unchanged for numerical bases (dimswe.numerical_harmonic).
 """
 from itertools import combinations
 
@@ -70,7 +72,7 @@ def harmonic_index_sets(k, dim, periodic_dirs, face_bcs):
             faces, periodic directions none.
 
     Returns:
-        list of tuples I with E ⊆ I ⊆ E ∪ P and |I| = k, in lexicographic order of the
+        list of tuples I with E ⊆ I ⊆ E ∪ P and ``|I| = k``, in lexicographic order of the
         direction indices; empty if a bounded direction has mismatched BC types.
     """
     if dim not in (1, 2, 3):
@@ -133,7 +135,7 @@ def get_harmonic_index_sets(mode, k, dim, periodic_dirs, face_bcs, mesh_type):
     - 'auto': the Künneth rule (harmonic_index_sets) on DIMSWE box meshes;
     - 'none': no harmonic forms (for users who know the harmonic space is trivial);
     - 'numerical' (and 'auto' on 'file' meshes): returns None; the basis is computed numerically
-      by dimswe.numerical_harmonic (TODO-elliptic §4.13), so there are no index sets.
+      by dimswe.numerical_harmonic, so there are no index sets.
     """
     mode = resolve_harmonic_mode(mode, mesh_type)
     if mode == 'none':
@@ -261,7 +263,7 @@ def _rhs_block(rhs, u_index):
 
 
 def project_rhs_orthogonal_to_harmonic(rhs, basis, u_index=None, bcs=(), measure=dx, logger=None):
-    """Remove the harmonic component of a right-hand side (the rhs projection helper of §1.5).
+    """Remove the harmonic component of a right-hand side.
 
     Args:
         rhs: either a UFL source expression f (a k-form proxy), or an assembled Cofunction (on
@@ -277,6 +279,7 @@ def project_rhs_orthogonal_to_harmonic(rhs, basis, u_index=None, bcs=(), measure
     Returns:
         (projected, coefficients), with coefficients c_i = (f, h_i) or c_i = b(h_i) before the
         projection:
+
         - UFL source: projected = f - sum_i c_i h_i (a new UFL expression);
         - Cofunction: the rhs itself, modified in place by b <- b - sum_i b(h_i) M h_i, where M
           is the V^k mass matrix, so that b(h_i) = 0 for every i afterwards.
@@ -349,7 +352,7 @@ def harmonic_multiplier_space(mesh, m):
 
     Firedrake supports neither arguments on vector-valued R spaces nor monolithic matrices with R
     blocks, so each coefficient p_i gets its own scalar R block; append them to the mixed space
-    (e.g. MixedFunctionSpace([V_sigma, V_u, *harmonic_multiplier_space(mesh, m)])).
+    (e.g. ``MixedFunctionSpace([V_sigma, V_u, *harmonic_multiplier_space(mesh, m)])``).
     """
     return [FunctionSpace(mesh, "R", 0) for _ in range(m)]
 
@@ -388,7 +391,7 @@ def lagrange_preconditioner_form(u, v, p, q, regularization=1.0, measure=dx):
 
     On non-harmonic modes the preconditioned operator has eigenvalues lambda / (lambda + eps)
     (lambda the Hodge Laplacian eigenvalues), and the m harmonic directions coupled to p add 2m
-    eigenvalues +-(eps |Omega|)^(-1/2), so GMRES converges in few iterations. eps should be small
+    eigenvalues ``+-(eps |Omega|)^(-1/2)``, so GMRES converges in few iterations. eps should be small
     compared to the smallest non-zero eigenvalue (pi^2 / L^2 for a domain of size L).
     """
     form = regularization * inner(u, v)

@@ -2,7 +2,7 @@
 
 Step 2 of the optimization workflow. For every truth run (or for all truth runs jointly) and
 every listed loss, this builds the model on the truth mesh, loads the truth states the loss
-needs, and minimizes the loss with dimswe.optimize. Each optimization writes its own directory:
+needs, and minimizes the loss with dimswe.optimize. Each optimization writes its own directory::
 
     <output_root>/<optimization_name>/<truth-run>__<loss-label>/
         optimize.cfg       resolved optimization spec for this job
