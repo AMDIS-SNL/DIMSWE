@@ -168,7 +168,9 @@ the stage derivatives, `erkstage-aux` for the auxiliary stages, and so on).
 zeroes them, and the optimization calls it before every step so that every evaluation is repeatable.
 
 (ts-reuse)=
-**Stage reuse and checkpoints.** An adjoint step needs the forward stages of the step it differentiates.
+### Stage reuse and checkpoints
+
+An adjoint step needs the forward stages of the step it differentiates.
 By default they are recomputed from the stored state. Two mechanisms avoid recomputing them:
 
 - Within a LieSplit step, the substep stages computed while the substep states are recomputed are stored and
