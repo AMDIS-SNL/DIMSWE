@@ -360,9 +360,11 @@ class MetriplecticModel(Model):
 #THEN ADVS DENS IS JUST A SPECIAL CASE
 #BUT FOR NOW THIS WORKS
 
-        # Optional form degrees and 2D complexes of the tracers (TODO-diff-forms §3).
+        # Optional form degrees and 2D complexes of the tracers (TODO-diff-forms §3), and the
+        # dimension of the mesh (1D, 2D or 3D; set by get_mesh_and_spaces).
         tracer_forms = {'tracer_degrees': parameters['model'].get('tracer_degrees') or {},
-                        'tracer_complexes': parameters['model'].get('tracer_complexes') or {}}
+                        'tracer_complexes': parameters['model'].get('tracer_complexes') or {},
+                        'dim': parameters['mesh']['dim']}
         if parameters['model']['poisson_bracket'] == 'cf':
             if parameters['model']['hamiltonian'] == 'tswe':
                 vars = ThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'], **tracer_forms)

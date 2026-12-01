@@ -67,6 +67,12 @@ class VariablesBase():
 # (TODO-diff-forms §1.5). It is ignored in 1D and 3D.
 METRIPLECTIC_COMPLEX = 'curl-div'
 
+# The CF velocity v and the covector part of the LP momentum m are stored as their Cartesian
+# (covector) components, which are the 1-form proxies of the grad-curl complex. Terms that treat
+# them as 1-forms (the vorticity d v, the contraction of a 2-form with a velocity: i_u(f) =
+# f rot(u) in 2D, omega x u in 3D) use this complex (TODO-diff-forms §1.5, step 4 notes).
+COVECTOR_COMPLEX = 'grad-curl'
+
 # Roles of the variables of a FormVariableSet.
 ROLES = ('momentum', 'active', 'inactive')
 
@@ -442,12 +448,13 @@ class ThermalShallowWaterVariables_CF(AdvDensVariables_CF, ThermalShallowWaterBa
     Args:
         spaces: Firedrake spaces object (may be ``None``).
         tracer_names: list of names of additional passive CG tracer densities.
-        tracer_degrees: optional {name: k} form degrees of the tracers (default 2: densities).
+        tracer_degrees: optional {name: k} form degrees of the tracers (default dim: densities).
         tracer_complexes: optional {name: complex} of 2D 1-form tracers (default curl-div).
+        dim: spatial dimension (default 2; the shallow-water energy is written for any dimension).
     """
-    def __init__(self, spaces, tracer_names, tracer_degrees=None, tracer_complexes=None):
+    def __init__(self, spaces, tracer_names, tracer_degrees=None, tracer_complexes=None, dim=2):
         """Initialize thermal shallow water CF variables (tracer forms as in advected_densities)."""
-        AdvDensVariables_CF.__init__(self, spaces, ['h', 'S'], tracer_names, 2, tracer_degrees, tracer_complexes)
+        AdvDensVariables_CF.__init__(self, spaces, ['h', 'S'], tracer_names, dim, tracer_degrees, tracer_complexes)
         self.entropy_name = 'S'
 
 
@@ -475,12 +482,13 @@ class ThermalShallowWaterVariables_LP(AdvDensVariables_LP, ThermalShallowWaterBa
     Args:
         spaces: Firedrake spaces object (may be ``None``).
         tracer_names: list of names of additional passive tracer densities.
-        tracer_degrees: optional {name: k} form degrees of the tracers (default 2: densities).
+        tracer_degrees: optional {name: k} form degrees of the tracers (default dim: densities).
         tracer_complexes: optional {name: complex} of 2D 1-form tracers (default curl-div).
+        dim: spatial dimension (default 2; the shallow-water energy is written for any dimension).
     """
-    def __init__(self, spaces, tracer_names, tracer_degrees=None, tracer_complexes=None):
+    def __init__(self, spaces, tracer_names, tracer_degrees=None, tracer_complexes=None, dim=2):
         """Initialize thermal shallow water LP variables (tracer forms as in advected_densities)."""
-        AdvDensVariables_LP.__init__(self, spaces, ['h', 'S'], tracer_names, 2, tracer_degrees, tracer_complexes)
+        AdvDensVariables_LP.__init__(self, spaces, ['h', 'S'], tracer_names, dim, tracer_degrees, tracer_complexes)
         self.entropy_name = 'S'
 
 
@@ -494,17 +502,19 @@ class MoistThermalShallowWaterVariables_CF(AdvDensVariables_CF, ThermalShallowWa
         spaces: Firedrake spaces object (may be ``None``).
         tracer_names: list of names of additional passive CG tracer densities.
         dg_tracer_names: unused; present for interface compatibility.
-        tracer_degrees: optional {name: k} form degrees of the tracers (default 2: densities).
+        tracer_degrees: optional {name: k} form degrees of the tracers (default dim: densities).
         tracer_complexes: optional {name: complex} of 2D 1-form tracers (default curl-div).
+        dim: spatial dimension (default 2; the shallow-water energy is written for any dimension).
     """
-    def __init__(self, spaces, tracer_names, dg_tracer_names=[], tracer_degrees=None, tracer_complexes=None):
+    def __init__(self, spaces, tracer_names, dg_tracer_names=[], tracer_degrees=None, tracer_complexes=None,
+                 dim=2):
         """Initialize moist thermal shallow water CF variables.
 
         Only the tracers of tracer_names may have other form degrees; the moisture variables are
         always densities.
         """
-        check_tracer_forms(tracer_names, 2, tracer_degrees, tracer_complexes)
-        AdvDensVariables_CF.__init__(self, spaces, ['h', 'S'], tracer_names + ['Qv', 'Qc', 'Qr'], 2,
+        check_tracer_forms(tracer_names, dim, tracer_degrees, tracer_complexes)
+        AdvDensVariables_CF.__init__(self, spaces, ['h', 'S'], tracer_names + ['Qv', 'Qc', 'Qr'], dim,
                                        tracer_degrees, tracer_complexes)
         self.entropy_name = 'S'
 
@@ -536,16 +546,18 @@ class MoistThermalShallowWaterVariables_LP(AdvDensVariables_LP, ThermalShallowWa
         spaces: Firedrake spaces object (may be ``None``).
         tracer_names: list of names of additional passive tracer densities.
         dg_tracer_names: unused; present for interface compatibility.
-        tracer_degrees: optional {name: k} form degrees of the tracers (default 2: densities).
+        tracer_degrees: optional {name: k} form degrees of the tracers (default dim: densities).
         tracer_complexes: optional {name: complex} of 2D 1-form tracers (default curl-div).
+        dim: spatial dimension (default 2; the shallow-water energy is written for any dimension).
     """
-    def __init__(self, spaces, tracer_names, dg_tracer_names=[], tracer_degrees=None, tracer_complexes=None):
+    def __init__(self, spaces, tracer_names, dg_tracer_names=[], tracer_degrees=None, tracer_complexes=None,
+                 dim=2):
         """Initialize moist thermal shallow water LP variables.
 
         Only the tracers of tracer_names may have other form degrees; the moisture variables are
         always densities.
         """
-        check_tracer_forms(tracer_names, 2, tracer_degrees, tracer_complexes)
-        AdvDensVariables_LP.__init__(self, spaces, ['h', 'S'], tracer_names + ['Qv', 'Qc', 'Qr'], 2,
+        check_tracer_forms(tracer_names, dim, tracer_degrees, tracer_complexes)
+        AdvDensVariables_LP.__init__(self, spaces, ['h', 'S'], tracer_names + ['Qv', 'Qc', 'Qr'], dim,
                                        tracer_degrees, tracer_complexes)
         self.entropy_name = 'S'

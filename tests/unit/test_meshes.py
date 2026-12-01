@@ -208,3 +208,28 @@ def test_mesh_size():
     domain = make_domain(Lx=1.0, Ly=1.0)
     mesh, _ = get_mesh_and_spaces(make_parameters('rectangle', nx=4, ny=4), domain)
     assert abs(mesh_size(mesh) - (2 * 0.25**2) ** 0.5) < 1e-10
+
+
+@pytest.mark.parametrize("periodic", [[], ['x'], ['x', 'y', 'z']])
+def test_extruded_complex_facet_measures_cover_all_facets(periodic):
+    """On the extruded Q boxes spaces.dS / spaces.ds cover all interior / exterior facets (TODO-diff-forms step 6).
+
+    dS = dS_h + dS_v and ds = ds_v + ds_t + ds_b, so the facet areas are those of the whole box: each
+    bounded direction has (n - 1) interior planes, each periodic direction n, and every bounded
+    direction contributes two boundary faces.
+    """
+    from firedrake import Function, FunctionSpace
+    domain = make_domain()
+    parameters = make_parameters('box', periodic, nx=4, ny=3, nz=3)
+    mesh, spaces = get_mesh_and_spaces(parameters, domain)
+    one = Function(FunctionSpace(mesh, 'DG', 0)).assign(1.0)
+    lengths = {'x': domain.Lx, 'y': domain.Ly, 'z': domain.Lz}
+    cells = {'x': 4, 'y': 3, 'z': 3}
+    interior, exterior = 0.0, 0.0
+    for d in 'xyz':
+        area = lengths['x'] * lengths['y'] * lengths['z'] / lengths[d]
+        interior += (cells[d] if d in periodic else cells[d] - 1) * area
+        exterior += 0.0 if d in periodic else 2 * area
+    assert abs(assemble(one('+') * spaces.dS) - interior) < 1e-10 * interior
+    if exterior > 0.0:
+        assert abs(assemble(one * spaces.ds) - exterior) < 1e-10 * exterior

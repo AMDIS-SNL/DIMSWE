@@ -707,6 +707,43 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
 6. **New capability on periodic meshes**: 3D CF (NCF velocity) and LP, 1D CF/LP (the Riemann-problem
    ICs already provide `v`/`m`). First make `DeRhamComplex.dS` `dS_h + dS_v` on extruded meshes
    (found in step 2), and check that nothing else relies on the plain `dS` there.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **Measures:** on extruded meshes `DeRhamComplex._build_measures` sets
+       `dS = dS_h + dS_v` and `ds = ds_v + ds_t + ds_b` (GLL schemes too). Every user only
+       multiplies by them; nobody calls them.
+     - **Brackets:** `SUPPORTED_DIMENSIONS = (1, 2, 3)`.
+       - The CF vorticity term is now dimension-generic:
+         `cellwise_weak_d(v, ṽ, φ, 1, dim, 'grad-curl')` with `φ = i_F^*(v̂/ρ)`, i.e.
+         `(ω, φ) = (v̂, i_F(ω)/ρ)` for the vorticity 2-form `ω = dv` of the grad-curl 1-form `v`.
+         In 2D it is algebraically the step-4 form; in 3D it is `v̂·(curl v × F)/ρ`. 1D has none.
+       - The `q` aux path uses `(v, δ₂ q̂)`.
+       - `COVECTOR_COMPLEX` moved to `variables.py`.
+     - **Found and fixed:** the previous 3D CF/LP vorticity diagnostics (and the 3D `q` aux) used
+       `-(curl q̂, v)`, i.e. ζ = −curl v. `FormVorticityDiagnostics` now uses
+       `(v, codifferential(q̂, 2, dim, 'grad-curl'))`, which is the same in 2D and the correct sign
+       in 3D.
+     - **Diagnostics base:** the Coriolis field and output only exist in 2D (`has_coriolis`), and
+       `initialize` defaults `bottom_topography` to 0 (the 1D ICs don't set it).
+     - **Variables/models:** the (moist) shallow-water CF/LP classes take `dim` (default 2), and
+       `MetriplecticModel` passes the mesh dimension.
+     - **Scope limit:** there is no 3D initial condition (only `IC1D`/`IC2D` exist), so 3D is
+       enabled and tested at the bracket/diagnostics level only. 3D model runs need a 3D IC
+       (§9). 1D model runs use the `gaussian` IC with the `tswe` Hamiltonian.
+     - **Docs:** `metriplectic.md` (dimension note) and `known_bugs.md` (3D entry).
+     - **Tests:**
+       - `test_meshes.py`: the extruded `spaces.dS`/`spaces.ds` cover all interior/exterior
+         facets;
+       - `test_transport_operators.py`: the extruded hex box is added to every consistency,
+         k-form and convergence case (with the complex's measures);
+       - `test_poisson_brackets.py`, for 1D, quads, triangles, hexes and tets:
+         - the full CF/LP rhs equals its strong form for continuous fields (including the 3D
+           vorticity sign);
+         - energy conservation;
+         - 3D ζ = η = q is the projection of `curl v` (h = 1);
+         - 1D/3D drop Coriolis with a warning;
+       - `tests/integration/test_metriplectic_forms.py`: 1D CF/LP `run_model` runs (finite
+         statistics, no vorticity/Coriolis diagnostics), and an LU step conserves the densities
+         exactly and the energy to 1e-8.
 7. **Natural BCs**: `metriplectic_bcs.py` (cfg, registry, `BoundaryData`), exterior-facet terms in the
    transport operators (every SV degree), brackets and diagnostics, and boundary-flux statistics. This needs no
    time-stepper changes, so it is testable on its own (LP walls, inflow/outflow advection).
@@ -826,6 +863,8 @@ Integration (`tests/integration/`):
 
 ## 9. Deferred / future work
 
+- 3D initial conditions (and, for physically meaningful 3D runs, a 3D Hamiltonian such as
+  compressible Euler): the 3D CF/LP brackets and diagnostics work (step 6), but no 3D IC exists.
 - LP on manifolds: `DGV` on an immersed surface is an ambient 3-vector, not tangential. It needs a
   tangential constraint or a different momentum space.
 - Characteristic (Riemann-invariant) natural BCs for subcritical open boundaries.

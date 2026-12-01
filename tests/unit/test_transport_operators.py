@@ -141,7 +141,7 @@ PERIODIC_TYPES = {1: 'line-periodic', 2: 'rectangle-periodic', 3: 'box-periodic'
 
 
 def periodic_mesh_and_spaces(dim, simplicial, n=4, order=2):
-    """Fully periodic unit mesh (Q on quads/intervals, P- on simplices; 3D only with tetrahedra)."""
+    """Fully periodic unit mesh (Q on quads/intervals/extruded hexahedra, P- on simplices)."""
     parameters = {'mesh': {'type': PERIODIC_TYPES[dim], 'nx': n, 'ny': n, 'nz': max(n, 3),
                            'simplicial_cells': simplicial},
                   'spatial-discretization': {'family': 'P-' if simplicial else 'Q', 'order': order,
@@ -287,7 +287,7 @@ def test_transport_velocity_from_field():
 # ---------------------------------------------------------------------------------------------
 
 CONSISTENCY_MESHES = [(1, None, False), (2, 'curl-div', False), (2, 'grad-curl', False),
-                      (2, 'curl-div', True), (2, 'grad-curl', True), (3, None, True)]
+                      (2, 'curl-div', True), (2, 'grad-curl', True), (3, None, True), (3, None, False)]
 
 
 def consistency_id(case):
@@ -308,7 +308,7 @@ def test_density_transport_matches_strong_lie_derivative(case):
     ahat = random_function(spaces.DG, rng)
     form = FormType(dim, dim, 'S', cx)
     for alpha_s in (0.0, 1.0):
-        weak = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, ahat, alpha_s, n, dx, dS))
+        weak = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, ahat, alpha_s, n, spaces.dx, spaces.dS))
         strong = assemble(inner(lie_derivative_expr(u, a, dim, dim, cx), ahat) * dx)
         assert abs(strong) > 1e-3
         assert abs(weak - strong) < 1e-10 * max(1.0, abs(strong)), (alpha_s, weak, strong)
@@ -325,7 +325,7 @@ def test_momentum_transport_matches_strong_form(case):
     m = smooth_cg_field(mesh, dim, False, rng)
     mhat = random_function(spaces.DGV, rng)
     weak = assemble(lie_derivative(FormType(dim, dim, 'CV', cx), TransportVelocity.from_field(u), m, mhat,
-                                   1.0, n, dx, dS))
+                                   1.0, n, spaces.dx, spaces.dS))
     if dim == 1:
         strong = assemble(mhat * ((m * u).dx(0) + m * u.dx(0)) * dx)
     else:
@@ -368,7 +368,8 @@ def test_lower_degree_covector_lie_derivatives_raise(dim):
 # ---------------------------------------------------------------------------------------------
 
 # Every (dim, complex, simplicial, k): 1D and 2D on intervals/quadrilaterals, 2D also on
-# triangles, 3D on tetrahedra (the Q boxes are extruded and need dS_h + dS_v, step 6).
+# triangles, 3D on tetrahedra and on the extruded hexahedral Q boxes (whose interior-facet measure
+# spaces.dS is dS_h + dS_v, so these tests pass the complex's measures).
 KFORM_CASES = [(dim, cx, simplicial, k) for (dim, cx, simplicial) in CONSISTENCY_MESHES for k in range(dim + 1)]
 
 
@@ -409,7 +410,7 @@ def test_kform_transport_matches_strong_lie_derivative(case):
     strong = assemble(inner(lie_derivative_expr(u, a, k, dim, cx), ahat) * dx)
     assert abs(strong) > 1e-3
     for alpha_s in (0.0, 1.0):
-        weak = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, ahat, alpha_s, n, dx, dS))
+        weak = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, ahat, alpha_s, n, spaces.dx, spaces.dS))
         assert abs(weak - strong) < 1e-10 * max(1.0, abs(strong)), (alpha_s, weak, strong)
 
 
@@ -430,7 +431,7 @@ def test_strong_i_u_d_term_equals_cellwise_form(case):
     ahat = random_form(spaces, k, dim, cx, rng)
     z = interior_product_adjoint(u, ahat, k + 1, dim, cx)
     strong = assemble(inner(exterior_derivative(a, k, dim, cx), z) * dx)
-    cellwise = assemble(cellwise_weak_d(a, a('+'), z, k, dim, cx, n, dx, dS))
+    cellwise = assemble(cellwise_weak_d(a, a('+'), z, k, dim, cx, n, spaces.dx, spaces.dS))
     assert abs(strong) > 1e-6
     assert abs(cellwise - strong) < 1e-10 * max(1.0, abs(strong)), (cellwise, strong)
 
@@ -452,10 +453,10 @@ def test_kform_transport_energy_behaviour(case):
     a = random_form(spaces, k, dim, cx, rng)
     form = FormType(k, dim, 'S', cx)
     scale = assemble(inner(a, a) * dx)
-    upwind = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, a, 1.0, n, dx, dS))
+    upwind = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, a, 1.0, n, spaces.dx, spaces.dS))
     assert upwind > -1e-12 * scale, upwind
     if k in (0, dim):
-        centred = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, a, 0.0, n, dx, dS))
+        centred = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, a, 0.0, n, spaces.dx, spaces.dS))
         assert abs(centred) < 1e-11 * scale, centred
 
 
@@ -481,7 +482,7 @@ def test_kform_transport_converges(case):
         a_h = project_into(exact, V)
         ahat, w = TestFunction(V), TrialFunction(V)
         w_h = Function(V)
-        rhs = lie_derivative(FormType(k, dim, 'S', cx), TransportVelocity.from_field(u), a_h, ahat, 1.0, n, dx, dS)
+        rhs = lie_derivative(FormType(k, dim, 'S', cx), TransportVelocity.from_field(u), a_h, ahat, 1.0, n, spaces.dx, spaces.dS)
         solve(inner(w, ahat) * dx == rhs, w_h, solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
         target = lie_derivative_expr(u, exact, k, dim, cx)
         errors.append(np.sqrt(assemble(inner(w_h - target, w_h - target) * dx(degree=8))))

@@ -15,8 +15,8 @@ quantity of the variable set (a ``dimswe.variables.FormVariable``) is transporte
 ``dimswe.transport_operators.lie_derivative``, and the active ones enter the momentum equation
 through the diamond term, which is the same Lie derivative with the test function in the
 velocity slot. The vorticity and Coriolis terms use ``interior_product`` and the cellwise weak
-codifferential of ``dimswe.dg_forms``. The Coriolis term exists only in 2D. The brackets are
-currently enabled in 2D only (1D and 3D follow in step 6 of the plan).
+exterior derivative of ``dimswe.dg_forms``. The brackets work in 1D, 2D and 3D; the Coriolis term
+exists only in 2D, and the CF vorticity term only in 2D and 3D.
 
 Both inherit from ``PoissonBracket`` (and thereby ``BracketBase``). The main entry point for
 time-stepping is ``rhs``; ``compute_q_expressions`` is called first by ``MetriplecticDynamics``
@@ -28,20 +28,16 @@ from firedrake import Function, inner
 from ufl import as_ufl
 from ufl.classes import Zero
 
-from .dg_forms import cellwise_weak_codifferential, upwind_trace
-from .differential_forms import exterior_derivative, form_space, interior_product
+from .dg_forms import cellwise_weak_d, upwind_trace
+from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
 from .transport_operators import TransportVelocity, lie_derivative
+# The velocity and momentum components are grad-curl 1-form proxies; the variable spaces use the
+# curl-div complex (both conventions are defined in dimswe.variables).
+from .variables import COVECTOR_COMPLEX
 
-# The CF velocity v and the covector part of the LP momentum m are stored as their Cartesian
-# (covector) components, which are the 1-form proxies of the grad-curl complex. Momentum-equation
-# terms that contract a 2-form (the vorticity, the Coriolis parameter) with a velocity therefore
-# use this complex: i_u(f) = f rot(u) for f dx^dy. The spaces of the variables use the curl-div
-# complex (dimswe.variables.METRIPLECTIC_COMPLEX), in which 2D 1-forms are Hdiv.
-COVECTOR_COMPLEX = 'grad-curl'
-
-# Dimensions in which the brackets are enabled (TODO-diff-forms step 6 adds 1D and 3D).
-SUPPORTED_DIMENSIONS = (2,)
+# Dimensions in which the brackets are enabled (TODO-diff-forms step 6 added 1D and 3D).
+SUPPORTED_DIMENSIONS = (1, 2, 3)
 
 
 def _is_zero(value):
@@ -108,7 +104,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             self.order = spaces.order
 
     def check_dimension(self):
-        """Raise NotImplementedError outside the enabled dimensions (2D until step 6 of the plan)."""
+        """Raise NotImplementedError outside the enabled dimensions (1D, 2D and 3D)."""
         if self.dim not in SUPPORTED_DIMENSIONS:
             raise NotImplementedError(str(self.dim) + "D " + type(self).__name__ + " is not enabled yet "
                                       "(step 6, see TODO-diff-forms.md)")
@@ -210,10 +206,13 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
 
     The velocity v is the (n-1)-form in ``H(div)`` with the mass flux F = dH/dv. The advected
     quantities are transported by F / rho (upwinded with v), and the active ones add their diamond
-    term (divided by rho) to the momentum equation. The vorticity term
-    int (zeta + f) / rho vtest . F^perp is computed with an upwinded v on facets
-    (``upwind_v: true``, the only setting that currently works): zeta = curl2D(v) = -delta v is
-    the cellwise weak codifferential of v with the upwind trace (TODO-diff-forms §1.3).
+    term (divided by rho) to the momentum equation. The vorticity term (vtest, i_F(omega) / rho),
+    with the vorticity 2-form omega = d v of the velocity as a (grad-curl) 1-form (curl2D v in 2D,
+    curl v in 3D; 1D has none), is (omega, phi) with phi = i_F^*(vtest / rho) (vtest . F^perp / rho
+    in 2D, F x vtest / rho in 3D). It is computed with an upwinded v on facets
+    (``upwind_v: true``, the only setting that currently works), as the cellwise weak exterior
+    derivative of v with the upwind trace (TODO-diff-forms §1.3). In 2D the Coriolis 2-form f adds
+    (vtest, i_F(f) / rho).
     ``upwind_v: false`` would solve for the potential vorticity ``q`` as an auxiliary variable
     (``compute_q_expressions``), but the constructor raises ``NotImplementedError`` for it, since
     auxiliary variables with a non-constant left-hand side are not supported by the time steppers.
@@ -230,7 +229,8 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         self.upwind_v = parameters['spatial-discretization']['upwind_v']
         if not self.upwind_v:
             raise NotImplementedError('Auxiliary variables with non-constant lhs (ex. q in curl-form bracet) are not properly implemented in timestepping')
-        # The potential vorticity is the (n-2)-form paired weakly with v (CG in 2D, Hcurl in 3D).
+        # The potential vorticity is stored in the (n-2)-forms of the curl-div complex (CG in 2D,
+        # Hcurl in 3D), whose proxies are those of the vorticity 2-form in the grad-curl convention.
         self.vorticity_degree = self.dim - 2
         if spaces is not None and self.dim >= 2:
             self.q_space = form_space(spaces, self.vorticity_degree, self.dim, self.momentum.form.complex)
@@ -263,8 +263,9 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         """Populate ``expressions`` with the weak-form pair for the potential vorticity ``q``.
 
         Only active when ``upwind_v`` is ``False``. Builds the mass-weighted ``q`` system
-        ``(qhat, rho q) = -(d qhat, v) + (qhat, f)``, with d the exterior derivative of the
-        (n-2)-forms (skewgrad in 2D, curl in 3D) and the Coriolis term only in 2D.
+        ``(qhat, rho q) = (v, delta qhat) + (qhat, f)``: (d v, qhat) for the vorticity 2-form d v
+        of the (grad-curl) 1-form v, integrated by parts (delta qhat = -skewgrad qhat in 2D,
+        curl qhat in 3D), with the Coriolis term only in 2D.
 
         Args:
             xvars: dict of state variables; reads ``'v'``, ``'q'``, and quantities
@@ -279,9 +280,8 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             q = xvars['q']
             total_dens = self.total_density_func(xvars)
             qhat = xhats['q']
-            cx = self.momentum.form.complex
     #MISSING BOUNDARY TERMS...
-            rhs = -inner(exterior_derivative(qhat, self.vorticity_degree, self.dim, cx), v) * self.dx
+            rhs = inner(v, codifferential(qhat, 2, self.dim, COVECTOR_COMPLEX)) * self.dx
             if self.has_coriolis:
                 rhs = rhs + inner(qhat, self.coriolis) * self.dx
             expressions['q'] = [inner(qhat, total_dens * q) * self.dx, rhs]
@@ -312,28 +312,32 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         F = xvars[momentum.dfdx_name]
         vtest = xhats[momentum.name]
         total_dens = self.total_density_func(xvars)
-        cx = momentum.form.complex
+        dim = self.dim
 
 #MISSING BOUNDARY TERMS- ds
-        if self.upwind_v:
+        rhs_expr = 0
+        if dim >= 2 and self.upwind_v:
 #TO DO THIS "RIGHT" SHOULD ACTUALLY COMPUTE FLOW VELOCITY U I THINK IE FOLLOWING GOLO PAPER!
-            # phi = vtest . F^perp / rho; the vorticity term is int zeta phi = -(delta v, phi) with
-            # zeta = curl2D(v), computed cellwise with the upwind trace of v (v's normal component
-            # is continuous, its tangential one is upwinded).
-            phi = inner(vtest, interior_product(F, 1.0 / total_dens, 2, 2, COVECTOR_COMPLEX))
+            # (vtest, i_F(omega) / rho) = (omega, phi) with phi = i_F^*(vtest / rho) and the
+            # vorticity 2-form omega = d v of the grad-curl 1-form v, computed cellwise with the
+            # upwind trace of v (v's normal component is continuous, its tangential one upwinded).
+            phi = interior_product_adjoint(F, vtest / total_dens, 2, dim, COVECTOR_COMPLEX)
             vtilde = upwind_trace(v, v, self.n, self.alpha_s)
-            rhs_expr = -cellwise_weak_codifferential(v, vtilde, phi, 1, 2, cx, self.n, self.dx, self.dS)
+            rhs_expr = cellwise_weak_d(v, vtilde, phi, 1, dim, COVECTOR_COMPLEX, self.n, self.dx, self.dS)
             if self.has_coriolis:
                 coriolis_force = interior_product(F, self.coriolis / total_dens, 2, 2, COVECTOR_COMPLEX)
                 rhs_expr = rhs_expr + inner(vtest, coriolis_force) * self.dx
-        else:
+        elif dim >= 2:
             q = xvars['q']  # q has the Coriolis parameter in it
-            rhs_expr = inner(vtest, interior_product(F, q, 2, 2, COVECTOR_COMPLEX)) * self.dx
+            rhs_expr = inner(vtest, interior_product(F, q, 2, dim, COVECTOR_COMPLEX)) * self.dx
 
         # Transport by F / rho (upwinded with v); the diamond terms carry the test velocity / rho.
         velocity = TransportVelocity.from_field(F, scale=total_dens, upwind=v)
         test_velocity = TransportVelocity.from_field(vtest, scale=total_dens, upwind=v)
-        return rhs_expr + self.transport_terms(xvars, xhats, velocity, test_velocity)
+        transport = self.transport_terms(xvars, xhats, velocity, test_velocity)
+        if isinstance(rhs_expr, int):  # 1D: no vorticity term
+            return transport
+        return rhs_expr + transport
 
 
 

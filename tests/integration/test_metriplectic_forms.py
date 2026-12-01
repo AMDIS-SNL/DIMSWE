@@ -100,3 +100,65 @@ def test_h1_model_rejects_tracer_degrees():
     parameters['model']['tracer_degrees'] = {'T': 0}
     with pytest.raises(ValueError):
         get_model(parameters, EmptyLogger())
+
+
+# ---------------------------------------------------------------------------------------------
+# 1D models (TODO-diff-forms step 6)
+# ---------------------------------------------------------------------------------------------
+
+def parameters_1d(bracket, tmp_path, name):
+    """Thermal shallow water on a periodic line with the 1D gaussian initial condition.
+
+    The gaussian IC has H0 = 750 m (gravity wave speed ~86 m/s on a unit domain), so dt is small.
+    """
+    parameters = get_parameters(CFGS[bracket])
+    parameters['output']['outfile_name'] = str(tmp_path / name)
+    parameters['output']['output_freq'] = 1
+    parameters['mesh'] = {'type': 'line-periodic', 'nx': 16, 'simplicial_cells': False}
+    parameters['model']['hamiltonian'] = 'tswe'
+    parameters['model']['tracer_names'] = ['T0', 'T1']
+    parameters['model']['tracer_degrees'] = {'T0': 0}
+    parameters['initial-conditions'] = {'name': 'gaussian', 'tracer_init_conds': ['gaussian', 'block'],
+                                        'dg_tracer_init_conds': []}
+    parameters['timestepping']['dt'] = 2e-5
+    parameters['timestepping']['num_steps'] = 3
+    return parameters
+
+
+@pytest.mark.parametrize("bracket", ['cf', 'lp'])
+def test_1d_model_runs(bracket, tmp_path):
+    """1D CF/LP thermal shallow water runs through run_model and writes finite statistics."""
+    model = run_model(parameters_1d(bracket, tmp_path, 'line'))
+    statistics = read_statistics(tmp_path / 'line.h5')
+    for name in model.get_statistics_list():
+        assert name in statistics and np.all(np.isfinite(statistics[name])), name
+    assert 'l2norm_T0' in statistics and 'total_T1' in statistics
+    # No vorticity or Coriolis diagnostics in 1D.
+    assert not {'q', 'eta', 'zeta', 'coriolis'} & set(model.get_diagnostics_list())
+
+
+@pytest.mark.parametrize("bracket", ['cf', 'lp'])
+def test_1d_model_conserves_mass_and_energy(bracket, tmp_path):
+    """One LU forward step of the 1D model conserves the densities exactly and the energy to O(dt^5)."""
+    from firedrake import assemble, dx
+    parameters = parameters_1d(bracket, tmp_path, 'line')
+    model = get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
+    coeff, coeff_sub, _ = model.get_coeff_var('coeff')
+    timestepper = get_timestepper(parameters, model, EmptyLogger(), SOLVER_PARAMETERS)
+    x0, x0_sub, _ = model.get_full_var('x0', split_x_and_aux=True)
+    t0 = model.get_t_var()
+    model.initialize(x0_sub, t0)
+    model.set_coeffs(parameters, coeff_sub)
+    timestepper.set_coeff(coeff)
+    x1, x1_sub, _ = model.get_full_var('x1', split_x_and_aux=True)
+    timestepper.take_forward_step(x1, x1_sub, x0, t0, parameters['timestepping']['dt'])
+    hamiltonian = model.dynamics.hamiltonian
+    for name in ('h', 'S', 'T1'):
+        before, after = assemble(x0_sub[name] * dx), assemble(x1_sub[name] * dx)
+        assert abs(after - before) < 1e-12 * abs(before), name
+    energy_before = assemble(hamiltonian.compute_total_energy(x0_sub) * dx)
+    energy_after = assemble(hamiltonian.compute_total_energy(x1_sub) * dx)
+    assert abs(energy_after - energy_before) < 1e-8 * abs(energy_before), (energy_before, energy_after)
+    # the gaussian IC is not at rest after one step: the velocity/momentum is nonzero
+    momentum = 'v' if bracket == 'cf' else 'm'
+    assert np.max(np.abs(x1_sub[momentum].dat.data_ro)) > 0.0

@@ -7,7 +7,9 @@ The brackets are now written with the differential-forms operators. The tests ch
   quadrilaterals and triangles, orders 1 and 2, and alpha_s = 0, 1, with a spatially varying
   Coriolis parameter and active and inactive densities;
 - the brackets conserve energy exactly: testing with the functional derivatives gives zero;
-- 1D/3D brackets raise until step 6, and their Coriolis term is dropped (with a warning);
+- 1D/3D brackets have no Coriolis term (a nonzero one is dropped with a warning);
+- in 1D, 2D and 3D (hexahedra and tetrahedra) the full CF/LP right-hand side equals its strong
+  form for continuous fields, and the brackets conserve energy (TODO-diff-forms step 6);
 - the CF and LP vorticity diagnostics equal the previous weak forms.
 """
 from types import SimpleNamespace
@@ -15,7 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from firedrake import (Function, MixedFunctionSpace, SpatialCoordinate, TestFunction, TestFunctions,
-                       TrialFunction, assemble, inner, pi, sin, solve)
+                       TrialFunction, assemble, dx, inner, pi, sin, solve)
 
 from dimswe.diagnostics import AdvDensDiagnostics_CF, AdvDensDiagnostics_LP
 from dimswe.hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
@@ -116,8 +118,8 @@ def test_bracket_conserves_energy(case):
 
 @pytest.mark.parametrize("bracket_name", ['cf', 'lp'])
 @pytest.mark.parametrize("dim", [1, 3])
-def test_brackets_in_1d_and_3d_raise_and_drop_coriolis(bracket_name, dim):
-    """1D/3D brackets are not enabled yet (step 6); they have no Coriolis term and warn about one."""
+def test_brackets_in_1d_and_3d_drop_coriolis(bracket_name, dim):
+    """1D/3D brackets have no Coriolis term, and warn when the initial condition gives a nonzero one."""
     bracket_cls = BRACKETS[bracket_name][0]
     bracket = bracket_cls(None, _adv_dens(bracket_name, dim), make_parameters(dim))
     assert not bracket.has_coriolis
@@ -125,8 +127,6 @@ def test_brackets_in_1d_and_3d_raise_and_drop_coriolis(bracket_name, dim):
         bracket.initialize({'coriolis': 1.0})
     bracket.initialize({'coriolis': 0.0})   # no warning for a zero Coriolis parameter
     bracket.initialize({})
-    with pytest.raises(NotImplementedError):
-        bracket.rhs({}, None, None, {})
 
 
 def _adv_dens(bracket_name, dim):
@@ -239,3 +239,160 @@ def test_bracket_with_kform_quantities_conserves_energy(bracket_name, simplicial
     # The full right-hand side over the mixed space also assembles (every block has a test function).
     tests = dict(zip(variables.varlist, TestFunctions(MixedFunctionSpace(variables.spacelist))))
     assert np.all(np.isfinite(flat(assemble(bracket.rhs(xvars, None, None, tests)))))
+
+
+
+# ---------------------------------------------------------------------------------------------
+# 1D, 2D and 3D brackets (TODO-diff-forms step 6)
+# ---------------------------------------------------------------------------------------------
+
+# (dim, simplicial): intervals, quadrilaterals, triangles, extruded hexahedra, tetrahedra.
+DIM_MESHES = [(1, False), (2, False), (2, True), (3, False), (3, True)]
+
+
+def dim_mesh_id(case):
+    """Readable pytest id of a (bracket, dim, simplicial) case."""
+    bracket_name, dim, simplicial = case
+    return bracket_name + "-" + str(dim) + "D" + ("-simplex" if simplicial else "")
+
+
+DIM_CASES = [(bracket_name, dim, simplicial) for bracket_name in ('cf', 'lp') for dim, simplicial in DIM_MESHES]
+
+
+def general_setup(bracket_name, dim, simplicial, order=2):
+    """Bracket with active densities h, S and an inactive tracer T in dim, on a periodic unit mesh."""
+    parameters = make_parameters(dim, simplicial, order, 1.0)
+    domain = SimpleNamespace(Lx=1.0, Ly=1.0, Lz=1.0, xc=0.5, yc=0.5, zc=0.5)
+    mesh, spaces = get_mesh_and_spaces(parameters, domain)
+    cls = AdvDensVariables_CF if bracket_name == 'cf' else AdvDensVariables_LP
+    variables = cls(spaces, ['h', 'S'], ['T'], dim)
+    variables.get_total_density_expr = lambda xvars: xvars['h']
+    bracket = BRACKETS[bracket_name][0](spaces, variables, parameters)
+    X = SpatialCoordinate(mesh)
+    bracket.initialize({'coriolis': 1.0 + 0.5 * sin(2 * pi * X[0])} if dim == 2 else {})
+    return mesh, spaces, variables, bracket
+
+
+def smooth_field(mesh, dim, scalar, rng, shift=0.0):
+    """Periodic trigonometric field interpolated into CG2 (scalar, or a dim-vector; scalar in 1D)."""
+    from firedrake import FunctionSpace, VectorFunctionSpace, as_vector
+    X = SpatialCoordinate(mesh)
+
+    def component():
+        k = rng.integers(1, 3, size=dim)
+        return float(rng.uniform(0.5, 1.5)) * sin(2 * pi * sum(int(k[i]) * X[i] for i in range(dim))
+                                                   + float(rng.uniform(-1.0, 1.0)))
+
+    if scalar or dim == 1:
+        return Function(FunctionSpace(mesh, 'CG', 2)).interpolate(component() + shift)
+    return Function(VectorFunctionSpace(mesh, 'CG', 2)).interpolate(as_vector([component() for _ in range(dim)]))
+
+
+@pytest.mark.parametrize("case", DIM_CASES, ids=dim_mesh_id)
+def test_bracket_matches_strong_form_for_continuous_fields(case):
+    """With continuous fields and h = 1, the bracket's momentum equation is the strong one.
+
+    The momentum test function is a continuous vector field (the other tests are zero), so every
+    facet term is consistent and the weak form must equal, to round-off,
+
+    - CF: (vhat, i_F(omega)) + 2D (vhat, f rot F) - sum_a (B_a, div(a vhat)), with omega = curl2D v
+      (2D), curl v (3D), and no vorticity in 1D;
+    - LP: (mhat, div(m (x) u) + grad(u)^T m) + 2D (mhat, h f rot u) - sum_a (B_a, div(a mhat)).
+
+    This checks the 1D and 3D brackets, including the sign of the 3D vorticity term.
+    """
+    from firedrake import Constant, FunctionSpace, cross, curl, div, dot, grad, outer
+    from dimswe.ufl_helpers import curl2D, rot2D
+    bracket_name, dim, simplicial = case
+    mesh, spaces, variables, bracket = general_setup(bracket_name, dim, simplicial)
+    rng = np.random.default_rng(60 + dim)
+    xvars = {'h': Function(FunctionSpace(mesh, 'CG', 2)).assign(1.0)}
+    for name in ('S', 'T', 'B_h', 'B_S'):
+        xvars[name] = smooth_field(mesh, dim, True, rng)
+    momentum = variables.momentum
+    xvars[momentum.name] = smooth_field(mesh, dim, False, rng)
+    xvars[momentum.dfdx_name] = smooth_field(mesh, dim, False, rng)
+    mhat = smooth_field(mesh, dim, False, rng)
+    xhats = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    xhats[momentum.name] = mhat
+    weak = assemble(bracket.rhs(xvars, None, None, xhats))
+
+    vel = xvars[momentum.dfdx_name]          # F (CF) or u (LP)
+    state = xvars[momentum.name]             # v (CF) or m (LP)
+
+    def divergence(w):
+        """div w, or w' in 1D."""
+        return w.dx(0) if dim == 1 else div(w)
+
+    diamond = sum(assemble(xvars['B_' + a] * divergence(xvars[a] * mhat) * dx) for a in ('h', 'S'))
+    if bracket_name == 'cf':
+        strong = -diamond
+        if dim == 2:
+            strong += assemble(curl2D(state) * dot(mhat, rot2D(vel)) * dx)
+            strong += assemble(bracket.coriolis * dot(mhat, rot2D(vel)) * dx)
+        elif dim == 3:
+            strong += assemble(dot(mhat, cross(curl(state), vel)) * dx)
+    else:
+        if dim == 1:
+            strong = assemble(mhat * ((state * vel).dx(0) + state * vel.dx(0)) * dx) - diamond
+        else:
+            strong = assemble(inner(mhat, div(outer(state, vel)) + dot(grad(vel).T, state)) * dx) - diamond
+        if dim == 2:
+            strong += assemble(bracket.coriolis * dot(mhat, rot2D(vel)) * dx)
+    assert abs(strong) > 1e-3
+    assert abs(weak - strong) < 1e-9 * max(1.0, abs(strong)), (weak, strong)
+
+
+@pytest.mark.parametrize("case", DIM_CASES, ids=dim_mesh_id)
+def test_bracket_conserves_energy_in_every_dimension(case):
+    """Testing the bracket with the functional derivatives gives zero in 1D, 2D and 3D (random DG fields)."""
+    bracket_name, dim, simplicial = case
+    mesh, spaces, variables, bracket = general_setup(bracket_name, dim, simplicial, order=2)
+    rng = np.random.default_rng(70 + dim)
+    xvars = {}
+    for name, V in zip(variables.varlist, variables.spacelist):
+        xvars[name] = random_function(V, rng, shift=1.0 if name == 'h' else 0.0, scale=0.1 if name == 'h' else 1.0)
+    for name, V in zip(variables.dhdx_var_list, variables.dfdx_spacelist()):
+        xvars[name] = random_function(V, rng)
+    energy_tests = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    momentum = variables.momentum
+    energy_tests[momentum.name] = xvars[momentum.dfdx_name]
+    for name, dfdx in zip(variables.advected_quantity_names, variables.dhdx_var_list[1:]):
+        energy_tests[name] = xvars[dfdx]
+    rate = assemble(bracket.rhs(xvars, None, None, energy_tests))
+    scale = abs(assemble(bracket.rhs(xvars, None, None, {**energy_tests, momentum.name: xvars[momentum.name]})))
+    assert scale > 1e-6
+    assert abs(rate) < 1e-11 * scale, (rate, scale)
+    tests = dict(zip(variables.varlist, TestFunctions(MixedFunctionSpace(variables.spacelist))))
+    assert np.all(np.isfinite(flat(assemble(bracket.rhs(xvars, None, None, tests)))))
+
+
+@pytest.mark.parametrize("bracket_name", ['cf', 'lp'])
+@pytest.mark.parametrize("simplicial", [False, True])
+def test_3d_vorticity_diagnostics(bracket_name, simplicial):
+    """In 3D zeta is the Hcurl projection of curl v (positive sign) and eta = zeta (no Coriolis)."""
+    from firedrake import FunctionSpace, curl
+    mesh, spaces, variables, _ = general_setup(bracket_name, 3, simplicial)
+    hamiltonian_cls = ThermalShallowWater_Hamiltonian_CF if bracket_name == 'cf' else ThermalShallowWater_Hamiltonian_LP
+    hamiltonian = hamiltonian_cls(variables, spaces)
+    diagnostics_cls = AdvDensDiagnostics_CF if bracket_name == 'cf' else AdvDensDiagnostics_LP
+    diagnostics = diagnostics_cls(spaces, hamiltonian, variables, None, 3)
+    assert 'coriolis' not in diagnostics.get_diagnostics_list()
+    diagnostics.initialize({})
+    rng = np.random.default_rng(80)
+    xn = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    xn['h'].assign(1.0)
+    velocity = smooth_field(mesh, 3, False, rng)
+    xn[variables.momentum.name] = velocity          # v (CF) or m = h v with h = 1 (LP)
+    diagnostics.create_diagnostics(xn, None, None)
+    diagnostics.compute_diagnostics()
+    V = diagnostics.vars['zeta'].function_space()
+    qhat, qtrial = TestFunction(V), TrialFunction(V)
+    reference = Function(V)
+    solve(inner(qtrial, qhat) * dx == inner(curl(velocity), qhat) * dx, reference,
+          solver_parameters=overall_solver_parameters['zetadiag'])
+    size = assemble(inner(reference, reference) * dx)
+    assert size > 1e-6
+    for name in ('zeta', 'eta', 'q'):
+        error = assemble(inner(diagnostics.vars[name] - reference, diagnostics.vars[name] - reference) * dx)
+        assert error < 1e-10 * size, (name, error, size)

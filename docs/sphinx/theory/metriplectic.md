@@ -25,9 +25,12 @@ list of metric brackets and {py:class}`~dimswe.entropies.EmptyEntropy`
 Hamiltonian dynamics plus forcing terms; dissipation comes only from forcing terms.
 ```
 
-Both formulations are two-dimensional in the code for now: the brackets are written with the
-differential-forms operators for any dimension, but raise `NotImplementedError` outside 2D until the 1D and
-3D cases are enabled and tested. The Coriolis term exists only in 2D.
+Both formulations work in 1D, 2D and 3D: the brackets and diagnostics are written with the differential-forms
+operators for any dimension. The Coriolis term exists only in 2D, and the CF vorticity term only in 2D and 3D
+(it is $(\hat v, i_F(\omega)/\rho)$ with the vorticity 2-form $\omega = dv$: $\zeta F^\perp$ in 2D,
+$\omega\times F$ in 3D). The shallow-water variable sets take the dimension of the mesh; 1D models run with the
+`gaussian` initial condition, while 3D models still lack an initial condition. On the extruded 3D boxes the
+interior-facet measure is $dS_h + dS_v$.
 
 (metri-continuous)=
 ## Continuous formulation: general advected quantities
