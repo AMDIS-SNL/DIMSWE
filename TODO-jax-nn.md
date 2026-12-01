@@ -95,6 +95,16 @@ Firedrake `main` install if the image lags behind it).
    matching `dx(scheme, degree)` reproduces `∫ expr dx` to round-off, for both the default
    measure and the lumped-mass GLL rule from `dimswe/meshes.py`.
 
+**Implementation:** `tests/unit/test_jax_operator_spike.py` (marker `jax`). It contains a minimal
+prototype of the operator (`SpikePointwiseJaxOperator`, to be moved to `dimswe/ml/` in section 2)
+and tests for items 1–3. Every test compares the operator with the same model written in UFL, on
+triangles and quadrilaterals. Run it with
+`pytest tests/unit/test_jax_operator_spike.py -v -rfEs` in the latest Firedrake container with `jax`
+installed. CI installs `jax`, but CI runs only on `main`.
+
+**Status:** written; not yet run (it can only be syntax-checked in the agent environment). Record
+the results here.
+
 If (1) fails, the fallback is to register explicit assembly methods for derivative indices up to
 3 (JVP-of-VJP etc.) on the subclass. That route is more code and keeps the dense-Jacobian and
 argument-slot problems for matrices, so it is decided here, before anything else is built.
