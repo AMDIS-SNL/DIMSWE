@@ -7,7 +7,7 @@ The first tests check CVLieDerivative, the weak Lie derivative of a covector-val
 The tests below them cover lie_derivative (TODO-diff-forms step 2):
 
 - the wrappers SVLieDerivative/CVLieDerivative equal frozen copies of the previous
-  implementations (legacy_* below), assembled as vectors with test functions in the transported
+  implementations (tests/legacy_operators.py), assembled as vectors with test functions in the transported
   and in the velocity (diamond) slot, for Lie-Poisson and curl-form style arguments, orders 1
   and 2, quadrilaterals and triangles, and alpha_s = 0, 0.5, 1;
 - for continuous fields on periodic meshes the weak forms equal the strong Lie derivative
@@ -45,6 +45,7 @@ from firedrake import FunctionSpace, TestFunction, sign
 from ufl import avg
 
 from dimswe.differential_forms import FormType, lie_derivative_expr
+from tests.legacy_operators import legacy_cv_lie_derivative, legacy_sv_lie_derivative
 from dimswe.meshes import get_mesh_and_spaces
 from dimswe.transport_operators import (CVLieDerivative, SVLieDerivative, TransportVelocity, VVLieDerivative,
                                         lie_derivative)
@@ -122,37 +123,6 @@ def test_cv_lie_derivative_antisymmetric_for_discontinuous_fields():
 
     assert abs(forward) > 1e-6, 'test fields are too degenerate to check antisymmetry'
     assert np.isclose(forward, -swapped, rtol=1e-10, atol=1e-12), (forward, swapped)
-
-
-# ---------------------------------------------------------------------------------------------
-# Frozen copies of the previous implementations (the reference of the equivalence tests)
-# ---------------------------------------------------------------------------------------------
-
-def legacy_sv_lie_derivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, order, dx, dS):
-    """SVLieDerivative before TODO-diff-forms step 2 (top forms only), copied verbatim."""
-    alpha = alpha_s * sign(dot(v('+'), n('+')))
-    atilde = 0.5 * ((1. + alpha) * a('+') + (1. - alpha) * a('-'))
-    uavg = (u('+') + u('-')) / 2.0
-    assert degree == dim
-    expr = (ahat('+') * inner(uavg, n('+')) + ahat('-') * inner(uavg, n('-'))) * atilde / afac_edge * dS
-    if order > 1:
-        expr = expr - inner(grad(ahat), a / afac * u) * dx
-    return expr
-
-
-def legacy_cv_lie_derivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, order, dx, dS):
-    """CVLieDerivative before TODO-diff-forms step 2 (top forms only), copied verbatim."""
-    alpha = alpha_s * sign(dot(v('+'), n('+')))
-    atilde = 0.5 * ((1. + alpha) * a('+') + (1. - alpha) * a('-'))
-    uavg = (u('+') + u('-')) / 2.0
-    ahatavg = (ahat('+') + ahat('-')) / 2.0
-    assert degree == dim
-    expr = (dot(ahat('+'), atilde / afac_edge) * inner(uavg, n('+')) + dot(ahat('-'), atilde / afac_edge) * inner(uavg, n('-'))) * dS
-    expr = expr - (dot(u('+'), atilde / afac_edge) * inner(ahatavg, n('+')) + dot(u('-'), atilde / afac_edge) * inner(ahatavg, n('-'))) * dS
-    if order > 1:
-        expr = expr - inner(outer(a / afac, u), grad(ahat)) * dx
-        expr = expr + inner(outer(a / afac, ahat), grad(u)) * dx
-    return expr
 
 
 # ---------------------------------------------------------------------------------------------

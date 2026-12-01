@@ -9,14 +9,16 @@ The main class is ``AdvDensDiagnostics``.  Three subclasses override
 ``create_diagnostics`` to build the PV solvers appropriate for each formulation:
 
 - ``AdvDensDiagnostics_CF_H1``: H1 curl-form formulation (uses ``curl2D(v)``).
-- ``AdvDensDiagnostics_CF``: CF formulation (uses an integration-by-parts form
-  with ``skewgrad``/``curl``).
+- ``AdvDensDiagnostics_CF``: CF formulation (weak vorticity -(d qhat, v) of the (n-2)-forms,
+  through ``FormVorticityDiagnostics``).
 - ``AdvDensDiagnostics_LP``: Lie-Poisson formulation (derives ``v`` from ``m`` and
   the total density, then uses the same form as CF).
 """
 from firedrake import Function, LinearVariationalProblem, LinearVariationalSolver
 from firedrake import FunctionSpace, TestFunction, TrialFunction, inner, curl, grad, div
-from .ufl_helpers import skewgrad, curl2D
+from .differential_forms import exterior_derivative
+from .ufl_helpers import curl2D
+from .variables import METRIPLECTIC_COMPLEX
 from .parameters import overall_solver_parameters
 from .physics import qsat
 from .positivity import CellPositivity
@@ -259,21 +261,52 @@ class AdvDensDiagnostics_CF_H1(AdvDensDiagnostics):
             self.zeta_solver = LinearVariationalSolver(zeta_problem, solver_parameters=overall_solver_parameters['zetadiag'], options_prefix='zetadiag')
 
 
-class AdvDensDiagnostics_CF(AdvDensDiagnostics):
+class FormVorticityDiagnostics(AdvDensDiagnostics):
+    """Vorticity diagnostics of the CF and LP formulations, from the differential-forms operators.
+
+    The velocity v is the (n-1)-form proxy in H(div) (CF), or m / rho (LP). Its vorticity is
+    computed weakly in the (n-2)-forms (CG in 2D, Hcurl in 3D) as (qhat, zeta) = -(d qhat, v),
+    with d the exterior derivative of the (n-2)-forms of the curl-div complex (skewgrad in 2D,
+    curl in 3D). The absolute vorticity adds the Coriolis parameter, which exists only in 2D
+    (TODO-diff-forms §1.5): in 3D eta = zeta. 1D has no vorticity diagnostics.
+    """
+
+    def build_vorticity_solvers(self, v):
+        """Build pv_solver, eta_solver and zeta_solver for the velocity v (dim >= 2).
+
+        q = (zeta + f) / rho, eta = zeta + f and zeta, each from its weak (mass-matrix) form.
+        """
+        if self.dim < 2:
+            return
+        qhat = self.testvars['q']
+        qtrial = self.trialvars['q']
+        k = self.dim - 2
+#MISSING BOUNDARY TERMS...
+        zeta_rhs = -inner(exterior_derivative(qhat, k, self.dim, METRIPLECTIC_COMPLEX), v) * self.dx
+        eta_rhs = zeta_rhs
+        if self.dim == 2:
+            eta_rhs = eta_rhs + inner(qhat, self.coriolis) * self.dx
+        pv_expr = [inner(qhat, self.total_dens * qtrial) * self.dx, eta_rhs]
+        eta_expr = [inner(qhat, qtrial) * self.dx, eta_rhs]
+        zeta_expr = [inner(qhat, qtrial) * self.dx, zeta_rhs]
+        pv_problem = LinearVariationalProblem(pv_expr[0], pv_expr[1], self.vars['q'])
+        eta_problem = LinearVariationalProblem(eta_expr[0], eta_expr[1], self.vars['eta'])
+        zeta_problem = LinearVariationalProblem(zeta_expr[0], zeta_expr[1], self.vars['zeta'])
+        self.pv_solver = LinearVariationalSolver(pv_problem, solver_parameters=overall_solver_parameters['qdiag'], options_prefix='qdiag')
+        self.eta_solver = LinearVariationalSolver(eta_problem, solver_parameters=overall_solver_parameters['etadiag'], options_prefix='etadiag')
+        self.zeta_solver = LinearVariationalSolver(zeta_problem, solver_parameters=overall_solver_parameters['zetadiag'], options_prefix='zetadiag')
+
+
+class AdvDensDiagnostics_CF(FormVorticityDiagnostics):
     """Diagnostics for the curl-form (CF, H(div)) formulation.
 
-    Overrides ``create_diagnostics`` to build PV, absolute vorticity, and relative
-    vorticity solvers using an integration-by-parts form with ``skewgrad`` (2D) or
-    ``curl`` (3D) applied to the test function, matching the weak form used by the CF
-    Poisson bracket.
+    Overrides ``create_diagnostics`` to build the PV, absolute vorticity and relative vorticity
+    solvers from the H(div) velocity ``v`` (see ``FormVorticityDiagnostics``), matching the weak
+    form used by the CF Poisson bracket.
     """
 
     def create_diagnostics(self, xn, t, coeff):
         """Build PV, eta, and zeta solvers using the CF velocity ``v``.
-
-        Calls the base ``create_diagnostics``, then sets up ``pv_solver``, ``eta_solver``,
-        and ``zeta_solver`` using the integration-by-parts vorticity form
-        ``inner(-skewgrad(qhat), v)`` (2D) or ``inner(-curl(qhat), v)`` (3D).
 
         Args:
             xn: dict of state ``Function`` objects; must include ``'v'``.
@@ -282,43 +315,19 @@ class AdvDensDiagnostics_CF(AdvDensDiagnostics):
         """
         AdvDensDiagnostics.create_diagnostics(self, xn, t, coeff)
         self.total_dens = self.hamiltonian.vars.get_total_density_expr(self.xn)
-
-        v = xn['v']
-        qhat = self.testvars['q']
-        qtrial = self.trialvars['q']
-
-#MISSING BOUNDARY TERMS...
-        if self.dim == 2:
-            pv_expr = [inner(qhat, self.total_dens * qtrial)*self.dx, inner(-skewgrad(qhat), v)*self.dx + inner(qhat, self.coriolis)*self.dx]
-            eta_expr = [inner(qhat, qtrial)*self.dx, inner(-skewgrad(qhat), v)*self.dx + inner(qhat, self.coriolis)*self.dx]
-            zeta_expr = [inner(qhat, qtrial)*self.dx, inner(-skewgrad(qhat), v)*self.dx]
-        if self.dim == 3:
-            pv_expr = [inner(qhat, self.total_dens * qtrial)*self.dx, inner(-curl(qhat), v)*self.dx + inner(qhat, self.coriolis)*self.dx]
-            eta_expr = [inner(qhat, qtrial)*self.dx, inner(-curl(qhat), v)*self.dx + inner(qhat, self.coriolis)*self.dx]
-            zeta_expr = [inner(qhat, qtrial)*self.dx, inner(-curl(qhat), v)*self.dx]
-        if self.dim >=2:
-            pv_problem = LinearVariationalProblem(pv_expr[0], pv_expr[1], self.vars['q'])
-            eta_problem = LinearVariationalProblem(eta_expr[0], eta_expr[1], self.vars['eta'])
-            zeta_problem = LinearVariationalProblem(zeta_expr[0], zeta_expr[1], self.vars['zeta'])
-            self.pv_solver = LinearVariationalSolver(pv_problem, solver_parameters=overall_solver_parameters['qdiag'], options_prefix='qdiag')
-            self.eta_solver = LinearVariationalSolver(eta_problem, solver_parameters=overall_solver_parameters['etadiag'], options_prefix='etadiag')
-            self.zeta_solver = LinearVariationalSolver(zeta_problem, solver_parameters=overall_solver_parameters['zetadiag'], options_prefix='zetadiag')
+        self.build_vorticity_solvers(xn['v'])
 
 
 #
 # #ADD M, U, V
-class AdvDensDiagnostics_LP(AdvDensDiagnostics):
+class AdvDensDiagnostics_LP(FormVorticityDiagnostics):
     """Diagnostics for the Lie-Poisson (LP, DG momentum) formulation.
 
-    Overrides ``create_diagnostics`` to derive the velocity ``v = m / total_dens``
-    from the DG momentum ``m`` before building the same integration-by-parts vorticity
-    form used by ``AdvDensDiagnostics_CF``.
+    Overrides ``create_diagnostics`` to derive the velocity ``v = m / total_dens`` from the DG
+    momentum ``m`` before building the same vorticity solvers as ``AdvDensDiagnostics_CF``.
     """
     def create_diagnostics(self, xn, t, coeff):
         """Build PV, eta, and zeta solvers from momentum ``m`` and total density.
-
-        Derives the velocity as ``v = m / total_dens``, then sets up the same
-        ``pv_solver``, ``eta_solver``, and ``zeta_solver`` as ``AdvDensDiagnostics_CF``.
 
         Args:
             xn: dict of state ``Function`` objects; must include ``'m'``.
@@ -327,27 +336,7 @@ class AdvDensDiagnostics_LP(AdvDensDiagnostics):
         """
         AdvDensDiagnostics.create_diagnostics(self, xn, t, coeff)
         self.total_dens = self.hamiltonian.vars.get_total_density_expr(self.xn)
-
-        m = xn['m']
-        v = m / self.total_dens
-        qhat = self.testvars['q']
-        qtrial = self.trialvars['q']
-
-        if self.dim == 2:
-            pv_expr = [inner(qhat, self.total_dens * qtrial)*self.dx, inner(-skewgrad(qhat), v)*self.dx + inner(qhat, self.coriolis)*self.dx]
-            eta_expr = [inner(qhat, qtrial)*self.dx, inner(-skewgrad(qhat), v)*self.dx + inner(qhat, self.coriolis)*self.dx]
-            zeta_expr = [inner(qhat, qtrial)*self.dx, inner(-skewgrad(qhat), v)*self.dx]
-        if self.dim == 3:
-            pv_expr = [inner(qhat, self.total_dens * qtrial)*self.dx, inner(-curl(qhat), v)*self.dx + inner(qhat, self.coriolis)*self.dx]
-            eta_expr = [inner(qhat, qtrial)*self.dx, inner(-curl(qhat), v)*self.dx + inner(qhat, self.coriolis)*self.dx]
-            zeta_expr = [inner(qhat, qtrial)*self.dx, inner(-curl(qhat), v)*self.dx]
-        if self.dim >=2:
-            pv_problem = LinearVariationalProblem(pv_expr[0], pv_expr[1], self.vars['q'])
-            eta_problem = LinearVariationalProblem(eta_expr[0], eta_expr[1], self.vars['eta'])
-            zeta_problem = LinearVariationalProblem(zeta_expr[0], zeta_expr[1], self.vars['zeta'])
-            self.pv_solver = LinearVariationalSolver(pv_problem, solver_parameters=overall_solver_parameters['qdiag'], options_prefix='qdiag')
-            self.eta_solver = LinearVariationalSolver(eta_problem, solver_parameters=overall_solver_parameters['etadiag'], options_prefix='etadiag')
-            self.zeta_solver = LinearVariationalSolver(zeta_problem, solver_parameters=overall_solver_parameters['zetadiag'], options_prefix='zetadiag')
+        self.build_vorticity_solvers(xn['m'] / self.total_dens)
 
 # #add involution constraints
 # class MaxwellDiagnostics():

@@ -25,8 +25,9 @@ list of metric brackets and {py:class}`~dimswe.entropies.EmptyEntropy`
 Hamiltonian dynamics plus forcing terms; dissipation comes only from forcing terms.
 ```
 
-Both formulations are two-dimensional in the code: the 3D branches of the brackets raise
-`NotImplementedError`.
+Both formulations are two-dimensional in the code for now: the brackets are written with the
+differential-forms operators for any dimension, but raise `NotImplementedError` outside 2D until the 1D and
+3D cases are enabled and tested. The Coriolis term exists only in 2D.
 
 (metri-continuous)=
 ## Continuous formulation: general advected quantities
@@ -294,7 +295,11 @@ with the discrete diamond and Lie derivative of weight $\phi = h$ (so $\langle b
   $\psi = \hat v\cdot F^\perp/h$, the pairing $\ip{\psi}{\zeta}$ is written in broken weak form,
   $-\int_\Omega \skewgrad\psi\cdot v\,\dd x$ plus facet terms
   $\int_e (\psi^+ n^{\perp +} + \psi^- n^{\perp -})\cdot\tilde v\,\dd s$ with the upwinded velocity $\tilde v$ (same
-  $\alpha$ as above). This is the `upwind_v: true` path, the only one that currently works; `upwind_v: false`
+  $\alpha$ as above). In the code this is the cellwise weak codifferential of $v$ with the upwind trace
+  ({py:func}`~dimswe.dg_forms.cellwise_weak_codifferential`, since $\zeta = -\delta v$ in the curl-div complex),
+  and $F^\perp$, $f F^\perp$ are interior products of the 2-forms $1$ and $f$ with $F$
+  ({py:func}`~dimswe.differential_forms.interior_product`; the velocity components are grad-curl 1-form proxies).
+  This is the `upwind_v: true` path, the only one that currently works; `upwind_v: false`
   (an auxiliary potential vorticity $q$ in CG) raises `NotImplementedError` in the constructor.
 - **Densities** are transported by the mass flux, $\partial_t a + \div(aF/h) = 0$, with the upwinded facet value
   of $a$ divided by the facet average of $h$. For $a = h$ this is the continuity equation $\partial_t h + \div F = 0$

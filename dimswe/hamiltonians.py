@@ -225,6 +225,12 @@ class Hamiltonian_Base(FunctionalBase):
 class ThermalShallowWater_Hamiltonian_Base(Hamiltonian_Base):
     """Shared base for the thermal shallow-water Hamiltonian.
 
+    The energy and its derivatives are written in the stored proxies (h v . v, m . m / h, ...).
+    This is correct because the proxies of the CF/LP variables are the physical fields: the
+    velocity and momentum components, and the densities themselves (the interior product of
+    dimswe.differential_forms keeps rho u as the flux of a density proxy rho in both 2D
+    complexes, TODO-diff-forms §1.2).
+
     Extends ``Hamiltonian_Base`` with a CG bottom-topography field that is
     interpolated during ``initialize``.  Subclasses provide formulation-specific
     energy expressions and functional derivatives.

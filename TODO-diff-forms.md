@@ -620,6 +620,41 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
      - **Docs:** the variable-sets section of `metriplectic.md`.
 4. **Brackets + diagnostics + Coriolis as a form** (periodic, 2D), with assembled-rhs equivalence
    against frozen copies of the old brackets.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`AdvectedQuantitiesBracket`** is the new common base of the LP and CF brackets:
+       - roles come from the `FormVariableSet` (momentum, active, inactive);
+       - the Coriolis `Function` (CG) exists only in 2D. 1D/3D `initialize` warns if a nonzero
+         `coriolis` is given;
+       - `transport_terms` loops over the advected quantities, adding the transport and (for
+         active ones) the diamond via `lie_derivative` with the test function in the velocity
+         slot;
+       - `check_dimension` keeps 1D/3D raising until step 6 (`SUPPORTED_DIMENSIONS = (2,)`).
+     - **LP:** CV `lie_derivative` of `m`, plus transport terms, plus `ρ i_u(f)`.
+     - **CF:** the vorticity term is `-cellwise_weak_codifferential(v, upwind_trace(v), φ, 1, 2,
+       'curl-div')` with `φ = v̂ · i_F(1/ρ)`. Coriolis is `v̂ · i_F(f/ρ)`, and transport uses
+       `TransportVelocity.from_field(F, ρ, upwind=v)`. The `q` aux path is written with
+       `exterior_derivative` in `form_space(n-2)` and still raises in the constructor.
+     - **Finding — proxy convention:** `v` and the covector part of `m` are stored as Cartesian
+       components, which are the **grad-curl** 1-form proxies. So the Coriolis and vorticity
+       contractions use `interior_product(…, 'grad-curl')` (`COVECTOR_COMPLEX`), giving
+       `f rot(u)`. The variable spaces stay curl-div. §1.5's "`ρ i_u(f)`" holds with this complex.
+     - **Cell terms:** skipped per variable (`degree == dim and order <= 1`, i.e. DG0), which
+       reproduces the old `order > 1` switch and stays right for conforming tracers (step 5).
+     - **Diagnostics:** `FormVorticityDiagnostics.build_vorticity_solvers(v)` uses
+       `-(d_{n-2} q̂, v)`, plus `f` in 2D only; CF and LP use it. The base class, shared with H1,
+       is unchanged. It still allocates a CGV Coriolis field in 3D; drop it in step 6.
+     - **Hamiltonians:** the proxy-convention note is in the `ThermalShallowWater_Hamiltonian_Base`
+       docstring.
+     - **Docs:** `metriplectic.md` (dimension note, vorticity paragraph).
+     - **Tests:**
+       - the frozen legacy operators and brackets moved to `tests/legacy_operators.py`;
+       - `tests/unit/test_poisson_brackets.py` covers:
+         - the assembled rhs vector of the new CF/LP brackets equals the legacy one (MTSWE with
+           a tracer; quads and triangles, orders 1–2, `alpha_s` 0/1, varying Coriolis);
+         - exact energy conservation (test functions := dH/dx);
+         - 1D/3D raise and drop Coriolis with a warning;
+         - `upwind_v: false` still raises;
+         - CF/LP q/η/ζ diagnostics equal the old weak forms.
 5. **Scalar-valued k-form transport, k = 0..dim** (periodic):
    - the general SV `lie_derivative` (conforming spaces, both 2D complexes, 1D/2D/3D);
    - `tracer_degrees`/`tracer_complexes`;
