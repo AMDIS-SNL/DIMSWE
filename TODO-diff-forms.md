@@ -586,6 +586,38 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
        faces).
 3. **Variables**: `FormVariable`/`FormVariableSet`, CF/LP factories, `dfdx_spacelist`,
    `Hamiltonian_Base.get_spacelist`. Test that `varlist`/`spacelist` match the old classes exactly.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`FormVariable`:** a frozen dataclass `(name, form: FormType, role, dfdx_name, dsdx_name)`.
+       It validates that the momentum and active quantities have a dH/dx name and inactive ones
+       don't. It provides `degree`, `bundle`, `is_density` (S top form), `has_trace`
+       (degree < dim) and `space(spaces)`.
+     - **`FormVariableSet(VariablesBase)`:**
+       - `(spaces, dim, variables)`: the momentum must be first and unique, names unique, and all
+         forms in `dim`;
+       - `varlist`, `bundlelist`, `degreelist`, `dhdx_var_list`, `dsdx_var_list`,
+         `density_names` (S top forms other than the momentum) and the `advected_quantity_*` /
+         `inactive_advected_quantity_*` lists are read-only properties;
+       - `spacelist` is set only when `spaces` is given, as before;
+       - helpers `dfdx_spacelist()`, `get_variable(name)` and `momentum`.
+     - **CF/LP classes:** `advected_densities(dim, active, inactive)`;
+       `CFVariablesBase`/`LPVariablesBase(spaces, dim, advected)` prepend `v` (S, n-1, `F`, `dSdv`)
+       or `m` (CV, n, `u`, `dSdm`). `METRIPLECTIC_COMPLEX = 'curl-div'`.
+       `AdvDensVariables_CF/_LP` and the shallow-water classes keep their signatures.
+     - **Removed:** `DiffFormVariablesBase`, the commented-out CF/LP prototypes, and the commented
+       compressible Euler/MHD/Maxwell/Euler–Maxwell/scalar-wave sketches (now in §9 as form
+       specs). `variables.py` no longer imports unused Firedrake names.
+     - **`Hamiltonian_Base.get_spacelist`:** uses `vars.dfdx_spacelist()` when available. The H1
+       variables keep the slicing.
+     - **Tests (`tests/unit/test_form_variables.py`):**
+       - all lists and spaces against values written out from the previous classes (CF/LP,
+         1D/2D/3D, several density sets);
+       - the TSWE/MTSWE sets (entropy name, total density);
+       - `spaces = None`;
+       - dH/dx spaces and the Hamiltonian;
+       - H1 unchanged;
+       - real 2D spaces and mixed spaces;
+       - `FormVariable`/`FormVariableSet` validation and a mixed-degree set.
+     - **Docs:** the variable-sets section of `metriplectic.md`.
 4. **Brackets + diagnostics + Coriolis as a form** (periodic, 2D), with assembled-rhs equivalence
    against frozen copies of the old brackets.
 5. **Scalar-valued k-form transport, k = 0..dim** (periodic):
@@ -725,6 +757,18 @@ Integration (`tests/integration/`):
   only the H1 variables define, so it does not currently work with CF/LP.
 - VV (vector-valued) Lie derivatives, using the CV structure of §1.4 with the connection sign and
   transpose changed.
+- Variable sets removed from the code as commented-out sketches in step 3, as form specs
+  (degree in `n`D, all with the curl-div complex in 2D):
+  - **compressible Euler** CF/LP: like the shallow-water sets, with active densities `rho`, `S`
+    and total density `rho`;
+  - **MHD** LP: `m` (CV n-form, `u`), `rho`, `S` (S n-forms, `B_rho`, `B_S`), `B` (S
+    (n-1)-form in Hdiv, `H`);
+  - **Euler–Maxwell** LP: MHD plus `D` (S 1-form in Hcurl, `E`);
+  - **Maxwell**: `B` (Hdiv, `H`), `D` (Hcurl, `E`);
+  - **scalar wave**: `h` (DG, `B`), `v` (Hdiv, `F`).
+
+  Maxwell and the scalar wave have no momentum variable, so `FormVariableSet`'s
+  momentum-first rule would need relaxing for them.
 - Compressible Euler (`ce`) Hamiltonian, MHD (`B` an Hdiv 2-form, transported by the 3D 2-form operator of §5 step 5; still needs its Hamiltonian and coupling), Maxwell and
   Euler–Maxwell (the commented-out sketches), expressed as `FormVariable` specs.
 - `upwind_v: false` CF path (blocked on aux variables with a non-constant lhs in time stepping).

@@ -185,11 +185,15 @@ class Hamiltonian_Base(FunctionalBase):
     def get_spacelist(self):
         """Return the spaces of the functional derivatives dH/dx (one per get_aux_vars_list entry).
 
-        dH/dx of each variable lives in that variable's space, and the derivatives are listed for
-        the leading variables (the momentum or velocity, then the active densities), so the spaces
-        are the first len(dhdx_var_list) variable spaces. Returning all variable spaces would add
-        aux blocks without equations (singular aux systems, for example with LU solvers).
+        dH/dx of each variable lives in that variable's space. Variable sets built from
+        differential forms (dimswe.variables.FormVariableSet, the CF and LP models) list these
+        spaces explicitly (dfdx_spacelist). For the other variable sets (the H1 model) the
+        derivatives belong to the leading variables (the velocity, then the active densities), so
+        the spaces are the first len(dhdx_var_list) variable spaces. Returning all variable spaces
+        would add aux blocks without equations (singular aux systems, for example with LU solvers).
         """
+        if hasattr(self.vars, 'dfdx_spacelist'):
+            return self.vars.dfdx_spacelist()
         return self.vars.get_spacelist()[:len(self.vars.get_dhdx_var_list())]
 
     def get_aux_vars_list(self):

@@ -152,11 +152,16 @@ equation $\partial_t h + \div F = 0$.
 ## Variable sets
 
 A variable set ({py:mod}`dimswe.variables`) fixes the state variables, their spaces and the names of their
-functional derivatives. It describes each variable by a **bundle** and a **form degree**, which together select
-its finite element space (`get_diff_form_space`): bundle `S` is a scalar-valued form, `VV` and `CV` are
+functional derivatives. The CF and LP sets are {py:class}`~dimswe.variables.FormVariableSet`s: lists of
+{py:class}`~dimswe.variables.FormVariable`, each a named differential form
+({py:class}`~dimswe.differential_forms.FormType`) with a role (the momentum, or an active or inactive advected
+quantity) and the names of its functional derivatives. The form type is a **bundle**, a **form degree** and,
+in 2D, a complex; together they select the conforming finite element space
+({py:func}`~dimswe.differential_forms.get_diff_form_space`): bundle `S` is a scalar-valued form, `VV` and `CV` are
 vector- and covector-valued forms. The densities are `S` forms of degree $n$ (DG); the LP momentum is a `CV`
-form of degree $n$ (DG vectors); the CF velocity is an `S` form of degree $n-1$, which in 2D is represented in
-$H(\mathrm{div})$. *Active* densities enter the Hamiltonian, *inactive* ones are only advected.
+form of degree $n$ (DG vectors); the CF velocity is an `S` form of degree $n-1$, which in 2D is the 1-form space
+of the curl-div complex, $H(\mathrm{div})$. *Active* densities enter the Hamiltonian, *inactive* ones are only
+advected. All the name lists and the spaces of the functional derivatives are derived from the variables.
 
 | Formulation | Class | State | Spaces | Functional derivatives |
 | --- | --- | --- | --- | --- |

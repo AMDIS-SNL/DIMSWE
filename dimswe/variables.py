@@ -10,16 +10,24 @@ lists for the three supported formulations:
 - **H1** (curl form with CG velocity): ``AdvDensVariables_CF_H1``;
   state vector ``(v, CG-densities, DG1-densities)`` in ``CGV x CG x DG1``.
 
+The CF and LP variable sets are ``FormVariableSet`` instances: lists of ``FormVariable``, each a
+named differential form (``dimswe.differential_forms.FormType``) with a role (momentum, active or
+inactive advected quantity) and the names of its functional derivatives. The spaces and all the
+name lists the rest of the code reads are derived from them (TODO-diff-forms §4.2). The H1
+variables keep their own hand-written lists.
+
 Concrete model variable classes (``ThermalShallowWaterVariables_*``,
 ``MoistThermalShallowWaterVariables_*``) hard-wire the density names for the
 thermal and moist thermal shallow water equations.
 """
-from firedrake import Function, MixedFunctionSpace, TestFunction, TestFunctions, TrialFunction
-from firedrake import project, FunctionSpace
+from dataclasses import dataclass
+from typing import Optional
 
-# get_diff_form_space lives in dimswe.differential_forms; it is re-exported here because the
-# variable classes (and older user code) look it up in this module.
-from .differential_forms import get_diff_form_space
+from firedrake import FunctionSpace
+
+# get_diff_form_space lives in dimswe.differential_forms; it is re-exported here because older
+# code looks it up in this module.
+from .differential_forms import FormType, get_diff_form_space
 
 
 class VariablesBase():
@@ -55,205 +63,266 @@ class VariablesBase():
         return self.dhdx_var_list
 
 
+# 2D complex of the CF and LP models: 2D 1-forms (the CF velocity) are Hdiv proxies
+# (TODO-diff-forms §1.5). It is ignored in 1D and 3D.
+METRIPLECTIC_COMPLEX = 'curl-div'
+
+# Roles of the variables of a FormVariableSet.
+ROLES = ('momentum', 'active', 'inactive')
 
 
-class DiffFormVariablesBase(VariablesBase):
-    """Variables whose spaces are assigned by differential-form degree and bundle type.
+@dataclass(frozen=True)
+class FormVariable:
+    """One state variable of a metriplectic model, described as a differential form.
 
-    This base resolves each ``(bundle, degree)`` pair to the correct Firedrake
-    function space (CG, DG, Hdiv, Hcurl, or their vector equivalents) using
-    ``get_diff_form_space``.
+    Attributes:
+        name: variable name (key in the state dicts, for example 'v', 'm', 'h').
+        form: FormType (degree, dimension, bundle, complex); it fixes the conforming space.
+        role: 'momentum' (the velocity v of CF or the momentum m of LP), 'active' (an advected
+            quantity the Hamiltonian depends on; it enters the bracket through its diamond term)
+            or 'inactive' (only transported).
+        dfdx_name: name of the functional derivative dH/dx (for example 'F', 'u', 'B_h');
+            required for the momentum and the active quantities, None for inactive ones.
+        dsdx_name: name of the entropy derivative dS/dx, or None.
+    """
+    name: str
+    form: FormType
+    role: str
+    dfdx_name: Optional[str] = None
+    dsdx_name: Optional[str] = None
+
+    def __post_init__(self):
+        """Check the role and that exactly the momentum and the active quantities have a dH/dx."""
+        if self.role not in ROLES:
+            raise ValueError("variable " + self.name + ": role " + str(self.role) + " is unknown (allowed: "
+                             + str(list(ROLES)) + ")")
+        if self.role == 'inactive' and self.dfdx_name is not None:
+            raise ValueError("inactive variable " + self.name + " cannot have a functional derivative")
+        if self.role != 'inactive' and self.dfdx_name is None:
+            raise ValueError(self.role + " variable " + self.name + " needs a functional derivative name")
+
+    @property
+    def degree(self):
+        """Form degree k."""
+        return self.form.degree
+
+    @property
+    def bundle(self):
+        """Bundle: 'S', 'VV' or 'CV'."""
+        return self.form.bundle
+
+    @property
+    def is_density(self):
+        """True for scalar-valued top forms (densities in DG), which are positive mass-like fields."""
+        return self.form.bundle == 'S' and self.form.degree == self.form.dim
+
+    @property
+    def has_trace(self):
+        """True if the conforming space carries a trace (CG, Hcurl, Hdiv: degree < dim), False for DG.
+
+        This decides which variables essential boundary conditions can constrain
+        (TODO-diff-forms §1.6).
+        """
+        return self.form.degree < self.form.dim
+
+    def space(self, spaces):
+        """The conforming space of this variable in a DeRhamComplex."""
+        return self.form.space(spaces)
+
+
+class FormVariableSet(VariablesBase):
+    """Variables of a metriplectic (CF or LP) model, given as a list of FormVariable.
+
+    The first variable must be the (only) momentum-like variable; the advected quantities follow
+    in any order. Every list the brackets, Hamiltonians, statistics and diagnostics read is derived
+    from the variables, in their order: varlist, spacelist (only when spaces is given),
+    dhdx_var_list (momentum first, then the active quantities), dsdx_var_list, density_names,
+    the advected_quantity_* lists (active quantities) and the inactive_advected_quantity_* lists.
+    dfdx_spacelist() gives the space of each dH/dx variable explicitly.
 
     Args:
-        spaces: Firedrake spaces object containing the named function spaces (may be ``None``).
-        variablelist: list of state variable names.
-        bundlelist: list of bundle identifiers (``'S'``, ``'VV'``, or ``'CV'``) for each variable.
-        degreelist: list of differential-form degrees for each variable.
+        spaces: DeRhamComplex (or None during symbolic tracing; then spacelist is not set).
         dim: spatial dimension.
+        variables: list of FormVariable.
     """
-    def __init__(self, spaces, variablelist, bundlelist, degreelist, dim):
+
+    def __init__(self, spaces, dim, variables):
+        variables = list(variables)
+        names = [var.name for var in variables]
+        if len(set(names)) != len(names):
+            raise ValueError("variable names must be unique, got " + str(names))
+        momenta = [var for var in variables if var.role == 'momentum']
+        if len(momenta) != 1 or variables[0].role != 'momentum':
+            raise ValueError("the first variable must be the only momentum variable, got " + str(names))
+        for var in variables:
+            if var.form.dim != dim:
+                raise ValueError("variable " + var.name + " is a form in " + str(var.form.dim) + "D, not " + str(dim) + "D")
         self.spaces = spaces
-        self.varlist = variablelist
-        self.bundlelist = bundlelist
-        self.degreelist = degreelist
         self.dim = dim
+        self.variables = variables
+        if spaces is not None:
+            self.spacelist = [var.space(spaces) for var in variables]
 
-        if not spaces is None:
-            self.spacelist = []
-            for bundle, degree in zip(self.bundlelist, self.degreelist):
-                # The CF and LP models use the curl-div complex in 2D (TODO-diff-forms §1.5), so
-                # 2D 1-forms (the CF velocity) live in Hdiv. The complex is ignored in 1D and 3D.
-                self.spacelist.append(get_diff_form_space(spaces, bundle, degree, dim, 'curl-div'))
+    # --- lookups -------------------------------------------------------------------------------
+
+    def get_variable(self, name):
+        """The FormVariable with the given name (KeyError if there is none)."""
+        for var in self.variables:
+            if var.name == name:
+                return var
+        raise KeyError(name)
+
+    @property
+    def momentum(self):
+        """The momentum-like FormVariable (v in CF, m in LP)."""
+        return self.variables[0]
+
+    def _with_role(self, role):
+        """The variables with the given role, in order."""
+        return [var for var in self.variables if var.role == role]
+
+    def dfdx_spacelist(self):
+        """Spaces of the functional derivatives dH/dx, in the order of dhdx_var_list.
+
+        dH/dx of each variable lives in that variable's space.
+        """
+        return [var.space(self.spaces) for var in self.variables if var.dfdx_name is not None]
+
+    # --- derived lists (read-only) -------------------------------------------------------------
+
+    @property
+    def varlist(self):
+        """State variable names, in order."""
+        return [var.name for var in self.variables]
+
+    @property
+    def bundlelist(self):
+        """Bundle of each state variable."""
+        return [var.bundle for var in self.variables]
+
+    @property
+    def degreelist(self):
+        """Form degree of each state variable."""
+        return [var.degree for var in self.variables]
+
+    @property
+    def dhdx_var_list(self):
+        """Names of the dH/dx variables: the momentum's first, then those of the active quantities."""
+        return [var.dfdx_name for var in self.variables if var.dfdx_name is not None]
+
+    @property
+    def dsdx_var_list(self):
+        """Names of the dS/dx variables, in the same order as dhdx_var_list."""
+        return [var.dsdx_name for var in self.variables if var.dsdx_name is not None]
+
+    @property
+    def density_names(self):
+        """Names of the advected densities (scalar top forms), active first in the default sets."""
+        return [var.name for var in self.variables if var.role != 'momentum' and var.is_density]
+
+    @property
+    def advected_quantity_names(self):
+        """Names of the active advected quantities."""
+        return [var.name for var in self._with_role('active')]
+
+    @property
+    def advected_quantity_bundles(self):
+        """Bundles of the active advected quantities."""
+        return [var.bundle for var in self._with_role('active')]
+
+    @property
+    def advected_quantity_degrees(self):
+        """Form degrees of the active advected quantities."""
+        return [var.degree for var in self._with_role('active')]
+
+    @property
+    def inactive_advected_quantity_names(self):
+        """Names of the inactive (only transported) quantities."""
+        return [var.name for var in self._with_role('inactive')]
+
+    @property
+    def inactive_advected_quantity_bundles(self):
+        """Bundles of the inactive quantities."""
+        return [var.bundle for var in self._with_role('inactive')]
+
+    @property
+    def inactive_advected_quantity_degrees(self):
+        """Form degrees of the inactive quantities."""
+        return [var.degree for var in self._with_role('inactive')]
 
 
-class LPVariablesBase(DiffFormVariablesBase):
+def advected_densities(dim, active_names, inactive_names):
+    """FormVariables of advected densities: scalar top forms (DG), active ones with B_ and dSd names."""
+    form = FormType(dim, dim, 'S', METRIPLECTIC_COMPLEX)
+    active = [FormVariable(name, form, 'active', 'B_' + name, 'dSd' + name) for name in active_names]
+    inactive = [FormVariable(name, form, 'inactive') for name in inactive_names]
+    return active + inactive
+
+
+class LPVariablesBase(FormVariableSet):
     """Variables for the Lie-Poisson (LP) formulation.
 
-    State vector is ``(m, active_quantities, inactive_quantities)`` where ``m``
-    is the DG covector momentum (a ``dim``-form with bundle ``'CV'``) and each
-    advected density is a DG scalar ``dim``-form.  Hamiltonian derivative
-    variables are ``['u'] + advected_quantity_dhdx_var_list``.
+    The state is the momentum m, a covector-valued top form (DGV) with dH/dm = u and dS/dm = dSdm,
+    followed by the advected quantities.
 
     Args:
-        spaces: Firedrake spaces object (may be ``None``).
+        spaces: DeRhamComplex (may be None).
         dim: spatial dimension.
-        advected_quantity_names: names of the actively transported densities.
-        advected_quantity_bundles: bundle type for each active density (typically ``'S'``).
-        advected_quantity_degrees: form degree for each active density (typically ``dim``).
-        advected_quantity_dhdx_var_list: dH/dx variable names for the active densities.
-        advected_quantity_dsdx_var_list: dS/dx variable names for the active densities.
-        inactive_advected_quantity_names: names of passively transported densities.
-        inactive_advected_quantity_bundles: bundle type for each inactive density.
-        inactive_advected_quantity_degrees: form degree for each inactive density.
+        advected: list of FormVariable for the advected quantities (see advected_densities).
     """
-    def __init__(self, spaces, dim,
-        advected_quantity_names, advected_quantity_bundles, advected_quantity_degrees,
-        advected_quantity_dhdx_var_list, advected_quantity_dsdx_var_list,
-        inactive_advected_quantity_names, inactive_advected_quantity_bundles, inactive_advected_quantity_degrees):
-        variablelist = ['m',] + advected_quantity_names + inactive_advected_quantity_names
-        bundlelist = ['CV',] + advected_quantity_bundles + inactive_advected_quantity_bundles
-        degreelist = [dim,] + advected_quantity_degrees + inactive_advected_quantity_degrees
-        self.advected_quantity_names = advected_quantity_names
-        self.advected_quantity_bundles = advected_quantity_bundles
-        self.advected_quantity_degrees = advected_quantity_degrees
-        self.dhdx_var_list = ['u'] + advected_quantity_dhdx_var_list
-        self.dsdx_var_list = ['dSdm'] + advected_quantity_dsdx_var_list
-        self.inactive_advected_quantity_names = inactive_advected_quantity_names
-        self.inactive_advected_quantity_bundles = inactive_advected_quantity_bundles
-        self.inactive_advected_quantity_degrees = inactive_advected_quantity_degrees
-        DiffFormVariablesBase.__init__(self, spaces, variablelist, bundlelist, degreelist, dim)
+    def __init__(self, spaces, dim, advected):
+        momentum = FormVariable('m', FormType(dim, dim, 'CV', METRIPLECTIC_COMPLEX), 'momentum', 'u', 'dSdm')
+        FormVariableSet.__init__(self, spaces, dim, [momentum] + list(advected))
 
-class CFVariablesBase(DiffFormVariablesBase):
-    """Variables for the curl-form (CF) Hamiltonian formulation.
 
-    State vector is ``(v, active_quantities, inactive_quantities)`` where ``v``
-    is the ``H(div)`` velocity (a scalar ``(dim-1)``-form with bundle ``'S'``) and
-    each advected density is a DG scalar ``dim``-form.  Hamiltonian derivative
-    variables are ``['F'] + advected_quantity_dhdx_var_list``.
+class CFVariablesBase(FormVariableSet):
+    """Variables for the curl-form (CF) formulation.
+
+    The state is the velocity v, a scalar-valued (n-1)-form (Hdiv in 2D and 3D, CG in 1D) with
+    dH/dv = F (the mass flux) and dS/dv = dSdv, followed by the advected quantities.
 
     Args:
-        spaces: Firedrake spaces object (may be ``None``).
+        spaces: DeRhamComplex (may be None).
         dim: spatial dimension.
-        advected_quantity_names: names of the actively transported densities.
-        advected_quantity_bundles: bundle type for each active density (typically ``'S'``).
-        advected_quantity_degrees: form degree for each active density (typically ``dim``).
-        advected_quantity_dhdx_var_list: dH/dx variable names for the active densities.
-        advected_quantity_dsdx_var_list: dS/dx variable names for the active densities.
-        inactive_advected_quantity_names: names of passively transported densities.
-        inactive_advected_quantity_bundles: bundle type for each inactive density.
-        inactive_advected_quantity_degrees: form degree for each inactive density.
+        advected: list of FormVariable for the advected quantities (see advected_densities).
     """
-    def __init__(self, spaces, dim,
-        advected_quantity_names, advected_quantity_bundles, advected_quantity_degrees,
-        advected_quantity_dhdx_var_list, advected_quantity_dsdx_var_list,
-        inactive_advected_quantity_names, inactive_advected_quantity_bundles, inactive_advected_quantity_degrees):
-        variablelist = ['v',] + advected_quantity_names + inactive_advected_quantity_names
-        bundlelist = ['S',] + advected_quantity_bundles + inactive_advected_quantity_bundles
-#NEED TO HANDLE PROPERLY 1-FORMS VS N-1 FORMS in 2D!
-#THE DEFAULT WORKS HERE, BUT IT SHOULD BE DONE PROPERLY
-        degreelist = [dim-1,] + advected_quantity_degrees + inactive_advected_quantity_degrees
-        self.advected_quantity_names = advected_quantity_names
-        self.advected_quantity_bundles = advected_quantity_bundles
-        self.advected_quantity_degrees = advected_quantity_degrees
-        self.dhdx_var_list = ['F'] + advected_quantity_dhdx_var_list
-        self.dsdx_var_list = ['dSdv'] + advected_quantity_dsdx_var_list
-        self.inactive_advected_quantity_names = inactive_advected_quantity_names
-        self.inactive_advected_quantity_bundles = inactive_advected_quantity_bundles
-        self.inactive_advected_quantity_degrees = inactive_advected_quantity_degrees
-        DiffFormVariablesBase.__init__(self, spaces, variablelist, bundlelist, degreelist, dim)
-
+    def __init__(self, spaces, dim, advected):
+        momentum = FormVariable('v', FormType(dim - 1, dim, 'S', METRIPLECTIC_COMPLEX), 'momentum', 'F', 'dSdv')
+        FormVariableSet.__init__(self, spaces, dim, [momentum] + list(advected))
 
 
 class AdvDensVariables_CF(CFVariablesBase):
-     """CF variables for models with advected scalar densities.
+    """CF variables for models with advected scalar densities.
 
-     Active densities live in ``DG`` (``dim``-form, bundle ``'S'``).  Hamiltonian
-     derivative variables are ``['F'] + ['B_' + name for name in active_density_names]``.
+    The state is (v, active densities, inactive densities); the densities are DG top forms.
+    dH/dx variables are ``['F'] + ['B_' + name for name in active_density_names]``.
 
-     Args:
-         spaces: Firedrake spaces object (may be ``None``).
-         active_density_names: names of the actively transported densities (enter the Poisson bracket).
-         inactive_density_names: names of passively transported densities (not in the bracket).
-         dim: spatial dimension.
-     """
-     def __init__(self, spaces, active_density_names, inactive_density_names, dim):
-         """Initialize CF advected-density variables."""
-         self.density_names = active_density_names + inactive_density_names
+    Args:
+        spaces: DeRhamComplex (may be None).
+        active_density_names: names of the actively transported densities (enter the Poisson bracket).
+        inactive_density_names: names of passively transported densities (not in the bracket).
+        dim: spatial dimension.
+    """
+    def __init__(self, spaces, active_density_names, inactive_density_names, dim):
+        """Initialize CF advected-density variables."""
+        CFVariablesBase.__init__(self, spaces, dim, advected_densities(dim, active_density_names, inactive_density_names))
 
-         advected_quantity_bundles = ['S',] * len(active_density_names)
-         advected_quantity_degrees = [dim, ] * len(active_density_names)
-         inactive_advected_quantity_bundles = ['S',] * len(inactive_density_names)
-         inactive_advected_quantity_degrees = [dim, ] * len(inactive_density_names)
-         advected_quantity_dhdx_var_list = ['B_' + dens for dens in active_density_names]
-         advected_quantity_dsdx_var_list = ['dSd' + dens for dens in active_density_names]
-
-         CFVariablesBase.__init__(self, spaces, dim,
-         active_density_names, advected_quantity_bundles, advected_quantity_degrees, advected_quantity_dhdx_var_list, advected_quantity_dsdx_var_list,
-         inactive_density_names, inactive_advected_quantity_bundles, inactive_advected_quantity_degrees)
 
 class AdvDensVariables_LP(LPVariablesBase):
-     """LP variables for models with advected scalar densities.
+    """LP variables for models with advected scalar densities.
 
-     Active densities live in ``DG`` (``dim``-form, bundle ``'S'``).  Hamiltonian
-     derivative variables are ``['u'] + ['B_' + name for name in active_density_names]``.
+    The state is (m, active densities, inactive densities); the densities are DG top forms.
+    dH/dx variables are ``['u'] + ['B_' + name for name in active_density_names]``.
 
-     Args:
-         spaces: Firedrake spaces object (may be ``None``).
-         active_density_names: names of the actively transported densities (enter the Poisson bracket).
-         inactive_density_names: names of passively transported densities (not in the bracket).
-         dim: spatial dimension.
-     """
-     def __init__(self, spaces, active_density_names, inactive_density_names, dim):
-         """Initialize LP advected-density variables."""
-         self.density_names = active_density_names + inactive_density_names
-
-         advected_quantity_bundles = ['S',] * len(active_density_names)
-         advected_quantity_degrees = [dim, ] * len(active_density_names)
-         inactive_advected_quantity_bundles = ['S',] * len(inactive_density_names)
-         inactive_advected_quantity_degrees = [dim, ] * len(inactive_density_names)
-         advected_quantity_dhdx_var_list = ['B_' + dens for dens in active_density_names]
-         advected_quantity_dsdx_var_list = ['dSd' + dens for dens in active_density_names]
-
-         LPVariablesBase.__init__(self, spaces, dim,
-         active_density_names, advected_quantity_bundles, advected_quantity_degrees, advected_quantity_dhdx_var_list, advected_quantity_dsdx_var_list,
-         inactive_density_names, inactive_advected_quantity_bundles, inactive_advected_quantity_degrees)
-
-
-#THIS IS WHAT WE NEED TO DO SOON-ISH
-
-#DO LOTS OF MERGING HERE
-#basically we have CF, LP and CF-H1 models, each with some set of advected quantities
-#with a base differential forms variables class that assigns correct spaces to forms of a given bundle and degree, based on dimension
-#for CF-H1 we can "ignore" the form degree and just treat "everything" (maybe modulo some DG advection stuff?) as a 0-form!
-
-#ie variables are just a set of differential forms
-#then add some specialized logic for various examples ie TSWE, mTSWE, CE, MCE, MHD, Euler-Maxwell, Maxwell!
-#YES THIS IS THE WAY..
-
-
-
-
-
-# class AdvectionVariables(VariablesBase):
-#     def __init__(self, spaces, SOMETHING):
-#
-#         if not spaces is None:
-#             self.spacelist = []
-#             self.spacelist.append(SOMETHING)
-#
-# #CF/CF-H1: v, dens
-# #LP: m, dens
-# #lots of upwinding choices, also split form
-# #for v, have q-form, centered and upwinded
-# #eventually add in positive-definite filters, etc.
-#
-#     def initialize(self, varexpr, vars):
-#         SOMETHING
-#         #if not varexpr['v']==0:
-#         #    vars.sub(0).project(varexpr['v'])
-#         #for i,dens in enumerate(self.density_names):
-#         #    vars.sub(i+1).interpolate(varexpr[dens])
-#
+    Args:
+        spaces: DeRhamComplex (may be None).
+        active_density_names: names of the actively transported densities (enter the Poisson bracket).
+        inactive_density_names: names of passively transported densities (not in the bracket).
+        dim: spatial dimension.
+    """
+    def __init__(self, spaces, active_density_names, inactive_density_names, dim):
+        """Initialize LP advected-density variables."""
+        LPVariablesBase.__init__(self, spaces, dim, advected_densities(dim, active_density_names, inactive_density_names))
 
 
 class AdvDensVariables_CF_H1(VariablesBase):
@@ -297,82 +366,6 @@ class AdvDensVariables_CF_H1(VariablesBase):
         for dens in self.active_density_names:
             self.dhdx_var_list.append('B_' + dens)
 
-
-
-
-# class AdvDensVariables_CF_Base(VariablesBase):
-#     def __init__(self, spaces, active_density_names, inactive_density_names, dim):
-#         self.spaces = spaces
-#         self.density_names = active_density_names + inactive_density_names
-#         self.active_density_names = active_density_names
-#         self.inactive_density_names = inactive_density_names
-#
-#         self.advected_quantity_names = self.active_density_names
-#         self.advected_quantity_bundle = ['S',] * len(self.active_density_names)
-#         self.advected_quantity_degree = [dim, ] * len(self.active_density_names)
-#         self.inactive_advected_quantity_names = self.inactive_density_names
-#         self.inactive_advected_quantity_bundle = ['S',] * len(self.inactive_density_names)
-#         self.inactive_advected_quantity_degree = [dim, ] * len(self.inactive_density_names)
-#
-#         self.varlist = ['v',]
-#         for dens in self.density_names:
-#             self.varlist.append(dens)
-#
-#         self.dhdx_var_list = ['F',]
-#         for dens in self.active_density_names:
-#             self.dhdx_var_list.append('B_' + dens)
-
-
-
-
-# class AdvDensVariables_CF(AdvDensVariables_CF_Base):
-#     def __init__(self, spaces, active_density_names, inactive_density_names, dg_inactive_density_names, dim):
-#         AdvDensVariables_CF_Base.__init__(self, spaces, active_density_names, inactive_density_names + dg_inactive_density_names, dim)
-#
-#         self.dg_inactive_density_names = dg_inactive_density_names
-#
-#         if not spaces is None:
-#             self.spacelist = [self.spaces.Hdiv, ]
-#             for dens in self.active_density_names + self.inactive_density_names:
-#                 self.spacelist.append(self.spaces.DG)
-#             for dens in self.dg_inactive_density_names:
-# #EVENTUALLY MAKE THIS TUNABLE, IFF THE SLOPE LIMITER EVER GETS GENERALIZED...
-#                 self.spacelist.append(FunctionSpace(self.spaces.mesh, 'DG', 1, variant="spectral"))
-#
-#
-# class AdvDensVariables_LP(VariablesBase):
-#     def __init__(self, spaces, active_density_names, inactive_density_names, dg_inactive_density_names, dim):
-#         self.spaces = spaces
-#
-#         self.density_names = active_density_names + inactive_density_names + dg_inactive_density_names
-#         self.active_density_names = active_density_names
-#         self.inactive_density_names = inactive_density_names
-#         self.dg_inactive_density_names = dg_inactive_density_names
-#         self.dim = dim
-#
-#         self.advected_quantity_names = self.active_density_names
-#         self.advected_quantity_bundle = ['S',] * len(self.active_density_names)
-#         self.advected_quantity_degree = [dim, ] * len(self.active_density_names)
-#         self.inactive_advected_quantity_names = self.inactive_density_names
-#         self.inactive_advected_quantity_bundle = ['S',] * len(self.inactive_density_names)
-#         self.inactive_advected_quantity_degree = [dim, ] * len(self.inactive_density_names)
-#
-#         self.varlist = ['m',]
-#         for dens in self.density_names:
-#             self.varlist.append(dens)
-#
-#         self.dhdx_var_list = ['u',]
-#         for dens in self.active_density_names:
-#             self.dhdx_var_list.append('B_' + dens)
-#
-#         if not spaces is None:
-#
-#             self.spacelist = [self.spaces.DGV, ]
-#             for dens in self.active_density_names + self.inactive_density_names:
-#                 self.spacelist.append(self.spaces.DG)
-#             for dens in self.dg_inactive_density_names:
-# #EVENTUALLY MAKE THIS TUNABLE, IFF THE SLOPE LIMITER EVER GETS GENERALIZED...
-#                 self.spacelist.append(FunctionSpace(self.spaces.mesh, 'DG', 1, variant="spectral"))
 
 ###################
 
@@ -484,69 +477,3 @@ class MoistThermalShallowWaterVariables_LP(AdvDensVariables_LP, ThermalShallowWa
         """Initialize moist thermal shallow water LP variables."""
         AdvDensVariables_LP.__init__(self, spaces, ['h', 'S'], tracer_names + ['Qv', 'Qc', 'Qr'], 2)
         self.entropy_name = 'S'
-
-
-#
-#
-# class CompressibleEulerBase():
-#
-#     def get_total_density_expr(self, vars):
-#         return vars['rho']
-#
-# class CompressibleEulerVariables_CF(AdvDensVariables_CF, CompressibleEulerBase):
-#     def __init__(self, spaces, tracer_names):
-#         AdvDensVariables_CF.__init__(self, spaces, ['rho', 'S'], tracer_names)
-#         self.entropy_name = 'S'
-#
-# class CompressibleEulerVariables_LP(AdvDensVariables_LP, CompressibleEulerBase):
-#     def __init__(self, spaces, tracer_names):
-#         AdvDensVariables_LP.__init__(self, spaces, ['rho', 'S'], tracer_names)
-#         self.entropy_name = 'S'
-#
-#
-#
-#
-# class MHDVariables_LP(VariablesBase):
-#     def __init__(self, spaces):
-#         self.spaces = spaces
-#         self.varlist = ['m', 'rho', 'S', 'B']
-#         self.dhdx_var_list = ['u', 'B_rho', 'B_S', 'H']
-#
-#         if not spaces is None:
-#             self.spacelist = [self.spaces.DGV, self.spaces.DG, self.spaces.DG, self.spaces.Hdiv]
-#             self.mixedspace = MixedFunctionSpace(self.spacelist)
-#
-# class MaxwellVariables(VariablesBase):
-#     def __init__(self, spaces):
-#         self.spaces = spaces
-#         self.varlist = ['B', 'D']
-#         self.dhdx_var_list = ['H', 'E']
-#         self.entropy_name = None
-#         if not spaces is None:
-#             self.spacelist = [self.spaces.Hdiv, self.spaces.Hcurl]
-#             self.mixedspace = MixedFunctionSpace(self.spacelist)
-#
-#     def initialize(self, varexpr, vars):
-#         for i,var in enumerate(self.varlist):
-#             if not varexpr[var]==0:
-#                 vars.sub(i).project(varexpr[var])
-#
-# class EulerMaxwellVariables_LP(VariablesBase):
-#     def __init__(self, spaces):
-#         self.spaces = spaces
-#         self.varlist = ['m', 'rho', 'S', 'B', 'D']
-#         self.dhdx_var_list = ['u', 'B_rho', 'B_S', 'H', 'E']
-#
-#         if not spaces is None:
-#             self.spacelist = [self.spaces.DGV, self.spaces.DG, self.spaces.DG, self.spaces.Hdiv, self.spaces.Hcurl]
-#             self.mixedspace = MixedFunctionSpace(self.spacelist)
-#
-# class ScalarWaveVariables(VariablesBase):
-#     def __init__(self, spaces):
-#         self.spaces = spaces
-#         self.varlist = ['h', 'v']
-#         self.dhdx_var_list = ['B', 'F']
-#
-#         if not spaces is None:
-#             self.spacelist = [self.spaces.DG, self.spaces.Hdiv]
-#             self.mixedspace = MixedFunctionSpace(self.spacelist)
