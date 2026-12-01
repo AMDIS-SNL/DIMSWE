@@ -274,14 +274,21 @@ def general_setup(bracket_name, dim, simplicial, order=2):
 
 
 def smooth_field(mesh, dim, scalar, rng, shift=0.0):
-    """Periodic trigonometric field interpolated into CG2 (scalar, or a dim-vector; scalar in 1D)."""
-    from firedrake import FunctionSpace, VectorFunctionSpace, as_vector
+    """Periodic trigonometric field interpolated into CG2 (scalar, or a dim-vector; scalar in 1D).
+
+    Every component is a random constant plus random sine and cosine modes along each axis. A single
+    plane wave per component is not enough: the tests integrate triple products of such fields
+    over the periodic box, which vanish unless the wavevectors cancel (in 3D they almost never do).
+    """
+    from firedrake import FunctionSpace, VectorFunctionSpace, as_vector, cos
     X = SpatialCoordinate(mesh)
 
     def component():
-        k = rng.integers(1, 3, size=dim)
-        return float(rng.uniform(0.5, 1.5)) * sin(2 * pi * sum(int(k[i]) * X[i] for i in range(dim))
-                                                   + float(rng.uniform(-1.0, 1.0)))
+        coefficients = rng.uniform(-1.0, 1.0, size=(2, dim))
+        value = float(rng.uniform(-1.0, 1.0))
+        for i in range(dim):
+            value = value + float(coefficients[0, i]) * sin(2 * pi * X[i]) + float(coefficients[1, i]) * cos(2 * pi * X[i])
+        return value
 
     if scalar or dim == 1:
         return Function(FunctionSpace(mesh, 'CG', 2)).interpolate(component() + shift)
