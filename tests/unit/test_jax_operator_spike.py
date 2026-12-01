@@ -2,15 +2,17 @@
 
 This module holds a minimal prototype of the pointwise JAX operator planned for
 ``dimswe/ml/pointwise_operator.py`` (TODO-jax-nn.md section 2) and checks the three assumptions the
-plan rests on, on the latest Firedrake and UFL:
+plan rests on, on Firedrake main and UFL main (the learned components need them; see
+``dimswe/ml/compat.py``). On older installs, such as Firedrake 2026.10.0 with UFL 2026.2, the
+whole module is skipped with the reason.
 
 1. A ``firedrake.ml.jax.ml_operator.JaxOperator`` subclass whose ``_ufl_expr_reconstruct_`` returns
    an ordinary UFL expression when UFL asks it for a derivative (``J_i(operands) * direction``,
    with ``J_i`` another operator of the same class) works with everything DIMSWE's time steppers
    do to forms: ``derivative``, ``expand_derivatives``, ``adjoint``, ``action``, ``replace``
    (with RK stage expressions of split mixed Functions), DIMSWE's ``directional_derivative``,
-   derivatives with respect to an R-space parameter vector (alone or inside a mixed coefficient
-   space), assembled Jacobian matrices, and second and third derivatives (HVPs).
+   tangent directions in the parameter vector, DIMSWE's scalar R coefficients in a mixed space,
+   assembled Jacobian matrices, and second and third derivatives (HVPs).
 2. Forms containing the operator assemble correctly through ``dimswe.assembly.PersistentAssembler``,
    and its persistent ``get_assembler`` strategy (not the plain-assemble fallback) is kept while the
    operand values change between calls.
@@ -18,6 +20,10 @@ plan rests on, on the latest Firedrake and UFL:
    exact (to round-off): the default rule on triangles and quadrilaterals, and, for the
    lumped-mass discretization, a ``KMV`` quadrature space against DIMSWE's own GLL measure
    (``dimswe.meshes.gauss_lobatto_legendre_cube_rule``).
+4. The gradient with respect to the parameter vector (the network weights) can be computed
+   outside UFL, as a JAX vector-Jacobian product of the cotangent at the quadrature points.
+   Firedrake does not support an Argument on a vector-valued Real space (also on main), so the
+   weights cannot be differentiated with a trial function like DIMSWE's R coefficients.
 
 Every check compares the operator against the same model written directly in UFL
 (``scalar_model`` / ``vector_model`` against ``*_model_ufl``). Both are evaluated at the same
@@ -40,7 +46,15 @@ import numpy as np
 import pytest
 
 pytest.importorskip("firedrake")
-jax = pytest.importorskip("jax")
+
+from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
+
+_PROBLEMS = learned_components_problems()
+if _PROBLEMS:
+    pytest.skip("learned components unsupported here: " + incompatibility_message(_PROBLEMS),
+                allow_module_level=True)
+
+import jax  # noqa: E402
 # Firedrake works in double precision; JaxOperator warns without this.
 jax.config.update("jax_enable_x64", True)
 
@@ -191,12 +205,12 @@ class SpikePointwiseJaxOperator(JaxOperator):
         mesh = self.function_space().mesh()
         return pointwise_operator(jacobian, mesh, data['degree'], data['scheme'], shape)(*operands)
 
-    def _forward(self):
-        """Evaluate the model at every quadrature point and return it as a Function.
+    def point_inputs(self):
+        """Return the model inputs at the quadrature points as numpy arrays (z, theta).
 
         Each feature expression and theta are interpolated into the point space (pointwise
-        evaluation at the quadrature points), stacked to (npoints, nfeatures) and (npoints,
-        ntheta), and passed to the batched model.
+        evaluation at the quadrature points), stacked to z of shape (npoints, nfeatures) and
+        theta of shape (npoints, ntheta).
         """
         *features, theta = self.ufl_operands
         data = self.operator_data
@@ -211,6 +225,11 @@ class SpikePointwiseJaxOperator(JaxOperator):
         theta_space = quadrature_space(mesh, data['degree'], data['scheme'], theta.ufl_shape)
         theta_values = Function(theta_space).interpolate(theta).dat.data_ro.copy()
         theta_values = theta_values.reshape(z.shape[0], -1)
+        return z, theta_values
+
+    def _forward(self):
+        """Evaluate the model at every quadrature point and return it as a Function."""
+        z, theta_values = self.point_inputs()
         y = self.model(jnp.asarray(z), jnp.asarray(theta_values))
         result = Function(self.function_space())
         result.dat.data[...] = np.asarray(y).reshape(result.dat.data.shape)
@@ -344,7 +363,7 @@ def test_derivative_is_plain_ufl(s, kind):
     assembly.
     """
     F, _ = residual_forms(s, kind)
-    for form in (derivative(F, s.u), derivative(F, s.theta),
+    for form in (derivative(F, s.u), derivative(F, s.theta, s.dtheta),
                  derivative(derivative(F, s.u, s.du), s.u)):
         expanded = expand_derivatives(form)
         operators = extract_type(expanded, ExternalOperator)
@@ -382,27 +401,64 @@ def test_adjoint_action(s, kind):
 
 
 @pytest.mark.parametrize("kind", MODELS)
-def test_theta_derivatives(s, kind):
-    """Derivatives with respect to the parameter vector (the network weights as coefficients)."""
+def test_theta_tangent(s, kind):
+    """Directional derivative in the parameter vector (tangent-linear in the network weights)."""
     F, F_ref = residual_forms(s, kind)
     assert_same(derivative(F, s.theta, s.dtheta), derivative(F_ref, s.theta, s.dtheta))
+
+
+def theta_gradient(scalar_form, operator):
+    """Return d(scalar_form)/d(theta) by a JAX vector-Jacobian product (spike item 4).
+
+    The operator is replaced by a Function holding its values, the cotangent dJ/dN at the
+    quadrature points is assembled as a Cofunction on the point space, and JAX pulls it back
+    through the model to the parameters: dJ/dtheta = sum_p c_p . df/dtheta(z_p, theta). No
+    Argument on the parameter space is needed, and no npoints x ntheta Jacobian is stored.
+    """
+    outputs = Function(operator.function_space()).assign(assemble(operator))
+    cotangent = assemble(derivative(replace(scalar_form, {operator: outputs}), outputs))
+    z, theta_values = operator.point_inputs()
+    c = np.asarray(cotangent.dat.data_ro).reshape((z.shape[0],) + operator.ufl_shape)
+    pointwise = jax.vmap(operator.operator_data['pointwise'], in_axes=(0, 0))
+    _, pullback = jax.vjp(lambda th: pointwise(jnp.asarray(z), th), jnp.asarray(theta_values))
+    (per_point,) = pullback(jnp.asarray(c))
+    return np.asarray(per_point).sum(axis=0)
+
+
+@pytest.mark.parametrize("kind", MODELS)
+def test_theta_gradient_by_vjp(s, kind):
+    """The adjoint-weighted residual's gradient in theta, as DIMSWE's gradient step needs it.
+
+    J = <mu, F(u, theta)>, with mu an adjoint-like Function. The reference is the UFL derivative
+    of the same model written in UFL, in each unit direction of theta (Function directions).
+    """
+    features = (s.u + 1.0, s.u * s.w)
+    N, reference = build_operator(s, kind, features, s.theta)
     mu = adjoint_direction(s, kind)
-    trial = TrialFunction(s.R)
-    assert_same(action(adjoint(derivative(F, s.theta, trial)), mu),
-                action(adjoint(derivative(F_ref, s.theta, trial)), mu))
+    J, J_ref = inner(N, mu) * s.dxq, inner(reference, mu) * s.dxq
+    got = theta_gradient(J, N)
+    expected = []
+    for k in range(len(THETA)):
+        unit = Function(s.R)
+        unit.dat.data[...] = np.eye(len(THETA))[k]
+        expected.append(assemble(derivative(J_ref, s.theta, unit)))
+    expected = np.array(expected, dtype=float)
+    assert np.allclose(got, expected, rtol=RTOL, atol=RTOL * max(np.max(np.abs(expected)), 1.0))
 
 
-def test_theta_in_mixed_coefficient_space(s):
-    """theta as split(coeff)[0] of a mixed R coefficient space, as DIMSWE's coeff is built."""
-    W = MixedFunctionSpace([s.R, FunctionSpace(s.mesh, "R", 0)])
+def test_scalar_coefficients_in_mixed_space(s):
+    """DIMSWE's scalar R coefficients (split of a mixed R space) inside the operator's features.
+
+    This is how coefficients such as gamma_r or L enter a learned physics term. Their gradient
+    uses DIMSWE's existing path, action(adjoint(derivative(rhs, coeff, trial)), mu).
+    """
+    W = MixedFunctionSpace([FunctionSpace(s.mesh, "R", 0), FunctionSpace(s.mesh, "R", 0)])
     coeff = Function(W)
-    coeff.subfunctions[0].dat.data[...] = THETA
-    coeff.subfunctions[1].dat.data[...] = 2.0
-    theta, scale = split(coeff)
-    # the scalar coefficient enters through a feature, so the chain rule runs through both a
-    # feature operand and the parameter operand
-    features = (scale * (s.u + 1.0), s.u * s.w)
-    F, F_ref = residual_forms(s, 'scalar', features=features, theta=theta)
+    coeff.subfunctions[0].dat.data[...] = 2.0
+    coeff.subfunctions[1].dat.data[...] = 0.3
+    scale, offset = split(coeff)
+    features = (scale * (s.u + 1.0), offset + s.u * s.w)
+    F, F_ref = residual_forms(s, 'scalar', features=features)
     assert_same(F, F_ref)
     trial = TrialFunction(W)
     assert_same(action(adjoint(derivative(F, coeff, trial)), s.mu),

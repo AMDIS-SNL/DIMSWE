@@ -17,14 +17,31 @@ optimizer path.
 
 ## 0. What the existing code imposes (checked against the sources)
 
-**Target versions: the latest Firedrake and UFL.** The facts below were read from Firedrake
-`main` (version `2026.11.0.dev0`, commit `7cc2249`, 2026-12-01) and the UFL it depends on,
-`fenics-ufl` from FEniCS UFL `main` (version `2026.3.0.dev0`, commit `8661509`, 2026-11-26).
-Firedrake's `pyproject.toml` pins `fenics-ufl @ git+https://github.com/FEniCS/ufl.git@main`, so
-there is no separate Firedrake UFL fork to support. CI runs in `firedrakeproject/firedrake:latest`
-(`.github/workflows/auto-test.yml`). No compatibility code for older Firedrake or UFL releases is
-planned. Where an API differs between that image and `main`, `main` decides, and the CI image is
-updated.
+**Target versions: Firedrake `main` and UFL `main`.** The learned components rely on code
+that is only on the main branches: Firedrake `main` (version `2026.11.0.dev0`, commit `7cc2249`,
+2026-12-01) and the UFL it pins, `fenics-ufl @ git+https://github.com/FEniCS/ufl.git@main`
+(version `2026.3.0.dev0`, commit `8661509`, 2026-11-26). No code is written for older releases.
+When a Firedrake release includes this code, nothing in DIMSWE has to change.
+
+- **Why not the current release.** Firedrake 2026.10.0, the latest release, pins
+  `fenics-ufl==2026.2`. There UFL differentiates external operators *at the form level*:
+  `dF/du = ∂F/∂u + Σ Action(∂F/∂N, dN/du)` (the `pending_operations` / `BaseFormOperatorDerivativeRecorder`
+  machinery in `apply_derivatives`). That path needs trial-function (`Argument`) directions and
+  assembles `dN/du` as an operator. It fails for DIMSWE's tangent and second-order steps, which
+  use `Function` directions (`replace_derivative_nodes` calls `.number()` on the direction). It
+  also fails for RK stage expressions as operands. The spike confirmed this on 2026.10.0
+  (section 1).
+- **Gate.** `dimswe/ml/compat.py` checks the installed Firedrake, UFL and JAX by feature, not by
+  version. It requires `ufl.algorithms.restructure_base_form` without UFL 2026.2's
+  `BaseFormOperatorDerivativeRecorder`, Firedrake's `firedrake.assemble.restructure_base_form`,
+  JAX, and `firedrake.ml.jax`. Every learned component calls `check_learned_components_support()`
+  before it builds anything. On an unsupported install this raises `IncompatibleFiredrakeError`,
+  with the installed versions, every problem found, and the advice to remove the learned
+  components or install Firedrake `main`. The analytic models never import `dimswe.ml`, so they
+  are unaffected and keep working on releases (a unit test checks the import).
+- **CI** runs in `firedrakeproject/firedrake:latest` (the release), where the learned-component
+  tests skip with the gate's message. Running them needs a Firedrake `main` install, or a CI job
+  on a Firedrake `main` image (section 7).
 
 Firedrake (`firedrake/external_operators/ml_operator.py`, `firedrake/ml/jax/ml_operator.py`):
 
@@ -50,6 +67,11 @@ Firedrake (`firedrake/external_operators/ml_operator.py`, `firedrake/ml/jax/ml_o
   `PersistentAssembler`'s first candidate (`get_assembler(form).assemble(tensor=...)`) therefore
   goes through the same path as a plain `assemble`.
 - Firedrake has a `jax` optional extra (`pip install firedrake[jax]`).
+- Firedrake (release and `main`, `firedrake/ufl_expr.py`) rejects an `Argument` on a
+  vector-valued Real space ("Argument on a vector-valued Real space is not supported"). So
+  network weights stored as one `VectorFunctionSpace(mesh, 'R', 0, dim=nθ)` Function can be an
+  operand and take `Function` tangent directions, but UFL cannot build their gradient with a trial
+  function. The weights get their own gradient path (section 3).
 
 DIMSWE:
 
@@ -78,8 +100,8 @@ plain UFL again.
 
 ## 1. Spike: check the load-bearing assumptions (do this first, small script + test)
 
-Run this on the latest Firedrake (`firedrakeproject/firedrake:latest` with `jax` installed, and a
-Firedrake `main` install if the image lags behind it).
+Run this on Firedrake `main` with `jax` installed. On other installs the spike module skips with
+the gate's message.
 
 1. A `JaxOperator` subclass whose
    `_ufl_expr_reconstruct_` returns an ordinary UFL expression when asked for nonzero
@@ -94,29 +116,51 @@ Firedrake `main` install if the image lags behind it).
 3. Interpolating an expression into a `Quadrature` element space and integrating it with the
    matching `dx(scheme, degree)` reproduces `∫ expr dx` to round-off, for both the default
    measure and the lumped-mass GLL rule from `dimswe/meshes.py`.
+4. The weight gradient can be computed outside UFL. Replace the operator by a `Function` of its
+   values, assemble the cotangent `dJ/dN` on the point space, and pull it back through the model
+   with `jax.vjp`. This needs no `Argument` on the vector Real space and no `npoints × nθ`
+   Jacobian.
 
 **Implementation:** `tests/unit/test_jax_operator_spike.py` (marker `jax`). It contains a minimal
 prototype of the operator (`SpikePointwiseJaxOperator`, to be moved to `dimswe/ml/` in section 2)
-and tests for items 1–3. Every test compares the operator with the same model written in UFL, on
-triangles and quadrilaterals. Run it with
-`pytest tests/unit/test_jax_operator_spike.py -v -rfEs` in the latest Firedrake container with `jax`
-installed. CI installs `jax`, but CI runs only on `main`.
+and tests for items 1–4. Every test compares the operator with the same model written in UFL, on
+triangles and quadrilaterals. Run it with `pytest tests/unit/test_jax_operator_spike.py -v -rfEs`
+on Firedrake `main` with `jax` installed. The gate is `dimswe/ml/compat.py`, tested by
+`tests/unit/test_learned_components_compat.py` (pure Python, with fake modules).
 
-**Status:** written; not yet run (it can only be syntax-checked in the agent environment). Record
-the results here.
+**Status:**
 
-If (1) fails, the fallback is to register explicit assembly methods for derivative indices up to
-3 (JVP-of-VJP etc.) on the subclass. That route is more code and keeps the dense-Jacobian and
-argument-slot problems for matrices, so it is decided here, before anything else is built.
+- *Firedrake 2026.10.0 / UFL 2026.2.0 (first run, before the gate):*
+  - Passed: forward evaluation in forms (scalar and vector models), `PersistentAssembler` on the
+    residual (item 2), quadrature consistency for the default rule on triangles and quads
+    (item 3), and the GLL checks up to the derivative. A `KMV` quadrature space matches DIMSWE's
+    `gauss_lobatto_legendre_cube_rule` measure and `dx(scheme="KMV", degree=order)`.
+  - Failed: every derivative, from the form-level chain rule described in section 0. That is
+    `Action right argument must be either Coefficient or BaseForm` for trial directions, and
+    `'CoordinatelessFunction' object has no attribute 'number'` for `Function` directions.
+    `derivative(F, θ)` with a trial function also failed on the vector Real space. That one
+    depends on Firedrake, not the version, and led to item 4.
+  - Decision: target `main` only, behind the gate.
+- *Firedrake `main` / UFL `main`:* not yet run. Record the results here.
+
+If (1) fails on `main`, the fallback is to register explicit assembly methods for derivative
+indices up to 3 (JVP-of-VJP etc.) on the subclass. That route is more code and keeps the
+dense-Jacobian and argument-slot problems for matrices, so it is decided here, before anything
+else is built.
 
 ## 2. Common infrastructure: `dimswe/ml/` subpackage
 
 New, optional subpackage. Nothing else imports it unless a neural operator is configured.
 
-- `dimswe/ml/__init__.py`: import guard (a clear `ImportError` naming the `jax` extra), and
-  `jax.config.update('jax_enable_x64', True)` (`JaxOperator` warns otherwise).
+- `dimswe/ml/__init__.py` (done): a docstring only, so that importing `dimswe.ml.compat` is cheap.
+- `dimswe/ml/compat.py` (done): the gate (section 0). Every learned component's constructor calls
+  `check_learned_components_support()` first, and modules that import JAX or `firedrake.ml.jax`
+  are only imported after it. Those modules set `jax.config.update('jax_enable_x64', True)`
+  (`JaxOperator` warns otherwise).
 - `dimswe/ml/networks.py`: pure-JAX models with a **flat parameter vector**
-  (`jax.flatten_util.ravel_pytree`), so `θ` maps one-to-one onto an R-space `Function`:
+  (`jax.flatten_util.ravel_pytree`), so `θ` maps one-to-one onto a `Function` in
+  `VectorFunctionSpace(mesh, 'R', 0, dim=nθ)`. That Function is an operand of the operators but is
+  not a DIMSWE `coeff` component, see section 3:
   - `MLP(sizes, activation)`. Use smooth activations only (`tanh`, `softplus`, `swish`), since
     second and third derivatives are needed. No ReLU, unlike Firedrake's test models.
   - `ICNN` (input-convex network) for convex energy densities (section 3).
@@ -144,7 +188,8 @@ New, optional subpackage. Nothing else imports it unless a neural operator is co
     normally. With a raised derivative on operand `i` it returns the UFL contraction
     `J_i(ops) · df_i`. Here `J_i` is a new `PointwiseJaxOperator` whose model is the pointwise
     `jax.jacfwd(f, argnums=…)` slice for operand `i`, and `df_i` is the direction expression from
-    the argument slot. For `θ`, the contraction is over the R-space vector. Higher derivatives
+    the argument slot. For `θ` (only `Function` directions, see section 3), the contraction is
+    over the R-space vector. Higher derivatives
     recurse, since `J_i` is itself differentiable, so `e''` and `e'''` come for free with no
     hand-written derivative code.
   - The result: no `Argument` ever enters a `JaxOperator`, and every operator assembles only with
@@ -156,28 +201,54 @@ New, optional subpackage. Nothing else imports it unless a neural operator is co
   `ml_operator` two-stage `functools.partial`, so operators can be made inside
   `compute_*_expressions` with fresh operands.
 - `pyproject.toml`: `[project.optional-dependencies] jax = ["jax"]`, matching Firedrake's own
-  `jax` extra. Tests use `pytest.importorskip("jax")`, plus a new marker `jax` in
-  `[tool.pytest.ini_options]`.
-- `.github/workflows/auto-test.yml`: add `pip install jax` to the `firedrake:latest` container
-  steps, so the `jax` tests run in CI.
-- Use only current APIs: `firedrake.ml.jax.ml_operator`, `to_jax` and `from_jax`;
-  `firedrake.external_operators.MLOperator` and `assemble_method`; and
-  `ufl.core.external_operator.ExternalOperator`. No version checks or shims.
+  `jax` extra. The `jax` marker is registered (done). Learned-component tests skip with the
+  gate's message (`learned_components_problems()`) rather than only `importorskip("jax")`.
+- `.github/workflows/auto-test.yml`: `jax` is installed (done). On the release image the `jax`
+  tests skip. Add a job on a Firedrake `main` image when one is available (section 7).
+- Use only the APIs of Firedrake and UFL `main`: `firedrake.ml.jax.ml_operator`, `to_jax` and
+  `from_jax`; `firedrake.external_operators.MLOperator` and `assemble_method`; and
+  `ufl.core.external_operator.ExternalOperator`. There are no shims for releases; the gate
+  rejects them.
 
-## 3. Coefficient plumbing for Hamiltonian parameters
+## 3. Parameter plumbing: DIMSWE coefficients and network weights
 
-- In `MetriplecticDynamics.__init__` and `AdvDensCF_H1_Dynamics.__init__`, collect
-  `hamiltonian.get_coeff()` (when `hamiltonian.has_coeff()`) together with the forcing terms. Do
-  the same in `Dynamics.set_coeffs`, `get_coeff_bounds` and `get_coeff_scaling_factors`, with the
-  Hamiltonian's parameters under its own name (`parameters['neural_hamiltonian']`). Keep the
-  coefficient order deterministic: Hamiltonian first, then forcing terms in config order.
-- Pass `coeff` through to `compute_dfdx_expressions` / `compute_total_energy`. The signatures
-  already take `coeff`, but `statistics.py` calls `compute_total_energy(xn)` without it, so add an
-  optional `coeff=None`.
-- Check that a `VectorFunctionSpace(mesh, 'R', 0, dim=nθ)` component works in the mixed coefficient
-  space and in `ReducedProblem` (`free_mask`, scaling, bounds). Add a unit test with `nθ ≈ 10³`.
-- Neural operators use bounds `(-inf, inf)`. Scaling factors come from the initialization scale
-  (per layer), or `1`.
+Two kinds of trainable parameters:
+
+- **Scalar coefficients** (`L`, `gamma_r`, `qprecip`, `residual_scale`, ...) stay ordinary
+  DIMSWE coefficients: scalar R components of the mixed `coeff` space, with gradients through the
+  existing `action(adjoint(derivative(rhs, coeff, trial)), mu)` path. The spike's
+  `test_scalar_coefficients_in_mixed_space` checks them inside operator features.
+  - In `MetriplecticDynamics.__init__` and `AdvDensCF_H1_Dynamics.__init__`, collect
+    `hamiltonian.get_coeff()` (when `hamiltonian.has_coeff()`) together with the forcing terms.
+    Do the same in `Dynamics.set_coeffs`, `get_coeff_bounds` and `get_coeff_scaling_factors`,
+    with the Hamiltonian's parameters under its own name (`parameters['neural_hamiltonian']`).
+    Keep the coefficient order deterministic: Hamiltonian first, then forcing terms in config
+    order.
+  - Pass `coeff` through to `compute_dfdx_expressions` / `compute_total_energy`. The signatures
+    already take `coeff`, but `statistics.py` calls `compute_total_energy(xn)` without it, so add
+    an optional `coeff=None`.
+- **Network weights** `θ` (one `VectorFunctionSpace(mesh, 'R', 0, dim=nθ)` Function per network)
+  cannot be `coeff` components. Firedrake has no `Argument` on a vector Real space, and one
+  scalar R component per weight is impractical beyond a few dozen weights. They get their own
+  path:
+  - A **weights block** next to `coeff` in the optimizer vector. `Dynamics` collects the
+    networks' weight Functions (`get_network_weights()`), and `optimize.py` packs `[coeff, ic,
+    weights]` with their own scaling, bounds (`-inf, inf`) and `free_mask` entries. Add a unit
+    test with `nθ ≈ 10³` through `ReducedProblem`.
+  - **Gradient:** where `take_adjoint_step` accumulates `derivT_Fi_theta` / `derivT_Wi_theta` for
+    `coeff`, it also accumulates the weight gradient by VJP (spike item 4). For each network
+    operator `N` in the stage residuals, take the cotangent `d(mu · rhs)/dN` on the point space
+    (assembled with `N` replaced by its values), then pull it back with `jax.vjp`. This means a
+    small hook in `GeneralRK` (the weight contributions use the same stage adjoints `mu_i`), not
+    a new adjoint.
+  - **Tangent and HVP:** a weight direction `dθ` is a `Function`, so tangent steps and the
+    `θ`-direction parts of the second-order adjoint differentiate through UFL as usual
+    (`test_theta_tangent`). The mixed second-derivative terms of the HVP *returned* in the
+    weights (state–weight and weight–weight) are VJPs of JVPs of the model: the same pullback
+    applied to the operators' directional derivatives. Second-order support for weights comes
+    after first-order training works (section 6).
+  - `save_params` / `load_params` keep the weights in `.npz` files (section 2). `result.yaml`
+    records only the file path, not the weights.
 
 ## 4. A. Data-driven thermal shallow-water Hamiltonian
 
@@ -282,7 +353,8 @@ It reuses `qsat`, the topography, `get_physics_measure`, `tau_v`, `tau_r` and `d
   - `rates`: the network gives the rates directly.
 - **Latent heat `L` and the other scalar coefficients** (`gamma_r`, `qprecip` in residual mode)
   can stay learnable next to `θ`, through the existing `treat_as_coeffs` path. `get_coeff`
-  returns the parent's `[name, R-space]` list plus `['nn_physics_theta', R^nθ]`.
+  returns the parent's `[name, R-space]` list. The weights `θ` are returned by
+  `get_network_weights()` (section 3).
 - **Smoothness:** the `max/min` kinks of the parent stay, and the network must be smooth (section
   2). Gradient Taylor tests must avoid states sitting on a kink, as the existing physics tests do.
 - **Config:**
@@ -335,7 +407,15 @@ It reuses `qsat`, the topography, `get_physics_measure`, `tau_v`, `tau_r` and `d
 
 ## 7. Tests (AGENTS.md: unit for isolated logic, integration for workflows; deterministic seeds)
 
-Only `py_compile` is possible in the agent environment, so the user runs these.
+Only `py_compile` is possible in the agent environment, so the user runs these. The
+learned-component tests need Firedrake `main` and skip elsewhere with the gate's message. Add a CI
+job on a Firedrake `main` image (or a `main` install in a container step) so that they run
+somewhere automatically. The release job keeps checking that analytic models work without JAX.
+
+- `test_learned_components_compat.py` (done): gate detection for `main` and release layouts and
+  for missing JAX (fake modules), the error message, and that importing the analytic models does
+  not import `dimswe.ml`. Add, once components exist: building a learned component on an
+  unsupported install raises `IncompatibleFiredrakeError` before any JAX import.
 
 Unit (`tests/unit/`, `jax` marker):
 
@@ -389,9 +469,10 @@ Integration (`tests/integration/`):
 
 - Cache each operator's forward output per operand-state version. The same `G_θ` appears in
   several forms per stage.
-- `θ`-derivative memory: `J_θ` is `npoints × nout × nθ`. Above a threshold, add a VJP-only fast path
-  for the gradient with respect to `θ` (a registered `(1, (None, 0))` method for the `θ` operand
-  only, using `jax.vjp`) instead of materializing `J_θ`.
+- `θ`-tangent memory: a weight direction `dθ` contracts with `J_θ` (`npoints × nout × nθ`). Since
+  `dθ` is always a `Function` (no `Argument`), return a JVP operator `D_θ f(z, θ)[dθ]` (`dθ` as an
+  extra operand, `jax.jvp` in the model) instead of `dot(J_θ, dθ)`. The weight *gradient* is
+  already a VJP (section 3) and never forms `J_θ`.
 - `jax.jit` once per operator signature. Control the threads: XLA CPU threads against MPI ranks
   (`XLA_FLAGS`, documented in `getting_started.md`).
 - Profile with `workflows/profile_hvp.py`. The new region is "jax operator evaluation", added in
@@ -401,8 +482,12 @@ Integration (`tests/integration/`):
 
 - Subclass Firedrake's `JaxOperator` (via `MLOperator`). Do not reimplement external-operator
   assembly. Only override operand handling and how derivatives are represented.
-- Do not add a second optimizer or adjoint path. The weights are coefficients, and the
-  timesteppers stay untouched.
+- Do not add a second optimizer or adjoint path. Scalar parameters are DIMSWE coefficients. The
+  network weights are an extra block in the same optimizer vector, with a VJP hook in the
+  existing adjoint step. The state derivatives need no timestepper changes.
+- Firedrake `main` / UFL `main` only, behind the feature gate in `dimswe/ml/compat.py`. Learned
+  components fail early with `IncompatibleFiredrakeError` elsewhere, and analytic components
+  never touch the gate.
 - Structure first: the networks only replace the internal or potential energy density or the
   conversion rates. Brackets, the kinetic energy (never learned, never an input), the antisymmetric source structure and the positivity caps stay
   analytic. The `residual` modes start exactly at the analytic model, which is the main
@@ -412,8 +497,8 @@ Integration (`tests/integration/`):
 
 ## Open questions
 
-- Whether the spike (section 1) confirms the `_ufl_expr_reconstruct_` approach on the latest
-  Firedrake/UFL. If not, use the fallback in section 1 (explicit higher-derivative assembly
-  methods).
-- Whether `firedrakeproject/firedrake:latest` lags Firedrake `main` in any API used here. If so,
-  CI should follow `main` (section 0).
+- Whether the spike (section 1) passes on Firedrake `main`. If item 1 fails there, use the
+  fallback in section 1 (explicit higher-derivative assembly methods).
+- When a Firedrake release includes UFL's expression-level chain rule, the gate passes there by
+  feature, with no code changes. Then switch CI to run the learned-component tests on the release
+  image.
