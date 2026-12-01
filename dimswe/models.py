@@ -25,6 +25,7 @@ from .entropies import EmptyEntropy
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
+from .metriplectic_bcs import build_boundary_data
 
 from firedrake import Constant, inner, assemble
 
@@ -309,7 +310,7 @@ class AdvDensH1Model(Model):
 
     def __init__(self, parameters, logger, has_dynamics_statistics=True, mesh=None):
         """Initialize the H1 curl-form advected-density model from parameters."""
-        for key in ('tracer_degrees', 'tracer_complexes'):
+        for key in ('tracer_degrees', 'tracer_complexes', 'boundary_conditions'):
             if parameters['model'].get(key):
                 raise ValueError("model." + key + " is only supported by the metriplectic (CF/LP) models, "
                                  "not by advdens-cf-h1")
@@ -374,7 +375,7 @@ class MetriplecticModel(Model):
                 hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
             else:
                 raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
-            poisson_brackets = [CurlForm_AdvectedQuantities_Bracket(self.spaces, vars, parameters), ]
+            bracket_cls = CurlForm_AdvectedQuantities_Bracket
         elif parameters['model']['poisson_bracket'] == 'lp':
             if parameters['model']['hamiltonian'] == 'tswe':
                 vars = ThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
@@ -384,9 +385,13 @@ class MetriplecticModel(Model):
                 hamiltonian = ThermalShallowWater_Hamiltonian_LP(vars, self.spaces)
             else:
                 raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
-            poisson_brackets = [LiePoisson_AdvectedQuantities_Bracket(self.spaces, vars, parameters), ]
+            bracket_cls = LiePoisson_AdvectedQuantities_Bracket
         else:
             raise ValueError("poisson bracket " + parameters['model']['poisson_bracket'] + " is unknown")
+        # Natural boundary conditions on non-periodic meshes (None when fully periodic), with data
+        # from the model's initial condition (TODO-diff-forms §1.6).
+        self.boundary = build_boundary_data(parameters, self.mesh, self.initcond, vars, hamiltonian)
+        poisson_brackets = [bracket_cls(self.spaces, vars, parameters, boundary=self.boundary), ]
 
 #ADD METRIC BRACKET STUFF
         entropy = EmptyEntropy()
@@ -395,11 +400,13 @@ class MetriplecticModel(Model):
         self.has_dynamics_statistics=has_dynamics_statistics
         if has_dynamics_statistics:
             if parameters['model']['poisson_bracket'] == 'cf' and parameters['model']['hamiltonian'] in ['tswe', 'mtswe', 'ce']:
-                self.statistics = AdvDensStatistics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1)
-                self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'])
+                self.statistics = AdvDensStatistics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
+                                                       boundary=self.boundary, alpha_s=parameters['spatial-discretization']['alpha_s'])
+                self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             elif parameters['model']['poisson_bracket'] == 'lp' and parameters['model']['hamiltonian'] in ['tswe', 'mtswe', 'ce']:
-                self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1)
-                self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'])
+                self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
+                                                       boundary=self.boundary, alpha_s=parameters['spatial-discretization']['alpha_s'])
+                self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond)
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger)
 

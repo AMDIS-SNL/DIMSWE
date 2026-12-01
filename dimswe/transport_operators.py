@@ -29,9 +29,12 @@ from typing import Any
 from firedrake import dot, grad, inner, outer, sign
 from ufl import as_ufl, avg
 from ufl.checks import is_cellwise_constant
+from ufl.classes import Zero
 
-from .dg_forms import cellwise_weak_d, normal_component, upwind_trace
-from .differential_forms import FormType, exterior_derivative, interior_product
+from .dg_forms import (cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace, normal_component,
+                       upwind_trace)
+from .differential_forms import (FormType, boundary_pairing, exterior_derivative, interior_product,
+                                 interior_product_adjoint)
 from .operators import ForcingBase
 
 # Where the missing cases are planned.
@@ -130,7 +133,37 @@ def check_implemented(form):
                                   + str(form.dim) + "D needs vector-valued Hcurl/Hdiv spaces (" + PLAN_REFERENCE + ")")
 
 
-def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms):
+def _scalar_boundary_terms(form, boundary, a, ahat, alpha_s, n):
+    """Exterior-facet terms of the weak Lie derivative of a scalar k-form (natural boundary faces).
+
+    With the boundary value a~_b = exterior_upwind_trace(a, a_ext, u_b) and the boundary velocity u_b:
+
+    - k >= 1: the boundary part of the weak d(i_u a), B_{k-1}(i_{u_b} a~_b, ahat). For densities
+      this is the mass flux a~_b (u_b . n) ahat: outflow carries the interior value, inflow the data.
+    - k < dim: the upwind correction B_k(a~_b - a, i_{u_b}^* ahat) of the strong i_u(d a) term,
+      whose trace is otherwise the interior one (for 0-forms the classical inflow term
+      (a_ext - a) (u_b . n) ahat on inflow facets). It vanishes when a_ext = a.
+
+    With a_ext = a (exact or extrapolated data) both are consistent: the weak form equals the strong
+    int ahat . L_u a for continuous fields.
+    """
+    k, dim, cx = form.degree, form.dim, form.complex
+    u_b = boundary.velocity
+    a_b = exterior_upwind_trace(a, boundary.exterior, u_b, n, alpha_s)
+    integrand = 0
+    if k >= 1:
+        integrand = exterior_facet_pairing(interior_product(u_b, a_b, k, dim, cx), ahat, k - 1, dim, cx, n)
+    if k < dim and boundary.exterior is not None:
+        correction = boundary_pairing(a_b - a, interior_product_adjoint(u_b, ahat, k + 1, dim, cx), k, dim, cx, n)
+        integrand = correction if k == 0 else integrand + correction
+    if isinstance(integrand, int) or isinstance(as_ufl(integrand), Zero):
+        # Zero data (for example a wall velocity given as 0) give a domain-free UFL zero, which
+        # cannot be integrated over the boundary.
+        return 0
+    return integrand * boundary.measure
+
+
+def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary=None):
     """Weak Lie derivative of a scalar-valued k-form a in its conforming space, k = 0, ..., dim.
 
     Cartan's formula L_u a = d(i_u a) + i_u(d a) (TODO-diff-forms §1.3):
@@ -143,6 +176,8 @@ def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cel
       For 0-forms (CG) it is the centred Galerkin advection (u . grad a, ahat), with no upwinding.
 
     skip_cell_terms applies to the cell term of the first part (which differentiates ahat).
+    boundary (a BoundaryTrace) adds the exterior-facet terms of the natural boundary faces
+    (_scalar_boundary_terms).
     """
     k, dim, cx = form.degree, form.dim, form.complex
     expr = 0
@@ -153,10 +188,14 @@ def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cel
         da = exterior_derivative(a, k, dim, cx)
         strong = inner(interior_product(velocity.cell, da, k + 1, dim, cx), ahat) * dx
         expr = strong if k == 0 else expr + strong
+    if boundary is not None:
+        boundary_terms = _scalar_boundary_terms(form, boundary, a, ahat, alpha_s, n)
+        if not isinstance(boundary_terms, int):
+            expr = expr + boundary_terms
     return expr
 
 
-def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms):
+def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary=None):
     """Weak Lie derivative of a covector-valued top form (the momentum m), tested with ahat.
 
     (L_u a)_i = d_j(u_j a_i) + a_j d_i u_j (TODO-diff-forms §1.4): the componentwise top-form
@@ -164,6 +203,9 @@ def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_c
     connection term is integrated cellwise, with the facet term
     - sum_{+-} (u^{+-} . a~) (avg(ahat) . n^{+-}). The form is antisymmetric in (u, ahat) for a
     fixed upwind velocity, as the Lie-Poisson bracket needs.
+
+    boundary (a BoundaryTrace) adds the componentwise boundary flux (a~_b . ahat)(u_b . n) on the
+    natural faces; the connection term needs none (it is not integrated by parts at the boundary).
     """
     a_trace = upwind_trace(a, velocity.upwind, n, alpha_s)
     scalar_form = FormType(form.degree, form.dim, 'S', form.complex)
@@ -185,10 +227,40 @@ def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_c
             expr = expr + a * ahat * u.dx(0) * dx
         else:
             expr = expr + inner(outer(a, ahat), grad(u)) * dx
+    if boundary is not None:
+        boundary_terms = _covector_boundary_terms(boundary, a, ahat, alpha_s, n)
+        if not isinstance(boundary_terms, int):
+            expr = expr + boundary_terms
     return expr
 
 
-def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=None):
+def _covector_boundary_terms(boundary, a, ahat, alpha_s, n):
+    """Exterior-facet term (a~_b . ahat)(u_b . n) of a covector-valued top form (0 for zero data)."""
+    a_b = exterior_upwind_trace(a, boundary.exterior, boundary.velocity, n, alpha_s)
+    integrand = _product(a_b, ahat) * normal_component(boundary.velocity, n)
+    if isinstance(as_ufl(integrand), Zero):   # zero wall velocity: no flux
+        return 0
+    return integrand * boundary.measure
+
+
+def boundary_transport_terms(form, boundary, a, ahat, alpha_s, n):
+    """The exterior-facet (natural boundary) terms that lie_derivative adds for a BoundaryTrace.
+
+    These are exactly the boundary terms of ``lie_derivative(form, ..., boundary=boundary)``, built
+    by the same code, so that quantities derived from them (the boundary-flux statistics) agree with
+    the brackets to round-off. Tested with ahat = 1 (a Function in the space of a density) they are
+    the outward flux of the density, since all other terms of its weak Lie derivative vanish.
+
+    Returns:
+        A UFL form, or the integer 0 when there are no boundary terms (for example zero data).
+    """
+    check_implemented(form)
+    if form.bundle == 'S':
+        return _scalar_boundary_terms(form, boundary, a, ahat, alpha_s, n)
+    return _covector_boundary_terms(boundary, a, ahat, alpha_s, n)
+
+
+def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=None, boundary=None):
     """Weak Lie derivative int ahat . L_u a of an advected form a, with upwinded facet traces.
 
     Args:
@@ -204,6 +276,10 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
         skip_cell_terms: None (default) drops each cell term whose differentiated factor (ahat,
             or u in the connection term) is cellwise constant; True/False forces dropping or
             keeping all cell terms (the old ``order > 1`` switch).
+        boundary: optional ``dimswe.dg_forms.BoundaryTrace`` with the natural boundary faces, the
+            boundary velocity and the exterior value of a. Brackets pass it for the transport terms
+            only, not for the diamond terms, whose continuous counterpart (for example h grad B)
+            has no boundary term (TODO-diff-forms §1.6).
 
     Returns:
         A UFL form.
@@ -214,8 +290,8 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
     """
     check_implemented(form)
     if form.bundle == 'S':
-        return _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms)
-    return _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms)
+        return _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary)
+    return _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary)
 
 
 # ---------------------------------------------------------------------------------------------

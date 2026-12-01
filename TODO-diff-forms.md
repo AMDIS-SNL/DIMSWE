@@ -183,7 +183,7 @@ depends on the space of each variable, following the trace that the space carrie
 
 | variable (space) | trace | essential face | natural face |
 | --- | --- | --- | --- |
-| CF `v`, `F` (H(div), (n-1)-forms; 1D: CG) | normal component `v·n` | `DirichletBC` on the normal trace, data `g_v(t)·n` | no constraint; exterior-facet terms with the exterior state from the IC |
+| CF `v`, `F` (H(div), (n-1)-forms; 1D: CG) | normal component `v·n` | `DirichletBC` on the normal trace: `v·n = g·n` with `g = v_ic(t)`, and `F·n = (h_b g)·n` with the upwinded boundary depth `h_b` (decided, see below) | no constraint; exterior-facet terms with the exterior state from the IC |
 | CF `q` (`V^{n-2}`, when `upwind_v: false`) | tangential trace | `DirichletBC` from the IC PV | weak |
 | LP `m`, `u` (DG vectors) | none | rejected (`n`-form, no trace): cfg error | same |
 | advected scalar k-forms of every degree in `form_space(k)` (densities, tracers), and their `B_a` | depends on the space, but never constrained | always weak: inflow/outflow with IC exterior state (on an essential CF face with `g_v·n = 0` the flux terms vanish identically). Essential faces do not create `DirichletBC`s for advected quantities, because imposing data on outflow parts would over-determine the transport problem. | same |
@@ -201,11 +201,32 @@ boundaries give an energy budget with boundary fluxes. Natural BCs built this wa
 (characteristic-free) data. They are not guaranteed to be well-posed for subcritical
 inflow/outflow, so document this and test only walls and supercritical/advective cases first.
 
-Boundary data provider (§4.7): `model.get_boundary_data(t)` evaluates `initcond.get_value(mesh, t)`
-for the state variables. Data for the dH/dx aux variables (CF `F` on essential faces) come from the
-Hamiltonian evaluated at that boundary state
-(`hamiltonian.compute_raw_dfdx_expressions(boundary_state)`, so `F_bc = h_ic v_ic`). This means the
-IC needs no extra keys.
+Boundary data provider (§4.7): `BoundaryData.evaluate(xvars, t)` evaluates `initcond.get_value(mesh, t)`
+for the state variables (implemented in step 7). The IC needs no extra keys.
+
+Essential CF faces (decided after step 7, implemented in step 8):
+
+- **Density transport on essential faces** uses the same boundary velocity as natural faces, the
+  data velocity `u_b = g = v_ic(t)`. The density flux is `h̃_b g·n`, with `h̃_b` the upwinded
+  boundary value: `h_ic` on inflow facets, the interior `h` on outflow facets. Using the interior
+  `F/ρ` instead would put `h_ic` into the outflow flux through `F`'s BC.
+- **`F`'s essential data** are `F·n = (h_b g)·n` with `h_b = exterior_upwind_trace(h, h_ic, g, n,
+  alpha_s)`, the *same* upwinded depth as the transport flux. `F·n` then equals the mass flux on
+  every facet: walls (`g·n = 0`) and open faces alike. `h_ic v_ic` was rejected because it
+  disagrees with the mass flux on outflow facets.
+- **Consequences** of this choice:
+  1. **`F`'s data depend on the state** (the interior `h` on outflow facets). The aux solve uses
+     the stage state, and its tangent/adjoint solves need the linearized data
+     `δF·n = δh_b g·n` (the outflow part `δh g·n`, weighted by the upwind factor for
+     `alpha_s < 1`) instead of homogeneous BCs (§4.8).
+  2. **The data contain the facet-dependent upwind switch** `sign(g·n)`, so they cannot be
+     interpolated or globally projected into H(div). Build them with a face-wise normal-trace
+     projection: on the essential faces, solve `∫_f (F·n)(F̂·n) = ∫_f (h_b g·n)(F̂·n)` for the
+     boundary DOFs (or a Firedrake `EquationBC`). On axis-aligned box faces `n` is the constant
+     face normal, which also allows the upwind switch to be written as a cell expression if that
+     is simpler.
+  3. **`v`'s data** `g·n` stay state-independent: homogeneous BCs for its tangent/adjoint, and
+     `ġ` for the stage increments, as planned.
 
 ## 2. Design overview
 
@@ -422,9 +443,12 @@ time:
   (`v` and the aux `F`; `q` if ever enabled) on essential faces. It follows `build_essential_bcs`:
   mixed sub-space indices, extruded `bottom`/`top`, and `_data_in_space` for RTCF/NCF, which cannot
   be interpolated. `kind` is one of:
-  - `'state'`: data `g`;
-  - `'increment'`: data `ġ`;
-  - `'homogeneous'`: zero, for adjoint, tangent and second-order solves.
+  - `'state'`: data `g` (`v`), and `(h_b g)·n` at the current state (`F`, face-wise trace
+    projection, §1.6);
+  - `'increment'`: data `ġ` (`v` only; `F` is an aux variable solved at the stage state);
+  - `'homogeneous'`: zero, for the adjoint, tangent and second-order solves of `v`;
+  - `'linearized'`: the tangent data `δh_b g·n` of `F` (for its tangent/adjoint/second-order
+    aux solves), which are not homogeneous because `F`'s data depend on `h`.
 - Performance: `_data_in_space` is an L2 projection. For time-dependent data on non-interpolable
   elements it would run every stage. Cache the solver (persistent assembler + factored boundary mass
   matrix) and skip it entirely when the data are time-independent (detect with `ġ == 0`).
@@ -436,16 +460,20 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
 
 - **Forward stages:** solve the x-space increment `F_i` with `DirichletBC`s of kind
   `'increment'` (data `ġ(t + c_i dt)`). Solve the aux block (`F`) with kind `'state'` at the stage
-  time.
+  time and stage state (`F·n = (h_b g)·n`, §1.6).
 - **Step update:** after `x_{n+1}` is assembled, reset its essential boundary DOFs to `g(t_{n+1})`.
   Without the reset, the RK sum of `ġ` only matches `g(t_{n+1})` to the order of the scheme. With
   time-independent data (walls), `ġ = 0` and the reset is a no-op. Keep it anyway, for robustness
   against round-off drift.
 - **Initialization:** project the IC, then apply the `'state'` BCs, so `x_0` satisfies the BCs
   exactly.
-- **Adjoint / tangent-linear / second-order adjoint stages:** the BC data do not depend on the state
-  or the model coefficients, so all these solves use `'homogeneous'` BCs on the same constrained
-  operator. The final reset is an affine map `x -> P x + (I-P) g`, so its adjoint zeroes the boundary
+- **Adjoint / tangent-linear / second-order adjoint stages:** `v`'s BC data do not depend on the state
+  or the model coefficients, so its solves use `'homogeneous'` BCs on the same constrained
+  operator. `F`'s data `(h_b g)·n` depend on the interior `h` on outflow facets. Its tangent aux
+  solves therefore use the `'linearized'` data `δh_b g·n`, and its adjoint aux solves get the
+  transpose of that boundary map: the adjoint of the constrained DOFs feeds back into the `h`
+  adjoint through the outflow trace. The second-order solves follow the same pattern. Walls
+  (`g·n = 0`) make all of this homogeneous. Test both walls and open faces in the Taylor tests. The final reset is an affine map `x -> P x + (I-P) g`, so its adjoint zeroes the boundary
   DOFs of `λ_{n+1}`. Apply that in `take_adjoint_step` / `take_second_order_adjoint_step`, and the
   corresponding `P` in `take_tangent_step`.
 - **IC-parameter gradients:** if IC parameters are optimized (`ParametricInitialCondition`), the
@@ -747,9 +775,80 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
 7. **Natural BCs**: `metriplectic_bcs.py` (cfg, registry, `BoundaryData`), exterior-facet terms in the
    transport operators (every SV degree), brackets and diagnostics, and boundary-flux statistics. This needs no
    time-stepper changes, so it is testable on its own (LP walls, inflow/outflow advection).
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **Design decision — boundary terms only on transport terms.** The diamond terms have none,
+       like the continuous force `a ∇B_a`. Weak = strong for continuous fields with exact data,
+       and the energy budget is the physical `dH/dt = -∮(…) u_b·n`. Putting boundary terms on
+       both would make the bracket antisymmetric even through open boundaries, which is
+       unphysical.
+     - **Boundary velocity:** the transport velocity on natural faces is that of the *exterior*
+       state (`u = m/ρ` for LP, `F/ρ = v` for CF, from the Hamiltonian's raw dH/dx at the
+       exterior state). Upwinding uses `u_b·n`. Data without normal velocity are therefore exact
+       walls: zero mass and energy flux. This replaces the "mirror the normal momentum" idea of
+       §4.4. In the `homogeneous` mode the interior state and velocity are used.
+     - **`dg_forms`:** `BoundaryTrace(measure, velocity, exterior)`, `exterior_upwind_trace` and
+       `exterior_facet_pairing`.
+     - **`lie_derivative(..., boundary=BoundaryTrace)`:**
+       - SV: the flux `B_{k-1}(i_{u_b} ã_b, â)` (k ≥ 1), plus the upwind correction
+         `B_k(ã_b − a, i_{u_b}^* â)` (k < n; the classical inflow term for 0-forms);
+       - CV: the componentwise flux `(ã_b·â)(u_b·n)`, with no connection boundary term;
+       - domain-free UFL zeros (zero wall data) are skipped.
+     - **`metriplectic_bcs.py`:**
+       - `MetriplecticBCConfig.from_parameters` validates faces, types and `boundary_data`.
+         Essential faces raise `ValueError` for LP (n-forms) and `NotImplementedError` for CF
+         (step 8); `file` meshes are skipped unless BCs are given;
+       - `BoundaryData` checks the IC keys (initial-condition mode), and `evaluate(xvars, t)`
+         returns a `BoundaryState` with `measure`, `state`, `transport_velocity`, `velocity` and
+         `.trace(name)`. It is evaluated from the `t` the rhs receives, so RK stage times apply;
+       - `build_boundary_data` returns None without natural faces.
+     - **Brackets:** take `boundary=`. Transport terms and the LP momentum transport get the
+       traces. The CF vorticity gets `B_1(ṽ_b, φ)` with `ṽ_b` upwinded between `v` and the
+       exterior velocity. The `q` aux path still has no boundary term (it raises anyway).
+     - **Diagnostics:** `boundary=` keyword; the vorticity gets `B_1(v_b, q̂)` with the exterior
+       velocity.
+     - **Statistics:** `boundary=`/`alpha_s=` keywords add `boundary_flux_<dens>`. H1 doesn't pass
+       them.
+     - **Models:** `MetriplecticModel` builds `self.boundary` and passes it to the bracket,
+       statistics and diagnostics. `AdvDensH1Model` rejects `model.boundary_conditions`.
+     - **Boundary-flux statistics vs the bracket (follow-up fix).**
+       - The problem: UFL sums all integrals over one measure before estimating a quadrature
+         degree, so a statistic built as a separate expression only matched the bracket's mass rate
+         to quadrature accuracy (about 1e-5 in 3D with rational `u_b` and upwind switches inside
+         facets).
+       - The fix: the natural-face measure has a fixed quadrature degree
+         (`spatial-discretization.boundary_quadrature_degree`, default `2*order + 2`, validated
+         in `MetriplecticBCConfig`). `transport_operators.boundary_transport_terms` exposes the
+         exact boundary terms `lie_derivative` adds, and `AdvDensStatistics` uses them, tested
+         with a Function equal to 1 in the density's space.
+       - The result: the statistic equals the bracket's mass rate to round-off for general data
+         (the mass-budget test uses general data again).
+     - **Behaviour change:** CF/LP on a bounded mesh now need a BC for every face; before, they ran
+       silently without boundary terms. All existing CF/LP cfgs are periodic.
+     - **Docs:** `metriplectic.md` §Boundary conditions, `configuration.md` (`boundary_conditions`,
+       `boundary_data`), API index.
+     - **Tests:**
+       - `tests/unit/test_metriplectic_bcs.py`:
+         - config validation;
+         - the natural measure covers the boundary;
+         - IC keys;
+         - k-form transport with exact data is strong for every (dim, complex, k) on bounded
+           intervals, quads, triangles, tets and hexes;
+         - the density flux is upwinded (interior out, data in);
+         - the 0-form inflow correction;
+         - the full CF/LP rhs with exact data is strong (1D, 2D, 3D);
+         - the mass rate equals `boundary_flux_h`;
+         - walls conserve mass and energy exactly;
+         - vorticity diagnostics with boundary terms;
+       - `tests/integration/test_metriplectic_forms.py`:
+         - bounded rectangle (double vortex; both data modes) and bounded line runs;
+         - a missing BC is an error;
+         - H1 rejects BCs.
 8. **Essential BCs**: `MassSolver`/`AffineSolver`/`mass_solver_key` with `bcs`, RK forward stages
    (increment data + final reset), initialization, then the adjoint/tangent/second-order paths with
-   homogeneous BCs and their gradient/HVP tests. Frozen-data warning for IC-parameter optimization (§4.8).
+   homogeneous BCs for `v` and linearized BCs for `F` (`F·n = (h_b g)·n`, state-dependent on
+   outflow facets, §1.6), and their gradient/HVP tests (walls and open faces). The face-wise
+   normal-trace projection of `F`'s data. Density transport on essential faces with the data
+   velocity `g`. Frozen-data warning for IC-parameter optimization (§4.8).
 9. **Topography fix** (§4.6), separate commit.
 
 ## 6. Testing plan
@@ -846,6 +945,9 @@ Integration (`tests/integration/`):
 7. Scalar-valued k-form transport for every k = 0..dim is in scope, in the conforming spaces
    `form_space(k)` only (no broken-space option). Advected quantities are never constrained by
    essential faces (§1.6).
+8. Essential CF faces: density transport uses the data velocity `g` (as natural faces), and `F`'s
+   essential data are `F·n = (h_b g)·n` with the transport's upwinded boundary depth `h_b`
+   (consistent with the mass flux; state-dependent on outflow facets, §1.6).
 
 ## 8. Explicitly out of scope
 

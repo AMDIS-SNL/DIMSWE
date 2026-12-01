@@ -345,7 +345,68 @@ Because the diamond terms are built from the same forms as the transport terms, 
   and $\nabla 1 = 0$: the integral of every density, active or inactive, is conserved.
 
 The explicit time integration conserves these only up to the time-discretization error (mass exactly, being
-linear). Forcing terms (hyperviscosity, physics) change them by design.
+linear). Forcing terms (hyperviscosity, physics) change them by design. These statements hold on periodic meshes
+and with walls; open boundaries exchange mass and energy, see below.
+
+(metri-boundaries)=
+### Boundary conditions
+
+On non-periodic meshes every face of the mesh gets a type in `model.boundary_conditions` (the face names and
+parser of the elliptic problems, {py:mod}`dimswe.boundary_conditions`); fully periodic meshes need none. The
+boundary machinery is in {py:mod}`dimswe.metriplectic_bcs`.
+
+- **Natural faces** get exterior-facet transport terms ({py:class}`~dimswe.dg_forms.BoundaryTrace`): the exterior
+  state is taken from the initial condition at the current (stage) time, the transport velocity $u_b$ on the
+  boundary is that of the exterior state ($u = m/\rho$ for LP, $F/\rho = v$ for CF), and the boundary value of
+  every advected quantity is upwinded with $u_b\cdot n$: the interior value on outflow facets, the data on inflow
+  facets. A density thus gets the flux $\tilde a_b\, u_b\cdot n$, and a $k$-form tracer of lower degree also the
+  upwind correction of its conforming trace (for a 0-form, $(a_{\mathrm{ext}} - a)\, u_b\cdot n$ on inflow
+  facets). The CF vorticity term gets the boundary part of its weak curl, with the exterior velocity as tangential
+  data, and so do the vorticity diagnostics. With `model.boundary_data: homogeneous` the interior state and
+  velocity are used instead (extrapolation).
+- **Only the transport terms** have boundary terms. The diamond terms keep none, like their continuous
+  counterparts (the force $a\nabla B_a$), so for continuous fields and exact data the discrete equations are the
+  strong ones. The mass budget is $\mathrm{d}/\mathrm{d}t \int a = -\oint \tilde a_b\, u_b\cdot n$, reported as
+  the statistic `boundary_flux_<dens>` (computed from the brackets' own boundary terms, on the natural-face
+  measure with the fixed degree `spatial-discretization.boundary_quadrature_degree`, so it equals the bracket's
+  mass rate to round-off), and the energy budget is $\mathrm{d}H/\mathrm{d}t = -\oint (\ldots)\, u_b\cdot n$.
+  Faces where the data have no normal velocity are therefore **walls**: no mass, tracer or energy flux, and the
+  semi-discrete energy is conserved exactly.
+- **Essential faces** constrain the variables that have a trace. The densities and the LP momentum are $n$-forms
+  (DG) without one, so LP models reject essential faces; for CF they fix the normal velocity, which needs
+  `DirichletBC` support in the time steppers and raises `NotImplementedError` for now. The planned CF essential
+  condition is $v\cdot n = g\cdot n$ with $g = v_{\mathrm{ic}}(t)$, together with $F\cdot n = h_b\, g\cdot n$ for the
+  mass flux, while the densities keep their natural (upwinded) transport terms with $u_b = g$.
+
+**Boundary data and boundary values.** Two depths appear on the boundary, and they are different:
+
+- $h_{\mathrm{ic}}$ is the **data**: the depth of the initial condition on the boundary at the current time. It is
+  the exterior state of the natural (and planned essential) conditions and does not depend on the solution.
+- $h_b$ is the **boundary value used in the fluxes**: the upwinded trace between the interior depth $h$ and the
+  data ({py:func}`~dimswe.dg_forms.exterior_upwind_trace`),
+
+  $$
+  h_b = \tfrac12\left[(1+\alpha)\, h + (1-\alpha)\, h_{\mathrm{ic}}\right], \qquad
+  \alpha = \alpha_s\,\operatorname{sign}(u_b\cdot n),
+  $$
+
+  so with full upwinding ($\alpha_s = 1$) $h_b = h_{\mathrm{ic}}$ on inflow facets ($u_b\cdot n < 0$) and
+  $h_b = h$, the interior value, on outflow facets ($u_b\cdot n > 0$). On walls ($u_b\cdot n = 0$) the flux
+  $h_b\, u_b\cdot n$ vanishes whatever $h_b$ is. (Every advected quantity $a$ has its $a_b$ in the same way, written
+  $\tilde a_b$ above.)
+
+The mass flux through the boundary is $h_b\, u_b\cdot n$: outflow is set by the interior and only inflow by the
+data, so the data never over-determine the depth on outflow facets. For the planned CF essential faces the mass
+flux $F$ gets the same value, $F\cdot n = h_b\, g\cdot n$, so that $F\cdot n$ equals the density's mass flux on every
+facet, walls and open faces alike. The alternative $F\cdot n = h_{\mathrm{ic}}\, g\cdot n$ would be simpler (data only),
+but it disagrees with the mass flux on outflow facets wherever the interior depth differs from the data. The price
+of the consistent choice is that $F$'s boundary data depend on the solution (the interior $h$ on outflow facets),
+which the adjoint and tangent-linear solves have to account for.
+
+These natural conditions are upwind, characteristic-free data: well suited to walls and to inflow/outflow of
+advected quantities, but not guaranteed to be well-posed for subcritical open boundaries of the full shallow-water
+system. The data are frozen at the model's own initial condition (they are not rebuilt when initial-condition
+parameters are optimized).
 
 (metri-forcing)=
 ## Forcing terms

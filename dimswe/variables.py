@@ -293,7 +293,7 @@ def check_tracer_forms(tracer_names, dim, degrees=None, complexes=None):
 def advected_densities(dim, active_names, inactive_names, inactive_degrees=None, inactive_complexes=None):
     """FormVariables of the advected quantities: active densities and inactive densities or tracers.
 
-    Active quantities are densities (scalar top forms, DG) with B_ and dSd derivative names.
+    Active quantities are densities (scalar top forms, DG) with ``B_<name>`` and ``dSd<name>`` derivative names.
     Inactive quantities are densities too, unless inactive_degrees gives them another form degree
     k (0 <= k <= dim); they then live in the conforming space of k-forms (CG, Hcurl/Hdiv), with the
     2D complex from inactive_complexes (default curl-div: Hdiv 1-forms; grad-curl: Hcurl).

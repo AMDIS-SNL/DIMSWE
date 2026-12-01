@@ -14,10 +14,15 @@ facet value w~ (for example the upwind trace) gives the weak exterior derivative
 cellwise_weak_d. The codifferential version (cellwise_weak_codifferential) follows from
 (delta z, phi)_K = (z, d phi)_K - int_{dK} B_{j-1}(phi, z) ds.
 
-Only interior facets (dS) are handled here. Exterior facets (ds) of non-periodic meshes are added
-with the boundary conditions (TODO-diff-forms §1.6). On extruded meshes the interior-facet measure
-must be dS_h + dS_v; callers pass the measure they want.
+Exterior facets of non-periodic meshes (natural boundary conditions, TODO-diff-forms §1.6) use the
+same pairing on one side only, with the outward normal n, and with the trace taken between the
+interior value and an exterior value from the boundary data (exterior_upwind_trace,
+exterior_facet_pairing, BoundaryTrace). On extruded meshes the interior-facet measure must be
+dS_h + dS_v; callers pass the measures they want.
 """
+from dataclasses import dataclass
+from typing import Any, Optional
+
 from firedrake import dot, inner, sign
 from ufl import as_ufl
 
@@ -118,3 +123,46 @@ def cellwise_weak_codifferential(z, z_trace, phi, j, dim, complex, n, dx, dS, sk
     if not skip_cell_term:
         form = form + inner(z, exterior_derivative(phi, j - 1, dim, complex)) * dx
     return form
+
+
+# ---------------------------------------------------------------------------------------------
+# Exterior facets (natural boundary conditions, TODO-diff-forms §1.6)
+# ---------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class BoundaryTrace:
+    """Exterior-facet data of one transported quantity for the weak transport terms.
+
+    Attributes:
+        measure: facet measure of the natural boundary faces (a UFL measure or a sum of them,
+            for example ds(1) + ds(2) or ds_v + ds_t + ds_b).
+        velocity: transport velocity on the boundary; its normal component carries the flux and
+            decides the upwind side (the exterior value is used on inflow facets).
+        exterior: exterior value of the transported quantity (from the boundary data), or None to
+            use the interior value (free outflow / extrapolation).
+    """
+    measure: Any
+    velocity: Any
+    exterior: Optional[Any] = None
+
+
+def exterior_upwind_trace(a, a_exterior, v, n, alpha_s):
+    """Boundary value of a: ((1 + alpha) a + (1 - alpha) a_ext) / 2, alpha = alpha_s sign(v . n).
+
+    a is the interior value (exterior facets have one side), a_exterior the boundary data (None:
+    the interior value itself) and n the outward normal. For alpha_s = 1 this is a on outflow facets
+    (v . n > 0) and a_ext on inflow facets.
+    """
+    if a_exterior is None:
+        return a
+    alpha = alpha_s * sign(normal_component(v, n))
+    return 0.5 * ((1. + alpha) * a + (1. - alpha) * a_exterior)
+
+
+def exterior_facet_pairing(w_trace, z, j, dim, complex, n):
+    """Exterior-facet integrand B_j(w~, z) with the outward normal n (multiply by the boundary measure).
+
+    The one-sided counterpart of facet_pairing: the boundary part of the cellwise integration by
+    parts of (d w, z), with the trace of the j-form w replaced by w_trace.
+    """
+    return boundary_pairing(w_trace, z, j, dim, complex, n)

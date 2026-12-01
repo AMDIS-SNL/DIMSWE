@@ -16,7 +16,7 @@ The main class is ``AdvDensDiagnostics``.  Three subclasses override
 """
 from firedrake import Function, LinearVariationalProblem, LinearVariationalSolver
 from firedrake import FunctionSpace, TestFunction, TrialFunction, inner, curl, grad, div
-from .differential_forms import codifferential
+from .differential_forms import boundary_pairing, codifferential
 from .ufl_helpers import curl2D
 from .variables import COVECTOR_COMPLEX
 from .parameters import overall_solver_parameters
@@ -60,7 +60,7 @@ class AdvDensDiagnostics():
         var_list: list of string names of all diagnostic fields.
         vars: dict mapping each name to its Firedrake ``Function``.
     """
-    def __init__(self, spaces, hamiltonian, variableset, initcond, dim):
+    def __init__(self, spaces, hamiltonian, variableset, initcond, dim, boundary=None):
         """Allocate diagnostic Functions and configure the field list.
 
         Args:
@@ -69,8 +69,11 @@ class AdvDensDiagnostics():
             variableset: the ``VariableSet`` instance.
             initcond: the initial-condition object.
             dim: spatial dimension (2 or 3).
+            boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` of the natural boundary
+                faces (CF/LP); adds the boundary term of the weak vorticity.
         """
         self.spaces = spaces
+        self.boundary = boundary
         self.hamiltonian = hamiltonian
         self.variableset = variableset
         self.density_names = variableset.density_names
@@ -276,17 +279,23 @@ class FormVorticityDiagnostics(AdvDensDiagnostics):
     form -(curl qhat, v) had the wrong sign.)
     """
 
-    def build_vorticity_solvers(self, v):
+    def build_vorticity_solvers(self, v, t=None):
         """Build pv_solver, eta_solver and zeta_solver for the velocity v (dim >= 2).
 
-        q = (zeta + f) / rho, eta = zeta + f and zeta, each from its weak (mass-matrix) form.
+        q = (zeta + f) / rho, eta = zeta + f and zeta, each from its weak (mass-matrix) form. With
+        natural boundary faces the weak curl (d v, qhat) = (v, delta qhat) + int B_1(v_b, qhat) gets
+        its boundary term, with the exterior velocity v_b of the boundary data at time t (the
+        interior v in the 'homogeneous' mode).
         """
         if self.dim < 2:
             return
         qhat = self.testvars['q']
         qtrial = self.trialvars['q']
-#MISSING BOUNDARY TERMS...
         zeta_rhs = inner(v, codifferential(qhat, 2, self.dim, COVECTOR_COMPLEX)) * self.dx
+        if self.boundary is not None:
+            state = self.boundary.evaluate(self.xn, t)
+            v_boundary = v if state.homogeneous else state.velocity
+            zeta_rhs = zeta_rhs + boundary_pairing(v_boundary, qhat, 1, self.dim, COVECTOR_COMPLEX, self.spaces.n) * state.measure
         eta_rhs = zeta_rhs
         if self.has_coriolis:
             eta_rhs = eta_rhs + inner(qhat, self.coriolis) * self.dx
@@ -319,7 +328,7 @@ class AdvDensDiagnostics_CF(FormVorticityDiagnostics):
         """
         AdvDensDiagnostics.create_diagnostics(self, xn, t, coeff)
         self.total_dens = self.hamiltonian.vars.get_total_density_expr(self.xn)
-        self.build_vorticity_solvers(xn['v'])
+        self.build_vorticity_solvers(xn['v'], t)
 
 
 #
@@ -340,7 +349,7 @@ class AdvDensDiagnostics_LP(FormVorticityDiagnostics):
         """
         AdvDensDiagnostics.create_diagnostics(self, xn, t, coeff)
         self.total_dens = self.hamiltonian.vars.get_total_density_expr(self.xn)
-        self.build_vorticity_solvers(xn['m'] / self.total_dens)
+        self.build_vorticity_solvers(xn['m'] / self.total_dens, t)
 
 # #add involution constraints
 # class MaxwellDiagnostics():

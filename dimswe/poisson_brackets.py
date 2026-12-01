@@ -28,7 +28,7 @@ from firedrake import Function, inner
 from ufl import as_ufl
 from ufl.classes import Zero
 
-from .dg_forms import cellwise_weak_d, upwind_trace
+from .dg_forms import cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace, upwind_trace
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
 from .transport_operators import TransportVelocity, lie_derivative
@@ -79,11 +79,15 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             velocity; the others are the active and inactive advected quantities) providing
             ``get_total_density_expr``.
         parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``.
+        boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` of the natural boundary faces
+            (None on periodic meshes). Only the transport terms get boundary terms; the diamond
+            terms have none, like their continuous counterparts (TODO-diff-forms §1.6).
     """
 
-    def __init__(self, spaces, vars, parameters):
+    def __init__(self, spaces, vars, parameters, boundary=None):
         self.spaces = spaces
         self.vars = vars
+        self.boundary = boundary
         self.dim = parameters['mesh']['dim']
         self.total_density_func = vars.get_total_density_expr
         self.momentum = vars.momentum
@@ -131,19 +135,25 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         """
         return var.degree == self.dim and self.order <= 1
 
-    def transport_terms(self, xvars, xhats, velocity, test_velocity):
+    def boundary_state(self, xvars, t):
+        """Boundary data at time t (``BoundaryState``), or None without natural boundary faces."""
+        return None if self.boundary is None else self.boundary.evaluate(xvars, t)
+
+    def transport_terms(self, xvars, xhats, velocity, test_velocity, boundary_state=None):
         """Transport of every advected quantity, and the diamond terms of the active ones.
 
         sum_a [ (ahat, L_u a) - (B_a, L_what a) ] over the active quantities, plus (ahat, L_u a)
         over the inactive ones, where velocity transports the state and test_velocity holds the
         momentum test function in its velocity slot (the diamond term, TODO-diff-forms §1.1).
+        With boundary_state, the transport terms get the boundary fluxes of the natural faces.
         """
         terms = []
         for var in self.active + self.inactive:
             skip = self.skip_cell_terms(var)
             a = xvars[var.name]
+            trace = None if boundary_state is None else boundary_state.trace(var.name)
             terms.append(lie_derivative(var.form, velocity, a, xhats[var.name], self.alpha_s, self.n,
-                                        self.dx, self.dS, skip_cell_terms=skip))
+                                        self.dx, self.dS, skip_cell_terms=skip, boundary=trace))
             if var.role == 'active':
                 terms.append(-lie_derivative(var.form, test_velocity, a, xvars[var.dfdx_name], self.alpha_s,
                                              self.n, self.dx, self.dS, skip_cell_terms=skip))
@@ -166,6 +176,7 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         spaces: DeRhamComplex (or ``None`` during symbolic tracing).
         vars: the LP ``FormVariableSet`` (see ``AdvectedQuantitiesBracket``).
         parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``.
+        boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` (see ``AdvectedQuantitiesBracket``).
     """
 
     def rhs(self, xvars, t, coeff, xhats):
@@ -192,9 +203,11 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         velocity = TransportVelocity.from_field(u)
         # Diamond terms: the momentum test function in the velocity slot, still upwinded with u.
         test_velocity = TransportVelocity.from_field(mtest, upwind=u)
+        boundary_state = self.boundary_state(xvars, t)
+        trace = None if boundary_state is None else boundary_state.trace(momentum.name)
         rhs_expr = lie_derivative(momentum.form, velocity, m, mtest, self.alpha_s, self.n, self.dx, self.dS,
-                                  skip_cell_terms=self.skip_cell_terms(momentum))
-        rhs_expr = rhs_expr + self.transport_terms(xvars, xhats, velocity, test_velocity)
+                                  skip_cell_terms=self.skip_cell_terms(momentum), boundary=trace)
+        rhs_expr = rhs_expr + self.transport_terms(xvars, xhats, velocity, test_velocity, boundary_state)
         if self.has_coriolis:
             coriolis_force = interior_product(u, self.coriolis, 2, 2, COVECTOR_COMPLEX)
             rhs_expr = rhs_expr + inner(mtest, total_dens * coriolis_force) * self.dx
@@ -222,10 +235,11 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         vars: the CF ``FormVariableSet`` (see ``AdvectedQuantitiesBracket``).
         parameters: configuration dict; reads ``mesh.dim``,
             ``spatial-discretization.upwind_v``, and ``spatial-discretization.alpha_s``.
+        boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` (see ``AdvectedQuantitiesBracket``).
     """
 
-    def __init__(self, spaces, vars, parameters):
-        AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters)
+    def __init__(self, spaces, vars, parameters, boundary=None):
+        AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters, boundary)
         self.upwind_v = parameters['spatial-discretization']['upwind_v']
         if not self.upwind_v:
             raise NotImplementedError('Auxiliary variables with non-constant lhs (ex. q in curl-form bracet) are not properly implemented in timestepping')
@@ -313,8 +327,8 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         vtest = xhats[momentum.name]
         total_dens = self.total_density_func(xvars)
         dim = self.dim
+        boundary_state = self.boundary_state(xvars, t)
 
-#MISSING BOUNDARY TERMS- ds
         rhs_expr = 0
         if dim >= 2 and self.upwind_v:
 #TO DO THIS "RIGHT" SHOULD ACTUALLY COMPUTE FLOW VELOCITY U I THINK IE FOLLOWING GOLO PAPER!
@@ -324,6 +338,12 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             phi = interior_product_adjoint(F, vtest / total_dens, 2, dim, COVECTOR_COMPLEX)
             vtilde = upwind_trace(v, v, self.n, self.alpha_s)
             rhs_expr = cellwise_weak_d(v, vtilde, phi, 1, dim, COVECTOR_COMPLEX, self.n, self.dx, self.dS)
+            if boundary_state is not None:
+                # Exterior-facet part of the weak d v: the boundary trace of v is upwinded between
+                # the interior and the exterior velocity (the tangential velocity data).
+                v_exterior = None if boundary_state.homogeneous else boundary_state.velocity
+                v_boundary = exterior_upwind_trace(v, v_exterior, boundary_state.transport_velocity, self.n, self.alpha_s)
+                rhs_expr = rhs_expr + exterior_facet_pairing(v_boundary, phi, 1, dim, COVECTOR_COMPLEX, self.n) * boundary_state.measure
             if self.has_coriolis:
                 coriolis_force = interior_product(F, self.coriolis / total_dens, 2, 2, COVECTOR_COMPLEX)
                 rhs_expr = rhs_expr + inner(vtest, coriolis_force) * self.dx
@@ -334,7 +354,7 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         # Transport by F / rho (upwinded with v); the diamond terms carry the test velocity / rho.
         velocity = TransportVelocity.from_field(F, scale=total_dens, upwind=v)
         test_velocity = TransportVelocity.from_field(vtest, scale=total_dens, upwind=v)
-        transport = self.transport_terms(xvars, xhats, velocity, test_velocity)
+        transport = self.transport_terms(xvars, xhats, velocity, test_velocity, boundary_state)
         if isinstance(rhs_expr, int):  # 1D: no vorticity term
             return transport
         return rhs_expr + transport

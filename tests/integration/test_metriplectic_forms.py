@@ -162,3 +162,52 @@ def test_1d_model_conserves_mass_and_energy(bracket, tmp_path):
     # the gaussian IC is not at rest after one step: the velocity/momentum is nonzero
     momentum = 'v' if bracket == 'cf' else 'm'
     assert np.max(np.abs(x1_sub[momentum].dat.data_ro)) > 0.0
+
+
+# ---------------------------------------------------------------------------------------------
+# Natural boundary conditions (TODO-diff-forms step 7)
+# ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bracket", ['cf', 'lp'])
+@pytest.mark.parametrize("mode", ['initial-condition', 'homogeneous'])
+def test_bounded_rectangle_with_natural_faces_runs(bracket, mode, tmp_path):
+    """CF/LP on a bounded rectangle with natural faces (data from the double vortex, or extrapolated)."""
+    parameters = parameters_for(bracket, tmp_path, 'box', False)
+    parameters['mesh']['type'] = 'rectangle'
+    parameters['model']['boundary_conditions'] = {face: 'natural' for face in ('left', 'right', 'bottom', 'top')}
+    parameters['model']['boundary_data'] = mode
+    model = run_model(parameters)
+    statistics = read_statistics(tmp_path / 'box.h5')
+    for name in model.get_statistics_list():
+        assert name in statistics and np.all(np.isfinite(statistics[name])), name
+    for dens in ('h', 'S', 'Qv'):
+        assert 'boundary_flux_' + dens in statistics
+
+
+@pytest.mark.parametrize("bracket", ['cf', 'lp'])
+def test_bounded_line_with_natural_faces_runs(bracket, tmp_path):
+    """1D CF/LP on a bounded line with natural faces (gaussian data)."""
+    parameters = parameters_1d(bracket, tmp_path, 'segment')
+    parameters['mesh']['type'] = 'line'
+    parameters['model']['boundary_conditions'] = {'left': 'natural', 'right': 'natural'}
+    model = run_model(parameters)
+    statistics = read_statistics(tmp_path / 'segment.h5')
+    for name in model.get_statistics_list():
+        assert name in statistics and np.all(np.isfinite(statistics[name])), name
+    assert 'boundary_flux_h' in statistics
+
+
+def test_missing_boundary_conditions_on_bounded_mesh_is_an_error(tmp_path):
+    """A CF/LP model on a bounded mesh needs a BC for every face (it used to run without boundary terms)."""
+    parameters = parameters_for('lp', tmp_path, 'box', False)
+    parameters['mesh']['type'] = 'rectangle'
+    with pytest.raises(ValueError):
+        get_model(parameters, EmptyLogger())
+
+
+def test_h1_model_rejects_boundary_conditions():
+    """Boundary conditions are a CF/LP feature; the H1 model rejects them."""
+    parameters = get_parameters('tests/mtswe-h1.cfg')
+    parameters['model']['boundary_conditions'] = {'left': 'natural'}
+    with pytest.raises(ValueError):
+        get_model(parameters, EmptyLogger())
