@@ -68,6 +68,14 @@ class AdvDensStatistics():
         for dens in self.density_names:
             self.statistic_names.append('total_' + dens)
             self.statistics['total_' + dens] = np.zeros(nstat)
+        # Advected quantities that are not densities (k-form tracers with k < dim, TODO-diff-forms
+        # step 5) have no total mass or positivity; their L2 norm is tracked instead. Only the
+        # form-based variable sets (CF, LP) have them.
+        self.form_tracer_names = [var.name for var in getattr(vars, 'variables', [])
+                                  if var.role != 'momentum' and not var.is_density]
+        for name in self.form_tracer_names:
+            self.statistic_names.append('l2norm_' + name)
+            self.statistics['l2norm_' + name] = np.zeros(nstat)
 
         if 'Qv' in vars.varlist:
             self.statistic_names.append('total_water')
@@ -127,6 +135,7 @@ class AdvDensStatistics():
         self.total_density_expressions = {}
         for dens in self.density_names:
             self.total_density_expressions[dens] = xn[dens]*self.dx
+        self.squared_norm_expressions = {name: inner(xn[name], xn[name])*self.dx for name in self.form_tracer_names}
         if 'Qv' in self.vars.varlist:
             self.water_expression = (xn['Qv'] + xn['Qr'] + xn['Qc'])*self.dx
         self.positivity.create(xn)
@@ -142,6 +151,8 @@ class AdvDensStatistics():
         self.statistics['total_density'][stat_step] = assemble(self.total_density_expression)
         for dens in self.density_names:
             self.statistics['total_' + dens][stat_step] = assemble(self.total_density_expressions[dens])
+        for name in self.form_tracer_names:
+            self.statistics['l2norm_' + name][stat_step] = np.sqrt(assemble(self.squared_norm_expressions[name]))
         if 'Qv' in self.vars.varlist:
             self.statistics['total_water'][stat_step] = assemble(self.water_expression)
         self.positivity.compute()

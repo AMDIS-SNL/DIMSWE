@@ -61,6 +61,8 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 | `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `dg1limiter` (upwind DG transport of the DG densities and tracers; H1 formulation). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
 | `dg_tracer_names` | list of strings | *required* (time-dependent) | Names of additional DG tracers (H1 formulation; use `[]` otherwise), with entries in `initial-conditions.dg_tracer_init_conds`. |
+| `tracer_degrees` | mapping | `{}` | CF/LP only. Form degree `k` (0 to the dimension) of tracers in `tracer_names`; tracers not listed are densities (degree = dimension, DG). Other degrees live in the conforming space of `k`-forms: CG for 0-forms, H(div) or H(curl) for 2D 1-forms, H(curl)/H(div) for 3D 1-/2-forms. 0-forms are transported by centred Galerkin advection (no upwinding). Non-density tracers get an `l2norm_<name>` statistic instead of `total_<name>` and positivity. Rejected by `advdens-cf-h1`. |
+| `tracer_complexes` | mapping | `{}` | CF/LP only, 2D 1-form tracers only: `curl-div` (default, H(div)) or `grad-curl` (H(curl)). |
 
 (cfg-mesh)=
 ## `mesh`
@@ -174,6 +176,7 @@ timestepping:
 | `ox`, `oy` | float | *required* (`doublevortex`) | Vortex offsets of the double vortex. |
 | `tracer_init_conds` | list of strings | *required* (with tracers) | One entry per `model.tracer_names`: `block` or `gaussian`. |
 | `dg_tracer_init_conds` | list of strings | *required* (with DG tracers) | One entry per `model.dg_tracer_names`: `block` or `gaussian`. |
+| `tracer_index_sets` | mapping | `{}` | For tracers of degree `0 < k < dim` (`model.tracer_degrees`): the directions of the constant form $dx^I$ that multiplies the profile, for example `{T1: [y]}`; defaults to the first `k` directions. 0-form tracers are the profile itself (not multiplied by `h`). |
 
 | `name` | Dim | Domain |
 | --- | --- | --- |

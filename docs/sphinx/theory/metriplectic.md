@@ -236,9 +236,13 @@ The continuous pairings $\langle \hat a, \mathcal{L}_w a\rangle$ are replaced by
 {py:func}`~dimswe.transport_operators.lie_derivative` for a form type
 ({py:class}`~dimswe.differential_forms.FormType`: degree, dimension, bundle, complex) and a
 {py:class}`~dimswe.transport_operators.TransportVelocity`. It is built from Cartan's formula with the cellwise
-weak exterior derivative of {py:mod}`dimswe.dg_forms`. Two cases are implemented: `S` forms of degree $n$
-(densities) and `CV` forms of degree $n$ (the momentum). `S` forms of lower degree raise `NotImplementedError`
-for now, and `VV` forms are not implemented for any degree. The brackets still call the previous per-bundle
+weak exterior derivative of {py:mod}`dimswe.dg_forms`. Implemented are `S` forms of every degree in their
+conforming spaces and `CV` forms of degree $n$ (the momentum); `CV` forms of lower degree and `VV` forms (any
+degree) raise `NotImplementedError`. For an `S` form, $d(i_u a)$ is the cellwise weak exterior derivative of the
+flux $i_u a$ with its upwinded facet value (this is where upwinding enters; for densities it is the upwind DG
+scheme below), and $i_u(d a)$ is a strong volume term, because the conforming space makes the trace of $a$ that $d$
+needs continuous. 0-forms (CG) have only the second term, so they are transported by centred Galerkin advection
+$(u\cdot\nabla a, \hat a)$ without upwinding. Tracers of these degrees are selected with `model.tracer_degrees`. The brackets still call the previous per-bundle
 interface ({py:func}`~dimswe.transport_operators.SVLieDerivative`,
 {py:func}`~dimswe.transport_operators.CVLieDerivative`), which now wraps `lie_derivative`;
 {py:func}`~dimswe.transport_operators.VVLieDerivative` always raises `NotImplementedError`.

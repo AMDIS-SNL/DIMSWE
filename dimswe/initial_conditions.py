@@ -24,6 +24,7 @@ return the corresponding IC object.
 """
 from firedrake import as_vector, Constant, SpatialCoordinate, exp, pi, sin, cos, sqrt
 import ufl
+from .differential_forms import constant_form_proxy
 from .physics import qsat
 import scipy as sp
 
@@ -191,6 +192,66 @@ class PlaneWave(IC):
         initcond['B'] = as_vector([-Ey,Ex,Ez]) / self.c
         return initcond
 
+# 2D complex of the tracers when model.tracer_complexes does not set one (as in dimswe.variables).
+DEFAULT_TRACER_COMPLEX = 'curl-div'
+
+
+def tracer_form_value(make_profile, h, k, dim, complex, index_set=None):
+    """Initial value of a tracer that is a k-form, from a profile function (TODO-diff-forms §4.9).
+
+    Args:
+        make_profile: callable h -> tracer field proportional to h (gaussian_tracer or square_tracer
+            with the coordinates and time bound).
+        h: UFL expression of the fluid depth.
+        k: form degree of the tracer; dim (the default of the cfg) is a density.
+        dim: spatial dimension.
+        complex: 2D complex of a 1-form tracer ('curl-div' | 'grad-curl'); ignored otherwise.
+        index_set: directions of the constant form dx^I that shapes a 0 < k < dim tracer
+            (initial-conditions.tracer_index_sets); defaults to the first k directions.
+
+    Returns:
+        h * profile for densities (k = dim, unchanged from before), the profile itself for 0-forms
+        (a scalar, not a density), and profile * dx^I (constant_form_proxy) otherwise.
+    """
+    if k == dim:
+        return make_profile(h)
+    profile = make_profile(1.0)
+    if k == 0:
+        return profile
+    if index_set is None:
+        index_set = tuple(range(k))
+    return profile * constant_form_proxy(tuple(index_set), k, dim, complex)
+
+
+def set_form_tracers(ic, x, t, initcond, dim):
+    """Add the model.tracer_names and model.dg_tracer_names fields to initcond (shared by IC1D/IC2D).
+
+    Tracers are densities (h times the block or gaussian profile) unless model.tracer_degrees gives
+    them another form degree; see tracer_form_value. DG tracers (H1 model) are always densities.
+
+    Raises:
+        ValueError: if a tracer init-cond name is not 'block' or 'gaussian'.
+    """
+    model = ic.parameters['model']
+    ics = ic.parameters['initial-conditions']
+    degrees = model.get('tracer_degrees') or {}
+    complexes = model.get('tracer_complexes') or {}
+    index_sets = ics.get('tracer_index_sets') or {}
+    profiles = {'block': ic.square_tracer, 'gaussian': ic.gaussian_tracer}
+    for i, name in enumerate(model['tracer_names']):
+        kind = ics['tracer_init_conds'][i]
+        if kind not in profiles:
+            raise ValueError('unknown tracer initial condition ' + kind)
+        initcond[name] = tracer_form_value(lambda h, f=profiles[kind]: f(h, x, t), initcond['h'],
+                                           degrees.get(name, dim), dim,
+                                           complexes.get(name, DEFAULT_TRACER_COMPLEX), index_sets.get(name))
+    for i, name in enumerate(model['dg_tracer_names']):
+        kind = ics['dg_tracer_init_conds'][i]
+        if kind not in profiles:
+            raise ValueError('unknown dg tracer initial condition ' + kind)
+        initcond[name] = profiles[kind](initcond['h'], x, t)
+
+
 class IC1D(IC):
     """Base class for 1D initial conditions with tracer support.
 
@@ -237,7 +298,8 @@ class IC1D(IC):
 
         Reads ``parameters['model']['tracer_names']`` and ``parameters['model']['dg_tracer_names']``
         and their corresponding ``initial-conditions`` init-cond keys (``'block'`` or
-        ``'gaussian'``), then adds each tracer field to ``initcond``.
+        ``'gaussian'``), then adds each tracer field to ``initcond`` (via ``set_form_tracers``,
+        which also applies ``model.tracer_degrees``).
 
         Args:
             x: tuple of spatial coordinates from ``SpatialCoordinate``.
@@ -248,21 +310,7 @@ class IC1D(IC):
         Raises:
             ValueError: if a tracer init-cond name is not ``'block'`` or ``'gaussian'``.
         """
-        for i,name in enumerate(self.parameters['model']['tracer_names']):
-            if self.parameters['initial-conditions']['tracer_init_conds'][i] == 'block':
-                initcond[name] = self.square_tracer(initcond['h'], x, t)
-            elif self.parameters['initial-conditions']['tracer_init_conds'][i] == 'gaussian':
-                initcond[name] = self.gaussian_tracer(initcond['h'], x, t)
-            else:
-                raise ValueError('unknown tracer initial condition ' + self.parameters['initial-conditions']['tracer_init_conds'][i])
-
-        for i,name in enumerate(self.parameters['model']['dg_tracer_names']):
-            if self.parameters['initial-conditions']['dg_tracer_init_conds'][i] == 'block':
-                initcond[name] = self.square_tracer(initcond['h'], x, t)
-            elif self.parameters['initial-conditions']['dg_tracer_init_conds'][i] == 'gaussian':
-                initcond[name] = self.gaussian_tracer(initcond['h'], x, t)
-            else:
-                raise ValueError('unknown dg tracer initial condition ' + self.parameters['initial-conditions']['dg_tracer_init_conds'][i])
+        set_form_tracers(self, x, t, initcond, 1)
 
 
 class RiemannProblem(IC1D):
@@ -765,7 +813,8 @@ class IC2D(IC):
 
         Reads ``parameters['model']['tracer_names']`` and ``parameters['model']['dg_tracer_names']``
         and adds each tracer field to ``initcond`` using the type specified in
-        ``initial-conditions.tracer_init_conds`` / ``dg_tracer_init_conds``.
+        ``initial-conditions.tracer_init_conds`` / ``dg_tracer_init_conds`` (via
+        ``set_form_tracers``, which also applies ``model.tracer_degrees``).
 
         Args:
             x: tuple of spatial coordinates from ``SpatialCoordinate``.
@@ -776,21 +825,7 @@ class IC2D(IC):
         Raises:
             ValueError: if a tracer init-cond name is not ``'block'`` or ``'gaussian'``.
         """
-        for i,name in enumerate(self.parameters['model']['tracer_names']):
-            if self.parameters['initial-conditions']['tracer_init_conds'][i] == 'block':
-                initcond[name] = self.square_tracer(initcond['h'], x, t)
-            elif self.parameters['initial-conditions']['tracer_init_conds'][i] == 'gaussian':
-                initcond[name] = self.gaussian_tracer(initcond['h'], x, t)
-            else:
-                raise ValueError('unknown tracer initial condition ' + self.parameters['initial-conditions']['tracer_init_conds'][i])
-
-        for i,name in enumerate(self.parameters['model']['dg_tracer_names']):
-            if self.parameters['initial-conditions']['dg_tracer_init_conds'][i] == 'block':
-                initcond[name] = self.square_tracer(initcond['h'], x, t)
-            elif self.parameters['initial-conditions']['dg_tracer_init_conds'][i] == 'gaussian':
-                initcond[name] = self.gaussian_tracer(initcond['h'], x, t)
-            else:
-                raise ValueError('unknown dg tracer initial condition ' + self.parameters['initial-conditions']['dg_tracer_init_conds'][i])
+        set_form_tracers(self, x, t, initcond, 2)
 
 
 class DensityWave(IC2D):

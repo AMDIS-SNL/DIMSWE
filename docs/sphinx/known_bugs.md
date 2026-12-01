@@ -51,7 +51,6 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
   models use no metric bracket and {py:class}`~dimswe.entropies.EmptyEntropy`.
 - **3D:** the CF and LP brackets and the H1 dynamics are 2D only, and the 3D branch of the H1 diagnostics
   (`AdvDensDiagnostics_CF_H1.create_diagnostics`) is empty, so 3D H1 diagnostics fail.
-- **Lie derivatives** of 0-forms, 1-forms and (in 3D) 2-forms in {py:mod}`dimswe.transport_operators`.
 - **Lie derivatives of vector-valued forms:** {py:func}`~dimswe.transport_operators.VVLieDerivative` (and the
   `VV` bundle of {py:func}`~dimswe.transport_operators.lie_derivative`) raise `NotImplementedError` for every degree.
 - **`mesh.scale_center_meshfile_coords`** has no effect.

@@ -5,15 +5,18 @@ The transport of an advected differential form a by a velocity u is the Lie deri
 (``dimswe.differential_forms.FormType``: degree, dimension, bundle and complex) and a
 ``TransportVelocity``. It is built from Cartan's formula with the cellwise weak exterior derivative
 of ``dimswe.dg_forms`` and the interior product of ``dimswe.differential_forms``, so one code path
-serves every dimension and complex. Currently implemented (TODO-diff-forms step 2):
+serves every dimension and complex. Implemented (TODO-diff-forms steps 2 and 5):
 
-- scalar-valued top forms (densities, bundle 'S', degree = dim): the upwind DG divergence form
-  sum_{+-} ahat^{+-} (u~ . n^{+-}) a~ dS - (grad ahat, a u) dx;
+- scalar-valued k-forms of every degree k = 0, ..., dim in their conforming spaces (bundle 'S'):
+  d(i_u a) in cellwise weak form with upwinded traces plus the strong i_u(d a). For densities
+  (degree = dim) this is the upwind DG divergence form
+  sum_{+-} ahat^{+-} (u~ . n^{+-}) a~ dS - (grad ahat, a u) dx; for 0-forms (CG) it is the centred
+  Galerkin advection (u . grad a, ahat), with no upwinding;
 - covector-valued top forms (the Lie-Poisson momentum m, bundle 'CV', degree = dim): the
   componentwise top-form transport plus the connection term m_j d_i u_j.
 
-Scalar-valued forms of lower degree follow in step 5 of the plan and raise NotImplementedError
-until then. Vector-valued forms (bundle 'VV') are not implemented for any degree.
+Covector-valued forms of lower degree raise NotImplementedError (they need vector-valued
+Hcurl/Hdiv spaces). Vector-valued forms (bundle 'VV') are not implemented for any degree.
 
 ``SVLieDerivative`` and ``CVLieDerivative`` are the previous interface, kept as thin wrappers over
 ``lie_derivative`` that reproduce the previous forms (``VVLieDerivative`` raises).
@@ -28,7 +31,7 @@ from ufl import as_ufl, avg
 from ufl.checks import is_cellwise_constant
 
 from .dg_forms import cellwise_weak_d, normal_component, upwind_trace
-from .differential_forms import FormType, interior_product
+from .differential_forms import FormType, exterior_derivative, interior_product
 from .operators import ForcingBase
 
 # Where the missing cases are planned.
@@ -99,10 +102,12 @@ def _product(a, b):
 
 
 def _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, skip_cell_term):
-    """Weak d(i_u a) of a scalar top form a with a given facet trace, tested with ahat.
+    """Weak d(i_u a) of a scalar k-form a (k >= 1) with a given facet trace, tested with ahat.
 
-    For degree k = dim, i_u a is the flux (an (n-1)-form proxy, a u for the curl-div complex and in
-    1D and 3D) and the result is sum_K (a u, -grad ahat)_K + sum_F sum_{+-} (a~ u~ . n^{+-}) ahat^{+-}.
+    i_u a is the (k-1)-form "flux"; its cellwise weak exterior derivative uses the facet value
+    i_{u~} a~ (TODO-diff-forms §1.3, first line). For a top form (k = dim) the flux is a u (in the
+    curl-div complex and in 1D and 3D) and the result is
+    sum_K (a u, -grad ahat)_K + sum_F sum_{+-} (a~ u~ . n^{+-}) ahat^{+-}.
     """
     k, dim, cx = form.degree, form.dim, form.complex
     flux = interior_product(velocity.cell, a, k, dim, cx)
@@ -113,25 +118,42 @@ def _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, skip_cell_t
 def check_implemented(form):
     """Raise NotImplementedError unless lie_derivative supports the form type.
 
-    Supported so far: scalar- and covector-valued top forms (degree = dim). Vector-valued forms
-    are not implemented for any degree; scalar-valued forms of lower degree follow in step 5 of
-    the plan; covector-valued forms of lower degree need vector-valued Hcurl/Hdiv spaces.
+    Supported: scalar-valued forms of every degree, and covector-valued top forms (degree = dim).
+    Vector-valued forms are not implemented for any degree; covector-valued forms of lower degree
+    need vector-valued Hcurl/Hdiv spaces.
     """
     if form.bundle == 'VV':
         raise NotImplementedError("Lie derivatives of vector-valued forms are not implemented for any degree "
                                   "(" + PLAN_REFERENCE + ")")
-    if form.degree != form.dim:
-        if form.bundle == 'S':
-            raise NotImplementedError("Lie derivative of scalar-valued " + str(form.degree) + "-forms in "
-                                      + str(form.dim) + "D is not implemented yet (step 5, " + PLAN_REFERENCE + ")")
+    if form.bundle == 'CV' and form.degree != form.dim:
         raise NotImplementedError("Lie derivative of covector-valued " + str(form.degree) + "-forms in "
                                   + str(form.dim) + "D needs vector-valued Hcurl/Hdiv spaces (" + PLAN_REFERENCE + ")")
 
 
 def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms):
-    """Weak Lie derivative of a scalar-valued top form (lower degrees: TODO-diff-forms step 5)."""
-    a_trace = upwind_trace(a, velocity.upwind, n, alpha_s)
-    return _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, _skip(skip_cell_terms, ahat))
+    """Weak Lie derivative of a scalar-valued k-form a in its conforming space, k = 0, ..., dim.
+
+    Cartan's formula L_u a = d(i_u a) + i_u(d a) (TODO-diff-forms §1.3):
+
+    - d(i_u a), for k >= 1: the cellwise weak exterior derivative of the flux i_u a, with the facet
+      value i_{u~} a~ built from the upwind trace a~. i_u a is not conforming in the (k-1)-forms,
+      so this is where upwinding enters; for densities (k = dim) it is the upwind DG scheme.
+    - i_u(d a), for k < dim: d a is a conforming (global) derivative, since V^k makes the trace of
+      a that d needs continuous, so this term is the strong (i_u d a, ahat) dx with no facet terms.
+      For 0-forms (CG) it is the centred Galerkin advection (u . grad a, ahat), with no upwinding.
+
+    skip_cell_terms applies to the cell term of the first part (which differentiates ahat).
+    """
+    k, dim, cx = form.degree, form.dim, form.complex
+    expr = 0
+    if k >= 1:
+        a_trace = upwind_trace(a, velocity.upwind, n, alpha_s)
+        expr = _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, _skip(skip_cell_terms, ahat))
+    if k < dim:
+        da = exterior_derivative(a, k, dim, cx)
+        strong = inner(interior_product(velocity.cell, da, k + 1, dim, cx), ahat) * dx
+        expr = strong if k == 0 else expr + strong
+    return expr
 
 
 def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms):
@@ -187,8 +209,8 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
         A UFL form.
 
     Raises:
-        NotImplementedError: vector-valued forms (every degree), scalar-valued forms below top
-            degree (until step 5 of the plan), and covector-valued forms below top degree.
+        NotImplementedError: vector-valued forms (every degree) and covector-valued forms below
+            top degree.
     """
     check_implemented(form)
     if form.bundle == 'S':
@@ -219,8 +241,8 @@ def SVLieDerivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, ord
     """Weak Lie derivative of a scalar-valued form a, tested with ahat (deprecated interface).
 
     Equivalent to ``lie_derivative`` with ``FormType(degree, dim, 'S', 'curl-div')`` and the
-    transport velocity u / afac (cells), avg(u) / afac_edge (facets), upwinded with v. Only top
-    forms (degree == dim) are implemented so far.
+    transport velocity u / afac (cells), avg(u) / afac_edge (facets), upwinded with v. Every
+    degree is supported (in 2D with the curl-div complex).
 
     Args:
         degree: differential-form degree of ``a``.

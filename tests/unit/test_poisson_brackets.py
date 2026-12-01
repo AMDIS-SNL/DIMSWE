@@ -186,3 +186,56 @@ def test_vorticity_diagnostics_match_legacy(bracket_name, simplicial):
         size = assemble(inner(reference, reference) * spaces.dx)
         assert size > 1e-8
         assert error < 1e-16 * size, (name, error, size)
+
+
+# ---------------------------------------------------------------------------------------------
+# Brackets with k-form advected quantities (TODO-diff-forms step 5)
+# ---------------------------------------------------------------------------------------------
+
+KFORM_QUANTITIES = [(0, 'curl-div'), (1, 'curl-div'), (1, 'grad-curl'), (2, 'curl-div')]
+
+
+@pytest.mark.parametrize("bracket_name", ['cf', 'lp'])
+@pytest.mark.parametrize("simplicial", [False, True])
+@pytest.mark.parametrize("order", [1, 2])
+def test_bracket_with_kform_quantities_conserves_energy(bracket_name, simplicial, order):
+    """Active and inactive k-forms of every degree (both 2D complexes) keep the bracket energy-conserving.
+
+    The variable set has the density h and, for every (k, complex), one active k-form w (with a
+    functional derivative B_w, as from a Hamiltonian H = KE + 1/2 int |w|^2) and one inactive one.
+    Testing the bracket with the functional derivatives must give zero.
+    """
+    from dimswe.differential_forms import FormType
+    from dimswe.variables import CFVariablesBase, FormVariable, LPVariablesBase, advected_densities
+    parameters = make_parameters(2, simplicial, order, 1.0)
+    domain = SimpleNamespace(Lx=1.0, Ly=1.0, Lz=1.0, xc=0.5, yc=0.5, zc=0.5)
+    mesh, spaces = get_mesh_and_spaces(parameters, domain)
+    advected = advected_densities(2, ['h'], [])
+    for k, cx in KFORM_QUANTITIES:
+        tag = str(k) + cx[0]
+        advected.append(FormVariable('w' + tag, FormType(k, 2, 'S', cx), 'active', 'B_w' + tag))
+        advected.append(FormVariable('p' + tag, FormType(k, 2, 'S', cx), 'inactive'))
+    base = CFVariablesBase if bracket_name == 'cf' else LPVariablesBase
+    variables = base(spaces, 2, advected)
+    variables.get_total_density_expr = lambda xvars: xvars['h']
+    bracket = BRACKETS[bracket_name][0](spaces, variables, parameters)
+    X = SpatialCoordinate(mesh)
+    bracket.initialize({'coriolis': 1.0 + 0.5 * sin(2 * pi * X[0])})
+    rng = np.random.default_rng(40 + order)
+    xvars = {}
+    for name, V in zip(variables.varlist, variables.spacelist):
+        xvars[name] = random_function(V, rng, shift=1.0 if name == 'h' else 0.0, scale=0.1 if name == 'h' else 1.0)
+    for name, V in zip(variables.dhdx_var_list, variables.dfdx_spacelist()):
+        xvars[name] = random_function(V, rng)
+    energy_tests = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    momentum = variables.momentum
+    energy_tests[momentum.name] = xvars[momentum.dfdx_name]
+    for name, dfdx in zip(variables.advected_quantity_names, variables.dhdx_var_list[1:]):
+        energy_tests[name] = xvars[dfdx]
+    rate = assemble(bracket.rhs(xvars, None, None, energy_tests))
+    scale = abs(assemble(bracket.rhs(xvars, None, None, {**energy_tests, momentum.name: xvars[momentum.name]})))
+    assert scale > 1e-6
+    assert abs(rate) < 1e-11 * scale, (rate, scale)
+    # The full right-hand side over the mixed space also assembles (every block has a test function).
+    tests = dict(zip(variables.varlist, TestFunctions(MixedFunctionSpace(variables.spacelist))))
+    assert np.all(np.isfinite(flat(assemble(bracket.rhs(xvars, None, None, tests)))))

@@ -14,7 +14,11 @@ The tests below them cover lie_derivative (TODO-diff-forms step 2):
   (lie_derivative_expr for densities in every dimension and 2D complex, the covector formula for
   the momentum);
 - the cases that are not implemented raise NotImplementedError (vector-valued forms for every
-  degree, scalar-valued forms below top degree until step 5).
+  degree, covector-valued forms below top degree);
+- scalar-valued k-forms of every degree, dimension and 2D complex (step 5): agreement with the
+  strong Lie derivative for continuous fields, the strong i_u d a term equals its cellwise form,
+  upwinding never adds energy (and centred transport conserves it for 0-forms and densities), and
+  the discrete operator converges under refinement.
 """
 from types import SimpleNamespace
 
@@ -44,7 +48,11 @@ from firedrake import (
 from firedrake import FunctionSpace, TestFunction, sign
 from ufl import avg
 
-from dimswe.differential_forms import FormType, lie_derivative_expr
+from firedrake import TrialFunction, solve
+
+from dimswe.dg_forms import cellwise_weak_d
+from dimswe.differential_forms import (FormType, exterior_derivative, form_space, interior_product_adjoint,
+                                       is_scalar_form, lie_derivative_expr)
 from tests.legacy_operators import legacy_cv_lie_derivative, legacy_sv_lie_derivative
 from dimswe.meshes import get_mesh_and_spaces
 from dimswe.transport_operators import (CVLieDerivative, SVLieDerivative, TransportVelocity, VVLieDerivative,
@@ -345,12 +353,159 @@ def test_vector_valued_lie_derivative_raises_for_every_degree(dim):
 
 
 @pytest.mark.parametrize("dim", [1, 2, 3])
-def test_lower_degree_lie_derivatives_raise(dim):
-    """Scalar- and covector-valued forms below top degree raise NotImplementedError (for now)."""
+def test_lower_degree_covector_lie_derivatives_raise(dim):
+    """Covector-valued forms below top degree raise NotImplementedError (no vector Hcurl/Hdiv spaces)."""
     for cx in COMPLEX_FOR_DIM[dim]:
         for k in range(dim):
-            for bundle in ('S', 'CV'):
-                with pytest.raises(NotImplementedError):
-                    lie_derivative(FormType(k, dim, bundle, cx), None, None, None, 1.0, None, dx, dS)
             with pytest.raises(NotImplementedError):
-                SVLieDerivative(k, dim, None, None, None, 1, 1, None, 1.0, None, 2, dx, dS)
+                lie_derivative(FormType(k, dim, 'CV', cx), None, None, None, 1.0, None, dx, dS)
+            with pytest.raises(NotImplementedError):
+                CVLieDerivative(k, dim, None, None, None, 1, 1, None, 1.0, None, 2, dx, dS)
+
+
+# ---------------------------------------------------------------------------------------------
+# Scalar-valued k-forms of every degree (TODO-diff-forms step 5)
+# ---------------------------------------------------------------------------------------------
+
+# Every (dim, complex, simplicial, k): 1D and 2D on intervals/quadrilaterals, 2D also on
+# triangles, 3D on tetrahedra (the Q boxes are extruded and need dS_h + dS_v, step 6).
+KFORM_CASES = [(dim, cx, simplicial, k) for (dim, cx, simplicial) in CONSISTENCY_MESHES for k in range(dim + 1)]
+
+
+def kform_id(case):
+    """Readable pytest id of a (dim, complex, simplicial, k) case."""
+    dim, cx, simplicial, k = case
+    return consistency_id((dim, cx, simplicial)) + "-k" + str(k)
+
+
+def random_form(spaces, k, dim, cx, rng):
+    """Random Function in the conforming space of k-forms."""
+    return random_function(form_space(spaces, k, dim, cx), rng)
+
+
+def constant_velocity(mesh, dim):
+    """Piecewise-constant (DG0) velocity (1, 0.37, 0.21)[:dim] (a scalar in 1D): constant and divergence-free."""
+    values = (1.0, 0.37, 0.21)[:dim]
+    if dim == 1:
+        return Function(FunctionSpace(mesh, 'DG', 0)).assign(values[0])
+    return Function(VectorFunctionSpace(mesh, 'DG', 0)).interpolate(as_vector(values))
+
+
+@pytest.mark.parametrize("case", KFORM_CASES, ids=kform_id)
+def test_kform_transport_matches_strong_lie_derivative(case):
+    """For continuous a and u, the weak k-form Lie derivative equals int ahat . L_u a dx (periodic).
+
+    a and u are smooth fields interpolated into CG (so every trace is continuous and the default
+    quadrature is exact), and ahat is a random function of the conforming space of k-forms.
+    """
+    dim, cx, simplicial, k = case
+    mesh, spaces = periodic_mesh_and_spaces(dim, simplicial)
+    n = FacetNormal(mesh)
+    rng = np.random.default_rng(800 + 10 * dim + k + (5 if cx == 'grad-curl' else 0))
+    u = smooth_cg_field(mesh, dim, False, rng)
+    a = smooth_cg_field(mesh, dim, is_scalar_form(k, dim), rng)
+    ahat = random_form(spaces, k, dim, cx, rng)
+    form = FormType(k, dim, 'S', cx)
+    strong = assemble(inner(lie_derivative_expr(u, a, k, dim, cx), ahat) * dx)
+    assert abs(strong) > 1e-3
+    for alpha_s in (0.0, 1.0):
+        weak = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, ahat, alpha_s, n, dx, dS))
+        assert abs(weak - strong) < 1e-10 * max(1.0, abs(strong)), (alpha_s, weak, strong)
+
+
+@pytest.mark.parametrize("case", [c for c in KFORM_CASES if c[3] < c[0]], ids=kform_id)
+def test_strong_i_u_d_term_equals_cellwise_form(case):
+    """For conforming a, (i_u d a, ahat) = (d a, i_u^* ahat) equals its cellwise integration by parts.
+
+    This is the justification of the strong second term (TODO-diff-forms §1.3): the trace of a that
+    enters B_k is continuous in the conforming space, so the facet value a^+ can be used, with a
+    discontinuous (DG) velocity and test function.
+    """
+    dim, cx, simplicial, k = case
+    mesh, spaces = periodic_mesh_and_spaces(dim, simplicial)
+    n = FacetNormal(mesh)
+    rng = np.random.default_rng(900 + 10 * dim + k + (5 if cx == 'grad-curl' else 0))
+    a = random_form(spaces, k, dim, cx, rng)
+    u = random_function(spaces.DGV, rng)
+    ahat = random_form(spaces, k, dim, cx, rng)
+    z = interior_product_adjoint(u, ahat, k + 1, dim, cx)
+    strong = assemble(inner(exterior_derivative(a, k, dim, cx), z) * dx)
+    cellwise = assemble(cellwise_weak_d(a, a('+'), z, k, dim, cx, n, dx, dS))
+    assert abs(strong) > 1e-6
+    assert abs(cellwise - strong) < 1e-10 * max(1.0, abs(strong)), (cellwise, strong)
+
+
+@pytest.mark.parametrize("case", KFORM_CASES, ids=kform_id)
+def test_kform_transport_energy_behaviour(case):
+    """With a constant (divergence-free) velocity: upwinding never adds energy to a.
+
+    l_h(u; a, a) = -1/2 d/dt |a|^2 must be >= 0 with alpha_s = 1: on a facet the upwinded flux
+    i_u a leaves u.n |[a]|^2 / 2 >= 0 (worked out for Hcurl 1-forms; the other degrees have the same
+    structure). With alpha_s = 0 it vanishes for 0-forms and densities, where centred transport
+    conserves |a|^2; for the intermediate degrees only the upwind sign is asserted.
+    """
+    dim, cx, simplicial, k = case
+    mesh, spaces = periodic_mesh_and_spaces(dim, simplicial)
+    n = FacetNormal(mesh)
+    rng = np.random.default_rng(1000 + 10 * dim + k)
+    u = constant_velocity(mesh, dim)
+    a = random_form(spaces, k, dim, cx, rng)
+    form = FormType(k, dim, 'S', cx)
+    scale = assemble(inner(a, a) * dx)
+    upwind = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, a, 1.0, n, dx, dS))
+    assert upwind > -1e-12 * scale, upwind
+    if k in (0, dim):
+        centred = assemble(lie_derivative(form, TransportVelocity.from_field(u), a, a, 0.0, n, dx, dS))
+        assert abs(centred) < 1e-11 * scale, centred
+
+
+@pytest.mark.parametrize("case", KFORM_CASES, ids=kform_id)
+def test_kform_transport_converges(case):
+    """The discrete Lie derivative of the projected smooth field converges to L_u a under refinement.
+
+    w_h in V^k solves (w_h, ahat) = l_h(u; P a, ahat) for a constant velocity u, and the L2 error
+    of w_h against the exact L_u a is computed on 4 and 8 cells per direction (also in 3D). The
+    observed rates are printed (run pytest -s) and must exceed 0.75; this checks consistency for
+    every case, not optimal rates.
+    """
+    dim, cx, simplicial, k = case
+    errors = []
+    sizes = (4, 8)
+    for nx in sizes:
+        mesh, spaces = periodic_mesh_and_spaces(dim, simplicial, n=nx)
+        n = FacetNormal(mesh)
+        X = SpatialCoordinate(mesh)
+        u = constant_velocity(mesh, dim)
+        exact = periodic_form_field(X, k, dim)
+        V = form_space(spaces, k, dim, cx)
+        a_h = project_into(exact, V)
+        ahat, w = TestFunction(V), TrialFunction(V)
+        w_h = Function(V)
+        rhs = lie_derivative(FormType(k, dim, 'S', cx), TransportVelocity.from_field(u), a_h, ahat, 1.0, n, dx, dS)
+        solve(inner(w, ahat) * dx == rhs, w_h, solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
+        target = lie_derivative_expr(u, exact, k, dim, cx)
+        errors.append(np.sqrt(assemble(inner(w_h - target, w_h - target) * dx(degree=8))))
+    rate = np.log(errors[0] / errors[1]) / np.log(sizes[1] / sizes[0])
+    print(kform_id(case), 'errors', errors, 'rate', rate)
+    assert rate > 0.75, (errors, rate)
+
+
+def periodic_form_field(X, k, dim):
+    """Smooth periodic k-form proxy with one period per direction (resolved on the 4 and 8 cell meshes).
+
+    Higher wavenumbers (2 pi sqrt(5) in an earlier version) are under-resolved on these meshes,
+    especially on 3D tetrahedra, and give pre-asymptotic rates.
+    """
+    def component(i):
+        return sin(2 * pi * X[i % dim] + 0.3 * i) + 0.5 * cos(2 * pi * X[(i + 1) % dim] + 0.7)
+    if is_scalar_form(k, dim):
+        return component(0)
+    return as_vector([component(i) for i in range(dim)])
+
+
+def project_into(expr, V):
+    """L2 projection of expr into V with a direct solve (works for elements without a dual basis)."""
+    f, test, trial = Function(V), TestFunction(V), TrialFunction(V)
+    solve(inner(trial, test) * dx == inner(expr, test) * dx(degree=8), f,
+          solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
+    return f

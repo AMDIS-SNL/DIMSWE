@@ -216,3 +216,60 @@ def test_advected_densities():
     assert active.form == FormType(3, 3, 'S') and active.role == 'active'
     assert (active.dfdx_name, active.dsdx_name) == ('B_rho', 'dSdrho')
     assert inactive.role == 'inactive' and inactive.dfdx_name is None and inactive.dsdx_name is None
+
+
+# ---------------------------------------------------------------------------------------------
+# Tracers of other form degrees (TODO-diff-forms step 5)
+# ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bracket", ['cf', 'lp'])
+@pytest.mark.parametrize("moist", [False, True])
+def test_tracer_degrees_and_complexes(bracket, moist):
+    """Tracers can be 0-, 1- (Hdiv or Hcurl) or 2-forms; only densities count as densities."""
+    classes = {('cf', False): ThermalShallowWaterVariables_CF, ('cf', True): MoistThermalShallowWaterVariables_CF,
+               ('lp', False): ThermalShallowWaterVariables_LP, ('lp', True): MoistThermalShallowWaterVariables_LP}
+    tracers = ['T0', 'T1', 'T1c', 'T2']
+    degrees = {'T0': 0, 'T1': 1, 'T1c': 1}
+    variables = classes[(bracket, moist)](FAKE_SPACES, tracers, tracer_degrees=degrees,
+                                         tracer_complexes={'T1c': 'grad-curl'})
+    moisture = ['Qv', 'Qc', 'Qr'] if moist else []
+    first = 'Hdiv' if bracket == 'cf' else 'DGV'
+    assert variables.varlist == [variables.momentum.name, 'h', 'S'] + tracers + moisture
+    assert variables.spacelist == [first, 'DG', 'DG', 'CG', 'Hdiv', 'Hcurl', 'DG'] + ['DG'] * len(moisture)
+    assert variables.inactive_advected_quantity_degrees == [0, 1, 1, 2] + [2] * len(moisture)
+    assert variables.density_names == ['h', 'S', 'T2'] + moisture
+    assert variables.get_variable('T1c').form.complex == 'grad-curl'
+    assert variables.dhdx_var_list == [variables.momentum.dfdx_name, 'B_h', 'B_S']
+
+
+@pytest.mark.parametrize("degrees, complexes", [
+    ({'X': 0}, {}),                       # unknown tracer
+    ({'T': 3}, {}),                       # degree out of range in 2D
+    ({'T': -1}, {}),
+    ({'T': 1.0}, {}),                     # not an integer
+    ({}, {'T': 'grad-curl'}),             # complex for a density (default degree 2)
+    ({'T': 0}, {'T': 'grad-curl'}),       # complex for a 0-form
+    ({'T': 1}, {'T': 'div-curl'}),        # unknown complex
+])
+def test_tracer_form_validation(degrees, complexes):
+    """Invalid tracer degrees or complexes are rejected with a ValueError."""
+    with pytest.raises(ValueError):
+        ThermalShallowWaterVariables_CF(FAKE_SPACES, ['T'], tracer_degrees=degrees, tracer_complexes=complexes)
+
+
+def test_moisture_variables_cannot_change_degree():
+    """Only model.tracer_names may get another degree; the moisture variables stay densities."""
+    with pytest.raises(ValueError):
+        MoistThermalShallowWaterVariables_LP(FAKE_SPACES, ['T'], tracer_degrees={'Qv': 0})
+
+
+@pytest.mark.parametrize("dim", [1, 3])
+def test_advected_densities_with_degrees_in_1d_and_3d(dim):
+    """Tracer degrees work in every dimension; the complex is only allowed for 2D 1-forms."""
+    variables = AdvDensVariables_LP(FAKE_SPACES, ['rho'], list('abcd')[:dim + 1], dim,
+                                    inactive_degrees={name: k for k, name in enumerate('abcd'[:dim + 1])})
+    expected = {1: ['CG', 'DG'], 3: ['CG', 'Hcurl', 'Hdiv', 'DG']}[dim]
+    assert variables.spacelist[2:] == expected
+    with pytest.raises(ValueError):
+        AdvDensVariables_LP(FAKE_SPACES, ['rho'], ['a'], dim, inactive_degrees={'a': 1},
+                            inactive_complexes={'a': 'curl-div'})

@@ -309,6 +309,10 @@ class AdvDensH1Model(Model):
 
     def __init__(self, parameters, logger, has_dynamics_statistics=True, mesh=None):
         """Initialize the H1 curl-form advected-density model from parameters."""
+        for key in ('tracer_degrees', 'tracer_complexes'):
+            if parameters['model'].get(key):
+                raise ValueError("model." + key + " is only supported by the metriplectic (CF/LP) models, "
+                                 "not by advdens-cf-h1")
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
 
@@ -356,22 +360,25 @@ class MetriplecticModel(Model):
 #THEN ADVS DENS IS JUST A SPECIAL CASE
 #BUT FOR NOW THIS WORKS
 
+        # Optional form degrees and 2D complexes of the tracers (TODO-diff-forms §3).
+        tracer_forms = {'tracer_degrees': parameters['model'].get('tracer_degrees') or {},
+                        'tracer_complexes': parameters['model'].get('tracer_complexes') or {}}
         if parameters['model']['poisson_bracket'] == 'cf':
             if parameters['model']['hamiltonian'] == 'tswe':
-                vars = ThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'])
+                vars = ThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
                 hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
             elif parameters['model']['hamiltonian'] == 'mtswe':
-                vars = MoistThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'])
+                vars = MoistThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
                 hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
             else:
                 raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
             poisson_brackets = [CurlForm_AdvectedQuantities_Bracket(self.spaces, vars, parameters), ]
         elif parameters['model']['poisson_bracket'] == 'lp':
             if parameters['model']['hamiltonian'] == 'tswe':
-                vars = ThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'])
+                vars = ThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
                 hamiltonian = ThermalShallowWater_Hamiltonian_LP(vars, self.spaces)
             elif parameters['model']['hamiltonian'] == 'mtswe':
-                vars = MoistThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'])
+                vars = MoistThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
                 hamiltonian = ThermalShallowWater_Hamiltonian_LP(vars, self.spaces)
             else:
                 raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")

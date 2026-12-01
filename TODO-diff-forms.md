@@ -661,6 +661,49 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
    - tracer ICs (§4.9);
    - statistics for non-density tracers;
    - strong-form, convergence and bracket tests for every case.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`lie_derivative` (SV):** every k = 0..dim is supported. `d(i_u a)` (k ≥ 1) goes through
+       the existing cellwise weak-`d` path with flux `i_u a` and facet value `i_{ū} ã`. `i_u(d a)`
+       (k < dim) is the strong `inner(i_u(d a), â) dx`; `interior_product` of `d a` is used
+       directly, so the adjoint is only needed in the tests. `check_implemented` now rejects only
+       VV (any k) and CV with k < n. The `skip_cell_terms` flag applies to the first part only.
+     - **Variables:**
+       - `check_tracer_forms` and `advected_densities(dim, active, inactive, inactive_degrees,
+         inactive_complexes)` handle tracer degrees and complexes;
+       - `AdvDensVariables_CF/_LP` take `inactive_degrees`/`inactive_complexes`, and the
+         (moist) shallow-water CF/LP classes take `tracer_degrees`/`tracer_complexes` (keywords).
+         Only `tracer_names` may change degree, so the moisture variables stay densities;
+       - `density_names` excludes non-density tracers, so positivity, `total_*` and the
+         `*_l` diagnostics are unaffected.
+     - **Models:** `MetriplecticModel` passes `model.tracer_degrees`/`tracer_complexes`, and
+       `AdvDensH1Model` rejects them.
+     - **Initial conditions:** `tracer_form_value(make_profile, h, k, dim, complex, index_set)` and
+       `set_form_tracers(ic, x, t, initcond, dim)` replace the duplicated `IC1D`/`IC2D`
+       `set_tracers` loops. They read `initial-conditions.tracer_index_sets`. DG tracers (H1) stay
+       densities.
+     - **Statistics:** `l2norm_<name>` for the non-density tracers of form-based variable sets.
+     - **Docs:**
+       - `configuration.md`: `tracer_degrees`, `tracer_complexes`, `tracer_index_sets`;
+       - `metriplectic.md`: the transport paragraph;
+       - `known_bugs.md`: removed the lower-degree Lie derivative entry.
+     - **Tests:**
+       - `test_transport_operators.py`, for every (dim, complex, k) on quads/intervals,
+         triangles and tets:
+         - agreement with the strong Lie derivative (continuous fields, `alpha_s` 0 and 1);
+         - the strong `i_u d a` equals its cellwise integration by parts for conforming `a`;
+         - upwinding does not add energy, and centred transport conserves it for k = 0 and n;
+         - convergence of `M⁻¹ℓ_h(Pa)` to `L_u a` (rate > 0.75, rates printed with `-s`);
+         - only CV k < n raises;
+       - `test_poisson_brackets.py`: CF/LP energy conservation with active and inactive k-forms
+         (k = 0, 1 in both complexes, 2), quads and triangles, orders 1–2;
+       - `test_form_variables.py`: tracer spaces, densities and validation;
+       - `test_tracer_initial_conditions.py` (new);
+       - `tests/integration/test_metriplectic_forms.py` (new):
+         - CF/LP `run_model` runs with tracers of every degree, with finite statistics including
+           `l2norm_*`;
+         - passive tracers leave the active fields unchanged in an LU forward step (with
+           `run_model`'s iterative CG mass solves the coupling is at solver tolerance);
+         - H1 rejects tracer degrees.
 6. **New capability on periodic meshes**: 3D CF (NCF velocity) and LP, 1D CF/LP (the Riemann-problem
    ICs already provide `v`/`m`). First make `DeRhamComplex.dS` `dS_h + dS_v` on extruded meshes
    (found in step 2), and check that nothing else relies on the plain `dS` there.
