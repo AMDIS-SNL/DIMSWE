@@ -34,7 +34,6 @@ Mentioned in: {doc}`theory/metriplectic`, {doc}`theory/advdens_h1`.
 | `initial-conditions.name`: `geostrophicturbulence`, `gravitywave`, `galewsky` | the classes have no `get_value` (`Galewsky` also sets no domain size) | `AttributeError` |
 | `spatial-discretization.upwind_v: false` (CF) | {py:class}`~dimswe.poisson_brackets.CurlForm_AdvectedQuantities_Bracket` | `NotImplementedError` |
 | `plot_maxwell` | {py:func}`~dimswe.plotting.plot_maxwell.plot_maxwell` calls `get_initial_condition` and `get_dynamics`, which are not imported | `NameError` |
-| `VVLieDerivative` | {py:func}`~dimswe.transport_operators.VVLieDerivative` returns `expr`, which no branch assigns | `UnboundLocalError` |
 | `EmptyEntropy().compute_total_entropy()` | {py:meth}`~dimswe.entropies.EmptyEntropy.compute_total_entropy` is defined without `self` | `TypeError` |
 | `KGRK2`, `KGRK3`, `SOMEDIRK`, `SOMEIMPLICITRK` | {py:mod}`dimswe.timestepping`: the Butcher tableaux are the undefined name `SOMETHING` (not selectable from a cfg) | `NameError` |
 
@@ -53,6 +52,8 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
 - **3D:** the CF and LP brackets and the H1 dynamics are 2D only, and the 3D branch of the H1 diagnostics
   (`AdvDensDiagnostics_CF_H1.create_diagnostics`) is empty, so 3D H1 diagnostics fail.
 - **Lie derivatives** of 0-forms, 1-forms and (in 3D) 2-forms in {py:mod}`dimswe.transport_operators`.
+- **Lie derivatives of vector-valued forms:** {py:func}`~dimswe.transport_operators.VVLieDerivative` (and the
+  `VV` bundle of {py:func}`~dimswe.transport_operators.lie_derivative`) raise `NotImplementedError` for every degree.
 - **`mesh.scale_center_meshfile_coords`** has no effect.
 - **Ignored cfg keys:** some example cfgs set `model.metric_bracket`, `model.thermo`, `model.class`,
   `timestepping.avf_solver`, `timestepping.num_avf_quad` and `timestepping.kgrk2_name`, which no code reads.

@@ -226,11 +226,16 @@ so that the bracket sees discrete functional derivatives in the same spaces as t
 (metri-transport)=
 ### Discrete Lie derivative and diamond
 
-The continuous pairings $\langle \hat a, \mathcal{L}_w a\rangle$ are replaced by upwinded DG forms. The code has one
-function per bundle ({py:func}`~dimswe.transport_operators.SVLieDerivative`,
-{py:func}`~dimswe.transport_operators.VVLieDerivative`, {py:func}`~dimswe.transport_operators.CVLieDerivative`),
-each with a branch per form degree, mirroring the general formulation. Two branches are implemented: `S` forms
-of degree $n$ (densities) and `CV` forms of degree $n$ (the momentum); the others raise `NotImplementedError`.
+The continuous pairings $\langle \hat a, \mathcal{L}_w a\rangle$ are replaced by upwinded DG forms, computed by
+{py:func}`~dimswe.transport_operators.lie_derivative` for a form type
+({py:class}`~dimswe.differential_forms.FormType`: degree, dimension, bundle, complex) and a
+{py:class}`~dimswe.transport_operators.TransportVelocity`. It is built from Cartan's formula with the cellwise
+weak exterior derivative of {py:mod}`dimswe.dg_forms`. Two cases are implemented: `S` forms of degree $n$
+(densities) and `CV` forms of degree $n$ (the momentum). `S` forms of lower degree raise `NotImplementedError`
+for now, and `VV` forms are not implemented for any degree. The brackets still call the previous per-bundle
+interface ({py:func}`~dimswe.transport_operators.SVLieDerivative`,
+{py:func}`~dimswe.transport_operators.CVLieDerivative`), which now wraps `lie_derivative`;
+{py:func}`~dimswe.transport_operators.VVLieDerivative` always raises `NotImplementedError`.
 
 For a density $a$, transported by a vector field $w$ with a weight $\phi$ (the total density $h$ in CF, $1$ in LP):
 

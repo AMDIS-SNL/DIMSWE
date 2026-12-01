@@ -17,42 +17,10 @@ thermal and moist thermal shallow water equations.
 from firedrake import Function, MixedFunctionSpace, TestFunction, TestFunctions, TrialFunction
 from firedrake import project, FunctionSpace
 
+# get_diff_form_space lives in dimswe.differential_forms; it is re-exported here because the
+# variable classes (and older user code) look it up in this module.
+from .differential_forms import get_diff_form_space
 
-def get_diff_form_space(spaces, bundle, degree, dim, nm1):
-    """Return the discrete space of degree-forms in dim dimensions from a DeRhamComplex.
-
-    bundle 'S' selects scalar-valued forms, 'VV'/'CV' vector-valued forms. nm1 chooses the 2D
-    1-form space: True gives Hdiv (curl-div complex), False gives Hcurl (grad-curl complex); it is
-    ignored in 1D and 3D. In 1D, 0-forms are CG and 1-forms DG.
-    """
-    if bundle == 'S':
-        if degree == 0:
-            return spaces.CG
-        elif degree == dim:
-            return spaces.DG
-        elif degree == 1 and dim == 2 and nm1:
-            return spaces.Hdiv
-        elif degree == 1 and dim == 2 and not nm1:
-            return spaces.Hcurl
-        elif degree == 1 and dim == 3:
-            return spaces.Hcurl
-        elif degree == 2 and dim == 3:
-            return spaces.Hdiv
-    elif bundle in ['VV', 'CV']:
-        if degree == 0:
-            return spaces.CGV
-        elif degree == dim:
-            return spaces.DGV
-        elif degree == 1 and dim == 2 and nm1:
-            return spaces.HdivV
-        elif degree == 1 and dim == 2 and not nm1:
-            return spaces.HcurlV
-        elif degree == 1 and dim == 3:
-            return spaces.HcurlV
-        elif degree == 2 and dim == 3:
-            return spaces.HdivV
-    else:
-        raise NotImplementedError('bundle ' + bundle + ' is not implemented')
 
 class VariablesBase():
     """Abstract base for all variable-set classes in DIMSWE.
@@ -113,9 +81,9 @@ class DiffFormVariablesBase(VariablesBase):
         if not spaces is None:
             self.spacelist = []
             for bundle, degree in zip(self.bundlelist, self.degreelist):
-#NEED TO HANDLE 1-FORMS VS N-1 FORMS in 2D PROPERLY!
-#RIGHT NOW IT DEFAULTS TO HDIV IE N-1 FORMS
-                self.spacelist.append(get_diff_form_space(spaces, bundle, degree, dim, True))
+                # The CF and LP models use the curl-div complex in 2D (TODO-diff-forms §1.5), so
+                # 2D 1-forms (the CF velocity) live in Hdiv. The complex is ignored in 1D and 3D.
+                self.spacelist.append(get_diff_form_space(spaces, bundle, degree, dim, 'curl-div'))
 
 
 class LPVariablesBase(DiffFormVariablesBase):

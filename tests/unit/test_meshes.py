@@ -7,7 +7,7 @@ from firedrake import Constant, assemble, ds, ds_v, ds_t, ds_b, dx
 from dimswe.meshes import (annotate_mesh, build_mesh, get_mesh_and_spaces, get_periodic_directions,
                            get_domain_bounds, mesh_size, set_dimension)
 from dimswe.ufl_helpers import ufl_attribute
-from dimswe.variables import get_diff_form_space
+from dimswe.differential_forms import get_diff_form_space
 
 
 def make_domain(Lx=2.0, Ly=3.0, Lz=0.5, xc=1.0, yc=-1.0, zc=0.0):
@@ -126,7 +126,7 @@ def test_hex_box_is_extruded_for_all_periodicities(periodic):
         assert abs(assemble(Constant(1.0) * ds_b(domain=mesh)) - cap) < 1e-12
     # k-form spaces come from the existing helper.
     for k, expected in enumerate([spaces.CG, spaces.Hcurl, spaces.Hdiv, spaces.DG]):
-        assert get_diff_form_space(spaces, 'S', k, 3, False) is expected
+        assert get_diff_form_space(spaces, 'S', k, 3, None) is expected
 
 
 @pytest.mark.parametrize("periodic", [['x'], ['y'], ['z'], ['x', 'y'], ['x', 'z'], ['y', 'z']])
@@ -186,8 +186,8 @@ def test_line_meshes(mesh_type, periodic):
     expected_periodic = ('x',) if (periodic or mesh_type == 'line-periodic') else ()
     assert spaces.periodic_directions == expected_periodic
     assert abs(assemble(Constant(1.0) * dx(domain=mesh)) - domain.Lx) < 1e-12
-    assert get_diff_form_space(spaces, 'S', 0, 1, False) is spaces.CG
-    assert get_diff_form_space(spaces, 'S', 1, 1, False) is spaces.DG
+    assert get_diff_form_space(spaces, 'S', 0, 1, None) is spaces.CG
+    assert get_diff_form_space(spaces, 'S', 1, 1, None) is spaces.DG
 
 
 def test_reused_mesh_is_annotated():

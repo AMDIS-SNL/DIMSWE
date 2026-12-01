@@ -32,19 +32,45 @@ these reduce to the formulas above. UFL's grad of a SpatialCoordinate expression
 gradient, so on manifolds exact (manufactured) fields must be supplied in closed form by the
 problem data (elliptic_problems.SphericalHarmonicProblem), not derived symbolically.
 
+Interior product table (TODO-diff-forms §1.2). i_u maps a k-form proxy a to a (k-1)-form proxy,
+and its pointwise adjoint i_u^* (inner(i_u a, b) = inner(a, i_u^* b)) maps a (k-1)-form proxy b to
+a k-form proxy. rot u = (-u_1, u_0) is the planar rotation (n x u on an immersed surface) and
+cross2d the scalar 2D cross product::
+
+    | case (a is a k-form)                 | i_u a          | i_u^* b        |
+    |--------------------------------------|----------------|----------------|
+    | k = 0 (any dimension)                | None           | None           |
+    | 1D, k = 1                            | a u            | u b            |
+    | 2D grad-curl / 3D, k = 1 (Hcurl)     | u . a          | b u            |
+    | 2D curl-div, k = 1 (Hdiv)            | cross2d(u, a)  | b rot u        |
+    | 2D grad-curl, k = 2                  | a rot u        | rot u . b      |
+    | 2D curl-div k = 2, 3D k = 3          | a u            | u . b          |
+    | 3D, k = 2 (Hdiv)                     | a x u          | u x b          |
+
+Every row follows from the proxy map of constant_form_values. The signs of the 2D curl-div
+2-form (dx^dy -> -1) and 1-form proxies cancel, so that a density proxy rho has i_u rho = rho u
+and d(i_u rho) = div(rho u) in both 2D complexes: the stored scalar stays the physical density.
+lie_derivative_expr combines these with Cartan's formula L_u a = d(i_u a) + i_u(d a).
+
 The functions here work on any UFL expressions of the right shape: discrete Functions, test and
 trial functions, and closed-form expressions of SpatialCoordinate (used to build manufactured
 solutions).
 """
+import warnings
+from dataclasses import dataclass
+from typing import Optional
+
 from firedrake import CellNormal, as_vector, cross, curl, div, dot, grad, inv
 from ufl import as_ufl
 
 from .meshes import DIRECTIONS
 from .ufl_helpers import curl2D, skewgrad, ufl_attribute
-from .variables import get_diff_form_space
 
 # Allowed names for the 2D complexes.
 COMPLEXES = ('grad-curl', 'curl-div')
+
+# Allowed bundles of get_diff_form_space: scalar-, vector- and covector-valued forms.
+BUNDLES = ('S', 'VV', 'CV')
 
 
 def normalize_complex(dim, complex):
@@ -74,14 +100,114 @@ def is_scalar_form(k, dim):
     return k == 0 or k == dim
 
 
-def form_space(spaces, k, dim, complex):
-    """Discrete space of k-forms from a DeRhamComplex (thin wrapper over get_diff_form_space).
+def _complex_argument(dim, degree, complex):
+    """Canonical complex for get_diff_form_space, accepting the deprecated boolean nm1.
 
-    In 2D, 1-forms live in Hcurl for 'grad-curl' and in Hdiv for 'curl-div'.
+    A boolean is the old nm1 flag: True means 'curl-div' (2D 1-forms in Hdiv) and False means
+    'grad-curl' (Hcurl). It emits a DeprecationWarning. A string is validated with
+    normalize_complex whenever it is given. None is only accepted where the complex does not
+    matter, which is everywhere except 2D 1-forms.
+    """
+    if isinstance(complex, bool):
+        warnings.warn("get_diff_form_space: the boolean nm1 argument is deprecated, pass the complex "
+                      "name ('curl-div' for True, 'grad-curl' for False)", DeprecationWarning, stacklevel=3)
+        complex = 'curl-div' if complex else 'grad-curl'
+    if complex is None and not (dim == 2 and degree == 1):
+        return None
+    return normalize_complex(dim, complex)
+
+
+def get_diff_form_space(spaces, bundle, degree, dim, complex):
+    """Discrete space of degree-forms in dim dimensions from a DeRhamComplex.
+
+    Args:
+        spaces: the DeRhamComplex (any object with CG, Hcurl, Hdiv, DG, CGV, DGV attributes).
+        bundle: 'S' for scalar-valued forms, 'VV'/'CV' for vector-/covector-valued forms.
+        degree: form degree, 0 <= degree <= dim.
+        dim: spatial (topological) dimension.
+        complex: the 2D complex, which picks the space of 2D 1-forms: 'curl-div' gives Hdiv,
+            'grad-curl' gives Hcurl. It is ignored in 1D and 3D, and may be None except for 2D
+            1-forms. The deprecated boolean nm1 flag (True = 'curl-div') is still accepted.
+
+    Scalar forms are CG (0-forms), Hcurl/Hdiv (intermediate degrees) and DG (n-forms); in 1D,
+    0-forms are CG and 1-forms DG. Vector- and covector-valued 0- and n-forms are CGV and DGV.
+    Their intermediate degrees would need vector-valued Hcurl/Hdiv spaces (HdivV/HcurlV), which
+    DeRhamComplex does not build, so they raise NotImplementedError.
+
+    Raises:
+        NotImplementedError: unknown bundle, or a vector-/covector-valued form of intermediate degree.
+        ValueError: degree out of range, or an invalid (or missing, for 2D 1-forms) complex.
+    """
+    if bundle not in BUNDLES:
+        raise NotImplementedError('bundle ' + str(bundle) + ' is not implemented (allowed: ' + str(list(BUNDLES)) + ')')
+    _check_degree(degree, dim)
+    complex = _complex_argument(dim, degree, complex)
+    if bundle == 'S':
+        if degree == 0:
+            return spaces.CG
+        if degree == dim:
+            return spaces.DG
+        if dim == 2:
+            return spaces.Hdiv if complex == 'curl-div' else spaces.Hcurl
+        return spaces.Hcurl if degree == 1 else spaces.Hdiv
+    # Vector- and covector-valued forms (bundles 'VV' and 'CV').
+    if degree == 0:
+        return spaces.CGV
+    if degree == dim:
+        return spaces.DGV
+    if dim == 2:
+        name = 'HdivV' if complex == 'curl-div' else 'HcurlV'
+    else:
+        name = 'HcurlV' if degree == 1 else 'HdivV'
+    space = getattr(spaces, name, None)
+    if space is None:
+        raise NotImplementedError(bundle + "-valued " + str(degree) + "-forms in " + str(dim) + "D need the "
+                                  "vector-valued space " + name + ", which DeRhamComplex does not build")
+    return space
+
+
+@dataclass(frozen=True)
+class FormType:
+    """Type of a (possibly bundle-valued) differential form: degree, dimension, bundle and complex.
+
+    The transport operators dispatch on it (dimswe.transport_operators.lie_derivative), and the
+    variable sets describe their variables with it. The fields are validated and normalized on
+    construction: the degree must lie in 0..dim, the bundle in BUNDLES, and the complex is put in
+    canonical form (None in 1D and 3D; required in 2D).
+
+    Attributes:
+        degree: form degree k.
+        dim: spatial (topological) dimension.
+        bundle: 'S' (scalar-valued), 'VV' (vector-valued) or 'CV' (covector-valued).
+        complex: the 2D complex ('grad-curl' | 'curl-div'), None in 1D and 3D.
+    """
+    degree: int
+    dim: int
+    bundle: str = 'S'
+    complex: Optional[str] = None
+
+    def __post_init__(self):
+        """Validate the degree and bundle, and normalize the complex."""
+        if self.bundle not in BUNDLES:
+            raise ValueError("bundle " + str(self.bundle) + " is unknown (allowed: " + str(list(BUNDLES)) + ")")
+        _check_degree(self.degree, self.dim)
+        # frozen dataclass: bypass __setattr__ to store the canonical complex
+        object.__setattr__(self, 'complex', normalize_complex(self.dim, self.complex))
+
+    def space(self, spaces):
+        """Discrete space of this form type in a DeRhamComplex (see get_diff_form_space)."""
+        return get_diff_form_space(spaces, self.bundle, self.degree, self.dim, self.complex)
+
+
+def form_space(spaces, k, dim, complex):
+    """Discrete space of scalar-valued k-forms from a DeRhamComplex (wraps get_diff_form_space).
+
+    In 2D the complex is required (it is validated even when k makes it irrelevant): 1-forms live
+    in Hcurl for 'grad-curl' and in Hdiv for 'curl-div'.
     """
     complex = normalize_complex(dim, complex)
     _check_degree(k, dim)
-    return get_diff_form_space(spaces, 'S', k, dim, complex == 'curl-div')
+    return get_diff_form_space(spaces, 'S', k, dim, complex)
 
 
 def surface_normal(*exprs):
@@ -215,6 +341,110 @@ def boundary_pairing(w, z, k, dim, complex, n):
     if k == 1:
         return dot(cross(n, w), z)
     return dot(w, n) * z
+
+
+# ---------------------------------------------------------------------------------------------
+# Interior product and Lie derivative (TODO-diff-forms §1.1, §1.2)
+# ---------------------------------------------------------------------------------------------
+
+def _rot(u, *others):
+    """Rotated vector field: (-u_1, u_0) in the plane, n x u on an immersed surface.
+
+    The surface normal is looked up from u and then from the other expressions (see
+    surface_normal), so a domain-free u still works on a manifold when another argument has a
+    domain.
+    """
+    n = surface_normal(u, *others)
+    if n is None:
+        return as_vector([-u[1], u[0]])
+    return cross(n, u)
+
+
+def _velocity_1d(u):
+    """The single component of a 1D vector field, given as a scalar or as a shape-(1,) vector."""
+    u = as_ufl(u)
+    return u if len(u.ufl_shape) == 0 else u[0]
+
+
+def interior_product(u, a, k, dim, complex):
+    """Interior product i_u a of a k-form proxy a with a vector field u, as a (k-1)-form proxy.
+
+    u is a vector field (a dim-vector; in 1D a scalar or a shape-(1,) vector; on an immersed
+    surface a tangential 3-vector). See the interior product table in the module docstring.
+    Returns None for k = 0 (there is no (-1)-form proxy).
+    """
+    complex = normalize_complex(dim, complex)
+    _check_degree(k, dim)
+    if k == 0:
+        return None
+    if dim == 1:
+        return a * _velocity_1d(u)
+    if k == dim:
+        # Densities: rho u is the Hdiv (n-1)-form proxy, except in the 2D grad-curl complex, where
+        # the 1-forms are Hcurl proxies and i_u (rho dx^dy) = rho (u_0 dy - u_1 dx) <-> rho rot u.
+        if dim == 2 and complex == 'grad-curl':
+            return a * _rot(u, a)
+        return a * u
+    if k == 1:
+        # 1-forms: u . a for Hcurl proxies; the 2D curl-div proxy a <-> a_1 dx - a_0 dy gives
+        # a_1 u_0 - a_0 u_1 = cross2d(u, a).
+        if dim == 2 and complex == 'curl-div':
+            return _cross_2d(u, a)
+        return dot(u, a)
+    # 3D 2-forms (Hdiv proxy): i_u (a_x dy^dz + a_y dz^dx + a_z dx^dy) <-> a x u (Hcurl proxy).
+    return cross(a, u)
+
+
+def interior_product_adjoint(u, b, k, dim, complex):
+    """Pointwise adjoint i_u^* b of the interior product on k-forms, as a k-form proxy.
+
+    b is a (k-1)-form proxy, and inner(interior_product(u, a, k, ...), b) =
+    inner(a, interior_product_adjoint(u, b, k, ...)) pointwise for every k-form proxy a. This is
+    the operator (u-flat wedge) that the weak Lie derivative pairs with the test function
+    (TODO-diff-forms §1.3). Returns None for k = 0.
+    """
+    complex = normalize_complex(dim, complex)
+    _check_degree(k, dim)
+    if k == 0:
+        return None
+    if dim == 1:
+        return _velocity_1d(u) * b
+    if k == dim:
+        if dim == 2 and complex == 'grad-curl':
+            return dot(_rot(u, b), b)
+        return dot(u, b)
+    if k == 1:
+        # cross2d(u, a) b = a . (b rot u), in the plane and (via n . (u x a)) on surfaces.
+        if dim == 2 and complex == 'curl-div':
+            return b * _rot(u, b)
+        return b * u
+    # 3D 2-forms: (a x u) . b = a . (u x b).
+    return cross(u, b)
+
+
+def lie_derivative_expr(u, a, k, dim, complex):
+    """Strong Lie derivative L_u a = d(i_u a) + i_u(d a) of a k-form proxy a (Cartan's formula).
+
+    Absent terms are skipped (no d(i_u a) for k = 0, no i_u(d a) for k = dim), as in
+    hodge_laplacian_expr. Classical special cases: u . grad a for 0-forms, div(a u) for densities,
+    curl(a) x u + grad(u . a) for 3D 1-forms, curl(a x u) + u div(a) for 3D 2-forms.
+
+    Used for manufactured solutions and to test the weak (discrete) Lie derivatives. It needs
+    second derivatives of a, so a must be a smooth (closed-form) field. On immersed surfaces the
+    same caveat as for exterior_derivative applies: UFL's grad of a SpatialCoordinate expression is
+    the ambient gradient.
+    """
+    terms = []
+    iua = interior_product(u, a, k, dim, complex)
+    if iua is not None:
+        terms.append(exterior_derivative(iua, k - 1, dim, complex))
+    da = exterior_derivative(a, k, dim, complex)
+    if da is not None:
+        terms.append(interior_product(u, da, k + 1, dim, complex))
+    result = terms[0]
+    for term in terms[1:]:
+        result = result + term
+    return result
 
 
 def normalize_index_set(I, k, dim):

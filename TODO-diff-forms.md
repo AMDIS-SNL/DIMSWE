@@ -517,8 +517,73 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
 
 1. **Form utilities**: `interior_product` (+ adjoint), `lie_derivative_expr`, and `complex` in
    `get_diff_form_space` (with shim). Unit tests only.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **Move:** `get_diff_form_space` moved to `differential_forms.py`. `variables.py` re-exports it
+       (it previously imported in the other direction, which would have made `variables` →
+       `differential_forms` circular).
+     - **Signature:** `get_diff_form_space(spaces, bundle, degree, dim, complex)`. The deprecated
+       boolean (`True` = `'curl-div'`) still works and emits a `DeprecationWarning`. `None` is
+       accepted except for 2D 1-forms, and a given complex is always validated.
+     - **Errors:** unknown bundles raise `NotImplementedError`, and out-of-range degrees raise
+       `ValueError` (they used to return `None` silently). `VV`/`CV` of intermediate degree raise
+       `NotImplementedError` unless the spaces object provides `HdivV`/`HcurlV`.
+     - **Callers:** `DiffFormVariablesBase` passes `'curl-div'`, which gives identical spaces.
+       `tests/unit/test_meshes.py` and the `hodge_laplacian.md` cross-reference point to the new
+       location.
+     - **New operators:** `interior_product`, `interior_product_adjoint` and `lie_derivative_expr`
+       follow the §1.2 table (also in the module docstring). 1D velocities may be scalars or
+       shape-(1,) vectors.
+     - **Tests (`tests/unit/test_differential_forms.py`):**
+       - `get_diff_form_space` (pure Python with a fake spaces object, plus agreement with
+         `form_space` on real complexes);
+       - the interior product against the exterior-algebra rule built from `constant_form_proxy`,
+         for all 12 (dim, complex, k) cases;
+       - the adjoint identity and `i_u i_u = 0`;
+       - Cartan against the classical formulas for every case;
+       - `d L_u = L_u d`;
+       - density flux;
+       - adjointness and tangentiality on the icosahedral and cubed spheres.
 2. **DG building blocks + transport operators** (periodic): `dg_forms.py`, `lie_derivative` for
    SV/CV k = n reproducing the old forms, old functions as wrappers. Equivalence tests.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`dg_forms.py`:** `normal_component`, `upwind_weight`, `upwind_trace`, `facet_pairing`,
+       `cellwise_weak_d` and `cellwise_weak_codifferential` (the last is ready for the CF vorticity
+       term of step 4). Each takes an optional `skip_cell_term`.
+     - **`FormType`:** a frozen dataclass in `differential_forms.py` (degree, dim, bundle, complex;
+       validated, complex normalized, `.space(spaces)`). Step 3's `FormVariable` should hold one.
+     - **`transport_operators.py`:**
+       - `TransportVelocity(cell, facet, upwind)` with `from_field(w, scale, upwind)`;
+       - `check_implemented(form)`;
+       - `lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=None)`. SV
+         k = n is built through `interior_product` + `cellwise_weak_d`. CV k = n is the
+         componentwise SV transport plus the connection term. VV raises for every k; SV/CV
+         k < n raise;
+       - `skip_cell_terms=None` drops a cell term when its differentiated factor is cellwise
+         constant (`ufl.checks.is_cellwise_constant`). This is conservative, since mixed-space
+         split views are never detected. True/False forces it;
+       - the wrappers `SVLieDerivative`/`CVLieDerivative` map the old arguments: velocity
+         `u/afac` in cells, `avg(u)/afac_edge` on facets, `skip = not order > 1`, curl-div
+         complex. `VVLieDerivative` raises unconditionally. `DG1LimiterTransport` is untouched.
+     - **Deviation:** the CV wrapper with `afac != 1` now differentiates the scaled velocity in the
+       connection term. Only the LP bracket uses CV, with `afac = 1`, where the result is unchanged.
+     - **Docs:** `metriplectic.md` transport paragraph, `known_bugs.md` (VV moved to "Not
+       implemented"), API index (`dimswe.dg_forms`).
+     - **Tests:**
+       - `tests/unit/test_dg_forms.py`: upwind trace, facet pairing, the cellwise weak `d`/`δ` of
+         continuous fields equal the strong integrals for every (dim, complex, degree) on quads,
+         triangles and tets, and the CF vorticity term is reproduced;
+       - `tests/unit/test_transport_operators.py`:
+         - wrappers vs frozen legacy copies, as assembled vectors with the test function in the
+           transport and in the velocity slot (LP and CF style, orders 1–2, quads and triangles,
+           `alpha_s` = 0, 0.5, 1);
+         - density transport vs `lie_derivative_expr` in 1D, both 2D complexes and 3D tets;
+         - momentum transport vs the strong form;
+         - the not-implemented cases raise;
+       - `FormType` tests in `test_differential_forms.py`.
+     - **Found:** `DeRhamComplex` sets `dS = dS` on every mesh, but extruded meshes (the 3D Q
+       boxes) need `dS_h + dS_v`, so the step-2 3D tests use tetrahedra. Fix it in step 6, together
+       with `ds` → `ds_v + ds_t + ds_b`, which step 7 needs anyway (`measure_for` already handles
+       faces).
 3. **Variables**: `FormVariable`/`FormVariableSet`, CF/LP factories, `dfdx_spacelist`,
    `Hamiltonian_Base.get_spacelist`. Test that `varlist`/`spacelist` match the old classes exactly.
 4. **Brackets + diagnostics + Coriolis as a form** (periodic, 2D), with assembled-rhs equivalence
@@ -530,7 +595,8 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
    - statistics for non-density tracers;
    - strong-form, convergence and bracket tests for every case.
 6. **New capability on periodic meshes**: 3D CF (NCF velocity) and LP, 1D CF/LP (the Riemann-problem
-   ICs already provide `v`/`m`).
+   ICs already provide `v`/`m`). First make `DeRhamComplex.dS` `dS_h + dS_v` on extruded meshes
+   (found in step 2), and check that nothing else relies on the plain `dS` there.
 7. **Natural BCs**: `metriplectic_bcs.py` (cfg, registry, `BoundaryData`), exterior-facet terms in the
    transport operators (every SV degree), brackets and diagnostics, and boundary-flux statistics. This needs no
    time-stepper changes, so it is testable on its own (LP walls, inflow/outflow advection).

@@ -52,6 +52,7 @@ outside the geometric-mechanics framework.
 
    dimswe.meshes
    dimswe.transport_operators
+   dimswe.dg_forms
    dimswe.ufl_helpers
    dimswe.bernstein
    dimswe.assembly

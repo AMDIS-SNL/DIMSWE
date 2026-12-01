@@ -1,158 +1,274 @@
-"""DG upwind Lie-derivative transport operators and the DG1 limiter transport forcing term.
+"""Weak Lie-derivative transport operators, and the DG1 limiter transport forcing term of the H1 model.
 
-This module provides low-level UFL helper functions ``SVLieDerivative``,
-``VVLieDerivative`` and ``CVLieDerivative`` that return weak DG forms of Lie
-derivatives for scalar-, vector-, and covector-valued differential forms
-respectively.  ``DG1LimiterTransport`` wraps the scalar (SV) case into a
-``ForcingBase`` for upwind transport of the DG tracer densities of the H1
-formulation; it is listed as ``'dg1limiter'`` in ``model.forcing_terms``.
+The transport of an advected differential form a by a velocity u is the Lie derivative L_u a
+(TODO-diff-forms §1). ``lie_derivative`` returns its weak form tested with ahat, for a form type
+(``dimswe.differential_forms.FormType``: degree, dimension, bundle and complex) and a
+``TransportVelocity``. It is built from Cartan's formula with the cellwise weak exterior derivative
+of ``dimswe.dg_forms`` and the interior product of ``dimswe.differential_forms``, so one code path
+serves every dimension and complex. Currently implemented (TODO-diff-forms step 2):
+
+- scalar-valued top forms (densities, bundle 'S', degree = dim): the upwind DG divergence form
+  sum_{+-} ahat^{+-} (u~ . n^{+-}) a~ dS - (grad ahat, a u) dx;
+- covector-valued top forms (the Lie-Poisson momentum m, bundle 'CV', degree = dim): the
+  componentwise top-form transport plus the connection term m_j d_i u_j.
+
+Scalar-valued forms of lower degree follow in step 5 of the plan and raise NotImplementedError
+until then. Vector-valued forms (bundle 'VV') are not implemented for any degree.
+
+``SVLieDerivative`` and ``CVLieDerivative`` are the previous interface, kept as thin wrappers over
+``lie_derivative`` that reproduce the previous forms (``VVLieDerivative`` raises).
+``DG1LimiterTransport`` wraps upwind transport of the DG tracer densities of the H1 formulation
+into a ``ForcingBase``; it is listed as ``'dg1limiter'`` in ``model.forcing_terms``.
 """
-from firedrake import inner, sign, dot, grad, div, outer
+from dataclasses import dataclass
+from typing import Any
+
+from firedrake import dot, grad, inner, outer, sign
+from ufl import as_ufl, avg
+from ufl.checks import is_cellwise_constant
+
+from .dg_forms import cellwise_weak_d, normal_component, upwind_trace
+from .differential_forms import FormType, interior_product
 from .operators import ForcingBase
 
+# Where the missing cases are planned.
+PLAN_REFERENCE = "see TODO-diff-forms.md"
 
-#             denstilde = 0.5 * ((1. + alpha) * dens('+') + (1. - alpha)*dens('-'))
-#             rhs_expr = rhs_expr + (denstest('+')*inner(F('+'), n('+')) + denstest('-')*inner(F('-'), n('-')))*denstilde/total_dens_avg*self.dS
-#             rhs_expr = rhs_expr - (Bdens('+')*inner(vtest('+'), n('+')) + Bdens('-')*inner(vtest('-'), n('-')))*denstilde/total_dens_avg*self.dS
-#             if self.spaces.order >1:
-#                 rhs_expr = rhs_expr + inner(grad(Bdens   ), dens/total_dens * vtest)*self.dx
-#                 rhs_expr = rhs_expr - inner(grad(denstest), dens/total_dens * F   )*self.dx
+
+@dataclass(frozen=True)
+class TransportVelocity:
+    """Velocity that transports an advected form, with its cell, facet and upwinding values.
+
+    Attributes:
+        cell: velocity in cell interiors (an expression that can also be restricted to the two
+            sides of a facet, for example u, F / rho or a test function).
+        facet: single-valued velocity on interior facets (for example avg(u) or avg(F) / avg(rho)).
+        upwind: the field whose normal component picks the upwind side of the advected form.
+
+    The Lie-Poisson bracket transports with u (cell = u, facet = avg(u)); the curl-form bracket
+    with F / rho (cell = F / rho, facet = avg(F) / avg(rho)), upwinded with the velocity v.
+    """
+    cell: Any
+    facet: Any
+    upwind: Any
+
+    @classmethod
+    def from_field(cls, w, scale=None, upwind=None):
+        """Transport velocity w / scale, averaged on facets as avg(w) / avg(scale).
+
+        Args:
+            w: the velocity-like field (vector, or scalar in 1D).
+            scale: optional scalar divisor (the total density of the curl-form bracket).
+            upwind: field that decides the upwind side; defaults to w.
+        """
+        if scale is None:
+            return cls(cell=w, facet=avg(w), upwind=w if upwind is None else upwind)
+        return cls(cell=w / scale, facet=avg(w) / avg(scale), upwind=w if upwind is None else upwind)
+
+
+def _scaled(w, scale):
+    """w / scale, or w itself when scale is the number 1 (the default of the old interface)."""
+    if isinstance(scale, (int, float)) and scale == 1:
+        return w
+    return w / scale
+
+
+def _skip(skip_cell_terms, factor):
+    """Whether to drop a cell term: as forced by skip_cell_terms, else if factor is cellwise constant.
+
+    A cell term of the weak Lie derivative contains a derivative of factor (the test function, or
+    the velocity in the connection term), so it vanishes when factor is piecewise constant (DG0).
+    """
+    if skip_cell_terms is not None:
+        return bool(skip_cell_terms)
+    return is_cellwise_constant(as_ufl(factor))
+
+
+def _components(expr):
+    """The scalar components of a vector expression, or [expr] for a scalar (1D) expression."""
+    expr = as_ufl(expr)
+    if len(expr.ufl_shape) == 0:
+        return [expr]
+    return [expr[i] for i in range(expr.ufl_shape[0])]
+
+
+def _product(a, b):
+    """a . b for vectors, a b for scalars (1D)."""
+    a = as_ufl(a)
+    return a * b if len(a.ufl_shape) == 0 else dot(a, b)
+
+
+def _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, skip_cell_term):
+    """Weak d(i_u a) of a scalar top form a with a given facet trace, tested with ahat.
+
+    For degree k = dim, i_u a is the flux (an (n-1)-form proxy, a u for the curl-div complex and in
+    1D and 3D) and the result is sum_K (a u, -grad ahat)_K + sum_F sum_{+-} (a~ u~ . n^{+-}) ahat^{+-}.
+    """
+    k, dim, cx = form.degree, form.dim, form.complex
+    flux = interior_product(velocity.cell, a, k, dim, cx)
+    flux_trace = interior_product(velocity.facet, a_trace, k, dim, cx)
+    return cellwise_weak_d(flux, flux_trace, ahat, k - 1, dim, cx, n, dx, dS, skip_cell_term=skip_cell_term)
+
+
+def check_implemented(form):
+    """Raise NotImplementedError unless lie_derivative supports the form type.
+
+    Supported so far: scalar- and covector-valued top forms (degree = dim). Vector-valued forms
+    are not implemented for any degree; scalar-valued forms of lower degree follow in step 5 of
+    the plan; covector-valued forms of lower degree need vector-valued Hcurl/Hdiv spaces.
+    """
+    if form.bundle == 'VV':
+        raise NotImplementedError("Lie derivatives of vector-valued forms are not implemented for any degree "
+                                  "(" + PLAN_REFERENCE + ")")
+    if form.degree != form.dim:
+        if form.bundle == 'S':
+            raise NotImplementedError("Lie derivative of scalar-valued " + str(form.degree) + "-forms in "
+                                      + str(form.dim) + "D is not implemented yet (step 5, " + PLAN_REFERENCE + ")")
+        raise NotImplementedError("Lie derivative of covector-valued " + str(form.degree) + "-forms in "
+                                  + str(form.dim) + "D needs vector-valued Hcurl/Hdiv spaces (" + PLAN_REFERENCE + ")")
+
+
+def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms):
+    """Weak Lie derivative of a scalar-valued top form (lower degrees: TODO-diff-forms step 5)."""
+    a_trace = upwind_trace(a, velocity.upwind, n, alpha_s)
+    return _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, _skip(skip_cell_terms, ahat))
+
+
+def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms):
+    """Weak Lie derivative of a covector-valued top form (the momentum m), tested with ahat.
+
+    (L_u a)_i = d_j(u_j a_i) + a_j d_i u_j (TODO-diff-forms §1.4): the componentwise top-form
+    transport of every a_i, plus the connection term a_j d_i u_j. For a discontinuous u the
+    connection term is integrated cellwise, with the facet term
+    - sum_{+-} (u^{+-} . a~) (avg(ahat) . n^{+-}). The form is antisymmetric in (u, ahat) for a
+    fixed upwind velocity, as the Lie-Poisson bracket needs.
+    """
+    a_trace = upwind_trace(a, velocity.upwind, n, alpha_s)
+    scalar_form = FormType(form.degree, form.dim, 'S', form.complex)
+    skip_transport = _skip(skip_cell_terms, ahat)
+    # Componentwise transport: sum_i of the scalar top-form transport of a_i, tested with ahat_i.
+    terms = [_top_form_transport(scalar_form, velocity, a_i, a_trace_i, ahat_i, n, dx, dS, skip_transport)
+             for a_i, a_trace_i, ahat_i in zip(_components(a), _components(a_trace), _components(ahat))]
+    expr = terms[0]
+    for term in terms[1:]:
+        expr = expr + term
+    # Connection term a_j d_i u_j, with the facet term of the discontinuous velocity.
+    u = velocity.cell
+    ahat_avg = avg(ahat)
+    expr = expr - (_product(u('+'), a_trace) * normal_component(ahat_avg, n('+'))
+                   + _product(u('-'), a_trace) * normal_component(ahat_avg, n('-'))) * dS
+    if not _skip(skip_cell_terms, u):
+        # grad(u)[i, j] = d_j u_i in UFL, so outer(a, ahat) : grad(u) = a_i ahat_j d_j u_i.
+        if len(as_ufl(a).ufl_shape) == 0:
+            expr = expr + a * ahat * u.dx(0) * dx
+        else:
+            expr = expr + inner(outer(a, ahat), grad(u)) * dx
+    return expr
+
+
+def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=None):
+    """Weak Lie derivative int ahat . L_u a of an advected form a, with upwinded facet traces.
+
+    Args:
+        form: FormType of a (degree, dim, bundle, complex).
+        velocity: TransportVelocity (cell and facet values of u, and the upwinding field).
+        a: the advected form (a proxy of the type given by form).
+        ahat: the form it is tested with (same type as a), usually a test function. In the diamond
+            term of a bracket the roles change: the velocity slot holds a test function and ahat
+            the functional derivative B_a (TODO-diff-forms §1.1).
+        alpha_s: upwinding weight (1 = full upwinding, 0 = centred).
+        n: FacetNormal.
+        dx, dS: cell and interior-facet measures (dS_h + dS_v on extruded meshes).
+        skip_cell_terms: None (default) drops each cell term whose differentiated factor (ahat,
+            or u in the connection term) is cellwise constant; True/False forces dropping or
+            keeping all cell terms (the old ``order > 1`` switch).
+
+    Returns:
+        A UFL form.
+
+    Raises:
+        NotImplementedError: vector-valued forms (every degree), scalar-valued forms below top
+            degree (until step 5 of the plan), and covector-valued forms below top degree.
+    """
+    check_implemented(form)
+    if form.bundle == 'S':
+        return _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms)
+    return _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms)
+
+
+# ---------------------------------------------------------------------------------------------
+# Previous interface (deprecated wrappers over lie_derivative)
+# ---------------------------------------------------------------------------------------------
+
+def _wrapper_arguments(degree, dim, bundle, u, afac_edge, afac, v, order):
+    """FormType, TransportVelocity and skip_cell_terms equivalent to the old positional arguments.
+
+    The old functions scaled the advected form by 1/afac in cells and 1/afac_edge on facets; the
+    equivalent velocity is u / afac in cells and avg(u) / afac_edge on facets. In 2D the old
+    operators produced the Hdiv flux a u, which is the curl-div complex. order > 1 kept the cell
+    terms.
+    """
+    form = FormType(degree, dim, bundle, 'curl-div')
+    # Fail before touching the (possibly unused) velocity arguments, as the old functions did.
+    check_implemented(form)
+    velocity = TransportVelocity(cell=_scaled(u, afac), facet=_scaled(avg(u), afac_edge), upwind=v)
+    return form, velocity, not order > 1
+
 
 def SVLieDerivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, order, dx, dS):
-    """Return the DG weak form of the Lie derivative of a scalar-valued form a, tested with ahat.
+    """Weak Lie derivative of a scalar-valued form a, tested with ahat (deprecated interface).
 
-    For volume forms (``degree == dim``) this discretizes the upwinded DG divergence form
-    with an optional cell-volume term when ``order > 1``.  Degrees other than ``dim`` raise
-    ``NotImplementedError``.
+    Equivalent to ``lie_derivative`` with ``FormType(degree, dim, 'S', 'curl-div')`` and the
+    transport velocity u / afac (cells), avg(u) / afac_edge (facets), upwinded with v. Only top
+    forms (degree == dim) are implemented so far.
 
     Args:
         degree: differential-form degree of ``a``.
         dim: spatial dimension.
-        u: advecting velocity (UFL expression, used for cell-interior terms when ``order > 1``).
+        u: transporting velocity (or the test function in the velocity slot of a diamond term).
         a: scalar-valued form being advected.
-        ahat: test function for ``a``.
-        afac_edge: scaling factor for ``a`` on facets.
-        afac: scaling factor for ``a`` in cell interiors.
-        v: upwinding velocity (used to determine facet orientation via sign).
+        ahat: form it is tested with.
+        afac_edge: divisor of the velocity on facets.
+        afac: divisor of the velocity in cell interiors.
+        v: upwinding velocity (decides the upwind side via its normal component).
         alpha_s: upwinding weight (1 = full upwind, 0 = centred).
         n: facet outward normal.
-        order: polynomial order; enables cell-volume terms when greater than 1.
+        order: polynomial order; cell terms are kept only for order > 1.
         dx: cell quadrature measure.
         dS: interior-facet quadrature measure.
 
     Returns:
         UFL form for the Lie derivative contribution.
     """
-    alpha = alpha_s * sign(dot(v('+'),n('+')))
-    atilde = 0.5 * ((1. + alpha) * a('+') + (1. - alpha)*a('-'))
-#SHOULD WE BE USING UPWINDED U HERE?
-#THIS IS A CHOICE WE CAN MAKE...
-    uavg = (u('+') + u('-'))/2.0
-    #0-forms
-    if degree == 0:
-        raise NotImplementedError
-    #volume forms
-    elif degree == dim:
-#MISSING BOUNDARY TERMS- ds
-        expr = (ahat('+')*inner(uavg, n('+')) + ahat('-')*inner(uavg, n('-')))*atilde/afac_edge*dS
-        if order > 1:
-            expr = expr - inner(grad(ahat), a/ afac * u)*dx
+    form, velocity, skip = _wrapper_arguments(degree, dim, 'S', u, afac_edge, afac, v, order)
+    return lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=skip)
 
-#PROBABLY NEED TOu('-') DISTINGUISH BETWEEN 1-FORMS AND N-1 FORMS HERE!
-    #1-forms in 2D
-    elif degree == 1 and dim == 2:
-        raise NotImplementedError
-    #1-forms in 3D
-    elif degree == 1 and dim == 3:
-        raise NotImplementedError
-    #2-forms in 3D
-    elif degree == 2 and dim == 3:
-        raise NotImplementedError
-    return expr
 
-#MISSING LOTS OF THESE EXPRESSIONS...
 def VVLieDerivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, order, dx, dS):
-    """Return the DG weak form of the Lie derivative of a vector-valued form a, tested with ahat.
+    """Weak Lie derivative of a vector-valued form: not implemented for any degree.
 
-    All degree/dimension combinations currently raise ``NotImplementedError``; the function
-    is a placeholder for future implementation.  Shares the same signature as
-    ``SVLieDerivative``; see its docstring for argument descriptions.
+    Always raises NotImplementedError (TODO-diff-forms §4.3). The signature matches
+    ``SVLieDerivative`` so that callers still resolve.
     """
-    alpha = alpha_s * sign(dot(v('+'),n('+')))
-    atilde = 0.5 * ((1. + alpha) * a('+') + (1. - alpha)*a('-'))
-    #0-forms
-    if degree == 0:
-        raise NotImplementedError
-    #volume forms
-    elif degree == dim:
-        raise NotImplementedError
-#PROBABLY NEED TO DISTINGUISH BETWEEN 1-FORMS AND N-1 FORMS HERE!
-    #1-forms in 2D
-    elif degree == 1 and dim == 2:
-        raise NotImplementedError
-    #1-forms in 3D
-    elif degree == 1 and dim == 3:
-        raise NotImplementedError
-    #2-forms in 3D
-    elif degree == 2 and dim == 3:
-        raise NotImplementedError
-    return expr
+    raise NotImplementedError("Lie derivatives of vector-valued forms are not implemented for any degree "
+                              "(" + PLAN_REFERENCE + ")")
 
 
-# #FIX THIS STUFF UP!
-#         mtilde = 0.5 * ((1. + alpha) * m('+') + (1. - alpha)*m('-'))
-#         rhs_expr = (mtest('+')*inner(u('+'), n('+')) + mtest('-')*inner(u('-'), n('-')))*mtilde*self.dS
-#         rhs_expr = rhs_expr - (u('+')*inner(mtest('+'), n('+')) + u('-')*inner(mtest('-'), n('-')))*mtilde*self.dS
-#
-# #FIX THIS STUFF UP!
-# #super unclear if this is the correct notation
-# #probably need some sort of tensor product type thing for u*m, etc.
-# #could write in terms of coordinates pretty easy, so maybe do that?
-#         if self.spaces.order >1:
-#             rhs_expr = rhs_expr - inner(grad(mtest), outer(u,m))*self.dx
-#             rhs_expr = rhs_expr + inner(grad(u), outer(mtest,m))*self.dx
-#
-
-#MISSING LOTS OF THESE EXPRESSIONS...
 def CVLieDerivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, order, dx, dS):
-    """Return the DG weak form of the Lie derivative of a covector-valued form a, tested with ahat.
+    """Weak Lie derivative of a covector-valued form a, tested with ahat (deprecated interface).
 
-    For volume forms (degree == dim) this discretizes int ahat . L_u (a/afac) dx, where
-    (L_u a)_i = d_j(u_j a_i) + a_j d_i u_j. The form is antisymmetric in (u, ahat), as needed by
-    the Lie-Poisson bracket. The facet value of a is upwinded with velocity v (alpha_s = 1 gives
-    full upwinding, 0 centered), and afac_edge / afac scale a on facets / in cells.
+    For volume forms (degree == dim) this discretizes int ahat . L_u a dx, where
+    (L_u a)_i = d_j(u_j a_i) + a_j d_i u_j. The form is antisymmetric in (u, ahat), as needed by the
+    Lie-Poisson bracket. The facet value of a is upwinded with velocity v (alpha_s = 1 gives full
+    upwinding, 0 centred). Equivalent to ``lie_derivative`` with
+    ``FormType(degree, dim, 'CV', 'curl-div')``; arguments as for ``SVLieDerivative``.
+
+    With afac = afac_edge = 1 (the Lie-Poisson bracket) the result equals the previous
+    implementation. For other divisors the connection term now differentiates the scaled velocity
+    u / afac (the actual transport velocity), where the previous code scaled a instead.
     """
-    alpha = alpha_s * sign(dot(v('+'),n('+')))
-    atilde = 0.5 * ((1. + alpha) * a('+') + (1. - alpha)*a('-'))
-    uavg = (u('+') + u('-'))/2.0
-    ahatavg = (ahat('+') + ahat('-'))/2.0
-    #0-forms
-    if degree == 0:
-        raise NotImplementedError
-    #volume forms
-#MISSING BOUNDARY TERMS!
-    elif degree == dim:
-        expr = (dot(ahat('+'),atilde/afac_edge)*inner(uavg, n('+')) + dot(ahat('-'),atilde/afac_edge)*inner(uavg, n('-')))*dS
-        expr = expr - (dot(u('+'),atilde/afac_edge)*inner(ahatavg, n('+')) + dot(u('-'),atilde/afac_edge)*inner(ahatavg, n('-')))*dS
-
-        # Broken volume terms of the weak Lie derivative, with (L_u a)_i = d_j(u_j a_i) + a_j d_i u_j.
-        # Since grad(w)[i, j] = d_j w_i in UFL, the covector a must be the first argument of outer:
-        # outer(a, u) : grad(ahat) = a_i u_j d_j ahat_i. Reversing it (outer(u, a)) still gives an
-        # antisymmetric bracket, but the wrong dynamics.
-        if order >1:
-            expr = expr - inner(outer(a/afac, u), grad(ahat))*dx
-            expr = expr + inner(outer(a/afac, ahat), grad(u))*dx
-#PROBABLY NEED TO DISTINGUISH BETWEEN 1-FORMS AND N-1 FORMS HERE!
-    #1-forms in 2D
-    elif degree == 1 and dim == 2:
-        raise NotImplementedError
-    #1-forms in 3D
-    elif degree == 1 and dim == 3:
-        raise NotImplementedError
-    #2-forms in 3D
-    elif degree == 2 and dim == 3:
-        raise NotImplementedError
-    return expr
+    form, velocity, skip = _wrapper_arguments(degree, dim, 'CV', u, afac_edge, afac, v, order)
+    return lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=skip)
 
 
 #THIS IS USEFUL FOR EVENTUAL ADVECTION MODEL

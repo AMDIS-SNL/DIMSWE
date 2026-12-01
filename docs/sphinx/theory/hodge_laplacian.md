@@ -584,7 +584,7 @@ the scalable one; the `lagrange` multiplier rows are dense.
 
 | item | implementation |
 | --- | --- |
-| spaces $V^k$ | {py:func}`~dimswe.differential_forms.form_space` (wraps {py:func}`~dimswe.variables.get_diff_form_space`) |
+| spaces $V^k$ | {py:func}`~dimswe.differential_forms.form_space` (wraps {py:func}`~dimswe.differential_forms.get_diff_form_space`) |
 | $\dd$, $\cod$, $B_k$ ({ref}`proxy operator table <hodge-tab-operators>`) | {py:func}`~dimswe.differential_forms.exterior_derivative`, {py:func}`~dimswe.differential_forms.codifferential`, {py:func}`~dimswe.differential_forms.boundary_pairing` |
 | $\Delta_H$ | {py:func}`~dimswe.differential_forms.hodge_laplacian_expr` |
 | constant-form proxies | {py:func}`~dimswe.differential_forms.constant_form_values`, {py:func}`~dimswe.differential_forms.constant_form_proxy`, {py:func}`~dimswe.differential_forms.normalize_index_set` |
