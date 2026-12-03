@@ -39,6 +39,12 @@ When a Firedrake release includes this code, nothing in DIMSWE has to change.
   with the installed versions, every problem found, and the advice to remove the learned
   components or install Firedrake `main`. The analytic models never import `dimswe.ml`, so they
   are unaffected and keep working on releases (a unit test checks the import).
+- **DIMSWE itself must run on Firedrake `main`**, since the learned components share the install
+  with the analytic ones. `main` uses pyop3 instead of PyOP2. DIMSWE's data access goes through
+  `dimswe/numpy_helpers.py` (`component_dats`, `write_owned_values`), which works on both. Other
+  per-component `dat.data` / `vec` uses exist (elliptic, harmonic, bernstein, positivity). They
+  only touch plain Functions and are expected to work, but the full test suite on `main` is the
+  check.
 - **CI** runs in `firedrakeproject/firedrake:latest` (the release), where the learned-component
   tests skip with the gate's message. Running them needs a Firedrake `main` install, or a CI job
   on a Firedrake `main` image (section 7).
@@ -141,7 +147,17 @@ on Firedrake `main` with `jax` installed. The gate is `dimswe/ml/compat.py`, tes
     `derivative(F, θ)` with a trial function also failed on the vector Real space. That one
     depends on Firedrake, not the version, and led to item 4.
   - Decision: target `main` only, behind the gate.
-- *Firedrake `main` / UFL `main`:* not yet run. Record the results here.
+- *Firedrake `main` / UFL `main`, first run (2026-12-03):* the gate passed and the module ran, but
+  every test stopped in the test helper `values()` at `tensor.dat.split`. Firedrake `main`
+  replaced PyOP2 with pyop3: a mixed `Dat` is one flat buffer with no `.split`, `.data` is no
+  longer a tuple of component arrays, and `data_wo` on a non-contiguous view returns a
+  write-only `ArrayReference`. The operator itself was not reached.
+  - Fixed, portable to both data layers: `dimswe/numpy_helpers.py` now goes through
+    `func.subfunctions` (`component_dats`, `write_owned_values`). This affects the flatten/unflatten
+    helpers, `copy_function_values` and `assembly._set_flat_values`, which used `Dat.split` or a
+    mixed `dat.data` loop, and `tests/unit/test_mass_inverse.py`. The spike writes through the same
+    helpers.
+- *Firedrake `main`, second run:* not yet run. Record the results here.
 
 If (1) fails on `main`, the fallback is to register explicit assembly methods for derivative
 indices up to 3 (JVP-of-VJP etc.) on the subclass. That route is more code and keeps the

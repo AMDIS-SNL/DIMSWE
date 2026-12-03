@@ -31,7 +31,7 @@ import itertools
 
 import numpy as np
 
-from .numpy_helpers import create_flattened_numpy_arr_from_mixed_function
+from .numpy_helpers import create_flattened_numpy_arr_from_mixed_function, set_mixed_function_from_flattened_array
 
 # relative tolerance of the validation against a plain assemble (both run the same kernels, so
 # the results normally agree to round-off)
@@ -196,11 +196,7 @@ class PersistentAssembler():
 
 def _set_flat_values(func, arr):
     """Write a rank-local flattened array (as returned by assemble_flat) into a (mixed) Function or Cofunction."""
-    offset = 0
-    for dat in func.dat.split:
-        target = dat.data_wo
-        target[...] = np.reshape(arr[offset:offset + target.size], target.shape)
-        offset += target.size
+    set_mixed_function_from_flattened_array(func, arr)
 
 
 def is_direct_solver(solver_parameters):

@@ -72,6 +72,9 @@ from ufl.core.external_operator import ExternalOperator  # noqa: E402
 
 from dimswe.assembly import PersistentAssembler  # noqa: E402
 from dimswe.meshes import gauss_lobatto_legendre_cube_rule  # noqa: E402
+from dimswe.numpy_helpers import (  # noqa: E402
+    create_flattened_numpy_arr_from_mixed_function, write_owned_values,
+)
 from dimswe.timestepping import directional_derivative  # noqa: E402
 
 pytestmark = pytest.mark.jax
@@ -232,7 +235,7 @@ class SpikePointwiseJaxOperator(JaxOperator):
         z, theta_values = self.point_inputs()
         y = self.model(jnp.asarray(z), jnp.asarray(theta_values))
         result = Function(self.function_space())
-        result.dat.data[...] = np.asarray(y).reshape(result.dat.data.shape)
+        write_owned_values(result.dat, np.asarray(y))
         return result
 
 
@@ -275,7 +278,7 @@ def values(tensor):
     if hasattr(tensor, 'petscmat'):
         return tensor.petscmat.convert('dense').getDenseArray().copy()
     if hasattr(tensor, 'dat'):
-        return np.concatenate([np.ravel(dat.data_ro) for dat in tensor.dat.split])
+        return create_flattened_numpy_arr_from_mixed_function(tensor).copy()
     return np.atleast_1d(np.asarray(tensor, dtype=float))
 
 
@@ -322,9 +325,9 @@ def s(request):
     mu2 = Function(V2).interpolate(as_vector([x * y, 1.0 - x]))
     R = VectorFunctionSpace(mesh, "R", 0, dim=len(THETA))
     theta = Function(R)
-    theta.dat.data[...] = THETA
+    write_owned_values(theta.dat, THETA)
     dtheta = Function(R)
-    dtheta.dat.data[...] = np.array([0.3, 0.5, -0.2])
+    write_owned_values(dtheta.dat, np.array([0.3, 0.5, -0.2]))
     return SimpleNamespace(mesh=mesh, quadrilateral=quadrilateral, V=V, V2=V2, u=u, w=w,
                            du=du, du2=du2, du3=du3, mu=mu, mu2=mu2, R=R, theta=theta,
                            dtheta=dtheta, dxq=dx(degree=QUAD_DEGREE, scheme=SCHEME))
@@ -440,7 +443,7 @@ def test_theta_gradient_by_vjp(s, kind):
     expected = []
     for k in range(len(THETA)):
         unit = Function(s.R)
-        unit.dat.data[...] = np.eye(len(THETA))[k]
+        write_owned_values(unit.dat, np.eye(len(THETA))[k])
         expected.append(assemble(derivative(J_ref, s.theta, unit)))
     expected = np.array(expected, dtype=float)
     assert np.allclose(got, expected, rtol=RTOL, atol=RTOL * max(np.max(np.abs(expected)), 1.0))
@@ -454,8 +457,8 @@ def test_scalar_coefficients_in_mixed_space(s):
     """
     W = MixedFunctionSpace([FunctionSpace(s.mesh, "R", 0), FunctionSpace(s.mesh, "R", 0)])
     coeff = Function(W)
-    coeff.subfunctions[0].dat.data[...] = 2.0
-    coeff.subfunctions[1].dat.data[...] = 0.3
+    write_owned_values(coeff.subfunctions[0].dat, 2.0)
+    write_owned_values(coeff.subfunctions[1].dat, 0.3)
     scale, offset = split(coeff)
     features = (scale * (s.u + 1.0), offset + s.u * s.w)
     F, F_ref = residual_forms(s, 'scalar', features=features)
@@ -541,7 +544,7 @@ def test_persistent_assembler(s, which):
     x, y = SpatialCoordinate(s.mesh)
     for k in range(5):
         s.u.interpolate(1.0 + 0.1 * (k + 1) * sin(2 * pi * x) * cos(pi * y))
-        s.theta.dat.data[...] = THETA * (1.0 + 0.1 * k)
+        write_owned_values(s.theta.dat, THETA * (1.0 + 0.1 * k))
         got = assembler.assemble_flat().copy()
         expected = values(assemble(F_ref))
         scale = max(np.max(np.abs(expected), initial=0.0), 1.0)
@@ -585,7 +588,7 @@ def test_gll_point_space_matches_dimswe_lumped_measure():
     du = Function(V).interpolate(cos(pi * x) * y)
     R = VectorFunctionSpace(mesh, "R", 0, dim=len(THETA))
     theta = Function(R)
-    theta.dat.data[...] = THETA
+    write_owned_values(theta.dat, THETA)
     v = TestFunction(V)
     dimswe_dx = dx(scheme=gauss_lobatto_legendre_cube_rule(dimension=2, degree=ORDER))
     kmv_dx = dx(scheme="KMV", degree=ORDER)
