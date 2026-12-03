@@ -14,6 +14,7 @@ These run without an error but do not compute what the cfg asks for.
 
 | Problem | Where | Effect |
 | --- | --- | --- |
+| `timestepping.dt_type: cfl` with the shallow-water models | `get_max_wavespeed` of {py:class}`~dimswe.dynamics.MetriplecticDynamics` returns the speed of light (a placeholder); {py:class}`~dimswe.dynamics.AdvDensCF_H1_Dynamics` has none (`AttributeError`) | A far too small time step (CF/LP). It works for `model.type: advection` (the maximum speed of the velocity). |
 | CG tracers of the H1 model are never transported. | {py:class}`~dimswe.dynamics.AdvDensCF_H1_Dynamics` | Tracers in `model.tracer_names` keep their initial values. Use `model.dg_tracer_names` instead. |
 
 Mentioned in: {doc}`theory/metriplectic`, {doc}`theory/advdens_h1`.
@@ -22,8 +23,6 @@ Mentioned in: {doc}`theory/metriplectic`, {doc}`theory/advdens_h1`.
 
 | Option or call | Where | Error |
 | --- | --- | --- |
-| `timestepping.dt_type: cfl` | {py:meth}`~dimswe.models.Model.get_max_wavespeed` passes the undefined name `name` | `NameError` |
-| `model.type: advection` | {py:func}`~dimswe.models.get_model` returns the undefined class `AdvectionModel` | `NameError` |
 | `model.type: maxwell` (`maxwell.cfg`) | not accepted by {py:func}`~dimswe.models.get_model` | `ValueError` |
 | `model.hamiltonian: ce` | accepted by `MetriplecticModel.create_initcond`, but not by the CF and LP branches | `ValueError` |
 | `model.forcing_terms: [cgtransport]` | {py:func}`~dimswe.models.get_forcing_terms` refers to a class that is commented out | `NameError` |

@@ -131,7 +131,7 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `method` | string | *required* | `RK4`, `Euler`, `SSPRK3`, `SSPRK43` (explicit Runge–Kutta), or `LieSplit` (composition, configured by the three lists below). |
-| `dt_type` | string | *required* | `direct`: use `dt`. `cfl` computes `dt` from `cfl_const`, but this path does not work for the current models (see {ref}`cfg-limitations`). |
+| `dt_type` | string | *required* | `direct`: use `dt`. `cfl` computes `dt = cfl_const * min spacing / max wave speed`; only meaningful for `advection` (see {ref}`cfg-limitations`). |
 | `dt` | float | *required* | Time step (also used by `threewayphysics` as its relaxation time). |
 | `num_steps` | int | *required* | Number of time steps. |
 | `cfl_const` | float | *required* (`cfl`) | CFL number. |
@@ -314,15 +314,15 @@ block is optional.
 These values are recognized by the code but do not currently work, or are ignored. The full list of known
 problems, including ones not tied to a cfg key, is in {doc}`../known_bugs`.
 
-- **Model types.** `model.type: advection` and `maxwell` are not available: `advection` refers to an
-  undefined model class, and `maxwell` (`maxwell.cfg`) is not accepted by `get_model`. The `ce`
-  Hamiltonian is not implemented by the CF and LP brackets.
+- **Model types.** `model.type: maxwell` is not available: `maxwell.cfg` is not accepted by `get_model`.
+  The `ce` Hamiltonian is not implemented by the CF and LP brackets. `model.type: advection` is being
+  added (TODO-advection-model.md); for now it supports fully periodic meshes with a steady velocity only.
 - **Forcing.** The forcing term `cgtransport` refers to a class that is commented out.
 - **Initial conditions.** `ModifiedSod`, `ToroTest3`, `ToroTest4`, `StationaryContact`, `SlowShock`,
   `PeakProblem`, `LeBlanc`, `StreamCollision`, `RCVCR`, `VaccumExpansionLeft` and `VaccumExpansionRight`
   are listed in `get_advdens_initcond` but fail with a `NameError`.
-- **Time step.** `timestepping.dt_type: cfl` fails: `Model.get_max_wavespeed` passes an undefined name. Use
-  `dt_type: direct`.
+- **Time step.** `timestepping.dt_type: cfl` is only meaningful for `model.type: advection`: the shallow-water
+  dynamics return a placeholder wave speed (the speed of light). Use `dt_type: direct` for them.
 - **Ignored keys.** `mesh.scale_center_meshfile_coords` has no effect yet. Some example cfgs contain keys
   that no code reads: `model.metric_bracket`, `model.thermo`, `model.class`, `timestepping.avf_solver`,
   `timestepping.num_avf_quad`, `timestepping.kgrk2_name`.

@@ -543,12 +543,90 @@ Per quantity `a`:
      solutions, §1.5);
    - unit tests of the validation, the spaces per degree/bundle/complex and the IC values;
    - the strong-residual check of every exact solution (§1.5).
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **Modules:**
+       - `dimswe/advection_config.py`: `QuantitySpec`, `AdvectionConfig.from_parameters`,
+         `mesh_dimension`. It is a separate module so that the model and the ICs share it without
+         an import cycle.
+       - `dimswe/advection.py`: `AdvectedQuantitySet`. Its `initialize` uses
+         `interpolate_or_project`, since the Q-family Hcurl/Hdiv elements cannot interpolate.
+       - `dimswe/advection_initial_conditions.py`:
+         - `Amplitude`, `AffineFlow`, `Profile`;
+         - the five ICs and `get_advection_initcond`;
+         - `strip_variables` / `time_derivative` (`ufl.diff` in a time `Constant`, without
+           leftover `ufl.variable` nodes).
+     - **Proxy kinds** (`QuantitySpec.proxy_kind`): scalar, density, covector, flux and cv. They
+       select the transformation row of §1.5.
+     - **Verification:** the table of §1.5, including time-dependent amplitudes and moving centres,
+       was also checked numerically in plain Python (finite differences against the strong
+       equations, residuals ~1e-7, for every kind in 1D/2D/3D) before the UFL tests were written.
+     - **Departures from the plan:**
+       - **Moving centre:** supported for every affine flow, not only rotations. With
+         `c(t) = c_0 + v t` the relative position `x - c(t)` follows the flow of `α(t) A_0` for any
+         `A_0`. When `A_0 v = 0` (the axial helix) the `t A_0 v` term is dropped exactly, so the
+         velocity is recognized as steady.
+       - **Translation on periodic meshes:** the profiles use the smooth periodic distance
+         `(L/π) sin(π d / L)` along periodic directions, so the shifted profile is exactly
+         periodic. That makes the translation exact there, with no `floor` wrap.
+       - **Rotation and affine ICs** raise `ValueError` on (partially) periodic meshes. **Radial
+         meshes** (disk, annulus, ball) are centred at the origin; box meshes at `L/2`.
+     - **Tests:**
+       - `tests/unit/test_advection_config.py`: validation, proxy kinds and base proxies, the space
+         of every quantity type in 1D/2D/3D, initialization;
+       - `tests/unit/test_advection_initial_conditions.py`:
+         - the strong residual for 2D/3D rotation, strain and shear × three amplitudes × fixed or
+           moving centre, plus the 3D helix and the translation (periodic and bounded);
+         - swapping the covector and flux rules fails the residual check;
+         - `F G = I`, `F' = α A_0 F`, orthogonality, the quarter turn, the reversing amplitude,
+           `β' = α`, and the steady/unsteady detection;
+         - profiles (including periodicity), deformation and compression, invalid ICs,
+           `set_params`;
+       - `tests/conftest.py`: the `make_advection_parameters` builder and the
+         `advection_parameters` fixture.
 2. **Dynamics and model (periodic, fixed velocity):**
    - `AdvectionDynamics.rhs`, the fixed-velocity mode, `AdvectionModel`, `get_model` dispatch,
      `get_max_wavespeed` (with the `Model.get_max_wavespeed` fix);
    - minimal statistics and diagnostics stubs, so `run_model` works;
    - tests: the rhs equals the summed `lie_derivative`; the strong form for continuous fields;
      a forward step with direct solves.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`dimswe/advection.py`:**
+       - `AdvectionDynamics(Dynamics)`:
+         - no aux variables, coefficients or forcing terms; the velocity is a Function in Hdiv or
+           DGV, interpolated or projected once in `initialize`;
+         - `rhs` is the sum of `lie_derivative` over the quantities, with the cfg's
+           `UpwindSwitch`;
+         - `get_max_wavespeed`: |u| sampled in DG. The H(div) dofs are fluxes, not velocities.
+       - `AdvectionDiagnostics` (`velocity`, `div_velocity`) and `AdvectionStatistics`
+         (`energy_<a>`): minimal versions, completed in step 4.
+       - `AdvectionModel(Model)`:
+         - resolves `velocity_mode` (`auto`: steady → `fixed`);
+         - raises `NotImplementedError` for the aux mode (step 3) and for non-periodic meshes or
+           boundary conditions (step 5);
+         - `get_vector_variable_names` for §4.7.
+     - **`models.get_model`:** dispatches `advection`, imported lazily because `advection`
+       imports `models`. It now passes `mesh=`. `Model.get_max_wavespeed` no longer passes the
+       undefined `name`.
+     - **Changes for aux-free models in existing code** (no other model had an empty aux space):
+       - `GeneralRK.take_forward_step` / `take_tangent_step` skip the aux copies when the aux
+         block is `None`;
+       - `Output.output` skips `None` blocks of `xn`.
+     - **`run_model.minimum_cell_spacing`:** the CFL path used `min(mesh.dx, mesh.dy, mesh.dz)`,
+       which exists only on uniform periodic box meshes. It now falls back to the smallest cell
+       diameter.
+     - **Docs:**
+       - `known_bugs.md`: the `advection` NameError row is removed. The `dt_type: cfl` row is
+         moved to "silently wrong": the shallow-water wave speed is a placeholder (speed of light),
+         and the H1 dynamics has none;
+       - `configuration.md`: the cfl and model-type limitations.
+     - **Tests:** `tests/unit/test_advection_dynamics.py`:
+       - setup and dispatch; the later-step `NotImplementedError`s;
+       - rhs = Σ `lie_derivative` (Hdiv and DGV velocity);
+       - weak = strong for continuous fields, every quantity type, 1D/2D (quads and triangles)/3D;
+       - exact density totals over RK4 steps (LU) in 1D/2D/3D;
+       - centred energy within the RK4 error, and the translated profile approaching the exact
+         solution;
+       - `run_model` output; the CFL spacing and speed.
 3. **Time-dependent velocity:**
    - the aux mode, `velocity_mode` detection, `advection-deformation` and
      `advection-compression`;

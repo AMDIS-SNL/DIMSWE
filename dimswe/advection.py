@@ -1,0 +1,440 @@
+"""The advection model (``model.type: advection``, TODO-advection-model.md).
+
+The model solves d a/dt + L_u a = 0 for the advected quantities of ``model.quantities`` with a
+prescribed velocity u from the initial condition:
+
+- AdvectedQuantitySet: the state variables (one FormVariable per quantity);
+- AdvectionDynamics: the weak right-hand side sum_a (ahat, L_u a), built with
+  dimswe.transport_operators.lie_derivative and the upwind switch of the cfg;
+- AdvectionModel: the Model that run_model, the time steppers and the optimization use;
+- AdvectionDiagnostics, AdvectionStatistics: minimal versions (the velocity field and the energy
+  norm of every quantity); the full sets follow in step 4 of the plan.
+
+The velocity is projected into its space ('hdiv' or 'dgv', model.velocity_space). In the fixed
+mode it is one Function, projected once from the initial condition in initialize; the aux mode
+(velocity as an auxiliary variable, for time-dependent velocities) follows in step 3, and
+velocity_mode 'aux' (or 'auto' with a time-dependent velocity) raises NotImplementedError until
+then. Natural boundary faces follow in step 5; non-periodic meshes raise NotImplementedError until
+then.
+
+The cfg is validated by dimswe.advection_config, and the initial conditions are in
+dimswe.advection_initial_conditions.
+"""
+import numpy as np
+from firedrake import Function, MixedFunctionSpace, assemble, div, inner, sqrt
+
+from .advection_config import AdvectionConfig, mesh_dimension
+from .dg_forms import UpwindSwitch
+from .dynamics import Dynamics
+from .models import Model
+from .transport_operators import TransportVelocity, lie_derivative
+from .variables import FormVariable, VariablesBase
+
+# The step of the plan that adds a feature which raises NotImplementedError until then.
+PLAN_STEP = {'aux': 3, 'boundary': 5}
+
+
+class AdvectedQuantitySet(VariablesBase):
+    """The state variables of the advection model: one FormVariable per advected quantity.
+
+    Every quantity is an 'inactive' FormVariable (it is only transported; the advection model has
+    no Hamiltonian). It does not subclass FormVariableSet, which requires a momentum variable.
+
+    Args:
+        spaces: DeRhamComplex (or None during symbolic tracing; then spacelist is not set).
+        config: the AdvectionConfig.
+
+    Attributes:
+        config: the AdvectionConfig.
+        dim: spatial dimension.
+        specs: the QuantitySpecs, in state order.
+        variables: the FormVariables, in state order.
+        varlist: the quantity names.
+        spacelist: the conforming space of every quantity (only with spaces).
+        dhdx_var_list: empty (no Hamiltonian).
+    """
+
+    def __init__(self, spaces, config):
+        if not isinstance(config, AdvectionConfig):
+            raise TypeError("AdvectedQuantitySet needs an AdvectionConfig, got " + type(config).__name__)
+        self.spaces = spaces
+        self.config = config
+        self.dim = config.dim
+        self.specs = list(config.quantities)
+        self.variables = [FormVariable(spec.name, spec.form, 'inactive') for spec in self.specs]
+        self.varlist = [spec.name for spec in self.specs]
+        self.dhdx_var_list = []
+        if spaces is not None:
+            self.spacelist = [var.space(spaces) for var in self.variables]
+
+    def get_variable(self, name):
+        """The FormVariable of name (KeyError if there is none)."""
+        for var in self.variables:
+            if var.name == name:
+                return var
+        raise KeyError(name)
+
+    def get_spec(self, name):
+        """The QuantitySpec of name (KeyError if there is none)."""
+        return self.config.get(name)
+
+    @property
+    def density_names(self):
+        """Names of the densities (scalar top forms): they get the positivity measures."""
+        return [spec.name for spec in self.specs if spec.proxy_kind == 'density']
+
+    @property
+    def scalar_names(self):
+        """Names of the scalar-valued quantities (0-forms and densities): totals and min/max."""
+        return [spec.name for spec in self.specs if spec.is_scalar_valued]
+
+    @property
+    def vector_names(self):
+        """Names of the quantities with a vector proxy (intermediate degrees and CV forms in 2D/3D)."""
+        return [spec.name for spec in self.specs if spec.has_vector_proxy]
+
+    def initialize(self, varexpr, vars):
+        """Put the initial value of every quantity into its state Function.
+
+        Interpolated where the element supports it and L2-projected otherwise
+        (harmonic_forms.interpolate_or_project), since the Q-family Hcurl/Hdiv elements cannot be
+        interpolated into.
+
+        Args:
+            varexpr: dict name -> UFL expression (from the initial condition's get_value).
+            vars: dict name -> state sub-Function.
+        """
+        from .harmonic_forms import interpolate_or_project
+        for name in self.varlist:
+            target = vars[name]
+            interpolate_or_project(varexpr[name], target.function_space(), target=target)
+
+
+class AdvectionDynamics(Dynamics):
+    """Dynamics of the advection model: d a/dt + L_u a = 0 for every quantity a.
+
+    The state space is the mixed space of the quantities. There are no coefficients and no forcing
+    terms; the aux space is empty in the fixed velocity mode.
+
+    Args:
+        parameters: the cfg dict; reads spatial-discretization (alpha_s, upwind_switch,
+            upwind_width).
+        mesh: the mesh.
+        spaces: the DeRhamComplex.
+        quantities: the AdvectedQuantitySet.
+        initcond: the AdvectionIC (provides the velocity).
+        velocity_mode: 'fixed' (the only mode in this step) or 'aux'.
+        logger: the logger.
+
+    Attributes:
+        velocity_space: the space of the velocity (Hdiv or DGV, see AdvectionConfig).
+        velocity: in the fixed mode, the velocity Function (projected in initialize).
+        switch: the UpwindSwitch of every upwinded trace.
+    """
+
+    def __init__(self, parameters, mesh, spaces, quantities, initcond, velocity_mode, logger):
+        if velocity_mode != 'fixed':
+            raise NotImplementedError("the advection model's aux velocity mode (time-dependent velocities) is step "
+                                      + str(PLAN_STEP['aux']) + " of TODO-advection-model.md")
+        self.mesh = mesh
+        self.spaces = spaces
+        self.vars = quantities
+        self.variableset = quantities
+        self.initcond = initcond
+        self.logger = logger
+        self.velocity_mode = velocity_mode
+        self.switch = UpwindSwitch.from_parameters(parameters['spatial-discretization'])
+        self.forcing_terms = []
+        self.coeffspacelist = []
+        self.coefflist = []
+        self.xvarlist = list(quantities.varlist)
+        self.xspacelist = list(quantities.spacelist)
+        self.auxvarlist = []
+        self.auxspacelist = []
+        self.fullvarlist = self.xvarlist + self.auxvarlist
+        self.fullspacelist = self.xspacelist + self.auxspacelist
+        self.has_aux = False
+        self.has_coeff = False
+        self.dx = spaces.dx
+        self.velocity_space = quantities.config.velocity_function_space(spaces)
+        self.velocity = Function(self.velocity_space, name='u')
+        self.xspace = MixedFunctionSpace(self.xspacelist)
+        self.x_size = self.xspace.dim()
+        self.auxspace = None
+        self.aux_size = 0
+        self.coeffspace = None
+        self.coeff_size = 0
+        self.fullspace = MixedFunctionSpace(self.fullspacelist)
+        self.fullsize = self.fullspace.dim()
+
+    # --- variables and spaces ------------------------------------------------------------------
+
+    def get_aux_var_list(self, terms='all'):
+        """The aux variable names: none in the fixed velocity mode."""
+        return []
+
+    def get_q_aux_var_list(self, terms='all'):
+        """No bracket aux variables."""
+        return []
+
+    def get_dfdx_aux_var_list(self, terms='all'):
+        """No functional-derivative aux variables (the aux velocity follows in step 3)."""
+        return []
+
+    def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
+        """No aux equations in the fixed velocity mode."""
+        return {}
+
+    def compute_q_expressions(self, x, t, coeff, xhats, terms='all'):
+        """No bracket aux equations."""
+        return {}
+
+    def compute_dfdx_expressions(self, x, t, coeff, xhats, terms='all'):
+        """No functional-derivative aux equations."""
+        return {}
+
+    def get_max_wavespeed(self, name=None):
+        """The maximum speed |u| of the velocity, sampled at the nodes of a DG space (all ranks).
+
+        H(div) degrees of freedom are fluxes, not velocities, so |u| is interpolated into a DG
+        space of the velocity's degree first (a nodal sample, a lower bound of the true maximum).
+        """
+        from firedrake import FunctionSpace
+        u = self.velocity
+        speed = abs(u) if self.vars.dim == 1 else sqrt(inner(u, u))
+        degree = max(self.spaces.order, 1)
+        sample = Function(FunctionSpace(self.mesh, 'DG', degree)).interpolate(speed)
+        values = np.asarray(sample.dat.data_ro).reshape(-1)
+        local = float(values.max()) if values.size else 0.0
+        return self.mesh.comm.allreduce(local, op=_mpi_max())
+
+    def set_coeffs(self, parameters, coeff):
+        """No coefficients."""
+        return None
+
+    def get_coeff_bounds(self):
+        """No coefficients: empty bounds."""
+        return np.zeros(0), np.zeros(0)
+
+    def get_coeff_scaling_factors(self):
+        """No coefficients: no scaling factors."""
+        return np.zeros(0)
+
+    # --- the equations -------------------------------------------------------------------------
+
+    def transport_velocity(self, xvars):
+        """The velocity that transports the quantities (the fixed Function), as a TransportVelocity."""
+        return TransportVelocity.from_field(self.velocity)
+
+    def initialize(self, x, varexpr):
+        """Put the initial values into the state and project the velocity once (fixed mode).
+
+        Args:
+            x: dict name -> state sub-Function.
+            varexpr: the initial condition's get_value(mesh, t0) (quantities and 'u').
+        """
+        from .harmonic_forms import interpolate_or_project
+        self.vars.initialize(varexpr, x)
+        interpolate_or_project(varexpr['u'], self.velocity_space, target=self.velocity)
+
+    def rhs(self, xvars, t, coeff, xhats, terms='all'):
+        """sum over the quantities of (ahat, L_u a), with the time steppers' convention M dx/dt = -rhs.
+
+        Args:
+            xvars: dict name -> state expression.
+            t: the time Constant.
+            coeff: unused (no coefficients).
+            xhats: dict name -> test function.
+            terms: 'all' or a list containing 'model' (the advection has no other terms).
+
+        Returns:
+            A UFL form, or 0 when 'model' is not among terms.
+        """
+        if not (terms == 'all' or 'model' in terms):
+            return 0
+        velocity = self.transport_velocity(xvars)
+        rhs = 0
+        for var in self.vars.variables:
+            term = lie_derivative(var.form, velocity, xvars[var.name], xhats[var.name], self.switch, self.spaces.n,
+                                  self.spaces.dx, self.spaces.dS)
+            rhs = term if isinstance(rhs, int) else rhs + term
+        return rhs
+
+    def linear_rhs(self, const_state, xstar, xhats, terms='all'):
+        """Not implemented (as for the other dynamics)."""
+        raise NotImplementedError
+
+
+def _mpi_max():
+    """The mpi4py MAX operation."""
+    from mpi4py import MPI
+    return MPI.MAX
+
+
+class AdvectionDiagnostics:
+    """Diagnostics of the advection model (minimal version, TODO-advection-model step 2).
+
+    Fields: 'velocity' (the velocity at the output time, in the velocity space) and
+    'div_velocity' (its divergence, projected into DG). The exact-solution and positivity fields
+    follow in step 4.
+    """
+
+    def __init__(self, spaces, dynamics):
+        self.spaces = spaces
+        self.dynamics = dynamics
+        self.var_list = ['velocity', 'div_velocity']
+        self.vars = {'velocity': Function(dynamics.velocity_space, name='velocity'),
+                     'div_velocity': Function(spaces.DG, name='div_velocity')}
+
+    def get_diagnostics_list(self):
+        """The diagnostic field names."""
+        return self.var_list
+
+    def get_diagnostics(self):
+        """Dict name -> diagnostic Function."""
+        return self.vars
+
+    def initialize(self, varexpr):
+        """Nothing to initialize (the fields are computed from the dynamics' velocity)."""
+        return None
+
+    def create_diagnostics(self, xn, t, coeff):
+        """Remember the state and time (the fields only depend on the velocity in this step)."""
+        self.xn = xn
+        self.t = t
+
+    def compute_diagnostics(self):
+        """Copy the velocity and project its divergence into DG (exact for H(div), cellwise for DGV)."""
+        from .harmonic_forms import l2_project
+        self.vars['velocity'].assign(self.dynamics.velocity)
+        u = self.dynamics.velocity
+        divergence = u.dx(0) if self.dynamics.vars.dim == 1 else div(u)
+        l2_project(divergence, self.vars['div_velocity'])
+
+
+class AdvectionStatistics:
+    """Statistics of the advection model (minimal version, TODO-advection-model step 2).
+
+    energy_<a> = 1/2 int a . a for every quantity. Totals, min/max, positivity, boundary fluxes and
+    errors follow in step 4.
+
+    Args:
+        spaces: the DeRhamComplex.
+        quantities: the AdvectedQuantitySet.
+        nstat: number of statistics samples.
+    """
+
+    def __init__(self, spaces, quantities, nstat):
+        self.spaces = spaces
+        self.quantities = quantities
+        self.statistic_names = ['energy_' + name for name in quantities.varlist]
+        self.statistics = {name: np.zeros(nstat) for name in self.statistic_names}
+
+    def get_statistics_list(self):
+        """The statistic names."""
+        return self.statistic_names
+
+    def get_statistics(self):
+        """Dict name -> numpy array of the samples."""
+        return self.statistics
+
+    def initialize(self, varexpr):
+        """Nothing to initialize."""
+        return None
+
+    def create_statistics(self, xn, t, coeff):
+        """Build the energy forms of the state xn once."""
+        self.forms = {'energy_' + name: 0.5 * inner(xn[name], xn[name]) * self.spaces.dx
+                      for name in self.quantities.varlist}
+
+    def compute_statistics(self, step, stat_step):
+        """Assemble every statistic into sample stat_step."""
+        for name, form in self.forms.items():
+            self.statistics[name][stat_step] = assemble(form)
+
+
+class AdvectionModel(Model):
+    """The advection model (``model.type: advection``): d a/dt + L_u a = 0 with a prescribed velocity.
+
+    Args:
+        parameters: the cfg dict.
+        logger: the logger.
+        has_dynamics_statistics: build the diagnostics and statistics.
+        mesh: optional existing mesh (for example loaded from a checkpoint).
+
+    Raises:
+        ValueError: invalid cfg (see AdvectionConfig and the initial conditions).
+        NotImplementedError: features of later steps of the plan (the aux velocity mode for
+            time-dependent velocities, natural boundary faces).
+    """
+
+    def create_initcond(self, parameters):
+        """The advection initial condition of parameters (dimswe.advection_initial_conditions)."""
+        from .advection_initial_conditions import get_advection_initcond
+        return get_advection_initcond(parameters, mesh=getattr(self, 'mesh', None))
+
+    def __init__(self, parameters, logger, has_dynamics_statistics=True, mesh=None):
+        from .meshes import get_mesh_and_spaces
+        if mesh is not None:
+            # the dimension of a loaded mesh decides the quantity forms
+            parameters['mesh']['dim'] = mesh_dimension(parameters, mesh)
+        self.mesh = mesh
+        self.initcond = self.create_initcond(parameters)
+        self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
+        self.config = self.initcond.config
+        if self.config.boundary_conditions or not self._is_fully_periodic(parameters):
+            raise NotImplementedError("natural boundary faces of the advection model are step "
+                                      + str(PLAN_STEP['boundary']) + " of TODO-advection-model.md; use a fully "
+                                      "periodic mesh")
+        self.velocity_mode = self._resolve_velocity_mode()
+        self.quantities = AdvectedQuantitySet(self.spaces, self.config)
+        self.dynamics = AdvectionDynamics(parameters, self.mesh, self.spaces, self.quantities, self.initcond,
+                                          self.velocity_mode, logger)
+        self.has_dynamics_statistics = has_dynamics_statistics
+        if has_dynamics_statistics:
+            nstat = parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1
+            self.statistics = AdvectionStatistics(self.spaces, self.quantities, nstat)
+            self.diagnostics = AdvectionDiagnostics(self.spaces, self.dynamics)
+
+    def _is_fully_periodic(self, parameters):
+        """True if every direction of the mesh is periodic (no boundary faces)."""
+        periodic = getattr(self.mesh, 'periodic_directions', ()) or ()
+        return len(periodic) == self.config.dim
+
+    def _resolve_velocity_mode(self):
+        """The velocity mode: 'auto' is 'fixed' for a steady velocity and 'aux' otherwise.
+
+        Raises NotImplementedError for 'aux' (step 3 of the plan).
+        """
+        mode = self.config.velocity_mode
+        if mode == 'auto':
+            mode = 'fixed' if self.initcond.velocity_is_steady(self.mesh) else 'aux'
+        if mode == 'aux':
+            raise NotImplementedError("time-dependent velocities need the aux velocity mode, step "
+                                      + str(PLAN_STEP['aux']) + " of TODO-advection-model.md")
+        return mode
+
+    def get_max_wavespeed(self):
+        """The maximum speed of the (initialized) velocity, for dt_type: cfl."""
+        return self.dynamics.get_max_wavespeed()
+
+    def get_vector_variable_names(self):
+        """Names of the fields with vector proxies (quantities, velocity), for plotting and workflows."""
+        return list(self.quantities.vector_names) + ['u', 'velocity']
+
+    def initialize(self, xn, t, new_params=None):
+        """Initialize the state from the initial condition at t0 and project the fixed velocity.
+
+        Args:
+            xn: dict name -> state sub-Function.
+            t: the time Constant (set to t0).
+            new_params: optional new initial-condition parameters (profiles only).
+        """
+        if new_params is not None:
+            self.initcond.set_params(new_params)
+        t.assign(self.initcond.get_t0())
+        varexpr = self.initcond.get_value(self.mesh, t)
+        self.dynamics.initialize(xn, varexpr)
+        if self.has_dynamics_statistics:
+            self.diagnostics.initialize(varexpr)
+            self.statistics.initialize(varexpr)

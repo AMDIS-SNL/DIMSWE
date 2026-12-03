@@ -73,8 +73,8 @@ class Model():
     """
 
     def get_max_wavespeed(self):
-        """Return the maximum wavespeed estimate from the dynamics object."""
-        return self.dynamics.get_max_wavespeed(name)
+        """Return the maximum wavespeed estimate from the dynamics object (used by dt_type: cfl)."""
+        return self.dynamics.get_max_wavespeed()
 
     def get_x_var(self, name):
         """Allocate and return a new state (x) variable Function and its sub/split views."""
@@ -472,9 +472,10 @@ def get_model(parameters, logger, has_dynamics_statistics=True, mesh=None):
     elif parameters['model']['type'] == 'metriplectic':
         return MetriplecticModel(parameters, logger, has_dynamics_statistics=has_dynamics_statistics, mesh=mesh)
     elif parameters['model']['type'] == 'advection':
-        # FLAG: AdvectionModel is not defined anywhere, so this branch raises NameError
-        # (pre-existing; left unchanged).
-        return AdvectionModel(parameters, logger, has_dynamics_statistics=has_dynamics_statistics)
+        # Linear advection of k-forms with a prescribed velocity (TODO-advection-model.md).
+        # Imported here: dimswe.advection imports this module (for Model).
+        from .advection import AdvectionModel
+        return AdvectionModel(parameters, logger, has_dynamics_statistics=has_dynamics_statistics, mesh=mesh)
     elif parameters['model']['type'] == 'elliptic':
         # Time-invariant Hodge Laplacian problem (TODO-elliptic); has_dynamics_statistics does not
         # apply. Imported here so the time-dependent models do not depend on the elliptic modules.

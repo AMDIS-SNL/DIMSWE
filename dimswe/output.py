@@ -84,7 +84,9 @@ class Output():
         with CheckpointFile(self.chkpoint_name, 'a') as chkpoint_file:
 
             for i in range(len(self.xn)):
-                chkpoint_file.save_function(self.xn[i], idx=output_step, name='xn'+str(i))
+                # models without aux variables have xn = [x, None]
+                if self.xn[i] is not None:
+                    chkpoint_file.save_function(self.xn[i], idx=output_step, name='xn'+str(i))
 
             self.vtk_vars = []
             for i,var in enumerate(self.x_var_list):

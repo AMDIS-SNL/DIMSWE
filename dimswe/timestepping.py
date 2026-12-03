@@ -965,7 +965,8 @@ class GeneralRK(TimeStepper):
         self.dt.assign(dt)
         self.xk[0].assign(xn[0])
 #NEED SOME WAY OF DOING THIS FOR FULL SPACE, SINCE AUX INITIAL GUESS SHOULD GO IN FI...
-        if len(self.xk) > 1:
+        # (models without aux variables have xk = [x, None]: nothing to copy)
+        if len(self.xk) > 1 and self.xk[1] is not None and xn[1] is not None:
             self.Fi[0][0][1].assign(xn[1])
         # the same stage solves, in the same order, as every recompute of the stages
         self._solve_forward_stages()
@@ -984,7 +985,7 @@ class GeneralRK(TimeStepper):
             xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
 
 #this gives a good initial guess at least?
-            if len(xnp1) > 1:
+            if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
                 xnp1[1].assign(self.Fi[-1][0][1])
 
         #print('xnp1', self.model.norm(xnp1[0]))
@@ -1083,7 +1084,7 @@ class GeneralRK(TimeStepper):
             if xnp1 is not None:
                 xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
                 # same aux initial guess as take_forward_step
-                if len(xnp1) > 1 and xnp1[1] is not None:
+                if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
                     xnp1[1].assign(self.Fi[-1][0][1])
 
     def take_second_order_adjoint_step(self, delta_lambda, delta_lambda_dot, lambda_np1, lambda_dot_np1, xn, wn, tnp1, dt, stages_slot=None,
