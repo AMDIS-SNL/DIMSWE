@@ -280,6 +280,35 @@ Two kinds of trainable parameters:
   - `save_params` / `load_params` keep the weights in `.npz` files (section 2). `result.yaml`
     records only the file path, not the weights.
 
+**Status: first-order plumbing implemented.**
+
+- *Owners.* `Dynamics._collect_parameters(owners)` gathers the Hamiltonian, then the forcing
+  terms (and the entropy for metriplectic dynamics). It builds `coefflist` (duplicate names
+  raise), the network weights and their names (`'owner.weights'`). `set_coeffs`, the bounds and
+  the scaling factors go through these owners, so a Hamiltonian's coefficients come first and
+  are read from `parameters[hamiltonian.name]`. `OperatorBase.get_network_weights()` returns `[]`
+  by default. `Hamiltonian_Base.total_energy_form(state, coeff, dx)` passes `coeff` through, and
+  statistics use it.
+- *Parameter vector.* It is `[scalar coefficients, network weights]` (the model's
+  `get_parameter_size`, `get_parameter_bounds` and `get_parameter_scaling_factors`). The weights
+  are unbounded with scale 1. `opt_type='coeffs'` optimizes this vector; with `'coeffs+ics'` the
+  ICs follow it. `TimeStepper.set_numpy_parameters` splits the vector: LieSplit sets the
+  coefficients per sub-integrator and the weights once through the model.
+- *Gradient.* `GeneralRK` also builds `Σ_i action(rhs_Fi, μ_i) + action(rhs_Wi, μaux_i)`. Each
+  adjoint step adds its weight gradient by `ParameterGradient` (JAX VJP) after the UFL
+  coefficient gradient, and LieSplit sums the increments as before.
+- *Not yet.* Weight directions for tangent steps and HVPs: `set_numpy_parameters_direction`
+  rejects a nonzero weight direction, `_setup_hvp` raises, and `reduced_problem` has no `hessp`
+  when the model has weights, so use L-BFGS-B. In `workflows/opt_helpers.coefficient_paths`,
+  models with network weights raise (they get workflow support in section 6).
+- *Tests.* `tests/unit/test_parameter_plumbing.py` uses the test-only components of
+  `tests/learned_components.py`:
+  - `ScaledPotentialHamiltonianCF`, an analytic Hamiltonian coefficient. Its tests (ordering,
+    bounds, Taylor test) run on any Firedrake.
+  - `LearnedRelaxation`, an MLP plus a rate on the S equation. Its tests need Firedrake main:
+    about 10³ weights through `ReducedProblem`, Taylor tests in `[coefficients, weights]` and in
+    the weights alone, a nonzero weight gradient, and no HVP.
+
 ## 4. A. Data-driven thermal shallow-water Hamiltonian
 
 Module `dimswe/neural_hamiltonians.py`, with classes `NeuralThermalShallowWater_Hamiltonian_CF` and

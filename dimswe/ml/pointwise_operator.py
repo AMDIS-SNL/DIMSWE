@@ -284,14 +284,81 @@ class PointwiseJaxOperator(JaxOperator):
         return dot(jacobian, direction)
 
 
+class ParameterGradient:
+    """Gradients of a 0-form with respect to weights Functions, by JAX vector-Jacobian products.
+
+    Built once for a form whose structure does not change (such as a time stepper's
+    adjoint-weighted stage residuals, evaluated at every step with new state and adjoint
+    values), so that the form analysis is not repeated:
+
+    - every PointwiseJaxOperator in the form is replaced by a persistent Function of its values;
+    - for each operator that has one of the weights as a vector operand, the cotangent form
+      d(form)/d(values) on its point space is built once.
+
+    compute() then evaluates the operators at the current values of everything they depend on,
+    assembles the cotangents, and pulls them back through the operators' kernels with jax.vjp.
+    Contributions are summed over operators and ranks.
+
+    The form must depend on the weights only through the operators, as Real-Function vector
+    operands (Firedrake has no Argument on a vector Real space, so a UFL gradient is not
+    available there).
+
+    Args:
+        form: a UFL 0-form (a functional).
+        weights_list: the weights Functions (vector Real spaces) to differentiate with respect to.
+    """
+
+    def __init__(self, form, weights_list):
+        """Analyse the form once: operators, value Functions and cotangent forms."""
+        form = expand_derivatives(form)
+        if form.arguments():
+            raise ValueError("parameter gradients need a 0-form (a functional)")
+        self.weights_list = list(weights_list)
+        self.operators = extract_type(form, ExternalOperator)
+        for operator in self.operators:
+            if not isinstance(operator, PointwiseJaxOperator):
+                raise NotImplementedError("only PointwiseJaxOperators are supported, got " + type(operator).__name__)
+            for operand in operator.ufl_operands:
+                if extract_type(operand, ExternalOperator):
+                    raise NotImplementedError("operators inside operator operands are not supported")
+        self.values = {operator: Function(operator.function_space()) for operator in self.operators}
+        replaced = replace(form, self.values)
+        coefficients = extract_coefficients(replaced)
+        for weights in self.weights_list:
+            if weights in coefficients:
+                raise ValueError("the weights appear outside the network operators; their gradient there is not "
+                                 "available (Firedrake has no Argument on a vector Real space)")
+        # (operator, cotangent form, [(index in weights_list, vector operand position), ...])
+        self.terms = []
+        for operator in self.operators:
+            uses = [(w, k) for w, weights in enumerate(self.weights_list)
+                    for k, vector in enumerate(operator.vector_operands) if vector == weights]
+            if uses:
+                self.terms.append((operator, derivative(replaced, self.values[operator]), uses))
+
+    def compute(self):
+        """Return [d(form)/d(weights) for each weights Function] as numpy arrays (same on all ranks)."""
+        gradients = [np.zeros(int(np.prod(weights.ufl_shape, dtype=int))) for weights in self.weights_list]
+        if self.terms:
+            # every operator's current values (the cotangents depend on all of them)
+            for operator, values in self.values.items():
+                write_owned_values(values.dat, operator.evaluate())
+            for operator, cotangent_form, uses in self.terms:
+                cotangent = assemble(cotangent_form)
+                for w, k in uses:
+                    gradients[w] += operator.vector_vjp(cotangent, k).reshape(-1)
+        if self.weights_list:
+            comm = self.weights_list[0].function_space().mesh().comm
+            gradients = [comm.allreduce(gradient, op=MPI.SUM) for gradient in gradients]
+        return gradients
+
+
 def parameter_gradient(form, weights):
     """Return d(form)/d(weights) for a 0-form, by JAX vector-Jacobian products.
 
-    The form may contain any number of PointwiseJaxOperators (including derivative operators,
-    for example from a derivative form), and must depend on weights only through them, as a
-    vector operand. Every operator is replaced by a Function of its values, the cotangent
-    dJ/dN of each operator that has weights as an operand is assembled on its point space, and
-    each is pulled back through its kernels. Contributions are summed over operators and ranks.
+    One-shot use of ParameterGradient: the form may contain any number of PointwiseJaxOperators
+    (including derivative operators, for example from a derivative form), and must depend on
+    weights only through them, as a vector operand.
 
     Args:
         form: a UFL 0-form (a functional, such as the adjoint-weighted residual).
@@ -300,28 +367,4 @@ def parameter_gradient(form, weights):
     Returns:
         numpy array of shape (n,) with n the dimension of weights, the same on every rank.
     """
-    form = expand_derivatives(form)
-    if form.arguments():
-        raise ValueError("parameter_gradient needs a 0-form (a functional)")
-    operators = extract_type(form, ExternalOperator)
-    for operator in operators:
-        if not isinstance(operator, PointwiseJaxOperator):
-            raise NotImplementedError("only PointwiseJaxOperators are supported, got " + type(operator).__name__)
-        for operand in operator.ufl_operands:
-            if extract_type(operand, ExternalOperator):
-                raise NotImplementedError("operators inside operator operands are not supported")
-    values = {operator: operator._forward() for operator in operators}
-    replaced = replace(form, values)
-    if weights in extract_coefficients(replaced):
-        raise ValueError("the weights appear outside the network operators; their gradient there is not "
-                         "available (Firedrake has no Argument on a vector Real space)")
-    gradient = np.zeros(int(np.prod(weights.ufl_shape, dtype=int)))
-    for operator in operators:
-        positions = [k for k, vector in enumerate(operator.vector_operands) if vector == weights]
-        if not positions:
-            continue
-        cotangent = assemble(derivative(replaced, values[operator]))
-        for k in positions:
-            gradient += operator.vector_vjp(cotangent, k).reshape(-1)
-    comm = weights.function_space().mesh().comm
-    return comm.allreduce(gradient, op=MPI.SUM)
+    return ParameterGradient(form, [weights]).compute()[0]

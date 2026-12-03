@@ -149,14 +149,20 @@ def output_time(parameters: dict[str, Any], model: Any, output_index: int) -> fl
 def coefficient_paths(model: Any) -> list[str]:
     """Return the dotted cfg path of every model coefficient, in coefficient-vector order.
 
-    The order matches how the dynamics builds its mixed coefficient space: forcing terms in order,
-    and within a term the order of term.get_coeff(). All coefficients are R-space scalars.
+    The order matches how the dynamics builds its mixed coefficient space: its coefficient owners
+    in order (the Hamiltonian, then the forcing terms), and within an owner the order of
+    get_coeff(). All coefficients are R-space scalars. Network weights (dimswe.ml) are part of the
+    model's parameter vector but have no cfg path; this workflow does not handle them yet.
     """
+    if model.has_network_weights():
+        raise ValueError(
+            "the model trains network weights " + str(model.get_network_weight_names()) + ", which the "
+            "optimize_params workflow does not handle yet (TODO-jax-nn.md section 6)"
+        )
     paths = []
-    for term in model.dynamics.forcing_terms:
-        if term.has_coeff():
-            for name, _ in term.get_coeff():
-                paths.append(f"{term.name}.{name}")
+    for owner in model.dynamics.get_coefficient_owners():
+        for name, _ in owner.get_coeff():
+            paths.append(f"{owner.name}.{name}")
     if len(paths) != model.get_coeff_size():
         raise ValueError(
             f"Expected {model.get_coeff_size()} scalar coefficients, found paths {paths}; "

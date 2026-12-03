@@ -291,6 +291,48 @@ class Model():
         """Return characteristic scaling factors for the optimizable coefficients."""
         return self.dynamics.get_coeff_scaling_factors()
 
+    # --- network weights and the parameter vector [scalar coefficients, network weights] ---
+
+    def has_network_weights(self):
+        """Return True if any component trains network weights (dimswe.ml)."""
+        return self.dynamics.has_network_weights()
+
+    def has_parameters(self):
+        """Return True if there are scalar coefficients or network weights to optimize."""
+        return self.dynamics.has_parameters()
+
+    def get_network_weights(self):
+        """Return the network weights Functions (vector Real spaces), in parameter order."""
+        return self.dynamics.get_network_weights()
+
+    def get_network_weight_names(self):
+        """Return '<owner>.<name>' labels of the network weights, in parameter order."""
+        return self.dynamics.get_network_weight_names()
+
+    def get_weights_size(self):
+        """Return the total number of network weights."""
+        return self.dynamics.get_weights_size()
+
+    def get_numpy_weights(self):
+        """Return all network weights as one 1-D numpy array (the same on every rank)."""
+        return self.dynamics.get_numpy_weights()
+
+    def set_numpy_weights(self, values):
+        """Set all network weights from one 1-D numpy array (layout of get_numpy_weights)."""
+        self.dynamics.set_numpy_weights(values)
+
+    def get_parameter_size(self):
+        """Return the length of the parameter vector (scalar coefficients, then network weights)."""
+        return self.dynamics.get_parameter_size()
+
+    def get_parameter_bounds(self):
+        """Return (lb, ub) for the parameter vector; network weights are unbounded."""
+        return self.dynamics.get_parameter_bounds()
+
+    def get_parameter_scaling_factors(self):
+        """Return scaling factors for the parameter vector; network weights use 1."""
+        return self.dynamics.get_parameter_scaling_factors()
+
 class AdvDensH1Model(Model):
     """H1 curl-form advected-density model (``model.type: advdens-cf-h1``).
 

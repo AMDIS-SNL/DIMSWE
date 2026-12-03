@@ -122,7 +122,12 @@ class AdvDensStatistics():
             t: current time (a Firedrake ``Constant``).
             coeff: dict of model coefficient ``Function`` objects.
         """
-        self.total_energy_expression = self.hamiltonian.compute_total_energy(xn)*self.dx
+        # total_energy_form lets a Hamiltonian integrate parts of its energy on other measures
+        # (a learned energy on its quadrature point space); older Hamiltonian classes lack it
+        if hasattr(self.hamiltonian, 'total_energy_form'):
+            self.total_energy_expression = self.hamiltonian.total_energy_form(xn, coeff, self.dx)
+        else:
+            self.total_energy_expression = self.hamiltonian.compute_total_energy(xn)*self.dx
         self.total_density_expression = self.hamiltonian.vars.get_total_density_expr(xn)*self.dx
         self.total_density_expressions = {}
         for dens in self.density_names:

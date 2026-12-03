@@ -71,6 +71,20 @@ def directional_derivative(form, pairs):
     return expand_derivatives(result)
 
 
+def split_parameter_vector(model, values):
+    """Split a parameter vector into (rank-local coefficients, network weights) numpy arrays.
+
+    The parameter vector is the rank-local flattened coefficient Function followed by all
+    network weights (model.get_weights_size() entries, the same on every rank).
+    """
+    values = np.asarray(values, dtype=float).reshape(-1)
+    nweights = model.get_weights_size()
+    if nweights > values.size:
+        raise ValueError("a parameter vector of " + str(values.size) + " entries cannot hold "
+                         + str(nweights) + " network weights")
+    return values[:values.size - nweights], values[values.size - nweights:]
+
+
 def accumulate(total, increment):
     """Add increment to total, where either may be None (meaning no contribution)."""
     if increment is None:
@@ -196,6 +210,32 @@ class TimeStepper():
     def set_numpy_coeff(self, coeff_val_arr):
         """Assign model coefficients from a rank-local flattened numpy array."""
         set_mixed_function_from_flattened_array(self.coeff, coeff_val_arr)
+
+    def set_numpy_parameters(self, values):
+        """Set the scalar coefficients and the network weights from a parameter vector.
+
+        values is [rank-local flattened coefficients, network weights] (model.get_parameter_size).
+        """
+        coeff_part, weights_part = split_parameter_vector(self.model, values)
+        if self.model.has_coeff():
+            self.set_numpy_coeff(coeff_part)
+        if self.model.has_network_weights():
+            self.model.set_numpy_weights(weights_part)
+
+    def set_numpy_parameters_direction(self, values):
+        """Set the parameter direction (tangent/HVP) from a parameter vector (None zeroes it).
+
+        Only scalar-coefficient directions are supported yet: second-order derivatives in the
+        network weights come later (TODO-jax-nn.md section 3), so a nonzero weight direction
+        raises NotImplementedError.
+        """
+        if values is None:
+            self.set_numpy_coeff_direction(None)
+            return
+        coeff_part, weights_part = split_parameter_vector(self.model, values)
+        if np.any(weights_part != 0):
+            raise NotImplementedError("tangent and Hessian directions in the network weights are not supported yet")
+        self.set_numpy_coeff_direction(coeff_part if self.model.has_coeff() else None)
 
     def set_coeff_direction(self, coeff_dir_val):
         """Set the coefficient direction theta_dot from a Function, or zero it if coeff_dir_val is None."""
@@ -367,6 +407,10 @@ class GeneralRK(TimeStepper):
 #THIS MIGHT NEED TO MODIFIED FOR DIRK/IRK?
         if model.has_coeff():
             residual_grad = inner(self.delta_grad, self.grad_test)*self.dx
+        # the network-weight gradient is d/dtheta of sum_i <mu_i, rhs_Fi> + <muaux_i, rhs_Wi>, the
+        # functional whose coefficient derivative is -residual_grad (L_delta_grad); the weights
+        # have no Argument (vector Real spaces), so it is differentiated by JAX VJPs instead
+        weight_terms = []
         for i in range(nstages):
             residual_mu = inner(self.mui[i][0][0], xhat[0])*self.dx
             residual_mu = residual_mu - self.dt * float(self.b[i])*inner(self.lambda_var, xhat[0])*self.dx
@@ -391,6 +435,7 @@ class GeneralRK(TimeStepper):
 
             rhs_Fi = -model.rhs(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=terms)
             rhs_Fi = replace(rhs_Fi, xi_splits[i])
+            weight_terms.append(action(rhs_Fi, self.mui[i][0][0]))
             derivT_Fi_xk = adjoint(derivative(rhs_Fi, self.xk[0], xtrial[0]))
             if not derivT_Fi_xk.empty():
                 residual_xk = residual_xk -  action(derivT_Fi_xk, self.mui[i][0][0])
@@ -401,6 +446,7 @@ class GeneralRK(TimeStepper):
                     rhs_Wi = rhs_Wi + aux_expressions[var][1]
                 if not (rhs_Wi == 0):
                     rhs_Wi = replace(rhs_Wi, xi_splits[i])
+                    weight_terms.append(action(rhs_Wi, self.mui[i][0][1]))
                     derivT_Wi_xk = adjoint(derivative(rhs_Wi, self.xk[0], xtrial[0]))
                     if not derivT_Wi_xk.empty():
                         residual_xk = residual_xk -  action(derivT_Wi_xk, self.mui[i][0][1])
@@ -430,6 +476,11 @@ class GeneralRK(TimeStepper):
         self.residuals_muaux = residuals_muaux
         self.residual_xk = residual_xk
         self.residual_grad = residual_grad if model.has_coeff() else None
+        # adjoint-weighted stage residuals for the network-weight gradient (see weight_terms); the
+        # ParameterGradient is built on first use, so analytic models never import dimswe.ml
+        self.weights_functional = sum(weight_terms[1:], weight_terms[0]) \
+            if (model.has_network_weights() and weight_terms) else None
+        self._weights_gradient = None
         self.xtrial = xtrial
         self._create_second_order_vars()
         self._second_order_ready = False
@@ -953,6 +1004,32 @@ class GeneralRK(TimeStepper):
 #IDEALLY THIS IS AUX VARS EVALUATED AT XNP1- provides a good initial guess at least?
         #    xnp1[1].assign(self.Fi[-1][0][1])
 
+    def _weights_increment(self):
+        """Return this step's network-weight gradient increment (numpy), or None without weights.
+
+        Differentiates the adjoint-weighted stage residuals (weights_functional) at the current
+        stage values and stage adjoints, by JAX vector-Jacobian products (ParameterGradient).
+        Call after the first-order stage adjoints are solved.
+        """
+        if self.weights_functional is None:
+            return None
+        if self._weights_gradient is None:
+            from .ml.pointwise_operator import ParameterGradient
+            self._weights_gradient = ParameterGradient(self.weights_functional, self.model.get_network_weights())
+        with region("weights gradient increments"):
+            return np.concatenate(self._weights_gradient.compute())
+
+    def _parameter_increment(self, coeff_rhs, weights_rhs):
+        """Join coefficient and weight increments in parameter-vector order (None without parameters)."""
+        if not self.model.has_parameters():
+            return None
+        parts = []
+        if self.model.has_coeff():
+            parts.append(np.asarray(coeff_rhs, dtype=float).reshape(-1))
+        if self.model.has_network_weights():
+            parts.append(np.zeros(self.model.get_weights_size()) if weights_rhs is None else weights_rhs)
+        return np.concatenate(parts)
+
     def take_adjoint_step(self, delta_grad, delta_lambda, lambda_np1, xn, tnp1, dt, stages_slot=None,
                           store_slot=None, checkpoint_slot=None):
         """Take one first-order adjoint step from lambda_{n+1}, for the step that started at xn.
@@ -1003,10 +1080,8 @@ class GeneralRK(TimeStepper):
         if store_slot is not None:
             # stage adjoints, lambda_{n+1} and the solved delta_lambda, for adjoint_slot
             self._store_stage_kind(store_slot, 'adjoint')
-        if self.model.has_coeff():
-            return delta_lambda_rhs, delta_grad_rhs
-        else:
-            return delta_lambda_rhs, None
+        coeff_rhs = delta_grad_rhs if self.model.has_coeff() else None
+        return delta_lambda_rhs, self._parameter_increment(coeff_rhs, self._weights_increment())
 
     def take_tangent_step(self, wnp1, wn, xn, tn, dt, xnp1=None, stages_slot=None, store_slot=None, checkpoint_slot=None):
         """Propagate a tangent-linear perturbation through one step (the boxed terms of eq. 2.11).
@@ -1594,6 +1669,23 @@ class LieSplittingIntegrator():
         """Set the model coefficients from a flattened numpy array on every sub-integrator."""
         for time_integrator in self.time_integrators:
             time_integrator.set_numpy_coeff(coeff_val_arr)
+
+    def set_numpy_parameters(self, values):
+        """Set the coefficients on every sub-integrator and the network weights (once, on the model).
+
+        values is [rank-local flattened coefficients, network weights]. The weights Functions are
+        owned by the model's components and shared by all sub-integrators.
+        """
+        coeff_part, weights_part = split_parameter_vector(self.model, values)
+        if self.model.has_coeff():
+            self.set_numpy_coeff(coeff_part)
+        if self.model.has_network_weights():
+            self.model.set_numpy_weights(weights_part)
+
+    def set_numpy_parameters_direction(self, values):
+        """Set the parameter direction on every sub-integrator (see TimeStepper.set_numpy_parameters_direction)."""
+        for time_integrator in self.time_integrators:
+            time_integrator.set_numpy_parameters_direction(values)
 
     def set_coeff_direction(self, coeff_dir_val):
         """Set the coefficient direction theta_dot on every sub-integrator (None zeroes it)."""
