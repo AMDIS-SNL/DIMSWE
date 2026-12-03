@@ -703,8 +703,14 @@ class AdvectionModel(Model):
         return speed
 
     def get_vector_variable_names(self):
-        """Names of the fields with vector proxies (quantities, velocity), for plotting and workflows."""
-        return list(self.quantities.vector_names) + ['u', 'velocity']
+        """Names of the fields with vector proxies, for plotting and workflows.
+
+        The vector-proxy quantities and their exact-solution and error diagnostics
+        ('<a>_exact', '<a>_error'), the aux velocity 'u' and the 'velocity' diagnostic.
+        """
+        names = list(self.quantities.vector_names)
+        names += [name + suffix for name in self.quantities.vector_names for suffix in ('_exact', '_error')]
+        return names + ['u', 'velocity']
 
     def initialize(self, xn, t, new_params=None):
         """Initialize the state from the initial condition at t0 and project the fixed velocity.

@@ -137,7 +137,12 @@ def test_run_model_with_aux_velocity(tmp_path):
     model = run_model(parameters)
     with h5py.File(tmp_path / 'deformation.h5', 'r') as handle:
         for name in model.get_statistics_list():
-            assert np.all(np.isfinite(np.array(handle[name]))), name
+            values = np.array(handle[name])
+            if name.startswith('l2error_'):
+                # the deformation's exact solution is only known at t0 (and t0 + T, not reached here)
+                assert np.isfinite(values[0]) and np.all(np.isnan(values[1:])), name
+            else:
+                assert np.all(np.isfinite(values)), name
 
 
 def test_max_wavespeed_samples_the_period():

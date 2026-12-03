@@ -288,7 +288,7 @@ def is_vector_quantity(name: str, vector_names: Any = None) -> bool:
 
 
 def is_fixed_field(name: str) -> bool:
-    """True for fields that are data or references, not solutions (FIXED_FIELDS, *_exact, *_error)."""
+    """True for fields that are data or references, not solutions (FIXED_FIELDS, ``*_exact``, ``*_error``)."""
     return name in FIXED_FIELDS or name.endswith(REFERENCE_FIELD_SUFFIXES)
 
 

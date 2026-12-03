@@ -159,6 +159,8 @@ def test_vector_variable_rule():
     """The advection model provides its vector fields; the shallow-water models keep the default names."""
     from dimswe.plotting.plotting import DEFAULT_VECTOR_VARIABLES, vector_variable_names
     model = get_model(get_parameters('tests/advection.cfg'), EmptyLogger())
-    assert set(vector_variable_names(model)) == {'wc', 'wd', 'm', 'u', 'velocity'}
+    vectors = {'wc', 'wd', 'm'}
+    assert set(vector_variable_names(model)) == (vectors | {name + suffix for name in vectors for suffix in ('_exact', '_error')}
+                                                 | {'u', 'velocity'})
     shallow_water = get_model(get_parameters('tests/mtswe-cf.cfg'), EmptyLogger())
     assert vector_variable_names(shallow_water) == list(DEFAULT_VECTOR_VARIABLES)

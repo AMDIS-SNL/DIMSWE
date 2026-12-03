@@ -120,6 +120,10 @@ def plot_advection(parameters, outdir='.'):
     model = get_model(parameters, logger)
     dim = parameters['mesh']['dim']
     vectors = set(vector_variable_names(model))
+
+    def is_vector(name, func=None):
+        """A field is drawn as a vector if the model says so, or if its values are vectors (any shape)."""
+        return name in vectors or (func is not None and len(func.ufl_shape) > 0)
     written = []
     with CheckpointFile(parameters['output']['outfile_name'] + '.h5', 'r') as chkpoint_file:
         mesh = chkpoint_file.load_mesh()
@@ -149,7 +153,8 @@ def plot_advection(parameters, outdir='.'):
                 fields += model.get_aux_var_list()
             fields += model.get_diagnostics_list()
             for name in fields:
-                animate_scalar2D(chkpoint_file, mesh, name, noutput, name + '-mov', name in vectors)
+                first = chkpoint_file.load_function(mesh, name, idx=0)
+                animate_scalar2D(chkpoint_file, mesh, name, noutput, name + '-mov', is_vector(name, first))
                 written.append(os.path.join(outdir, name + '-mov.webp'))
             step = last_exact_output_step(model, parameters)
             if step is not None:
@@ -158,13 +163,13 @@ def plot_advection(parameters, outdir='.'):
                         continue
                     for field, label in ((name, 'final'), (name + '_exact', 'exact')):
                         func = chkpoint_file.load_function(mesh, field, idx=step)
-                        plot_variable(func, name + '-' + label, dim, name in vectors)
+                        plot_variable(func, name + '-' + label, dim, is_vector(field, func))
                         written.append(os.path.join(outdir, name + '-' + label + '.png'))
             if parameters.get('plot', {}).get('static_plots'):
                 for output_step in range(noutput):
                     for name in fields:
                         func = chkpoint_file.load_function(mesh, name, idx=output_step)
-                        plot_variable(func, name + '.' + str(output_step), dim, name in vectors)
+                        plot_variable(func, name + '.' + str(output_step), dim, is_vector(name, func))
         finally:
             os.chdir(cwd)
     return written

@@ -69,7 +69,9 @@ def test_model_setup():
     # the translation velocity u0 * direction / |direction| (u0 = 1), projected into Hdiv
     speed = model.get_max_wavespeed()
     assert abs(speed - 1.0) < 1e-8, speed
-    assert set(model.get_vector_variable_names()) == {'a1c', 'a1d', 'm', 'u', 'velocity'}
+    vectors = {'a1c', 'a1d', 'm'}
+    assert set(model.get_vector_variable_names()) == (vectors | {name + suffix for name in vectors for suffix in ('_exact', '_error')}
+                                                       | {'u', 'velocity'})
     statistics = model.get_statistics_list()
     assert all('energy_' + entry['name'] in statistics for entry in QUANTITIES[2])
     assert model.get_diagnostics_list()[:2] == ['velocity', 'div_velocity']

@@ -272,7 +272,9 @@ def mesh_dimension(parameters, mesh=None):
     Returns None if it cannot be determined yet (a 'file' mesh that has not been loaded).
     """
     if mesh is not None:
-        return mesh.topological_dimension()
+        # a method in older UFL versions, an attribute in newer ones (dimswe.ufl_helpers.ufl_attribute)
+        from .ufl_helpers import ufl_attribute
+        return ufl_attribute(mesh, 'topological_dimension')
     dim = parameters['mesh'].get('dim')
     if dim is not None:
         return dim
