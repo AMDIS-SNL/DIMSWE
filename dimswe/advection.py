@@ -21,8 +21,15 @@ The velocity is the L2 projection of the initial condition's velocity into its s
   any other aux variable (its right-hand side does not depend on the state).
 - 'auto' (default) picks 'fixed' for a steady velocity and 'aux' otherwise (ufl.diff in t).
 
-Both modes use the same L2 projection, so they agree to round-off for steady velocities. Natural
-boundary faces follow in step 5; non-periodic meshes raise NotImplementedError until then.
+Both modes use the same L2 projection, so they agree to round-off for steady velocities.
+
+Boundaries (TODO-advection-model §1.4): on non-periodic meshes every face must be natural
+(model.boundary_conditions; essential faces are rejected). The transport terms get the
+exterior-facet terms of dimswe.transport_operators (BoundaryTrace): the boundary velocity is the
+initial condition's velocity at the current (stage) time, and the exterior value of every quantity
+the initial condition's value at that time (exact inflow data for the ICs with an exact solution),
+or the interior value with model.boundary_data: homogeneous. The densities' outward fluxes are the
+statistics boundary_flux_<dens>, built by the same code.
 
 The cfg is validated by dimswe.advection_config, and the initial conditions are in
 dimswe.advection_initial_conditions.
@@ -31,14 +38,12 @@ import numpy as np
 from firedrake import Function, MixedFunctionSpace, assemble, div, dx, inner, sqrt
 
 from .advection_config import AdvectionConfig, mesh_dimension
-from .dg_forms import UpwindSwitch
+from .dg_forms import BoundaryTrace, UpwindSwitch
 from .dynamics import Dynamics
 from .models import Model
-from .transport_operators import TransportVelocity, lie_derivative
+from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 from .variables import FormVariable, VariablesBase
 
-# The step of the plan that adds a feature which raises NotImplementedError until then.
-PLAN_STEP = {'boundary': 5}
 # Name of the aux velocity variable (model.quantities may not use it, see advection_config).
 VELOCITY_NAME = 'u'
 # Number of sample times over one period of a time-dependent velocity for get_max_wavespeed.
@@ -136,6 +141,8 @@ class AdvectionDynamics(Dynamics):
         initcond: the AdvectionIC (provides the velocity).
         velocity_mode: 'fixed' or 'aux'.
         logger: the logger.
+        boundary: the MetriplecticBCConfig of the mesh (natural faces only), or None for a fully
+            periodic mesh.
 
     Attributes:
         velocity_space: the space of the velocity (Hdiv or DGV, see AdvectionConfig).
@@ -145,7 +152,7 @@ class AdvectionDynamics(Dynamics):
         switch: the UpwindSwitch of every upwinded trace.
     """
 
-    def __init__(self, parameters, mesh, spaces, quantities, initcond, velocity_mode, logger):
+    def __init__(self, parameters, mesh, spaces, quantities, initcond, velocity_mode, logger, boundary=None):
         if velocity_mode not in ('fixed', 'aux'):
             raise ValueError("the velocity mode must be 'fixed' or 'aux' (resolved from 'auto'), got " + repr(velocity_mode))
         self.mesh = mesh
@@ -156,6 +163,10 @@ class AdvectionDynamics(Dynamics):
         self.logger = logger
         self.velocity_mode = velocity_mode
         self.switch = UpwindSwitch.from_parameters(parameters['spatial-discretization'])
+        self.boundary = boundary
+        # facet measure of the natural faces (fixed quadrature degree, as for CF/LP), or None
+        self.boundary_measure = None if boundary is None else boundary.natural_measure()
+        self.homogeneous_data = boundary is not None and boundary.boundary_data == 'homogeneous'
         self.forcing_terms = []
         self.coeffspacelist = []
         self.coefflist = []
@@ -302,6 +313,34 @@ class AdvectionDynamics(Dynamics):
         if self.has_aux and VELOCITY_NAME in x:
             x[VELOCITY_NAME].assign(self.velocity)
 
+    def boundary_trace(self, name, a, t):
+        """The BoundaryTrace of quantity name on the natural faces at the time t, or None without boundary.
+
+        The boundary velocity is the initial condition's velocity at t (also in the aux mode: the
+        same values as the projected aux velocity, without its projection error); the exterior value
+        is the initial condition's value of the quantity at t, or None (the interior value a) with
+        boundary_data: homogeneous.
+        """
+        if self.boundary_measure is None:
+            return None
+        values = self.initcond.get_value(self.mesh, t)
+        exterior = None if self.homogeneous_data else values[name]
+        return BoundaryTrace(self.boundary_measure, values[VELOCITY_NAME], exterior)
+
+    def boundary_flux(self, name, a, t):
+        """The outward flux form of the density name through the natural faces at t (0 without boundary).
+
+        The boundary terms of its weak Lie derivative tested with 1, built by the same code as the
+        right-hand side (boundary_transport_terms), so the flux equals the rate of loss of its total
+        to round-off.
+        """
+        trace = self.boundary_trace(name, a, t)
+        if trace is None:
+            return 0
+        var = self.vars.get_variable(name)
+        one = Function(var.space(self.spaces)).assign(1.0)
+        return boundary_transport_terms(var.form, trace, a, one, self.switch, self.spaces.n)
+
     def rhs(self, xvars, t, coeff, xhats, terms='all'):
         """sum over the quantities of (ahat, L_u a), with the time steppers' convention M dx/dt = -rhs.
 
@@ -320,8 +359,9 @@ class AdvectionDynamics(Dynamics):
         velocity = self.transport_velocity(xvars)
         rhs = 0
         for var in self.vars.variables:
-            term = lie_derivative(var.form, velocity, xvars[var.name], xhats[var.name], self.switch, self.spaces.n,
-                                  self.spaces.dx, self.spaces.dS)
+            a = xvars[var.name]
+            term = lie_derivative(var.form, velocity, a, xhats[var.name], self.switch, self.spaces.n,
+                                  self.spaces.dx, self.spaces.dS, boundary=self.boundary_trace(var.name, a, t))
             rhs = term if isinstance(rhs, int) else rhs + term
         return rhs
 
@@ -481,16 +521,19 @@ class AdvectionStatistics:
       its nodal values (not the pointwise extrema of the polynomial);
     - l2error_<a> = || a - a_exact(t) || when the initial condition has an exact solution, NaN at
       times where it is not known (advection-deformation: only at t0 and t0 + T);
-    - <dens>_cellmean_min/max, <dens>_cellmin_min/max (densities), from CellPositivity.
+    - <dens>_cellmean_min/max, <dens>_cellmin_min/max (densities), from CellPositivity;
+    - boundary_flux_<dens> (densities, natural faces): the outward flux through the natural faces,
+      equal to the rate of loss of total_<dens> (AdvectionDynamics.boundary_flux).
 
     Args:
         spaces: the DeRhamComplex.
         quantities: the AdvectedQuantitySet.
         initcond: the AdvectionIC.
         nstat: number of statistics samples.
+        dynamics: the AdvectionDynamics (for the boundary fluxes); None: no boundary fluxes.
     """
 
-    def __init__(self, spaces, quantities, initcond, nstat):
+    def __init__(self, spaces, quantities, initcond, nstat, dynamics=None):
         from .positivity import CellPositivity
         self.spaces = spaces
         self.quantities = quantities
@@ -504,6 +547,10 @@ class AdvectionStatistics:
                 names += ['total_' + name, 'min_' + name, 'max_' + name]
             if self.has_exact:
                 names.append('l2error_' + name)
+        self.dynamics = dynamics
+        self.has_boundary = dynamics is not None and dynamics.boundary_measure is not None
+        if self.has_boundary:
+            names += ['boundary_flux_' + name for name in quantities.density_names]
         self.positivity = CellPositivity(spaces, quantities, quantities.density_names, spaces.dx)
         names += self.positivity.statistic_names()
         self.statistic_names = names
@@ -537,6 +584,11 @@ class AdvectionStatistics:
             for name in self.quantities.varlist:
                 difference = xn[name] - exact[name]
                 self.error_forms['l2error_' + name] = inner(difference, difference) * dx
+        self.flux_forms = {}
+        if self.has_boundary:
+            for name in self.quantities.density_names:
+                # 0 for zero boundary data (no flux)
+                self.flux_forms['boundary_flux_' + name] = self.dynamics.boundary_flux(name, xn[name], t)
         self.positivity.create(xn)
 
     def _dof_extrema(self, name):
@@ -556,6 +608,8 @@ class AdvectionStatistics:
             low, high = self._dof_extrema(name)
             self.statistics['min_' + name][stat_step] = low
             self.statistics['max_' + name][stat_step] = high
+        for name, form in self.flux_forms.items():
+            self.statistics[name][stat_step] = 0.0 if isinstance(form, int) else assemble(form)
         if self.error_forms:
             known = exact_at(self.initcond, _time_value(self.t))
             for name, form in self.error_forms.items():
@@ -575,9 +629,9 @@ class AdvectionModel(Model):
         mesh: optional existing mesh (for example loaded from a checkpoint).
 
     Raises:
-        ValueError: invalid cfg (see AdvectionConfig and the initial conditions), or
-            velocity_mode: fixed with a time-dependent velocity.
-        NotImplementedError: natural boundary faces (step 5 of the plan).
+        ValueError: invalid cfg (see AdvectionConfig and the initial conditions), invalid boundary
+            conditions (missing faces, essential faces), or velocity_mode: fixed with a
+            time-dependent velocity.
     """
 
     def create_initcond(self, parameters):
@@ -594,24 +648,33 @@ class AdvectionModel(Model):
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
         self.config = self.initcond.config
-        if self.config.boundary_conditions or not self._is_fully_periodic(parameters):
-            raise NotImplementedError("natural boundary faces of the advection model are step "
-                                      + str(PLAN_STEP['boundary']) + " of TODO-advection-model.md; use a fully "
-                                      "periodic mesh")
+        self.boundary = self._boundary_config(parameters)
         self.velocity_mode = self._resolve_velocity_mode()
         self.quantities = AdvectedQuantitySet(self.spaces, self.config)
         self.dynamics = AdvectionDynamics(parameters, self.mesh, self.spaces, self.quantities, self.initcond,
-                                          self.velocity_mode, logger)
+                                          self.velocity_mode, logger, boundary=self.boundary)
         self.has_dynamics_statistics = has_dynamics_statistics
         if has_dynamics_statistics:
             nstat = parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1
-            self.statistics = AdvectionStatistics(self.spaces, self.quantities, self.initcond, nstat)
+            self.statistics = AdvectionStatistics(self.spaces, self.quantities, self.initcond, nstat,
+                                                  dynamics=self.dynamics)
             self.diagnostics = AdvectionDiagnostics(self.spaces, self.dynamics, self.initcond)
 
-    def _is_fully_periodic(self, parameters):
-        """True if every direction of the mesh is periodic (no boundary faces)."""
-        periodic = getattr(self.mesh, 'periodic_directions', ()) or ()
-        return len(periodic) == self.config.dim
+    def _boundary_config(self, parameters):
+        """The boundary-condition config of the mesh (natural faces only), or None for a mesh without faces.
+
+        Reuses the CF/LP parser (MetriplecticBCConfig): every face of the mesh needs a type, and
+        essential faces are rejected (also by AdvectionConfig).
+
+        Raises:
+            ValueError: missing or unknown faces, essential faces, or boundary conditions on a
+                fully periodic mesh.
+        """
+        from .metriplectic_bcs import MetriplecticBCConfig
+        config = MetriplecticBCConfig.from_parameters(parameters, self.mesh, None)
+        if not config.natural_faces:
+            return None
+        return config
 
     def _resolve_velocity_mode(self):
         """The velocity mode: 'auto' is 'fixed' for a steady velocity and 'aux' otherwise.

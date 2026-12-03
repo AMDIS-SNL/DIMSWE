@@ -707,6 +707,29 @@ Per quantity `a`:
        discretization accuracy;
      - the mass budget equals the boundary flux to round-off;
      - essential faces raise.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`metriplectic_bcs.MetriplecticBCConfig.from_parameters`:** accepts `variables=None`
+       (models without a momentum variable). Essential faces are then a `ValueError`.
+     - **`AdvectionModel._boundary_config`:** reuses that parser (every face needs a type), with a
+       fixed boundary quadrature degree.
+     - **`AdvectionDynamics.boundary_trace`:** `BoundaryTrace(natural measure, u_ic(t), a_ic(t))`,
+       or a `None` exterior value with `boundary_data: homogeneous`. `t` is the time stepper's
+       Constant, so the stages get their own times.
+       - The boundary velocity is the analytic IC velocity also in the aux mode; the interior
+         transport uses the projected aux velocity.
+       - The budget identity holds because the flux statistic uses the same boundary velocity
+         and the interior facet terms cancel for any velocity.
+     - **`AdvectionDynamics.boundary_flux`:** the density's boundary terms tested with 1
+       (`boundary_transport_terms`), giving `boundary_flux_<dens>` in `AdvectionStatistics`.
+     - **Tests** (`tests/unit/test_advection_boundaries.py`):
+       - the boundary configuration: essential, missing and periodic cases are errors;
+       - the mass budget equals the boundary flux to round-off (1D, 2D, homogeneous data);
+       - translation out through a face in 1D and 2D: the error drops by more than 2.5 per
+         refinement, and the total changes by the time-integrated flux;
+       - the 2D bounded rotation converges;
+       - a cosine-amplitude rotation (aux mode) on a bounded mesh keeps the budget identity.
+
+       `test_advection_dynamics.py`: bounded meshes no longer raise; missing faces do.
 6. **Run/plot integration:**
    - the example cfgs, `plot_advection.py`, the `plot_model.py` branch, and the vector hook in
      `plot_adv_dens.py`;

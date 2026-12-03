@@ -56,6 +56,9 @@ class MetriplecticBCConfig:
     def from_parameters(cls, parameters, mesh, variables):
         """Parse and validate model.boundary_conditions and model.boundary_data for a mesh.
 
+        variables is the model's FormVariableSet, or None for models without a momentum variable
+        (the advection model), which allow natural faces only.
+
         Raises:
             ValueError: unknown or missing faces, invalid BC types or data modes, and essential
                 faces on a model whose momentum variable has no trace (LP: all its variables are
@@ -87,6 +90,9 @@ class MetriplecticBCConfig:
             return cls({}, {}, mode, degree)
         face_bcs = parse_boundary_conditions(bc_cfg, registry)
         essential = [name for name, bc in face_bcs.items() if bc == 'essential']
+        if essential and variables is None:
+            raise ValueError("essential boundary conditions on " + str(essential) + " are not supported by this "
+                             "model; use natural faces")
         if essential and not variables.momentum.has_trace:
             raise ValueError("essential boundary conditions on " + str(essential) + ": the variables of this model "
                              "are n-forms (DG) without a trace; use natural faces")
