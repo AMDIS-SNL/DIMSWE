@@ -635,6 +635,37 @@ Per quantity `a`:
      - `auto` picks `fixed` for time-independent ICs and `aux` otherwise;
      - aux and fixed give identical results for a time-independent velocity;
      - gradient and HVP Taylor tests through the aux velocity.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`AdvectionDynamics` (aux mode):**
+       - an aux space with `u` (the velocity space); `compute_aux_expressions` gives
+         `(û, u) = (û, u_ic(t))`, with `t` the time stepper's Constant, which the stage
+         substitution maps to `t + c_i dt`;
+       - the aux variable is reported through `get_dfdx_aux_var_list` and selected only by the
+         `model` term;
+       - `transport_velocity` uses `x['u']` in the aux mode and the fixed Function otherwise.
+     - **One projection for both modes:** `project_velocity(t, target)` is the L2 projection
+       (`harmonic_forms.l2_project`), the same as the aux solve. `initialize` uses it too
+       (step 2 interpolated where it could), so the fixed and aux modes agree to round-off for
+       steady velocities. In the aux mode `initialize` also writes the initial guess into `x['u']`.
+     - **Mode resolution:** `auto` → `fixed` for steady velocities, `aux` otherwise. `fixed` with a
+       time-dependent velocity is a `ValueError`, since it would freeze the velocity at `t0`.
+     - **`get_max_wavespeed`:** in the aux mode it samples `WAVESPEED_SAMPLES` times over the
+       IC's velocity period (`velocity_sample_times`), because a ramp amplitude vanishes at `t0`.
+       `AdvectionModel.get_max_wavespeed` raises for a zero velocity (no CFL step).
+     - **Diagnostics:** the `velocity` diagnostic is the projection of `u_ic` at the output time.
+       The aux variable of the state holds the last stage's value, which is not the value at the
+       output time.
+     - **Tests** (`tests/unit/test_advection_velocity.py`):
+       - `auto` detection; `fixed` with a time-dependent velocity is an error;
+       - every RK4 stage's aux velocity is the projection of `u_ic(t_n + c_i dt)`;
+       - aux and fixed give the same steps for a steady velocity;
+       - exact density total with a time-dependent velocity, and the `velocity` diagnostic;
+       - `run_model` in the aux mode;
+       - the wavespeed sampling;
+       - IC gradient and HVP Taylor tests through the aux velocity.
+
+       `tests/gradient_helpers.build_model` / `setup_problem` take an optional `parameters`
+       dict. `test_advection_dynamics.py` was updated: the aux mode no longer raises.
 4. **Statistics and diagnostics:**
    - the full `AdvectionStatistics` and `AdvectionDiagnostics` (§4.5, §4.6);
    - tests:

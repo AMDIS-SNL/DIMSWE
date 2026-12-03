@@ -4,7 +4,7 @@ The tests check, on fully periodic meshes with a steady velocity (the fixed velo
 
 - model setup: get_model dispatch, the state spaces, no aux variables or coefficients, the
   velocity projected by initialize, get_max_wavespeed, the vector-variable names, and the
-  NotImplementedError of the features of later steps (aux velocity mode, natural faces);
+  errors for natural faces (a later step) and a frozen time-dependent velocity;
 - the right-hand side equals the sum of the lie_derivative terms of the quantities;
 - the weak right-hand side equals the strong Lie derivative for continuous fields (every
   quantity type in 1D, 2D (both complexes) and 3D, with an H(div) and a DGV velocity);
@@ -75,13 +75,10 @@ def test_model_setup():
 
 
 def test_features_of_later_steps_raise():
-    """The aux velocity mode and natural faces are later steps of the plan (NotImplementedError)."""
-    parameters = make_advection_parameters(2, ic='advection-translation', velocity_mode='aux')
-    with pytest.raises(NotImplementedError):
-        get_model(parameters, EmptyLogger())
-    deformation = make_advection_parameters(2, ic='advection-deformation')   # time-dependent velocity
-    with pytest.raises(NotImplementedError):
-        get_model(deformation, EmptyLogger())
+    """Natural faces are a later step of the plan (NotImplementedError); a frozen time-dependent velocity is an error."""
+    fixed = make_advection_parameters(2, ic='advection-deformation', velocity_mode='fixed')
+    with pytest.raises(ValueError):
+        get_model(fixed, EmptyLogger())
     bounded = make_advection_parameters(2, ic='advection-translation', periodic=False)
     with pytest.raises(NotImplementedError):
         get_model(bounded, EmptyLogger())

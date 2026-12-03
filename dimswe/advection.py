@@ -10,12 +10,18 @@ prescribed velocity u from the initial condition:
 - AdvectionDiagnostics, AdvectionStatistics: minimal versions (the velocity field and the energy
   norm of every quantity); the full sets follow in step 4 of the plan.
 
-The velocity is projected into its space ('hdiv' or 'dgv', model.velocity_space). In the fixed
-mode it is one Function, projected once from the initial condition in initialize; the aux mode
-(velocity as an auxiliary variable, for time-dependent velocities) follows in step 3, and
-velocity_mode 'aux' (or 'auto' with a time-dependent velocity) raises NotImplementedError until
-then. Natural boundary faces follow in step 5; non-periodic meshes raise NotImplementedError until
-then.
+The velocity is the L2 projection of the initial condition's velocity into its space ('hdiv' or
+'dgv', model.velocity_space), in one of two modes (model.velocity_mode, TODO-advection-model §1.3):
+
+- 'fixed': one Function, projected once in initialize (steady velocities);
+- 'aux': an auxiliary variable 'u' with the data-only equation (uhat, u) = (uhat, u_ic(t)). The
+  explicit RK stage substitution maps t to the stage times, so every stage is transported by the
+  velocity at its own time, and the adjoint, tangent-linear and second-order solves treat it like
+  any other aux variable (its right-hand side does not depend on the state).
+- 'auto' (default) picks 'fixed' for a steady velocity and 'aux' otherwise (ufl.diff in t).
+
+Both modes use the same L2 projection, so they agree to round-off for steady velocities. Natural
+boundary faces follow in step 5; non-periodic meshes raise NotImplementedError until then.
 
 The cfg is validated by dimswe.advection_config, and the initial conditions are in
 dimswe.advection_initial_conditions.
@@ -31,7 +37,11 @@ from .transport_operators import TransportVelocity, lie_derivative
 from .variables import FormVariable, VariablesBase
 
 # The step of the plan that adds a feature which raises NotImplementedError until then.
-PLAN_STEP = {'aux': 3, 'boundary': 5}
+PLAN_STEP = {'boundary': 5}
+# Name of the aux velocity variable (model.quantities may not use it, see advection_config).
+VELOCITY_NAME = 'u'
+# Number of sample times over one period of a time-dependent velocity for get_max_wavespeed.
+WAVESPEED_SAMPLES = 9
 
 
 class AdvectedQuantitySet(VariablesBase):
@@ -114,7 +124,7 @@ class AdvectionDynamics(Dynamics):
     """Dynamics of the advection model: d a/dt + L_u a = 0 for every quantity a.
 
     The state space is the mixed space of the quantities. There are no coefficients and no forcing
-    terms; the aux space is empty in the fixed velocity mode.
+    terms. The aux space holds the velocity 'u' in the aux mode and is empty in the fixed mode.
 
     Args:
         parameters: the cfg dict; reads spatial-discretization (alpha_s, upwind_switch,
@@ -123,19 +133,20 @@ class AdvectionDynamics(Dynamics):
         spaces: the DeRhamComplex.
         quantities: the AdvectedQuantitySet.
         initcond: the AdvectionIC (provides the velocity).
-        velocity_mode: 'fixed' (the only mode in this step) or 'aux'.
+        velocity_mode: 'fixed' or 'aux'.
         logger: the logger.
 
     Attributes:
         velocity_space: the space of the velocity (Hdiv or DGV, see AdvectionConfig).
-        velocity: in the fixed mode, the velocity Function (projected in initialize).
+        velocity: the velocity Function projected at t0 in initialize. In the fixed mode it
+            transports the quantities; in the aux mode it is only the initial guess of the aux
+            variable.
         switch: the UpwindSwitch of every upwinded trace.
     """
 
     def __init__(self, parameters, mesh, spaces, quantities, initcond, velocity_mode, logger):
-        if velocity_mode != 'fixed':
-            raise NotImplementedError("the advection model's aux velocity mode (time-dependent velocities) is step "
-                                      + str(PLAN_STEP['aux']) + " of TODO-advection-model.md")
+        if velocity_mode not in ('fixed', 'aux'):
+            raise ValueError("the velocity mode must be 'fixed' or 'aux' (resolved from 'auto'), got " + repr(velocity_mode))
         self.mesh = mesh
         self.spaces = spaces
         self.vars = quantities
@@ -149,19 +160,23 @@ class AdvectionDynamics(Dynamics):
         self.coefflist = []
         self.xvarlist = list(quantities.varlist)
         self.xspacelist = list(quantities.spacelist)
-        self.auxvarlist = []
-        self.auxspacelist = []
-        self.fullvarlist = self.xvarlist + self.auxvarlist
-        self.fullspacelist = self.xspacelist + self.auxspacelist
-        self.has_aux = False
-        self.has_coeff = False
         self.dx = spaces.dx
         self.velocity_space = quantities.config.velocity_function_space(spaces)
-        self.velocity = Function(self.velocity_space, name='u')
+        self.velocity = Function(self.velocity_space, name=VELOCITY_NAME)
+        self.auxvarlist = [VELOCITY_NAME] if velocity_mode == 'aux' else []
+        self.auxspacelist = [self.velocity_space] if velocity_mode == 'aux' else []
+        self.fullvarlist = self.xvarlist + self.auxvarlist
+        self.fullspacelist = self.xspacelist + self.auxspacelist
+        self.has_aux = velocity_mode == 'aux'
+        self.has_coeff = False
         self.xspace = MixedFunctionSpace(self.xspacelist)
         self.x_size = self.xspace.dim()
-        self.auxspace = None
-        self.aux_size = 0
+        if self.has_aux:
+            self.auxspace = MixedFunctionSpace(self.auxspacelist)
+            self.aux_size = self.auxspace.dim()
+        else:
+            self.auxspace = None
+            self.aux_size = 0
         self.coeffspace = None
         self.coeff_size = 0
         self.fullspace = MixedFunctionSpace(self.fullspacelist)
@@ -169,44 +184,82 @@ class AdvectionDynamics(Dynamics):
 
     # --- variables and spaces ------------------------------------------------------------------
 
+    @staticmethod
+    def _model_terms(terms):
+        """True if terms selects the model (the only term of the advection model)."""
+        return terms == 'all' or 'model' in terms
+
     def get_aux_var_list(self, terms='all'):
-        """The aux variable names: none in the fixed velocity mode."""
-        return []
+        """The aux variable names: ['u'] in the aux velocity mode (for the model terms), else none."""
+        return list(self.auxvarlist) if self._model_terms(terms) else []
 
     def get_q_aux_var_list(self, terms='all'):
         """No bracket aux variables."""
         return []
 
     def get_dfdx_aux_var_list(self, terms='all'):
-        """No functional-derivative aux variables (the aux velocity follows in step 3)."""
-        return []
+        """The aux velocity (aux mode), listed with the 'functional derivative' aux variables."""
+        return self.get_aux_var_list(terms)
+
+    def prescribed_velocity(self, t):
+        """The initial condition's velocity at the time t (a UFL expression in t)."""
+        from firedrake import SpatialCoordinate
+        return self.initcond.velocity(list(SpatialCoordinate(self.mesh)), t)
 
     def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
-        """No aux equations in the fixed velocity mode."""
-        return {}
+        """The aux velocity equation (uhat, u) = (uhat, u_ic(t)) in the aux mode, else none.
+
+        t is the time stepper's time Constant, which the stage substitution maps to the stage
+        times; the right-hand side does not depend on the state.
+        """
+        if not (self.has_aux and self._model_terms(terms)):
+            return {}
+        uhat, u = xhats[VELOCITY_NAME], x[VELOCITY_NAME]
+        return {VELOCITY_NAME: [inner(uhat, u) * self.dx, inner(uhat, self.prescribed_velocity(t)) * self.dx]}
 
     def compute_q_expressions(self, x, t, coeff, xhats, terms='all'):
         """No bracket aux equations."""
         return {}
 
     def compute_dfdx_expressions(self, x, t, coeff, xhats, terms='all'):
-        """No functional-derivative aux equations."""
-        return {}
+        """The aux velocity equation (see compute_aux_expressions)."""
+        return self.compute_aux_expressions(x, t, coeff, xhats, terms)
 
-    def get_max_wavespeed(self, name=None):
-        """The maximum speed |u| of the velocity, sampled at the nodes of a DG space (all ranks).
+    def project_velocity(self, t, target):
+        """L2-project the initial condition's velocity at time t into target (a Function in the velocity space).
 
-        H(div) degrees of freedom are fluxes, not velocities, so |u| is interpolated into a DG
-        space of the velocity's degree first (a nodal sample, a lower bound of the true maximum).
+        The same projection as the aux solve, so the fixed and aux modes agree for steady velocities.
         """
+        from firedrake import Constant
+        from .harmonic_forms import l2_project
+        time = t if hasattr(t, 'ufl_shape') else Constant(float(t))
+        return l2_project(self.prescribed_velocity(time), target)
+
+    def _max_speed(self, u):
+        """max |u| at the nodes of a DG space (all ranks); H(div) dofs are fluxes, not velocities."""
         from firedrake import FunctionSpace
-        u = self.velocity
         speed = abs(u) if self.vars.dim == 1 else sqrt(inner(u, u))
         degree = max(self.spaces.order, 1)
         sample = Function(FunctionSpace(self.mesh, 'DG', degree)).interpolate(speed)
         values = np.asarray(sample.dat.data_ro).reshape(-1)
         local = float(values.max()) if values.size else 0.0
         return self.mesh.comm.allreduce(local, op=_mpi_max())
+
+    def get_max_wavespeed(self, name=None):
+        """The maximum speed |u| of the velocity, sampled at the nodes of a DG space (all ranks).
+
+        H(div) degrees of freedom are fluxes, not velocities, so |u| is interpolated into a DG
+        space of the velocity's degree first (a nodal sample, a lower bound of the true maximum).
+        A time-dependent velocity is sampled at the initial condition's velocity_sample_times
+        (WAVESPEED_SAMPLES times over one period, where the IC has one), since it may vanish at
+        t0 (the ramp amplitude).
+        """
+        if not self.has_aux:
+            return self._max_speed(self.velocity)
+        sample = Function(self.velocity_space)
+        speeds = [self._max_speed(self.project_velocity(time, sample))
+                  for time in self.initcond.velocity_sample_times(WAVESPEED_SAMPLES)]
+        return max(speeds)
 
     def set_coeffs(self, parameters, coeff):
         """No coefficients."""
@@ -223,19 +276,30 @@ class AdvectionDynamics(Dynamics):
     # --- the equations -------------------------------------------------------------------------
 
     def transport_velocity(self, xvars):
-        """The velocity that transports the quantities (the fixed Function), as a TransportVelocity."""
+        """The velocity that transports the quantities, as a TransportVelocity.
+
+        The aux variable xvars['u'] in the aux mode (stage-substituted by the time steppers), the
+        fixed Function otherwise.
+        """
+        if self.has_aux:
+            return TransportVelocity.from_field(xvars[VELOCITY_NAME])
         return TransportVelocity.from_field(self.velocity)
 
     def initialize(self, x, varexpr):
-        """Put the initial values into the state and project the velocity once (fixed mode).
+        """Put the initial values into the state and project the velocity at t0.
+
+        In the aux mode the projected velocity is also written into the aux sub-Function 'u' of
+        x, if present (the initial guess, and the value written at output step 0).
 
         Args:
-            x: dict name -> state sub-Function.
+            x: dict name -> state (and aux) sub-Function.
             varexpr: the initial condition's get_value(mesh, t0) (quantities and 'u').
         """
-        from .harmonic_forms import interpolate_or_project
+        from .harmonic_forms import l2_project
         self.vars.initialize(varexpr, x)
-        interpolate_or_project(varexpr['u'], self.velocity_space, target=self.velocity)
+        l2_project(varexpr[VELOCITY_NAME], self.velocity)
+        if self.has_aux and VELOCITY_NAME in x:
+            x[VELOCITY_NAME].assign(self.velocity)
 
     def rhs(self, xvars, t, coeff, xhats, terms='all'):
         """sum over the quantities of (ahat, L_u a), with the time steppers' convention M dx/dt = -rhs.
@@ -272,11 +336,12 @@ def _mpi_max():
 
 
 class AdvectionDiagnostics:
-    """Diagnostics of the advection model (minimal version, TODO-advection-model step 2).
+    """Diagnostics of the advection model (minimal version, TODO-advection-model steps 2-3).
 
-    Fields: 'velocity' (the velocity at the output time, in the velocity space) and
-    'div_velocity' (its divergence, projected into DG). The exact-solution and positivity fields
-    follow in step 4.
+    Fields: 'velocity' (the velocity at the output time, in the velocity space: the fixed Function,
+    or in the aux mode the projection of u_ic at the current time, since the aux variable of the
+    state holds the last stage's value) and 'div_velocity' (its divergence, projected into DG). The
+    exact-solution and positivity fields follow in step 4.
     """
 
     def __init__(self, spaces, dynamics):
@@ -304,10 +369,13 @@ class AdvectionDiagnostics:
         self.t = t
 
     def compute_diagnostics(self):
-        """Copy the velocity and project its divergence into DG (exact for H(div), cellwise for DGV)."""
+        """The velocity at the current time, and its divergence projected into DG."""
         from .harmonic_forms import l2_project
-        self.vars['velocity'].assign(self.dynamics.velocity)
-        u = self.dynamics.velocity
+        if self.dynamics.has_aux:
+            self.dynamics.project_velocity(self.t, self.vars['velocity'])
+        else:
+            self.vars['velocity'].assign(self.dynamics.velocity)
+        u = self.vars['velocity']
         divergence = u.dx(0) if self.dynamics.vars.dim == 1 else div(u)
         l2_project(divergence, self.vars['div_velocity'])
 
@@ -363,9 +431,9 @@ class AdvectionModel(Model):
         mesh: optional existing mesh (for example loaded from a checkpoint).
 
     Raises:
-        ValueError: invalid cfg (see AdvectionConfig and the initial conditions).
-        NotImplementedError: features of later steps of the plan (the aux velocity mode for
-            time-dependent velocities, natural boundary faces).
+        ValueError: invalid cfg (see AdvectionConfig and the initial conditions), or
+            velocity_mode: fixed with a time-dependent velocity.
+        NotImplementedError: natural boundary faces (step 5 of the plan).
     """
 
     def create_initcond(self, parameters):
@@ -404,19 +472,28 @@ class AdvectionModel(Model):
     def _resolve_velocity_mode(self):
         """The velocity mode: 'auto' is 'fixed' for a steady velocity and 'aux' otherwise.
 
-        Raises NotImplementedError for 'aux' (step 3 of the plan).
+        Raises:
+            ValueError: 'fixed' for a time-dependent velocity (it would be frozen at t0).
         """
         mode = self.config.velocity_mode
+        steady = self.initcond.velocity_is_steady(self.mesh)
         if mode == 'auto':
-            mode = 'fixed' if self.initcond.velocity_is_steady(self.mesh) else 'aux'
-        if mode == 'aux':
-            raise NotImplementedError("time-dependent velocities need the aux velocity mode, step "
-                                      + str(PLAN_STEP['aux']) + " of TODO-advection-model.md")
+            mode = 'fixed' if steady else 'aux'
+        if mode == 'fixed' and not steady:
+            raise ValueError("model.velocity_mode: fixed needs a steady velocity, but the velocity of "
+                             + type(self.initcond).__name__ + " depends on time; use 'aux' or 'auto'")
         return mode
 
     def get_max_wavespeed(self):
-        """The maximum speed of the (initialized) velocity, for dt_type: cfl."""
-        return self.dynamics.get_max_wavespeed()
+        """The maximum speed of the velocity, for dt_type: cfl (see AdvectionDynamics.get_max_wavespeed).
+
+        Raises:
+            ValueError: a zero velocity (no CFL time step).
+        """
+        speed = self.dynamics.get_max_wavespeed()
+        if not speed > 0:
+            raise ValueError("dt_type: cfl needs a nonzero velocity; the advection velocity vanishes at its sample times")
+        return speed
 
     def get_vector_variable_names(self):
         """Names of the fields with vector proxies (quantities, velocity), for plotting and workflows."""
@@ -426,7 +503,7 @@ class AdvectionModel(Model):
         """Initialize the state from the initial condition at t0 and project the fixed velocity.
 
         Args:
-            xn: dict name -> state sub-Function.
+            xn: dict name -> state (and aux) sub-Function.
             t: the time Constant (set to t0).
             new_params: optional new initial-condition parameters (profiles only).
         """

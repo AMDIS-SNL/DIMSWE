@@ -47,13 +47,17 @@ def flat(function):
     return create_flattened_numpy_arr_from_mixed_function(function).copy()
 
 
-def build_model(cfg=DEFAULT_CFG):
+def build_model(cfg=DEFAULT_CFG, parameters=None):
     """Build a model and timestepper from a cfg file and initialize the state and coefficients.
+
+    parameters, if given, is used instead of reading cfg (for parameter dictionaries built in a
+    test, such as tests/conftest.make_advection_parameters).
 
     Returns a namespace with parameters, logger, model, timestepper, dt, the coefficient Function
     (coeff, coeff_sub), and the initial state and time (x0, x0_sub, t0).
     """
-    parameters = get_parameters(cfg)
+    if parameters is None:
+        parameters = get_parameters(cfg)
     logger = EmptyLogger()
     model = get_model(parameters, logger, has_dynamics_statistics=False)
     coeff, coeff_sub, _ = model.get_coeff_var('coeff')
@@ -77,16 +81,18 @@ def build_model(cfg=DEFAULT_CFG):
     )
 
 
-def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG):
+def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG, parameters=None):
     """Build an adjoint optimization problem whose truth is the unperturbed model trajectory.
 
     The truth is integrated for nsteps from the cfg's initial condition and coefficients. With
     obs_steps None, the loss is the final-state L2Objective; otherwise it is an
     ObservationL2Objective comparing at obs_steps, optionally with per-variable weights.
 
+    parameters, if given, replaces the cfg file (see build_model).
+
     Returns the build_model namespace extended with objective and optimizer.
     """
-    setup = build_model(cfg)
+    setup = build_model(cfg, parameters=parameters)
     xns, xn_subs, tns = create_states(setup.model, nsteps)
     compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
     if obs_steps is None:

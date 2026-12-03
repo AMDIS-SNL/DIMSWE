@@ -556,6 +556,17 @@ class AdvectionIC(IC):
         """The times at which exact() is the exact solution: None for every time (or no exact solution)."""
         return None
 
+    def velocity_time_scale(self):
+        """The time scale over which the velocity changes (its period); None for a steady velocity's IC default."""
+        return getattr(self, 'period', None)
+
+    def velocity_sample_times(self, n):
+        """n times over one velocity period from t0 (just t0 without a period), for wave-speed estimates."""
+        period = self.velocity_time_scale()
+        if period is None or n <= 1:
+            return [self.t0]
+        return [self.t0 + period * i / (n - 1) for i in range(n)]
+
     def exact_value(self, spec, X, t):
         """The exact solution of spec at (t, X), or None if unknown; implemented by subclasses."""
         return None
