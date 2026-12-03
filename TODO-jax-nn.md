@@ -386,6 +386,52 @@ analytic TSWE energy density in `hamiltonians.py` splits into three parts:
   Wire it into `MetriplecticModel.__init__` and `AdvDensH1Model.__init__` next to the `tswe` and
   `mtswe` branches.
 
+**Status: implemented for the metriplectic (CF and LP) models.**
+
+- *Modules.* `dimswe/neural_hamiltonians.py` holds the config parsing (no JAX: bad blocks fail on
+  any Firedrake, unknown keys are rejected) and `NeuralThermalShallowWater_Hamiltonian_CF`/`_LP`,
+  a mixin over the analytic classes. `dimswe/ml/energies.py` holds `LearnedEnergyDensity`
+  e(h, S[, b]) and `energy_network`.
+- *One kernel set.* The energy, `B_h` and `B_S` operators come from one `PointwiseKernels`:
+  `B` are its `feature_derivative(0/1)`. So the chain rule through the energy reproduces exactly
+  the `B` operators, and the adjoint's second derivatives are its feature derivatives as well.
+  Scalar operators avoid indexing a vector operator.
+- *Energy scale and features.*
+  - The density is `g H0² · NN`; `residual_scale` multiplies it outside the operator, so its
+    gradient is plain UFL.
+  - MLP features are `(h/H0, S/(g h)[, b/H0])`; ICNN features are `(h/H0, S/(g H0)[, b/H0])`,
+    affine in (h, S), so the energy is convex in (h, S).
+  - Both are normalized as `(x − 1)/feature_scale`.
+  - `reference_depth` and `reference_buoyancy` default to the initial condition's `H0` and `g`.
+- *Not available in the H1 model (`advdens-cf-h1`).* It differentiates the raw `B` expressions
+  (`grad(Bdens)`), and point-space operators cannot be differentiated, so `AdvDensH1Model`
+  rejects `-nn` Hamiltonians with a ValueError pointing to `metriplectic`.
+- *Statistics.* `Hamiltonian_Base.energy_statistic_names/forms` (empty by default) add
+  `internal_energy` or `potential_energy`: the modelled part, including the analytic term kept
+  by `residual`.
+- *Topography fix.* `MetriplecticDynamics.initialize` now calls `hamiltonian.initialize`, so
+  the Hamiltonian's `b` is set (it was always 0 before; see docs/known_bugs). The H1 dynamics
+  still does not set it (H1 is unchanged).
+- *Wavespeed.* There is no TSWE wavespeed estimate to adapt: `get_max_wavespeed` is a Maxwell
+  placeholder, and `dt_type: cfl` fails (known bug). So nothing changes here until a TSWE
+  estimate exists.
+- *`compute_total_energy` / `compute_raw_dfdx_expressions`* raise: the energy lives on two
+  measures, so use `total_energy_form`.
+- *Tests.* `tests/unit/test_neural_hamiltonian.py`:
+  - On any Firedrake: config errors and defaults, name handling, the H1 rejection, and an
+    analytic metriplectic CF/LP initial-state gradient Taylor test. That last one is the
+    baseline: the metriplectic adjoint had no gradient test before.
+  - On main:
+    - the residual model reproduces the analytic trajectory;
+    - the projection right-hand sides equal the derivatives of the discrete energy (4
+      bracket/part/architecture combinations), with no network in the flux;
+    - the energy statistics;
+    - `mtswe-nn` builds and steps;
+    - weights files;
+    - Taylor tests in `[residual_scale, weights]` (CF internal, LP potential, and the weights
+      alone).
+  - JAX only: the ICNN energy's (h, S) Hessian is positive semidefinite.
+
 ## 5. B. Data-driven `ThreeWayPhysics`
 
 Module `dimswe/neural_physics.py`, class `NeuralThreeWayPhysics(ThreeWayPhysics)`, with forcing

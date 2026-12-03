@@ -19,7 +19,7 @@ if __name__ == "__main__":
     elif parameters['model']['type'] in ['advdens-cf-h1']:
         plot_adv_dens(parameters)
     elif parameters['model']['type'] in ['metriplectic']:
-        if parameters['model']['hamiltonian'] in ['tswe', 'mtswe', 'ce']:
+        if parameters['model']['hamiltonian'] in ['tswe', 'mtswe', 'ce', 'tswe-nn', 'mtswe-nn']:
             plot_adv_dens(parameters)
 #WRONG- ADD TO IT
     #elif parameters['model']['type'] == 'maxwell':

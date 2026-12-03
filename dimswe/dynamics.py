@@ -993,16 +993,22 @@ class MetriplecticDynamics(Dynamics):
         return sp.constants.c
 
     def initialize(self, x, varexpr):
-        """Initialize the variable set, all brackets, and all forcing terms.
+        """Initialize the variable set, the Hamiltonian, all brackets, and all forcing terms.
 
         Args:
             x: dict of Firedrake Functions for the state variables.
             varexpr: dict of UFL initialization expressions passed to
-                ``vars.initialize``, each bracket's ``initialize``, and each
+                ``vars.initialize``, the Hamiltonian's ``initialize`` (when it has a
+                ``'bottom_topography'`` entry), each bracket's ``initialize``, and each
                 forcing term's ``initialize``.
         """
 
         self.vars.initialize(varexpr, x)
+        # the thermal shallow-water Hamiltonians own a topography Function for their S b term
+        # (and the learned potential energy takes b as an input); it was never set before, so
+        # the Hamiltonian always used b = 0
+        if 'bottom_topography' in varexpr and hasattr(self.hamiltonian, 'initialize'):
+            self.hamiltonian.initialize(varexpr)
         for bracket in self.poisson_brackets:
             bracket.initialize(varexpr)
         for metric_bracket in self.metric_brackets:

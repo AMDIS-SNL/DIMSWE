@@ -197,6 +197,14 @@ class Hamiltonian_Base(FunctionalBase):
         """
         return self.compute_total_energy(state, coeff) * dx
 
+    def energy_statistic_names(self):
+        """Names of extra energy statistics (for example a learned energy part); none by default."""
+        return []
+
+    def energy_statistic_forms(self, state, coeff, dx):
+        """The 0-forms of the extra energy statistics, keyed by energy_statistic_names (none by default)."""
+        return {}
+
     def get_spacelist(self):
         """Return the spaces of the functional derivatives dH/dx (one per get_aux_vars_list entry).
 

@@ -15,7 +15,7 @@ These run without an error but do not compute what the cfg asks for.
 
 | Problem | Where | Effect |
 | --- | --- | --- |
-| The Hamiltonian's bottom topography is never initialized: `Hamiltonian.initialize` is not called by any model. | {py:class}`~dimswe.hamiltonians.ThermalShallowWater_Hamiltonian_Base` | The topography $b$ in $H$ and in $B_S = \tfrac12 h + b$ is zero in every CF, LP and H1 run. With `TC5`, the initial depth is built around the mountain, but the mountain is missing from the dynamics. |
+| The H1 model never initializes the Hamiltonian's bottom topography: `AdvDensCF_H1_Dynamics.initialize` sets its own topography Function, not the Hamiltonian's. (The CF and LP models call `Hamiltonian.initialize`.) | {py:class}`~dimswe.dynamics.AdvDensCF_H1_Dynamics` | The topography $b$ in $B_S = \tfrac12 h + b$ is zero in every H1 run. With `TC5`, the initial depth is built around the mountain, but the mountain is missing from the dynamics. |
 | CG tracers of the H1 model are never transported. | {py:class}`~dimswe.dynamics.AdvDensCF_H1_Dynamics` | Tracers in `model.tracer_names` keep their initial values. Use `model.dg_tracer_names` instead. |
 
 Mentioned in: {doc}`theory/metriplectic`, {doc}`theory/advdens_h1`.

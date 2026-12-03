@@ -47,6 +47,7 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 | {ref}`cfg-plot` | `plot_model.py` only | no |
 | {ref}`cfg-initial-conditions` | yes | no |
 | {ref}`cfg-hyperviscosity`, {ref}`cfg-threewayphysics` | when listed in `model.forcing_terms` | no |
+| {ref}`cfg-neural-hamiltonian` | with `model.hamiltonian` `tswe-nn` or `mtswe-nn` | no |
 | {ref}`cfg-elliptic` | no | yes |
 | {ref}`cfg-elliptic-problem` | no | yes (optional) |
 
@@ -56,7 +57,7 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `type` | string | *required* | `advdens-cf-h1`: H1 curl-form formulation (CG velocity). `metriplectic`: CF or LP formulation, chosen by `poisson_bracket`. `elliptic`: Hodge Laplacian problem. `elliptic-eigen`: Hodge Laplacian eigenproblem. |
-| `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). |
+| `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). `tswe-nn` and `mtswe-nn` (`metriplectic` only, Firedrake main): the same with a learned potential or internal energy, configured by {ref}`cfg-neural-hamiltonian`. |
 | `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
 | `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `dg1limiter` (upwind DG transport of the DG densities and tracers; H1 formulation). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
@@ -209,6 +210,28 @@ rain exchange).
 | `L` | float | *required* | Latent-heat parameter ($\beta_2 = gL$). |
 | `treat_as_coeffs` | bool | *required* | `true` makes `gamma_r`, `qprecip` and `L` model coefficients; the values above are then their initial values. |
 | `quadrature_degree` | int | $2r+2$ | Quadrature degree shared by all physics source terms, so total water is conserved. Ignored with `lump_mass: true`. |
+
+(cfg-neural-hamiltonian)=
+## `neural_hamiltonian`
+
+Needed when `model.hamiltonian` is `tswe-nn` or `mtswe-nn` (a learned potential or internal energy, see
+{ref}`metri-learned-hamiltonians`). Learned components need Firedrake main with JAX
+({doc}`../install_firedrake_main`); other installs raise `IncompatibleFiredrakeError` when the model is
+built. Unknown keys are rejected: the network only sees $h$ and $S$ (and $b$ for `potential`).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `energy_part` | string | `internal` | `internal`: learn $\tfrac12 hS$ (keeps $S b$ analytic). `potential`: learn $\tfrac12 hS + S b$, with $b$ as an input. |
+| `architecture` | string | `residual` | `residual`: analytic term $+ \varepsilon\,\mathrm{NN}_\theta$, starting exactly at the analytic model. `mlp`: the whole learned term is an MLP. `icnn`: an input-convex network, convex in $(h, S)$. |
+| `hidden` | list of ints | `[32, 32]` | Hidden-layer widths. |
+| `activation` | string | `tanh` | MLP activation (`tanh`, `softplus`, `swish`, `sigmoid`); the ICNN uses softplus. |
+| `seed` | int | `0` | Seed of the weight initialization. |
+| `residual_scale` | float | `0.01` | $\varepsilon$ of the residual architecture. |
+| `treat_as_coeffs` | bool | `true` | With `residual`, `residual_scale` is a model coefficient (the value above is its initial value). The network weights are always trainable parameters. |
+| `weights_file` | string | none | `.npz` weights saved by `save_params` (or the Hamiltonian's `save_weights`); must match the network configuration. |
+| `quadrature_degree` | int | $2r+2$ | Degree of the quadrature points the network is evaluated at. Ignored with `lump_mass: true` (the GLL points are used). |
+| `reference_depth`, `reference_buoyancy` | float | the initial condition's `H0`, `g` | Scales $H_0$, $g$ of the features ($h/H_0$, $S/(g h)$; the ICNN uses $S/(g H_0)$, $b/H_0$) and of the energy ($g H_0^2$). Needed when the initial condition does not define them. |
+| `feature_scale` | float | `0.1` | Spread of the normalized features around 1. |
 
 (cfg-elliptic)=
 ## `elliptic`

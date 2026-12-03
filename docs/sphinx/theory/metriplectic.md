@@ -191,11 +191,30 @@ In CF, $F$ is the mass flux and lives in $H(\mathrm{div})$; in LP, $u$ is the ve
 DG vector space of $m$. $B_h$ and $B_S$ are DG functions in both. In LP, the term $-h\nabla\tfrac12\lvert u\rvert^2$
 from $B_h$ cancels against $(\nabla u)^T m$ in $\mathcal{L}_u m$, which recovers the usual momentum equation.
 
-```{warning}
-The Hamiltonian's topography Function is set by `Hamiltonian.initialize`, which no model currently calls.
-The topography in $H$ and $B_S$ is therefore zero in every run, even for initial conditions with
-topography such as `TC5` (whose initial depth is still built around the mountain). See {doc}`../known_bugs`.
-```
+The Hamiltonian's topography Function is set from the initial condition's `bottom_topography` by
+`Hamiltonian.initialize`, which {py:meth}`~dimswe.dynamics.MetriplecticDynamics.initialize` calls.
+
+(metri-learned-hamiltonians)=
+### Learned potential or internal energy
+
+`tswe-nn` and `mtswe-nn` use the same variables with
+{py:class}`~dimswe.neural_hamiltonians.NeuralThermalShallowWater_Hamiltonian_CF` or `_LP`, configured by the
+{ref}`cfg-neural-hamiltonian` block. A pointwise network $e_\theta$ (JAX, evaluated at the quadrature
+points of the physics measure $\mathrm{d}x_P$) replaces part of the energy, and **never the kinetic
+energy**:
+
+| `energy_part` | $H$ (CF; LP uses $\frac{m\cdot m}{2h}$ for the kinetic term) | learned functional derivatives |
+| --- | --- | --- |
+| `internal` | $\int \tfrac12 h\,v\cdot v + S b \,\mathrm{d}x + \int e_\theta(h, S)\,\mathrm{d}x_P$ | $B_h \mathrel{+}= \partial_h e_\theta$, $B_S \mathrel{+}= \partial_S e_\theta$ |
+| `potential` | $\int \tfrac12 h\,v\cdot v\,\mathrm{d}x + \int e_\theta(h, S; b)\,\mathrm{d}x_P$ | the same, with $b$ a fixed input |
+
+With `architecture: residual`, $e_\theta$ is the analytic term plus $\varepsilon\,\mathrm{NN}_\theta$, with a
+zero-initialized last layer, so the model starts exactly at the analytic one. The network sees $h$ and $S$
+only, so $F = h v$ (CF) and $u = m/h$ (LP) stay analytic. The learned terms of $B_h$ and $B_S$ are projected
+with the same measure $\mathrm{d}x_P$ as the energy, so the projected $B$ is the exact discrete variational
+derivative of the discrete $H$, and the Poisson bracket conserves the learned energy as it does the analytic
+one. These Hamiltonians need projected functional derivatives, so they are available for `metriplectic`
+models only, not for `advdens-cf-h1`.
 
 (metri-discrete)=
 ## Discrete formulation
