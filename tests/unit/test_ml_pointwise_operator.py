@@ -1,45 +1,16 @@
-"""Spike for TODO-jax-nn.md section 1: can a JaxOperator subclass carry DIMSWE's derivatives?
+"""Tests for dimswe/ml/pointwise_operator.py, the pointwise JAX operator with UFL derivatives.
 
-This module holds a minimal prototype of the pointwise JAX operator planned for
-``dimswe/ml/pointwise_operator.py`` (TODO-jax-nn.md section 2) and checks the three assumptions the
-plan rests on, on Firedrake main and UFL main (the learned components need them; see
-``dimswe/ml/compat.py``). On older installs, such as Firedrake 2026.10.0 with UFL 2026.2, the
-whole module is skipped with the reason.
+Promoted from the spike (TODO-jax-nn.md section 1). Every check compares the operator with the
+same model written directly in UFL (``scalar_model`` / ``vector_model`` against ``*_model_ufl``).
+Both are evaluated at the same quadrature points, so the assembled values must agree to
+round-off. The forms are those DIMSWE's time steppers build: residuals, derivatives (tangent,
+Jacobian matrices, adjoint actions, second and third derivatives), replace() with RK stage
+expressions, scalar R coefficients in a mixed space, and weight gradients (JAX VJP).
 
-1. A ``firedrake.ml.jax.ml_operator.JaxOperator`` subclass whose ``_ufl_expr_reconstruct_`` returns
-   an ordinary UFL expression when UFL asks it for a derivative (``J_i(operands) * direction``,
-   with ``J_i`` another operator of the same class) works with everything DIMSWE's time steppers
-   do to forms: ``derivative``, ``expand_derivatives``, ``adjoint``, ``action``, ``replace``
-   (with RK stage expressions of split mixed Functions), DIMSWE's ``directional_derivative``,
-   tangent directions in the parameter vector, DIMSWE's scalar R coefficients in a mixed space,
-   assembled Jacobian matrices, and second and third derivatives (HVPs).
-2. Forms containing the operator assemble correctly through ``dimswe.assembly.PersistentAssembler``,
-   and its persistent ``get_assembler`` strategy (not the plain-assemble fallback) is kept while the
-   operand values change between calls.
-3. Interpolating into a ``Quadrature`` element space and integrating with the matching measure is
-   exact (to round-off): the default rule on triangles and quadrilaterals, and, for the
-   lumped-mass discretization, a ``KMV`` quadrature space against DIMSWE's own GLL measure
-   (``dimswe.meshes.gauss_lobatto_legendre_cube_rule``).
-4. The gradient with respect to the parameter vector (the network weights) can be computed
-   outside UFL, as a JAX vector-Jacobian product of the cotangent at the quadrature points.
-   Firedrake does not support an Argument on a vector-valued Real space (also on main), so the
-   weights cannot be differentiated with a trial function like DIMSWE's R coefficients.
-
-Every check compares the operator against the same model written directly in UFL
-(``scalar_model`` / ``vector_model`` against ``*_model_ufl``). Both are evaluated at the same
-quadrature points, so the assembled values must agree to round-off.
-
-The tests need Firedrake and JAX (``pip install jax``) and are skipped otherwise. Run them
-serially, with ``-rfEs`` so that skips and failures are listed::
-
-    pytest tests/unit/test_jax_operator_spike.py -v -rfEs
-
-Record the outcome in TODO-jax-nn.md section 1. A failure in the item-1 tests means the
-``_ufl_expr_reconstruct_`` approach does not work on the installed version, and the fallback
-described there (explicit higher-derivative assembly methods) is needed.
+These need Firedrake main and UFL main (dimswe/ml/compat.py) and JAX, and skip elsewhere with
+the reason. Point-space checks are in test_ml_point_spaces.py, networks in test_ml_networks.py.
 """
 
-import functools
 from types import SimpleNamespace
 
 import numpy as np
@@ -54,28 +25,28 @@ if _PROBLEMS:
     pytest.skip("learned components unsupported here: " + incompatibility_message(_PROBLEMS),
                 allow_module_level=True)
 
-import jax  # noqa: E402
-# Firedrake works in double precision; JaxOperator warns without this.
-jax.config.update("jax_enable_x64", True)
-
 import jax.numpy as jnp  # noqa: E402
-from finat.ufl import FiniteElement, TensorElement, VectorElement  # noqa: E402
 from firedrake import (  # noqa: E402
     Function, FunctionSpace, MixedFunctionSpace, SpatialCoordinate, TestFunction, TrialFunction,
     UnitSquareMesh, VectorFunctionSpace, action, adjoint, as_vector, assemble, cos, derivative,
-    dot, dx, exp, inner, pi, replace, sin, split,
+    dx, exp, inner, pi, replace, sin, split,
 )
-from firedrake.ml.jax.ml_operator import JaxOperator  # noqa: E402
 from ufl.algorithms import expand_derivatives  # noqa: E402
 from ufl.algorithms.analysis import extract_type  # noqa: E402
 from ufl.core.external_operator import ExternalOperator  # noqa: E402
 
 from dimswe.assembly import PersistentAssembler  # noqa: E402
+from dimswe.ml.networks import MLP  # noqa: E402
 from dimswe.meshes import gauss_lobatto_legendre_cube_rule  # noqa: E402
-from dimswe.numpy_helpers import (  # noqa: E402
-    create_flattened_numpy_arr_from_mixed_function, write_owned_values,
+from dimswe.ml.point_spaces import get_point_space, point_space  # noqa: E402
+from dimswe.ml.pointwise_operator import (  # noqa: E402
+    PointwiseJaxOperator, network_operator, parameter_gradient, pointwise_operator,
 )
+from dimswe.ml.weights import get_weights, set_weights, weights_function  # noqa: E402
+from dimswe.numpy_helpers import create_flattened_numpy_arr_from_mixed_function  # noqa: E402
 from dimswe.timestepping import directional_derivative  # noqa: E402
+
+import jax  # noqa: E402
 
 pytestmark = pytest.mark.jax
 
@@ -89,154 +60,6 @@ SCHEME = "default"
 THETA = np.array([0.7, -1.3, 0.4])
 # Relative tolerance of all comparisons: both sides evaluate the same values at the same points.
 RTOL = 1e-10
-
-
-# ---------------------------------------------------------------------------------------------
-# Prototype operator (to be moved to dimswe/ml/ in TODO-jax-nn.md section 2)
-# ---------------------------------------------------------------------------------------------
-
-_SPACE_CACHE = {}
-
-
-def quadrature_space(mesh, degree, scheme, shape=()):
-    """Return the Quadrature-element function space of the given value shape (cached).
-
-    Its nodes are the points of the quadrature rule (degree, scheme) on each cell, so a Function in
-    it holds pointwise values that a measure with the same rule integrates without any projection.
-
-    Args:
-        mesh: the Firedrake mesh.
-        degree: quadrature degree.
-        scheme: FInAT quadrature scheme name ("default", "canonical" or "KMV").
-        shape: value shape, () for scalars, (n,) for vectors, (n, m, ...) for tensors.
-    """
-    key = (id(mesh), degree, scheme, tuple(shape))
-    if key not in _SPACE_CACHE:
-        element = FiniteElement("Quadrature", mesh.ufl_cell(), degree=degree, quad_scheme=scheme)
-        if len(shape) == 1:
-            element = VectorElement(element, dim=shape[0])
-        elif len(shape) > 1:
-            element = TensorElement(element, shape=tuple(shape))
-        _SPACE_CACHE[key] = FunctionSpace(mesh, element)
-    return _SPACE_CACHE[key]
-
-
-def pointwise_operator(pointwise, mesh, degree, scheme, out_shape=()):
-    """Return a two-stage constructor of SpikePointwiseJaxOperator, like firedrake's ml_operator.
-
-    Args:
-        pointwise: JAX function f(z, theta) of one point, with z the vector of scalar features and
-            theta the parameter vector, returning an array of shape out_shape.
-        mesh, degree, scheme: define the quadrature point space (see quadrature_space).
-        out_shape: value shape of f.
-
-    Returns:
-        A callable taking the operands (*features, theta) and returning the operator.
-    """
-    out_shape = tuple(out_shape)
-    operator_data = {
-        # JaxOperator's model: f batched over the points (inputs_format 1, pointwise)
-        'model': jax.jit(jax.vmap(pointwise, in_axes=(0, 0))),
-        'inputs_format': 1,
-        'pointwise': pointwise,
-        'degree': degree,
-        'scheme': scheme,
-        'out_shape': out_shape,
-    }
-    space = quadrature_space(mesh, degree, scheme, out_shape)
-    return functools.partial(SpikePointwiseJaxOperator, function_space=space,
-                             operator_data=operator_data)
-
-
-class SpikePointwiseJaxOperator(JaxOperator):
-    """A JAX model evaluated pointwise at quadrature points, with symbolic UFL derivatives.
-
-    Operands are (*features, theta): scalar UFL expressions of any kind (also RK stage expressions
-    after replace()) and a parameter vector theta (an R-space Function or an expression such as
-    split(coeff)[k]). The operator itself is never differentiated by Firedrake: when UFL asks for a
-    derivative, _ufl_expr_reconstruct_ returns J_i(operands) * direction, where J_i is a new
-    operator of this class whose model is the JAX Jacobian of f with respect to operand i. Only
-    forward evaluation is ever assembled, so no Argument enters an operator and every derivative
-    of any order is plain UFL.
-    """
-
-    def _ufl_expr_reconstruct_(self, *operands, function_space=None, derivatives=None,
-                               argument_slots=None, operator_data=None, add_kwargs={}):
-        """Reconstruct the operator, or return its derivative as a UFL expression.
-
-        A reconstruction with unchanged derivatives (from replace() or derivative expansion of
-        operands) goes to JaxOperator. One with a raised derivative index is UFL's chain rule
-        (ufl/algorithms/apply_derivatives.py, ExternalOperator handler), which appends the
-        direction DO_i(u)[v] of operand i to the argument slots; the derivative is returned as
-        the contraction of the Jacobian operator J_i with that direction.
-        """
-        if derivatives is None or tuple(derivatives) == tuple(self.derivatives):
-            return super()._ufl_expr_reconstruct_(
-                *operands, function_space=function_space, derivatives=derivatives,
-                argument_slots=argument_slots, operator_data=operator_data, add_kwargs=add_kwargs)
-        increments = tuple(d - d0 for d, d0 in zip(derivatives, self.derivatives))
-        if any(self.derivatives) or sorted(increments) != [0] * (len(increments) - 1) + [1]:
-            raise NotImplementedError("expected one first derivative of an underived operator, got "
-                                      + str(derivatives))
-        i = increments.index(1)
-        direction = argument_slots[-1]
-        jacobian = self._jacobian_operator(operands, i)
-        if operands[i].ufl_shape == ():
-            # scalar feature: J_i has the output shape, scale by the scalar direction
-            return jacobian * direction
-        # parameter vector: J_theta has shape out_shape + (ntheta,), contract the last index
-        return dot(jacobian, direction)
-
-    def _jacobian_operator(self, operands, i):
-        """Return the operator of df/d(operand i) at the given operands.
-
-        For a scalar feature it has the output shape; for theta it has out_shape + theta's shape.
-        """
-        data = self.operator_data
-        pointwise = data['pointwise']
-        nfeatures = len(operands) - 1
-        if i < nfeatures:
-            def jacobian(z, theta):
-                """Derivative of f with respect to feature i (forward mode: few inputs)."""
-                return jax.jacfwd(pointwise, argnums=0)(z, theta)[..., i]
-            shape = data['out_shape']
-        else:
-            def jacobian(z, theta):
-                """Derivative of f with respect to the parameter vector."""
-                return jax.jacfwd(pointwise, argnums=1)(z, theta)
-            shape = data['out_shape'] + tuple(operands[-1].ufl_shape)
-        mesh = self.function_space().mesh()
-        return pointwise_operator(jacobian, mesh, data['degree'], data['scheme'], shape)(*operands)
-
-    def point_inputs(self):
-        """Return the model inputs at the quadrature points as numpy arrays (z, theta).
-
-        Each feature expression and theta are interpolated into the point space (pointwise
-        evaluation at the quadrature points), stacked to z of shape (npoints, nfeatures) and
-        theta of shape (npoints, ntheta).
-        """
-        *features, theta = self.ufl_operands
-        data = self.operator_data
-        mesh = self.function_space().mesh()
-        scalar_space = quadrature_space(mesh, data['degree'], data['scheme'])
-        columns = []
-        for feature in features:
-            if feature.ufl_shape != ():
-                raise NotImplementedError("the spike operator takes scalar features only")
-            columns.append(Function(scalar_space).interpolate(feature).dat.data_ro.copy())
-        z = np.stack(columns, axis=-1)
-        theta_space = quadrature_space(mesh, data['degree'], data['scheme'], theta.ufl_shape)
-        theta_values = Function(theta_space).interpolate(theta).dat.data_ro.copy()
-        theta_values = theta_values.reshape(z.shape[0], -1)
-        return z, theta_values
-
-    def _forward(self):
-        """Evaluate the model at every quadrature point and return it as a Function."""
-        z, theta_values = self.point_inputs()
-        y = self.model(jnp.asarray(z), jnp.asarray(theta_values))
-        result = Function(self.function_space())
-        write_owned_values(result.dat, np.asarray(y))
-        return result
 
 
 # ---------------------------------------------------------------------------------------------
@@ -294,7 +117,8 @@ def assert_same(form, reference):
 def build_operator(s, kind, features, theta, degree=QUAD_DEGREE, scheme=SCHEME):
     """Return (operator, UFL reference expression) of the test model `kind` on these operands."""
     model, model_ufl, out_shape = MODELS[kind]
-    N = pointwise_operator(model, s.mesh, degree, scheme, out_shape)(*features, theta)
+    N = pointwise_operator(model, point_space(s.mesh, degree, scheme), n_features=len(features),
+                           out_shape=out_shape, name=kind)(*features, theta)
     return N, model_ufl(features, theta)
 
 
@@ -325,9 +149,9 @@ def s(request):
     mu2 = Function(V2).interpolate(as_vector([x * y, 1.0 - x]))
     R = VectorFunctionSpace(mesh, "R", 0, dim=len(THETA))
     theta = Function(R)
-    write_owned_values(theta.dat, THETA)
+    set_weights(theta, THETA)
     dtheta = Function(R)
-    write_owned_values(dtheta.dat, np.array([0.3, 0.5, -0.2]))
+    set_weights(dtheta, np.array([0.3, 0.5, -0.2]))
     return SimpleNamespace(mesh=mesh, quadrilateral=quadrilateral, V=V, V2=V2, u=u, w=w,
                            du=du, du2=du2, du3=du3, mu=mu, mu2=mu2, R=R, theta=theta,
                            dtheta=dtheta, dxq=dx(degree=QUAD_DEGREE, scheme=SCHEME))
@@ -339,7 +163,7 @@ def adjoint_direction(s, kind):
 
 
 # ---------------------------------------------------------------------------------------------
-# Item 1: forms, derivatives, adjoints and replace()
+# Forms, derivatives, adjoints and replace() (spike item 1)
 # ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("kind", MODELS)
@@ -372,7 +196,7 @@ def test_derivative_is_plain_ufl(s, kind):
         operators = extract_type(expanded, ExternalOperator)
         assert operators, "the derivative should still contain (Jacobian) operators"
         for operator in operators:
-            assert isinstance(operator, SpikePointwiseJaxOperator)
+            assert isinstance(operator, PointwiseJaxOperator)
             assert not any(operator.derivatives)
             assert len(operator.argument_slots()) == 1
 
@@ -410,24 +234,6 @@ def test_theta_tangent(s, kind):
     assert_same(derivative(F, s.theta, s.dtheta), derivative(F_ref, s.theta, s.dtheta))
 
 
-def theta_gradient(scalar_form, operator):
-    """Return d(scalar_form)/d(theta) by a JAX vector-Jacobian product (spike item 4).
-
-    The operator is replaced by a Function holding its values, the cotangent dJ/dN at the
-    quadrature points is assembled as a Cofunction on the point space, and JAX pulls it back
-    through the model to the parameters: dJ/dtheta = sum_p c_p . df/dtheta(z_p, theta). No
-    Argument on the parameter space is needed, and no npoints x ntheta Jacobian is stored.
-    """
-    outputs = Function(operator.function_space()).assign(assemble(operator))
-    cotangent = assemble(derivative(replace(scalar_form, {operator: outputs}), outputs))
-    z, theta_values = operator.point_inputs()
-    c = np.asarray(cotangent.dat.data_ro).reshape((z.shape[0],) + operator.ufl_shape)
-    pointwise = jax.vmap(operator.operator_data['pointwise'], in_axes=(0, 0))
-    _, pullback = jax.vjp(lambda th: pointwise(jnp.asarray(z), th), jnp.asarray(theta_values))
-    (per_point,) = pullback(jnp.asarray(c))
-    return np.asarray(per_point).sum(axis=0)
-
-
 @pytest.mark.parametrize("kind", MODELS)
 def test_theta_gradient_by_vjp(s, kind):
     """The adjoint-weighted residual's gradient in theta, as DIMSWE's gradient step needs it.
@@ -439,11 +245,11 @@ def test_theta_gradient_by_vjp(s, kind):
     N, reference = build_operator(s, kind, features, s.theta)
     mu = adjoint_direction(s, kind)
     J, J_ref = inner(N, mu) * s.dxq, inner(reference, mu) * s.dxq
-    got = theta_gradient(J, N)
+    got = parameter_gradient(J, s.theta)
     expected = []
     for k in range(len(THETA)):
         unit = Function(s.R)
-        write_owned_values(unit.dat, np.eye(len(THETA))[k])
+        set_weights(unit, np.eye(len(THETA))[k])
         expected.append(assemble(derivative(J_ref, s.theta, unit)))
     expected = np.array(expected, dtype=float)
     assert np.allclose(got, expected, rtol=RTOL, atol=RTOL * max(np.max(np.abs(expected)), 1.0))
@@ -457,8 +263,8 @@ def test_scalar_coefficients_in_mixed_space(s):
     """
     W = MixedFunctionSpace([FunctionSpace(s.mesh, "R", 0), FunctionSpace(s.mesh, "R", 0)])
     coeff = Function(W)
-    write_owned_values(coeff.subfunctions[0].dat, 2.0)
-    write_owned_values(coeff.subfunctions[1].dat, 0.3)
+    set_weights(coeff.subfunctions[0], 2.0)
+    set_weights(coeff.subfunctions[1], 0.3)
     scale, offset = split(coeff)
     features = (scale * (s.u + 1.0), offset + s.u * s.w)
     F, F_ref = residual_forms(s, 'scalar', features=features)
@@ -524,7 +330,7 @@ def test_replace_with_rk_stage_expressions(s):
 
 
 # ---------------------------------------------------------------------------------------------
-# Item 2: persistent assembly
+# Persistent assembly (spike item 2)
 # ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("which", ["residual", "adjoint_action"])
@@ -544,7 +350,7 @@ def test_persistent_assembler(s, which):
     x, y = SpatialCoordinate(s.mesh)
     for k in range(5):
         s.u.interpolate(1.0 + 0.1 * (k + 1) * sin(2 * pi * x) * cos(pi * y))
-        write_owned_values(s.theta.dat, THETA * (1.0 + 0.1 * k))
+        set_weights(s.theta, THETA * (1.0 + 0.1 * k))
         got = assembler.assemble_flat().copy()
         expected = values(assemble(F_ref))
         scale = max(np.max(np.abs(expected), initial=0.0), 1.0)
@@ -553,56 +359,109 @@ def test_persistent_assembler(s, which):
 
 
 # ---------------------------------------------------------------------------------------------
-# Item 3: point spaces and measures
+# Structure of derivatives, kernel caching, weight gradients and networks
 # ---------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("degree", [ORDER, QUAD_DEGREE])
-@pytest.mark.parametrize("explicit_scheme", [False, True], ids=['dx(degree)', 'dx(degree,scheme)'])
-def test_default_point_space_is_exact(s, degree, explicit_scheme):
-    """Interpolating into a default Quadrature space and integrating with the same rule is exact.
-
-    dx(degree=q) alone (as ThreeWayPhysics.get_physics_measure builds it) must select the same
-    points as the Quadrature element of degree q with the default scheme.
-    """
-    x, y = SpatialCoordinate(s.mesh)
-    expr = exp(x) * sin(3 * y) + s.u**3
-    measure = dx(degree=degree, scheme=SCHEME) if explicit_scheme else dx(degree=degree)
-    point_value = Function(quadrature_space(s.mesh, degree, SCHEME)).interpolate(expr)
-    v = TestFunction(s.V)
-    assert_same(point_value * measure, expr * measure)
-    assert_same(inner(point_value, v) * measure, inner(expr, v) * measure)
+def test_weight_tangent_is_a_jvp_operator(s):
+    """A weight direction (a Function) gives a JVP operator, not a contraction with the full Jacobian."""
+    F, F_ref = residual_forms(s, 'scalar')
+    form = expand_derivatives(derivative(F, s.theta, s.dtheta))
+    operators = extract_type(form, ExternalOperator)
+    assert operators and all(op.kernels.name.endswith('_jvp0') for op in operators)
+    assert all(op.vector_operands[-1] == s.dtheta for op in operators)
+    assert_same(form, derivative(F_ref, s.theta, s.dtheta))
 
 
-def test_gll_point_space_matches_dimswe_lumped_measure():
-    """Lumped mass (family Q, GLL): a KMV Quadrature space of degree `order` against DIMSWE's dx.
+def test_derived_kernels_are_cached(s):
+    """Differentiating twice reuses the same derived kernels, so JAX does not recompile."""
+    F, _ = residual_forms(s, 'scalar')
+    first = extract_type(expand_derivatives(derivative(F, s.u, s.du)), ExternalOperator)
+    second = extract_type(expand_derivatives(derivative(F, s.u, s.du)), ExternalOperator)
+    assert {id(op.kernels) for op in first} == {id(op.kernels) for op in second}
 
-    FInAT's KMV scheme on a quadrilateral is the tensor-product GLL rule with order + 1 points
-    per direction, the rule DIMSWE builds with gauss_lobatto_legendre_cube_rule. Checks plain
-    integration, the network operator (forward and a derivative) on DIMSWE's measure, and that
-    dx(scheme='KMV', degree=order) is the same rule.
-    """
+
+@pytest.mark.parametrize("kind", MODELS)
+def test_gradient_of_a_derivative_form(s, kind):
+    """parameter_gradient through derivative operators: J = <mu, dF/du[du]>, as in a tangent/HVP term."""
+    F, F_ref = residual_forms(s, kind)
+    mu = adjoint_direction(s, kind)
+    J = action(derivative(F, s.u, s.du), mu)
+    J_ref = action(derivative(F_ref, s.u, s.du), mu)
+    got = parameter_gradient(J, s.theta)
+    expected = []
+    for k in range(len(THETA)):
+        unit = Function(s.R)
+        set_weights(unit, np.eye(len(THETA))[k])
+        expected.append(assemble(derivative(J_ref, s.theta, unit)))
+    expected = np.array(expected, dtype=float)
+    assert np.allclose(got, expected, rtol=RTOL, atol=RTOL * max(np.max(np.abs(expected)), 1.0))
+
+
+def test_gradient_rejects_weights_outside_operators(s):
+    """The weights must enter only through operators (no Argument on a vector Real space)."""
+    N, _ = build_operator(s, 'scalar', (s.u + 1.0, s.u * s.w), s.theta)
+    with pytest.raises(ValueError, match="outside the network operators"):
+        parameter_gradient(N * s.dxq + s.theta[0] * s.u * s.dxq, s.theta)
+    with pytest.raises(ValueError, match="0-form"):
+        parameter_gradient(inner(N, TestFunction(s.V)) * s.dxq, s.theta)
+
+
+def test_weights_round_trip(s):
+    """set_weights / get_weights on a vector Real Function."""
+    weights = weights_function(s.mesh, 5)
+    values = np.linspace(-1.0, 2.0, 5)
+    set_weights(weights, values)
+    assert np.array_equal(get_weights(weights), values)
+    with pytest.raises(ValueError, match="dimension"):
+        set_weights(weights, values[:-1])
+
+
+def test_network_operator(s):
+    """A network's operator equals the network evaluated at the interpolated features, and differentiates."""
+    network = MLP(n_inputs=2, hidden=(4, 3), activation='tanh', input_scale=(2.0, 1.0))
+    weights = weights_function(s.mesh, network.n_params)
+    set_weights(weights, network.init_params(seed=0))
+    features = (s.u + 1.0, s.u * s.w)
+    N = network_operator(network, point_space(s.mesh, QUAD_DEGREE, SCHEME))(*features, weights)
+    z, vectors, in_axes = N.point_inputs()
+    expected = jax.vmap(network, in_axes=(0, None))(jnp.asarray(z), jnp.asarray(vectors[0]))
+    assert in_axes == (None,)
+    assert np.allclose(N.evaluate(), np.asarray(expected), rtol=RTOL)
+    # first variation by UFL against a finite difference of the assembled functional
+    J = N * s.dxq
+    dJ = assemble(derivative(J, s.u, s.du))
+    eps = 1e-6
+    shifted = Function(s.V).assign(s.u + eps * s.du)
+    J_shift = network_operator(network, point_space(s.mesh, QUAD_DEGREE, SCHEME))(
+        shifted + 1.0, shifted * s.w, weights) * s.dxq
+    assert abs((assemble(J_shift) - assemble(J)) / eps - dJ) < 1e-5 * max(abs(dJ), 1.0)
+
+
+def test_network_operator_checks_operands(s):
+    """Wrong numbers of features or a wrong weights size are rejected."""
+    network = MLP(n_inputs=2, hidden=(3,))
+    build = network_operator(network, point_space(s.mesh, QUAD_DEGREE, SCHEME))
+    weights = weights_function(s.mesh, network.n_params)
+    with pytest.raises(ValueError, match="features"):
+        build(s.u, weights)
+    with pytest.raises(ValueError, match="shape"):
+        build(s.u, s.w, weights_function(s.mesh, network.n_params + 1))
+
+
+def test_operator_on_lumped_mass_measure():
+    """On the lumped-mass point space, the operator matches the UFL model on DIMSWE's GLL measure."""
     mesh = UnitSquareMesh(3, 3, quadrilateral=True)
     V = FunctionSpace(mesh, "Q", ORDER)
     x, y = SpatialCoordinate(mesh)
     u = Function(V).interpolate(1.0 + 0.3 * sin(2 * pi * x) * cos(pi * y))
     du = Function(V).interpolate(cos(pi * x) * y)
-    R = VectorFunctionSpace(mesh, "R", 0, dim=len(THETA))
-    theta = Function(R)
-    write_owned_values(theta.dat, THETA)
-    v = TestFunction(V)
+    theta = weights_function(mesh, len(THETA))
+    set_weights(theta, THETA)
+    space = get_point_space(SimpleNamespace(mesh=mesh, order=ORDER, family='Q', CG=V), lump_mass=True)
     dimswe_dx = dx(scheme=gauss_lobatto_legendre_cube_rule(dimension=2, degree=ORDER))
-    kmv_dx = dx(scheme="KMV", degree=ORDER)
-
-    expr = exp(x) * sin(3 * y) + u**3
-    point_value = Function(quadrature_space(mesh, ORDER, "KMV")).interpolate(expr)
-    for measure in (dimswe_dx, kmv_dx):
-        assert_same(inner(point_value, v) * measure, inner(expr, v) * measure)
-    # the two measures are the same rule
-    assert_same(inner(expr, v) * kmv_dx, inner(expr, v) * dimswe_dx)
-
     features = (u + 1.0, u * u)
-    N = pointwise_operator(scalar_model, mesh, ORDER, "KMV")(*features, theta)
-    reference = scalar_model_ufl(features, theta)
-    F, F_ref = inner(N, v) * dimswe_dx, inner(reference, v) * dimswe_dx
+    N = pointwise_operator(scalar_model, space, n_features=2)(*features, theta)
+    v = TestFunction(V)
+    F, F_ref = inner(N, v) * dimswe_dx, inner(scalar_model_ufl(features, theta), v) * dimswe_dx
     assert_same(F, F_ref)
     assert_same(derivative(F, u, du), derivative(F_ref, u, du))

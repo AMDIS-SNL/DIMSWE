@@ -15,6 +15,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Learned (neural-network) components, dimswe/ml (TODO-jax-nn.md); they also need Firedrake main.
+jax = [
+    "jax",
+]
 # Sphinx documentation build (docs/sphinx, see docs/Makefile).
 docs = [
     "sphinx>=7.2",

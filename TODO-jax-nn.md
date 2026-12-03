@@ -157,7 +157,11 @@ on Firedrake `main` with `jax` installed. The gate is `dimswe/ml/compat.py`, tes
     helpers, `copy_function_values` and `assembly._set_flat_values`, which used `Dat.split` or a
     mixed `dat.data` loop, and `tests/unit/test_mass_inverse.py`. The spike writes through the same
     helpers.
-- *Firedrake `main`, second run:* not yet run. Record the results here.
+- *Firedrake `main`, second run (2026-12-03):* the spike and the gate tests pass. The design
+  holds.
+- The spike is promoted (section 2). Its prototype became `dimswe/ml/pointwise_operator.py`, and
+  its tests moved to `tests/unit/test_ml_pointwise_operator.py` (items 1, 2 and 4) and
+  `tests/unit/test_ml_point_spaces.py` (item 3). `tests/unit/test_jax_operator_spike.py` is removed.
 
 If (1) fails on `main`, the fallback is to register explicit assembly methods for derivative
 indices up to 3 (JVP-of-VJP etc.) on the subclass. That route is more code and keeps the
@@ -166,65 +170,47 @@ else is built.
 
 ## 2. Common infrastructure: `dimswe/ml/` subpackage
 
-New, optional subpackage. Nothing else imports it unless a neural operator is configured.
+**Status: implemented (2026-12-03), not yet run on Firedrake `main`.** The pure-JAX parts
+(`kernels`, `networks`) and the gate were run in the agent environment.
 
-- `dimswe/ml/__init__.py` (done): a docstring only, so that importing `dimswe.ml.compat` is cheap.
-- `dimswe/ml/compat.py` (done): the gate (section 0). Every learned component's constructor calls
-  `check_learned_components_support()` first, and modules that import JAX or `firedrake.ml.jax`
-  are only imported after it. Those modules set `jax.config.update('jax_enable_x64', True)`
-  (`JaxOperator` warns otherwise).
-- `dimswe/ml/networks.py`: pure-JAX models with a **flat parameter vector**
-  (`jax.flatten_util.ravel_pytree`), so `θ` maps one-to-one onto a `Function` in
-  `VectorFunctionSpace(mesh, 'R', 0, dim=nθ)`. That Function is an operand of the operators but is
-  not a DIMSWE `coeff` component, see section 3:
-  - `MLP(sizes, activation)`. Use smooth activations only (`tanh`, `softplus`, `swish`), since
-    second and third derivatives are needed. No ReLU, unlike Firedrake's test models.
-  - `ICNN` (input-convex network) for convex energy densities (section 3).
-  - `init_params(seed)` (explicit `jax.random.PRNGKey` seed, per AGENTS.md),
-    `save_params / load_params` (`.npz` next to the run, never committed).
-  - Input/output normalization (reference scales such as `H0`, `g`, `q0`) as fixed, non-trained
-    affine maps inside the model.
-- `dimswe/ml/point_spaces.py`: `get_point_space(spaces, degree=None, scheme=None)` returns a
-  *matched pair*, a `Quadrature`-element space `P` (scalar, vector or tensor) and the measure
-  `dx_P` that integrates exactly on `P`'s points. The default degree follows
-  `ThreeWayPhysics.get_physics_measure` (`2*order+2`, or the lumped-mass GLL rule). Evaluating
-  networks at quadrature points makes "pointwise network" mean exactly "integrand evaluated by
-  the network", with no extra projection error.
-- `dimswe/ml/pointwise_operator.py`: `PointwiseJaxOperator(JaxOperator)`:
-  - Operands: a list of **scalar UFL expressions** (the features), plus `θ`, a `Function` in
-    `VectorFunctionSpace(mesh, 'R', 0, dim=nθ)`. `operator_data` holds the model
-    `f(features, θ) -> outputs` (pointwise, `inputs_format=1`), the point space, the output shape
-    and the derivative order.
-  - `_pre_forward_callback` override: interpolate each feature expression into `P` (one persistent
-    interpolator per operand, rebuilt only when `replace()` makes a new operator), stack the
-    results to `(npoints, k)`, and read `θ` as a JAX vector.
-  - `_forward`: `jax.jit(jax.vmap(f, in_axes=(0, None)))`. `_post_forward_callback` writes into `P`
-    with the output shape (`from_jax`).
-  - `_ufl_expr_reconstruct_` override: with zero derivatives (as from `replace()`) it reconstructs
-    normally. With a raised derivative on operand `i` it returns the UFL contraction
-    `J_i(ops) · df_i`. Here `J_i` is a new `PointwiseJaxOperator` whose model is the pointwise
-    `jax.jacfwd(f, argnums=…)` slice for operand `i`, and `df_i` is the direction expression from
-    the argument slot. For `θ` (only `Function` directions, see section 3), the contraction is
-    over the R-space vector. Higher derivatives
-    recurse, since `J_i` is itself differentiable, so `e''` and `e'''` come for free with no
-    hand-written derivative code.
-  - The result: no `Argument` ever enters a `JaxOperator`, and every operator assembles only with
-    the registered `(0, (0,))` forward method. Jacobian *matrices* (for implicit steppers) are
-    ordinary sparse UFL matrices, never dense.
-  - The parallel behaviour is local. Quadrature points are owned per cell, so there is no gather,
-    and `to_jax(..., gather=False)` is the default.
-- `pointwise_operator(model, point_space, out_shape, theta)` factory, mirroring Firedrake's
-  `ml_operator` two-stage `functools.partial`, so operators can be made inside
-  `compute_*_expressions` with fresh operands.
-- `pyproject.toml`: `[project.optional-dependencies] jax = ["jax"]`, matching Firedrake's own
-  `jax` extra. The `jax` marker is registered (done). Learned-component tests skip with the
-  gate's message (`learned_components_problems()`) rather than only `importorskip("jax")`.
-- `.github/workflows/auto-test.yml`: `jax` is installed (done). On the release image the `jax`
-  tests skip. Add a job on a Firedrake `main` image when one is available (section 7).
-- Use only the APIs of Firedrake and UFL `main`: `firedrake.ml.jax.ml_operator`, `to_jax` and
-  `from_jax`; `firedrake.external_operators.MLOperator` and `assemble_method`; and
-  `ufl.core.external_operator.ExternalOperator`. There are no shims for releases; the gate
-  rejects them.
+New, optional subpackage. The analytic models never import it.
+
+| module | needs | contents |
+|---|---|---|
+| `__init__.py` | — | docstring only, so `dimswe.ml.compat` is cheap to import |
+| `compat.py` | — | the gate (section 0): `learned_components_problems`, `check_learned_components_support`, `IncompatibleFiredrakeError` |
+| `jax_setup.py` | — | `import_jax()`: imports JAX with float64 enabled, or raises `IncompatibleFiredrakeError` |
+| `networks.py` | JAX | `PointwiseNetwork` base (fixed input shift/scale, output scale, flat parameters through `ravel_pytree`, `init_params(seed)`, `config()`), `MLP` (smooth activations only, `zero_last_layer` for residual modes), `ICNN` (partially input-convex: convex in the first `n_convex` inputs, other inputs as conditioning, positive weights through softplus, no zero init), `network_from_config`, `save_params` / `load_params` (`.npz` with the configuration, checked on load) |
+| `kernels.py` | JAX | `PointwiseKernels`: a pointwise `f(z, *vectors)` with cached derived kernels (`feature_derivative(i)` as one JVP, `vector_jvp(k)` with the direction as an extra vector, `vector_jacobian(k, dim)`) and cached `jit(vmap)` batches per `in_axes`, so rebuilding forms does not recompile |
+| `point_spaces.py` | Firedrake | `PointSpace` (Quadrature-element spaces of any value shape plus the matching `measure`), `point_space(mesh, degree, scheme)` (shared per mesh), `get_point_space(spaces, lump_mass, degree=None)`: default rule of degree `2*order+2`, or for lumped mass the `KMV` scheme of the CG degree, which is DIMSWE's GLL rule |
+| `weights.py` | Firedrake | weights as a vector Real-space Function: `weights_function`, `get_weights` (`dat.global_data`, on every rank), `set_weights` (written where owned), `is_real_function` |
+| `pointwise_operator.py` | Firedrake/UFL `main`, JAX | gate at import; `PointwiseJaxOperator(JaxOperator)`; `operator_factory`, `pointwise_operator(f, point_space, n_features, out_shape)`, `network_operator(network, point_space)` (checks features and weights size); `parameter_gradient(form, weights)` |
+
+`PointwiseJaxOperator`:
+
+- **Operands** are `(*features, *vectors)`. The features are scalar UFL expressions, interpolated
+  into the point space through Functions cached per operator. The vectors are rank 1. A Real
+  Function (the weights) is read once and shared by all points (`in_axes None`, no
+  `npoints × nθ` copy). Any other vector expression is evaluated per point.
+- **Derivatives** use `_ufl_expr_reconstruct_` (spike item 1):
+  - feature `i`: `D_i(operands) * direction`.
+  - vector `k` along an argument-free direction (a weight tangent): a **JVP operator**, with the
+    direction as an extra vector operand. The Jacobian is never formed; this was section 9's
+    memory item.
+  - vector `k` along a direction with an `Argument`: `dot(J_k, direction)`.
+- **`parameter_gradient(form, weights)`** handles a 0-form, which may contain any operators,
+  including derivative operators. It replaces each operator by its values, assembles the
+  cotangent on its point space, pulls it back with `jax.vjp`, and sums over operators and ranks.
+  It raises if the weights appear outside the operators. This is the weight-gradient building
+  block of section 3.
+- Output and Real-space writes go through `write_owned_values` / `set_weights` (pyop3-safe).
+
+Also done: the `jax` extra in `pyproject.toml`, the `jax` pytest marker, and `jax` in CI (where
+the learned-component tests skip on the release image).
+
+Not done (moved to later sections or section 9): persistent interpolators for features (a
+`Function.interpolate` per feature per evaluation for now), caching forward values per state
+version, and extruded meshes for point spaces (untested).
 
 ## 3. Parameter plumbing: DIMSWE coefficients and network weights
 
@@ -435,8 +421,16 @@ somewhere automatically. The release job keeps checking that analytic models wor
 
 Unit (`tests/unit/`, `jax` marker):
 
-- `test_point_spaces.py`: quadrature consistency (spike item 3), default and lumped rules, CF/LP
-  meshes, quads and simplices.
+- `test_ml_point_spaces.py` (done): quadrature consistency (spike item 3), default and lumped
+  rules, vector and tensor spaces, `get_point_space` defaults and errors, quads and simplices.
+- `test_ml_kernels.py` (done, pure JAX): derived kernels against JAX's own derivatives, up to
+  third order and mixed, caching, and batches with shared and per-point vectors.
+- `test_ml_networks.py` (done, pure JAX): replaces the planned `test_networks.py` below.
+- `test_ml_pointwise_operator.py` (done): the spike's item 1, 2 and 4 tests on the real operator,
+  plus the weight-tangent JVP structure, kernel caching across rebuilt forms, the weight gradient
+  of a derivative form, gradient errors, the weights round trip, `network_operator` (against
+  direct evaluation and a finite difference) and the lumped-mass measure. This replaces the
+  planned `test_jax_pointwise_operator.py` below.
 - `test_jax_pointwise_operator.py`:
   - forward against a direct `jax.vmap` evaluation at the points;
   - expression operands, including after `replace()` with RK stage-style expressions;

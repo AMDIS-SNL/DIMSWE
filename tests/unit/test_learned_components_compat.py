@@ -6,6 +6,7 @@ unimportable), so these tests run without Firedrake or JAX and cover both the su
 A last test checks, in a subprocess, that the analytic models do not import dimswe.ml.
 """
 
+import importlib
 import os
 import subprocess
 import sys
@@ -106,3 +107,11 @@ def test_analytic_models_do_not_import_learned_components():
             "loaded = [m for m in sys.modules if m == 'dimswe.ml' or m.startswith('dimswe.ml.')]; "
             "assert not loaded, loaded")
     subprocess.run([sys.executable, "-I", "-c", code, repo], check=True)
+
+
+def test_operator_module_refuses_unsupported_install(monkeypatch):
+    """Importing the operator module on Firedrake 2026.10.0 raises the explanation, before any JAX import."""
+    install_fake_stack(monkeypatch, ufl_main=False, firedrake_main=False, jax=False)
+    monkeypatch.delitem(sys.modules, 'dimswe.ml.pointwise_operator', raising=False)
+    with pytest.raises(compat.IncompatibleFiredrakeError, match="Analytic models are not affected"):
+        importlib.import_module('dimswe.ml.pointwise_operator')

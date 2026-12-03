@@ -1,0 +1,327 @@
+"""Pointwise JAX operators in UFL forms, differentiated symbolically (TODO-jax-nn.md section 2).
+
+``PointwiseJaxOperator`` is a Firedrake ``JaxOperator`` (an ``MLOperator`` external operator) that
+evaluates a JAX function of one point, ``f(z, *vectors)``, at every quadrature point of a
+``PointSpace``:
+
+- ``z`` holds the values of the scalar *feature* operands, arbitrary scalar UFL expressions (also
+  the RK stage expressions that ``replace()`` puts in), interpolated into the point space;
+- each *vector* operand is either a Function on a vector Real space, such as the network weights,
+  which is shared by all points, or a vector-valued expression, which is evaluated per point.
+
+Derivatives never reach Firedrake's external-operator assembly. UFL main differentiates an
+external operator by the chain rule, calling ``_ufl_expr_reconstruct_`` with a raised derivative
+index and the operand's direction. This class returns an ordinary UFL expression there:
+
+- feature i: ``D_i(operands) * direction``, with ``D_i`` the operator of df/dz_i;
+- vector k with an argument-free direction (a tangent such as a weight direction): the operator
+  of the JVP ``D_k f[direction]``, with the direction as an extra vector operand, so the
+  ``npoints x n`` Jacobian is never formed;
+- vector k with a direction that contains an Argument: ``dot(J_k(operands), direction)``.
+
+The derived operators are of the same class, so derivatives of any order are plain UFL. Only the
+forward evaluation is ever assembled, no Argument ever enters an operator, and Jacobian matrices
+are ordinary sparse UFL matrices. This needs Firedrake main and UFL main: importing this module
+runs the compatibility check, which raises ``IncompatibleFiredrakeError`` on other installs.
+
+Gradients with respect to a weights Function come from ``parameter_gradient``, a JAX
+vector-Jacobian product of the cotangent at the points, since Firedrake has no Argument on a
+vector Real space (TODO-jax-nn.md section 3).
+"""
+
+import functools
+
+import numpy as np
+
+from .compat import check_learned_components_support
+
+check_learned_components_support()
+
+from .jax_setup import import_jax  # noqa: E402
+
+jax = import_jax()
+import jax.numpy as jnp  # noqa: E402
+from firedrake import Function, assemble, derivative, dot, replace  # noqa: E402
+from firedrake.ml.jax.ml_operator import JaxOperator  # noqa: E402
+from mpi4py import MPI  # noqa: E402
+from ufl.algorithms import expand_derivatives  # noqa: E402
+from ufl.algorithms.analysis import extract_arguments, extract_coefficients, extract_type  # noqa: E402
+from ufl.core.external_operator import ExternalOperator  # noqa: E402
+
+from ..numpy_helpers import write_owned_values  # noqa: E402
+from .kernels import PointwiseKernels  # noqa: E402
+from .weights import get_weights, is_real_function  # noqa: E402
+
+
+def operator_factory(kernels, point_space):
+    """Return a constructor of PointwiseJaxOperator for these kernels on this point space.
+
+    Mirrors Firedrake's ml_operator (a two-stage functools.partial): call the result with the
+    operands (*features, *vectors) to get the operator.
+    """
+    operator_data = {
+        'kernels': kernels,
+        'point_space': point_space,
+        # JaxOperator's own fields: the model is pointwise (inputs_format 1); this class
+        # evaluates it itself (_forward), batched over the points by the kernels.
+        'model': kernels.pointwise,
+        'inputs_format': 1,
+    }
+    return functools.partial(PointwiseJaxOperator, function_space=point_space.space(kernels.out_shape),
+                             operator_data=operator_data)
+
+
+def pointwise_operator(pointwise, point_space, n_features, out_shape=(), name="pointwise"):
+    """Return a constructor of the operator of a pointwise JAX function.
+
+    Args:
+        pointwise: f(z, *vectors) of one point; z has shape (n_features,).
+        point_space: the PointSpace to evaluate on (dimswe.ml.point_spaces).
+        n_features: number of scalar feature operands.
+        out_shape: value shape of f.
+        name: label for logs and errors.
+
+    Returns:
+        callable taking the operands (*features, *vectors) and returning a PointwiseJaxOperator.
+    """
+    return operator_factory(PointwiseKernels(pointwise, n_features, out_shape, name), point_space)
+
+
+# Kernels per (network, point space), so all operators of one network share compiled functions.
+_NETWORK_KERNELS = {}
+
+
+def network_operator(network, point_space, name=None):
+    """Return a constructor of the operator of a network, network(z, theta).
+
+    Args:
+        network: a dimswe.ml.networks.PointwiseNetwork.
+        point_space: the PointSpace to evaluate on.
+        name: label; defaults to the network type.
+
+    Returns:
+        callable taking (*features, weights), with network.n_inputs scalar features and a weights
+        Function of shape (network.n_params,), and returning a PointwiseJaxOperator.
+    """
+    key = (network, id(point_space))
+    if key not in _NETWORK_KERNELS:
+        _NETWORK_KERNELS[key] = PointwiseKernels(network, network.n_inputs, network.out_shape,
+                                                 name or type(network).__name__)
+    factory = operator_factory(_NETWORK_KERNELS[key], point_space)
+
+    def build(*operands):
+        """Check the operands against the network, then build the operator."""
+        if len(operands) != network.n_inputs + 1:
+            raise ValueError("the network takes " + str(network.n_inputs) + " features and one weights "
+                             "Function, got " + str(len(operands)) + " operands")
+        if tuple(operands[-1].ufl_shape) != (network.n_params,):
+            raise ValueError("the weights must have shape (" + str(network.n_params) + ",), got "
+                             + str(operands[-1].ufl_shape))
+        return factory(*operands)
+
+    return build
+
+
+class PointwiseJaxOperator(JaxOperator):
+    """A JAX function of one point, evaluated at every quadrature point, with UFL derivatives.
+
+    See the module docstring. Operands are (*features, *vectors): kernels.n_features scalar UFL
+    expressions, then rank-1 operands (weights Functions on vector Real spaces, tangent
+    directions, or vector-valued expressions).
+    """
+
+    def __init__(self, *operands, function_space, derivatives=None, argument_slots=(), operator_data):
+        """Build the operator (as JaxOperator) and check the operand shapes against the kernels."""
+        super().__init__(*operands, function_space=function_space, derivatives=derivatives,
+                         argument_slots=argument_slots, operator_data=operator_data)
+        kernels = operator_data['kernels']
+        if len(operands) < kernels.n_features:
+            raise ValueError(repr(kernels) + " needs " + str(kernels.n_features) + " features, got "
+                             + str(len(operands)) + " operands")
+        for feature in operands[:kernels.n_features]:
+            if feature.ufl_shape != ():
+                raise ValueError("features must be scalar expressions, got shape " + str(feature.ufl_shape))
+        for vector in operands[kernels.n_features:]:
+            if len(vector.ufl_shape) != 1:
+                raise ValueError("vector operands must have rank 1, got shape " + str(vector.ufl_shape))
+
+    # --- structure ------------------------------------------------------------------------
+
+    @property
+    def kernels(self):
+        """The PointwiseKernels of this operator."""
+        return self.operator_data['kernels']
+
+    @property
+    def point_space(self):
+        """The PointSpace this operator is evaluated on."""
+        return self.operator_data['point_space']
+
+    @property
+    def features(self):
+        """The scalar feature operands."""
+        return self.ufl_operands[:self.kernels.n_features]
+
+    @property
+    def vector_operands(self):
+        """The rank-1 operands (weights, directions, vector expressions)."""
+        return self.ufl_operands[self.kernels.n_features:]
+
+    # --- evaluation -----------------------------------------------------------------------
+
+    @functools.cached_property
+    def _feature_functions(self):
+        """One scalar point-space Function per feature, reused by every evaluation."""
+        space = self.point_space.space()
+        return [Function(space) for _ in self.features]
+
+    @functools.cached_property
+    def _vector_functions(self):
+        """One point-space Function per vector operand that is not a Real Function (else None)."""
+        return [None if is_real_function(v) else Function(self.point_space.space(v.ufl_shape))
+                for v in self.vector_operands]
+
+    @functools.cached_property
+    def _n_points(self):
+        """Number of quadrature points owned by this rank."""
+        return int(np.asarray(Function(self.point_space.space()).dat.data_ro).shape[0])
+
+    def point_inputs(self):
+        """Return the inputs at this rank's quadrature points: (z, vectors, in_axes).
+
+        z has shape (npoints, n_features). Each vector is the full vector of a Real Function
+        (in_axes None, shared by all points) or one row per point of a vector expression (in_axes
+        0).
+        """
+        columns = []
+        for function, feature in zip(self._feature_functions, self.features):
+            function.interpolate(feature)
+            columns.append(np.asarray(function.dat.data_ro).reshape(-1))
+        n_points = self._n_points
+        z = np.stack(columns, axis=-1) if columns else np.zeros((n_points, 0))
+        vectors, in_axes = [], []
+        for function, vector in zip(self._vector_functions, self.vector_operands):
+            if function is None:
+                vectors.append(get_weights(vector))
+                in_axes.append(None)
+            else:
+                function.interpolate(vector)
+                vectors.append(np.asarray(function.dat.data_ro).reshape(n_points, -1))
+                in_axes.append(0)
+        return z, vectors, tuple(in_axes)
+
+    def evaluate(self):
+        """Return the values at this rank's quadrature points, shape (npoints, *out_shape)."""
+        z, vectors, in_axes = self.point_inputs()
+        values = self.kernels.batched(in_axes)(jnp.asarray(z), *[jnp.asarray(v) for v in vectors])
+        return np.asarray(values)
+
+    def _forward(self):
+        """Evaluate the operator into a new Function of its point space (MLOperator's forward)."""
+        result = Function(self.function_space())
+        write_owned_values(result.dat, self.evaluate())
+        return result
+
+    def vector_vjp(self, cotangent, k):
+        """Pull a cotangent at the points back to vector operand k (this rank's contribution).
+
+        Args:
+            cotangent: Cofunction on the dual of this operator's point space (dJ/dN at the points).
+            k: index of a vector operand that is a Real Function (shared by all points).
+
+        Returns:
+            numpy array of the shape of vector operand k; sum it over the ranks.
+        """
+        z, vectors, in_axes = self.point_inputs()
+        if in_axes[k] is not None:
+            raise NotImplementedError("gradients are only available for Real-Function vector operands")
+        batched = self.kernels.batched(in_axes)
+        z = jnp.asarray(z)
+        vectors = [jnp.asarray(v) for v in vectors]
+        weights = np.asarray(cotangent.dat.data_ro).reshape((z.shape[0],) + self.kernels.out_shape)
+
+        def along(v):
+            """The batched operator values as a function of vector operand k."""
+            return batched(z, *vectors[:k], v, *vectors[k + 1:])
+
+        _, pullback = jax.vjp(along, vectors[k])
+        (gradient,) = pullback(jnp.asarray(weights))
+        return np.asarray(gradient)
+
+    # --- derivatives ----------------------------------------------------------------------
+
+    def _ufl_expr_reconstruct_(self, *operands, function_space=None, derivatives=None,
+                               argument_slots=None, operator_data=None, add_kwargs={}):
+        """Reconstruct the operator, or return its derivative as a UFL expression.
+
+        A reconstruction with unchanged derivatives (from replace() or Firedrake's assembly) goes
+        to JaxOperator. One with a raised derivative index is UFL's chain rule (ufl main,
+        apply_derivatives, ExternalOperator handler), which appends the direction of operand i to
+        the argument slots; the derivative is returned as ordinary UFL (see _derivative).
+        """
+        if derivatives is None or tuple(derivatives) == tuple(self.derivatives):
+            return super()._ufl_expr_reconstruct_(
+                *operands, function_space=function_space, derivatives=derivatives,
+                argument_slots=argument_slots, operator_data=operator_data, add_kwargs=add_kwargs)
+        increments = tuple(d - d0 for d, d0 in zip(derivatives, self.derivatives))
+        if any(self.derivatives) or sorted(increments) != [0] * (len(increments) - 1) + [1]:
+            raise NotImplementedError("expected one first derivative of an underived operator, got "
+                                      + str(derivatives))
+        return self._derivative(operands, increments.index(1), argument_slots[-1])
+
+    def _derivative(self, operands, i, direction):
+        """Return the derivative in operand i along direction as a UFL expression."""
+        kernels = self.kernels
+        if i < kernels.n_features:
+            jacobian = operator_factory(kernels.feature_derivative(i), self.point_space)(*operands)
+            return jacobian * direction
+        k = i - kernels.n_features
+        if not extract_arguments(direction):
+            # tangent direction: a JVP operator, without forming the Jacobian
+            return operator_factory(kernels.vector_jvp(k), self.point_space)(*operands, direction)
+        dim = operands[i].ufl_shape[0]
+        jacobian = operator_factory(kernels.vector_jacobian(k, dim), self.point_space)(*operands)
+        return dot(jacobian, direction)
+
+
+def parameter_gradient(form, weights):
+    """Return d(form)/d(weights) for a 0-form, by JAX vector-Jacobian products.
+
+    The form may contain any number of PointwiseJaxOperators (including derivative operators,
+    for example from a derivative form), and must depend on weights only through them, as a
+    vector operand. Every operator is replaced by a Function of its values, the cotangent
+    dJ/dN of each operator that has weights as an operand is assembled on its point space, and
+    each is pulled back through its kernels. Contributions are summed over operators and ranks.
+
+    Args:
+        form: a UFL 0-form (a functional, such as the adjoint-weighted residual).
+        weights: a Function on a vector Real space.
+
+    Returns:
+        numpy array of shape (n,) with n the dimension of weights, the same on every rank.
+    """
+    form = expand_derivatives(form)
+    if form.arguments():
+        raise ValueError("parameter_gradient needs a 0-form (a functional)")
+    operators = extract_type(form, ExternalOperator)
+    for operator in operators:
+        if not isinstance(operator, PointwiseJaxOperator):
+            raise NotImplementedError("only PointwiseJaxOperators are supported, got " + type(operator).__name__)
+        for operand in operator.ufl_operands:
+            if extract_type(operand, ExternalOperator):
+                raise NotImplementedError("operators inside operator operands are not supported")
+    values = {operator: operator._forward() for operator in operators}
+    replaced = replace(form, values)
+    if weights in extract_coefficients(replaced):
+        raise ValueError("the weights appear outside the network operators; their gradient there is not "
+                         "available (Firedrake has no Argument on a vector Real space)")
+    gradient = np.zeros(int(np.prod(weights.ufl_shape, dtype=int)))
+    for operator in operators:
+        positions = [k for k, vector in enumerate(operator.vector_operands) if vector == weights]
+        if not positions:
+            continue
+        cotangent = assemble(derivative(replaced, values[operator]))
+        for k in positions:
+            gradient += operator.vector_vjp(cotangent, k).reshape(-1)
+    comm = weights.function_space().mesh().comm
+    return comm.allreduce(gradient, op=MPI.SUM)
