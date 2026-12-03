@@ -292,10 +292,15 @@ def test_gradient_in_residual_scale_and_weights(tmp_path, bracket, energy_part, 
     scale = np.abs(x) + 1.0e-2
     direction = rng.standard_normal(int(np.count_nonzero(free)))
 
+    # the energy is more nonlinear in the weights than the analytic coefficients are in theirs
+    # (LP potential reached rate 2 only from eps ~ 5e-3: 1.64, 1.85, 1.93, ...), so the Taylor
+    # sequence starts below the default 1e-2
+    eps_list = list(2.5e-3 * 0.5 ** np.arange(6))
+
     def run_test():
         make_problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale,
                                                                free_mask=free)
-        return reduced_taylor_test(make_problem, direction)
+        return reduced_taylor_test(make_problem, direction, eps_list=eps_list)
 
     _, remainders, rates = assert_repeatable(run_test)
     print(remainders, rates)
