@@ -208,9 +208,9 @@ def test_centred_energy_and_translation_accuracy():
     time-integration error. The numerical solution follows the exact translated profile: its error
     after the steps is much smaller than the change of the solution. The error is dominated by the
     projection of the (continuous) profile into the spaces (DG1 for the density, CG2 for the
-    0-form), so the mesh must resolve the profile: on 16 x 16 cells, a gaussian of width 0.25 gives
-    a squared error of about 1e-5 against a squared change of about 3e-3. (On 8 x 8 cells the DG1
-    projection error alone was 6% of the change.)
+    0-form), so the mesh must resolve the profile. On 8 x 8 cells the squared error of the density
+    was 1.8e-4 against a squared change of 3.2e-3 (6%); the DG1 error is O(h^2), so its square drops
+    about 16x on 16 x 16 cells, well below the 5% threshold.
     """
     from dimswe.advection_initial_conditions import get_advection_initcond
     quantities = [{'name': 'rho'}, {'name': 'phi', 'degree': 0}]
