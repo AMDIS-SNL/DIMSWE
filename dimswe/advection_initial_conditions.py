@@ -136,6 +136,18 @@ def _vector(values):
     return as_vector(values)
 
 
+def _scalar(value):
+    """A cfg number as a float, or a UFL expression unchanged.
+
+    IC-parameter optimization (dimswe.optimize.ParametricInitialCondition) replaces numeric
+    initial-conditions keys by R-space Functions; those must stay symbolic so that the initial
+    condition can be differentiated with respect to them.
+    """
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return value
+
+
 def _numbers(value, n, key, default):
     """A list of n floats from the cfg value (a number is broadcast; None gives default)."""
     if value is None:
@@ -400,13 +412,14 @@ class Profile:
     def __init__(self, kind, center, width, amplitude=1.0, background=0.0, periods=None):
         if kind not in PROFILES:
             raise ValueError("unknown advection profile " + repr(kind) + " (allowed: " + str(list(PROFILES)) + ")")
-        if not width > 0:
+        if isinstance(width, (int, float)) and not width > 0:
             raise ValueError("initial-conditions.width must be positive, got " + repr(width))
         self.kind = kind
-        self.center = [float(c) for c in center]
-        self.width = float(width)
-        self.amplitude = float(amplitude)
-        self.background = float(background)
+        # numbers or UFL expressions (symbolic IC parameters, see _scalar)
+        self.center = [_scalar(c) for c in center]
+        self.width = _scalar(width)
+        self.amplitude = _scalar(amplitude)
+        self.background = _scalar(background)
         self.periods = list(periods) if periods is not None else [None] * len(self.center)
 
     def _offset(self, X, i):
@@ -463,7 +476,10 @@ class AdvectionIC(IC):
     - width: the profile width relative to the smallest length (default 1/8);
     - profiles are periodic along the periodic directions of the mesh (see Profile);
     - amplitude_value, background: the profile peak (default 1) and background (default 0 for
-      0-forms and vector proxies, 1 for densities and CV forms).
+      0-forms and vector proxies, 1 for densities and CV forms);
+    - cx, cy, cz: an offset added to every profile centre (default 0), the top-level numeric
+      parameters for IC-parameter optimization (with width and amplitude_value, which also stay
+      symbolic there).
 
     Subclasses implement velocity(X, t) and, where known, exact_value(spec, X, t).
     """
@@ -515,9 +531,10 @@ class AdvectionIC(IC):
         centers = ics.get('centers') or {}
         if not isinstance(centers, dict):
             raise ValueError("initial-conditions.centers must be a mapping quantity -> centre")
-        width = float(ics.get('width', 0.125)) * min(self.lengths)
-        amplitude = float(ics.get('amplitude_value', 1.0))
+        width = _scalar(ics.get('width', 0.125)) * min(self.lengths)
+        amplitude = _scalar(ics.get('amplitude_value', 1.0))
         background = ics.get('background')
+        offset = [_scalar(ics.get(key, 0.0)) for key in ('cx', 'cy', 'cz')[:self.dim]]
         default_center = self.domain_center()
         if self.dim > 1:
             # off-centre, so that the profiles move under rotations
@@ -525,11 +542,12 @@ class AdvectionIC(IC):
         self.profiles = {}
         for spec in self.config.quantities:
             center = _numbers(centers.get(spec.name), self.dim, 'centers.' + spec.name, default_center)
+            center = [c + o for c, o in zip(center, offset)]
             value = background
             if value is None:
                 value = 1.0 if spec.proxy_kind in ('density', 'cv') else 0.0
             periods = [self.lengths[i] if ('x', 'y', 'z')[i] in self.periodic else None for i in range(self.dim)]
-            self.profiles[spec.name] = Profile(kinds.get(spec.name, 'gaussian'), center, width, amplitude, float(value),
+            self.profiles[spec.name] = Profile(kinds.get(spec.name, 'gaussian'), center, width, amplitude, _scalar(value),
                                                periods)
 
     def set_params(self, parameters):

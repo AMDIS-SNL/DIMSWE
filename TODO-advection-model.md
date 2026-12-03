@@ -736,6 +736,36 @@ Per quantity `a`:
    - integration tests: `run_model` on both test cfgs (checkpoint, VTK, statistics names, finite
      values) and `plot_advection` on the output, skipping when matplotlib is missing, as
      `test_plot_elliptic.py` does.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`dimswe/plotting/plot_advection.py`:**
+       - per-quantity statistics figures (energy, total, min/max; L2 error in a second panel,
+         NaNs skipped), boundary fluxes, positivity;
+       - in 1D/2D: animations of the state, aux and diagnostic fields, and the numerical-vs-exact
+         pair at the last output step with a known exact solution (`last_exact_output_step`),
+         plus static plots on request;
+       - 3D: statistics only.
+       - It is exported from `dimswe.plotting` (with an `__all__`).
+     - **`plotting.vector_variable_names(model)`:** the model's `get_vector_variable_names`, or the
+       shallow-water default (`m, v, u, F`). `plot_adv_dens` uses it in place of its hard-coded
+       list, with unchanged behaviour for the shallow-water models.
+     - **`plot_model.py`:** an `advection` branch. Unknown model types, and metriplectic models
+       with other Hamiltonians, now raise `ValueError`; they used to do nothing silently.
+     - **Cfgs:**
+       - root: `advection.cfg` (annotated; deformation on the periodic square, with a commented
+         bounded-rotation alternative), `advection-rotation-3d.cfg` and `advection-reversing.cfg`;
+       - tests: `tests/advection.cfg`, `tests/advection-td.cfg` and `tests/advection-rotation.cfg`.
+       - The leftover `type: metriplectic #metriplectic advection` comments in 14 cfgs now list
+         the real types.
+       - Departure from §4.9: the optional `advection-1d.cfg` was not added; the 1D cases are
+         covered by the unit tests.
+     - **Tests** (`tests/integration/test_advection_model.py`):
+       - `run_model` on the three test cfgs (checkpoint fields, VTK, finite statistics; NaN errors
+         only between the deformation's exact times);
+       - a 3D rotation variant;
+       - the root cfgs build;
+       - `plot_advection` (2D: every figure; 3D: statistics only);
+       - the `plot_model.py` dispatch and its unknown-type error;
+       - the shared vector rule.
 7. **Workflows:**
    - the `common.py` vector and fixed-field hooks, `validate`/`plot_validation`/`compare_runs`
      updates, `advection_convergence.py`/`.sh`, the example sweep and optimize cfgs;
@@ -745,6 +775,46 @@ Per quantity `a`:
        shows order+1 on uniform meshes; the test checks ≥ order);
      - the summary is readable by `plot_convergence`;
      - the optimization example parses and runs one iteration.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`workflows/common.py`:**
+       - `vector_names_for(model)`; `is_vector_quantity(name, vector_names=None)`, whose default
+         is still the shallow-water names;
+       - `FIXED_FIELDS` (now with `velocity`, `div_velocity`), `REFERENCE_FIELD_SUFFIXES`
+         (`_exact`, `_error`) and `is_fixed_field`.
+     - **Callers:**
+       - `validate.py` and `plot_validation.py` use `is_fixed_field`; their duplicate
+         `FIXED_FIELDS` are removed;
+       - `compare_runs.py` stores each run's vector names in its context and passes them to the
+         panel functions (`run_vector_names`);
+       - `plot_validation.scalar_view` already treated vector-shaped Functions as vectors.
+     - **`plot_elliptic.plot_convergence`:** generalized to advection summaries.
+       - `error_names` also picks up `l2error_*` series, with generated styles (`series_style`).
+       - `summary_expected_rates` reads `summary['advection']['expected_rates']`, and
+         `summary_title` adapts. Elliptic summaries plot as before.
+     - **`workflows/advection_convergence.py` / `.sh`:**
+       - the built-in cases (`CASES`, every quantity type: translation, rotation, cosine rotation,
+         3D rotation, strain, shear, cosine shear, moving centre, helix);
+       - a fixed CFL number with dt scaled per resolution and the same final time (`time_steps`);
+       - statistics at the first and last step; final errors read with NaNs skipped;
+       - the summary in the elliptic layout plus an `advection` section.
+       - The expected rate is the order r for every quantity. This corrects §5's "order + 1 for
+         densities": the DG space of the complex has degree r - 1, so rate r is the lower bound.
+     - **IC-parameter optimization:** the profile parameters (`cx`/`cy`/`cz` centre offsets,
+       `width`, `amplitude_value`, and the background) stay symbolic (`_scalar`), so
+       `ParametricInitialCondition` can differentiate them. `tests/advection.cfg` declares
+       `cx`/`cy`.
+     - **Examples:** `advection_sweep.cfg`, `advection_truth_sweep.cfg`,
+       `optimize_advection_ic.cfg`, registered in `test_optimization_workflows.py`;
+       `workflows/README.md` has an "Advection workflows" section.
+     - **Departure from the plan:** the optimization example is checked by spec validation and by a
+       direct Taylor test of the `(cx, cy)` gradient, not by running `optimize_params.py` for
+       one iteration (that needs the generated truth manifest).
+     - **Tests** (`tests/unit/test_advection_workflows.py`):
+       - the common hooks;
+       - CFL steps and the cases; refinement parameters and expected rates;
+       - the final-error reader; `plot_convergence` on an advection summary;
+       - a two-level translation sweep (marked slow);
+       - the IC-parameter Taylor test.
 8. **Docs** (§4.10), and the docs build test (`tests/integration/test_docs_build.py`) updated for
    the new page and modules.
 

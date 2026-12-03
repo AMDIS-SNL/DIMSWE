@@ -27,7 +27,7 @@ from typing import Any
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from workflows.common import find_job_dirs, is_vector_quantity, load_yaml, read_csv
+from workflows.common import find_job_dirs, is_fixed_field, is_vector_quantity, load_yaml, read_csv
 
 # Categorical slots validated together (all pairs) for colour-vision deficiency separation.
 # Slot 3 sits below 3:1 contrast on the light surface, so every chart carries a legend and
@@ -386,21 +386,18 @@ def render_history(job_dir: Path, result: dict[str, Any], outdir: Path) -> None:
     plt.close(figure)
 
 
-FIXED_FIELDS = ("coriolis", "bottom_topography")
-
-
 def default_fields(summary: dict[str, Any], available: list[str]) -> list[str]:
     """Return the fields plotted by default: prognostic variables, then moisture diagnostics.
 
     Uses the field groups recorded by validate.py, so moist models include Qv, Qc, Qr and the
     moisture diagnostics (Q*_l, qsat, rh). Older validations without groups fall back to every
-    recorded field except the fixed ones (coriolis, bottom topography).
+    recorded field except the fixed and reference ones (workflows.common.is_fixed_field).
     """
     groups = summary.get("fields")
     if groups:
         ordered = groups.get("prognostic", []) + groups.get("moisture", [])
         return [name for name in ordered if name in available]
-    return [name for name in available if name not in FIXED_FIELDS]
+    return [name for name in available if not is_fixed_field(name)]
 
 
 def default_frames(result: dict[str, Any], noutput: int, output_freq: int) -> list[int]:

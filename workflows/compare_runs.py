@@ -17,7 +17,7 @@ from typing import Any
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from workflows.common import is_vector_quantity, load_yaml, quantity_categories, resolve_path
+from workflows.common import is_vector_quantity, load_yaml, quantity_categories, resolve_path, vector_names_for
 
 
 def parse_args() -> argparse.Namespace:
@@ -63,6 +63,7 @@ def load_run_context(entry: dict[str, Any]) -> dict[str, Any]:
     categories = quantity_categories(model, parameters["output"]["output_aux_vars"])
     noutput = parameters["timestepping"]["num_steps"] // parameters["output"]["output_freq"] + 1
     return {
+        "vector_names": vector_names_for(model),
         "label": entry["label"],
         "run_dir": entry["run_dir"],
         "cfg_path": entry["cfg_path"],
@@ -346,18 +347,26 @@ def panel_data(panel: dict[str, Any]) -> Any:
     return panel["function"].dat.data_ro
 
 
-def panel_limits(panels: list[dict[str, Any]], quantity: str) -> tuple[tuple[float, float], float]:
+def run_vector_names(run_contexts: list[dict[str, Any]]) -> set[str] | None:
+    """The vector-valued field names of the compared runs (union over their models), or None for the default rule."""
+    names = [context["vector_names"] for context in run_contexts if context.get("vector_names") is not None]
+    return set().union(*names) if names else None
+
+
+def panel_limits(panels: list[dict[str, Any]], quantity: str, vector_names: set[str] | None = None) -> tuple[tuple[float, float], float]:
     """Return the shared value range and difference limit of a set of panels.
 
     Vector value panels are drawn with quiver, so they do not contribute to the value range.
+    vector_names: the models' vector fields (run_vector_names); None for the shallow-water names.
     """
-    vector_values = is_vector_quantity(quantity)
+    vector_values = is_vector_quantity(quantity, vector_names)
     value_arrays = [panel_data(panel) for panel in panels if panel["kind"] == "value" and not vector_values]
     difference_arrays = [panel_data(panel) for panel in panels if panel["kind"] == "difference"]
     return combine_limits(value_arrays, difference_arrays)
 
 
-def create_panel_figure(nruns: int, ndifferences: int, quantity: str) -> tuple[Any, list[Any], Any, Any]:
+def create_panel_figure(nruns: int, ndifferences: int, quantity: str,
+                        vector_names: set[str] | None = None) -> tuple[Any, list[Any], Any, Any]:
     """Create a one-row figure: run panels, value colorbar, difference panels, difference colorbar.
 
     Returns (figure, panel axes in panel order, value colorbar axis or None, difference colorbar
@@ -365,7 +374,7 @@ def create_panel_figure(nruns: int, ndifferences: int, quantity: str) -> tuple[A
     """
     import matplotlib.pyplot as plt
 
-    use_value_colorbar = not is_vector_quantity(quantity)
+    use_value_colorbar = not is_vector_quantity(quantity, vector_names)
     width_ratios = [1.0] * nruns + ([0.05] if use_value_colorbar else [])
     if ndifferences > 0:
         width_ratios += [1.0] * ndifferences + [0.05]
@@ -398,7 +407,7 @@ def panel_norms(limits: tuple[tuple[float, float], float], signed: bool) -> tupl
 
 def draw_field_panels(
     panel_axes: list[Any], panels: list[dict[str, Any]], quantity: str, output_index: int,
-    limits: tuple[tuple[float, float], float],
+    limits: tuple[tuple[float, float], float], vector_names: set[str] | None = None,
 ) -> list[Any]:
     """Draw the panels with a shared value colour scale and a shared difference colour scale.
 
@@ -413,7 +422,7 @@ def draw_field_panels(
     artists: list[Any] = []
     for axis, panel in zip(panel_axes, panels, strict=True):
         axis.clear()
-        if panel["kind"] == "value" and is_vector_quantity(quantity):
+        if panel["kind"] == "value" and is_vector_quantity(quantity, vector_names):
             artist = quiver(panel["function"], axes=axis)
         elif panel["kind"] == "value":
             artist = tripcolor(
@@ -467,12 +476,13 @@ def render_field_frame(
     """Render a side-by-side frame for a field across runs, with differences against the reference."""
     import matplotlib.pyplot as plt
 
+    vector_names = run_vector_names(run_contexts)
     panels = load_field_panels(run_contexts, quantity, output_index, options)
-    limits = panel_limits(panels, quantity)
+    limits = panel_limits(panels, quantity, vector_names)
     figure, panel_axes, colorbar_axis, difference_colorbar_axis = create_panel_figure(
-        len(run_contexts), count_differences(panels), quantity
+        len(run_contexts), count_differences(panels), quantity, vector_names
     )
-    draw_field_panels(panel_axes, panels, quantity, output_index, limits)
+    draw_field_panels(panel_axes, panels, quantity, output_index, limits, vector_names)
     draw_colorbars(figure, colorbar_axis, difference_colorbar_axis, panels, quantity, limits)
     figure.tight_layout()
     figure.savefig(outdir / f"{quantity}__frame-{output_index:03d}.png", bbox_inches="tight")
@@ -492,23 +502,24 @@ def render_field_movie(run_contexts: list[dict[str, Any]], quantity: str, outdir
     if noutput <= 0:
         raise ValueError(f"No output frames are available for quantity '{quantity}'")
 
+    vector_names = run_vector_names(run_contexts)
     limits = None
     difference_counts = set()
     for output_index in range(noutput):
         panels = load_field_panels(run_contexts, quantity, output_index, options)
-        limits = merge_limits(limits, panel_limits(panels, quantity))
+        limits = merge_limits(limits, panel_limits(panels, quantity, vector_names))
         difference_counts.add(count_differences(panels))
     if len(difference_counts) != 1:
         raise ValueError(f"Difference panels for '{quantity}' are not available at every output")
     ndifferences = difference_counts.pop()
 
     figure, panel_axes, colorbar_axis, difference_colorbar_axis = create_panel_figure(
-        len(run_contexts), ndifferences, quantity
+        len(run_contexts), ndifferences, quantity, vector_names
     )
 
     def update(output_index: int) -> list[Any]:
         frame_panels = load_field_panels(run_contexts, quantity, output_index, options)
-        return draw_field_panels(panel_axes, frame_panels, quantity, output_index, limits)
+        return draw_field_panels(panel_axes, frame_panels, quantity, output_index, limits, vector_names)
 
     draw_colorbars(figure, colorbar_axis, difference_colorbar_axis, panels, quantity, limits)
     update(0)

@@ -82,15 +82,63 @@ def expected_rates(order, k):
     return {name: rule(order, k) for name, rule in EXPECTED_RATE.items()}
 
 
+# colors and markers of error series not in ERROR_SERIES (the advection model's l2error_<a>), in turn
+EXTRA_SERIES_STYLES = [('#2a78d6', 'o'), ('#eb6834', 's'), ('#1baf7a', '^'), ('#eda100', 'D'), ('#e87ba4', 'v'),
+                       ('#7c5cd6', 'P'), ('#52514e', 'X')]
+# prefix of the advection model's error statistics (workflows/advection_convergence.py)
+ADVECTION_ERROR_PREFIX = 'l2error_'
+
+
+def error_names(rows):
+    """The error statistic names of summary rows: the ERROR_SERIES names first, then l2error_* ones (sorted)."""
+    present = {key for row in rows for key in row if key.endswith('_error') or key.startswith(ADVECTION_ERROR_PREFIX)}
+    present = {key for key in present if not key.startswith('rate_')}
+    return [name for name in ERROR_SERIES if name in present] + sorted(present - set(ERROR_SERIES))
+
+
+def series_style(name, index):
+    """(label, color, marker) of an error series: ERROR_SERIES, or a generated style for other names."""
+    if name in ERROR_SERIES:
+        return ERROR_SERIES[name]
+    color, marker = EXTRA_SERIES_STYLES[index % len(EXTRA_SERIES_STYLES)]
+    quantity = name[len(ADVECTION_ERROR_PREFIX):] if name.startswith(ADVECTION_ERROR_PREFIX) else name
+    return r'$\|%s - %s_h\|$' % (quantity, quantity), color, marker
+
+
 def convergence_series(rows):
-    """{error name: (nx list, error list)} with only positive, finite errors, in ERROR_SERIES order."""
+    """{error name: (nx list, error list)} with only positive, finite errors, in error_names order."""
     series = {}
-    for name in ERROR_SERIES:
+    for name in error_names(rows):
         points = [(row['nx'], row.get(name)) for row in rows if row.get(name) is not None]
         points = [(nx, e) for nx, e in points if e > 0.0 and math.isfinite(e)]
         if points:
             series[name] = ([p[0] for p in points], [p[1] for p in points])
     return series
+
+
+def summary_expected_rates(summary, names):
+    """{error name: expected rate} of a convergence summary.
+
+    An elliptic summary uses expected_rates (order, form degree); an advection summary (key
+    'advection') lists its expected rates per quantity in summary['advection']['expected_rates'].
+    """
+    if 'advection' in summary:
+        rates = summary['advection'].get('expected_rates', {})
+        return {ADVECTION_ERROR_PREFIX + quantity: rate for quantity, rate in rates.items()
+                if ADVECTION_ERROR_PREFIX + quantity in names}
+    order = int(summary.get('spatial-discretization', {}).get('order', 1))
+    k = int(summary.get('elliptic', {}).get('form_degree', 0))
+    return {name: rate for name, rate in expected_rates(order, k).items() if name in names}
+
+
+def summary_title(summary):
+    """The plot title of a convergence summary (elliptic: k, complex, order; advection: case, order)."""
+    order = int(summary.get('spatial-discretization', {}).get('order', 1))
+    if 'advection' in summary:
+        return str(summary['advection'].get('case', 'advection')) + ', order ' + str(order)
+    elliptic = summary.get('elliptic', {})
+    k = int(elliptic.get('form_degree', 0))
+    return 'k = ' + str(k) + (', ' + str(elliptic['complex']) if elliptic.get('complex') else '') + ', order ' + str(order)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -206,12 +254,13 @@ def plot_elliptic(parameters, outdir='.'):
 # ---------------------------------------------------------------------------------------------
 
 def plot_convergence(summary, path):
-    """Log-log error vs h = 1/nx for an elliptic_convergence.py summary, with reference slopes.
+    """Log-log error vs h = 1/nx for an elliptic_convergence.py or advection_convergence.py summary.
 
     summary: the summary dict (or a path to summary.yaml). One series per error statistic
     (fixed color + marker per quantity, legend always shown; the summary.csv next to the
-    summary is the table view). Dashed muted lines show O(h^p) for the expected rates, anchored
-    below the finest-mesh errors. Returns the written path, or None if there is nothing to plot.
+    summary is the table view). Dashed muted lines show O(h^p) for the expected rates
+    (summary_expected_rates), anchored below the finest-mesh errors. Returns the written path, or
+    None if there is nothing to plot.
     """
     if not isinstance(summary, dict):
         import yaml
@@ -219,13 +268,11 @@ def plot_convergence(summary, path):
     series = convergence_series(summary.get('rows', []))
     if not series:
         return None
-    order = int(summary.get('spatial-discretization', {}).get('order', 1))
-    k = int(summary.get('elliptic', {}).get('form_degree', 0))
 
     fig, axes = plt.subplots(figsize=(6.4, 4.8), facecolor=SURFACE)
     finest = []
-    for name, (nxs, errors) in series.items():
-        label, color, marker = ERROR_SERIES[name]
+    for index, (name, (nxs, errors)) in enumerate(series.items()):
+        label, color, marker = series_style(name, index)
         h = [1.0 / nx for nx in nxs]
         axes.loglog(h, errors, color=color, linewidth=2, marker=marker, markersize=8,
                     markeredgecolor=SURFACE, markeredgewidth=1.5, solid_joinstyle='round',
@@ -233,7 +280,7 @@ def plot_convergence(summary, path):
         finest.append((min(h), errors[int(np.argmin(h))], max(h)))
 
     # Reference slopes for the distinct expected rates of the plotted errors.
-    rates = sorted({rate for name, rate in expected_rates(order, k).items() if name in series})
+    rates = sorted(set(summary_expected_rates(summary, series).values()))
     h_min = min(f[0] for f in finest)
     h_max = max(f[2] for f in finest)
     anchor = 0.5 * min(f[1] for f in finest)
@@ -244,10 +291,7 @@ def plot_convergence(summary, path):
         axes.annotate(r'$O(h^{%d})$' % rate, xy=(h_max, anchor * (h_max / h_min) ** rate), xytext=(-2, 4),
                       textcoords='offset points', va='bottom', ha='right', color=TEXT_SECONDARY, fontsize=9)
 
-    elliptic = summary.get('elliptic', {})
-    title = 'k = ' + str(k) + (', ' + str(elliptic['complex']) if elliptic.get('complex') else '') \
-        + ', order ' + str(order)
-    axes.set_title(title)
+    axes.set_title(summary_title(summary))
     axes.set_xlabel('h = 1 / nx')
     axes.set_ylabel(r'$L^2$ error')
     _style_axes(axes)
