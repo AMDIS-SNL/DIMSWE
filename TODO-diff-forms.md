@@ -896,7 +896,7 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
        operator `L_W(x)`, full-residual adjoint, walls), `configuration.md`, `known_bugs.md`.
      - **Tests:**
        - `tests/tswe-cf-walls.cfg`, `tests/tswe-cf-q-walls.cfg` (density wave, periodic in y, x
-         walls, `alpha_s: 0` so the Taylor tests see a smooth map);
+         walls; first with `alpha_s: 0`, since step 8b `alpha_s: 1` with the smooth `tanh` switch);
        - `tests/unit/test_essential_walls.py` (both cfgs): setup, a forward step keeps
          `v·n = F·n = 0` with exact mass and energy to RK4 accuracy, IC gradient and HVP Taylor
          tests, tangent and second-order adjoint step Taylor tests; the q of the aux solve equals
@@ -908,6 +908,24 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
        - `tests/unit/test_poisson_brackets.py`: the q variant has the `q` aux variable in 2D/3D;
        - `tests/integration/test_metriplectic_forms.py`: `run_model` wall runs (both variants), a
          periodic q-variant run, LP rejects essential faces, open CF essential faces raise.
+8b. **Smooth upwind switch** (after step 8). The hard `sign(v·n)` switch of every upwinded trace
+   made the discrete operators non-differentiable where `v·n` vanishes (the wall Taylor tests needed
+   `alpha_s: 0`).
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - `dg_forms.UpwindSwitch(alpha_s, kind, width)`, `kind` in `tanh` (default) / `algebraic` /
+       `sign`, `width` a fixed velocity scale `δ` (default `1e-2`); `upwind_weight` and
+       `exterior_upwind_trace` accept it or a plain number (meaning `sign`, as before), so the
+       `alpha_s` argument of every transport function is unchanged.
+     - cfg: `spatial-discretization.upwind_switch`, `upwind_width`; the brackets and the
+       boundary-flux statistics build the same switch (`UpwindSwitch.from_parameters`). The H1
+       model's `DG1LimiterTransport` keeps `sign`.
+     - Conservation of mass and energy is unchanged (any `α`); the dissipation stays non-negative.
+     - **Default change:** CF/LP runs now default to `tanh` with `δ = 1e-2`, which changes results
+       slightly near stagnation facets; `upwind_switch: sign` restores the old behaviour.
+     - Tests: `test_dg_forms.py` (convergence to sign as `δ → 0`, finite slope at `v·n = 0`,
+       exterior traces, cfg validation), `test_poisson_brackets.py` (legacy comparisons pinned
+       to `sign`; conservation with smooth switches in 1D/2D/3D; convergence of the bracket to the
+       sign bracket), the wall cfgs back to `alpha_s: 1` with `tanh`, `δ = 0.1`.
 9. **Topography fix** (§4.6), separate commit.
 
 ## 6. Testing plan

@@ -394,7 +394,7 @@ def test_mass_budget_is_the_boundary_flux(case):
     tests['h'] = Function(setup.spaces.DG).assign(1.0)
     rate = assemble(setup.bracket.rhs(xvars, Constant(0.0), None, tests))   # = -d/dt int h
     statistics = AdvDensStatistics(setup.spaces, setup.hamiltonian, variables, None, 1,
-                                   boundary=setup.boundary, alpha_s=1.0)
+                                   boundary=setup.boundary, alpha_s=setup.bracket.alpha_s)
     statistics.create_statistics(xvars, Constant(0.0), None)
     statistics.compute_statistics(0, 0)
     flux = statistics.get_statistics()['boundary_flux_h'][0]

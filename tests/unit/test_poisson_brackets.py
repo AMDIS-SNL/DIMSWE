@@ -41,12 +41,17 @@ def case_id(case):
     return bracket + "-" + ("tri" if simplicial else "quad") + "-order" + str(order) + "-alpha" + str(alpha_s)
 
 
-def make_parameters(dim=2, simplicial=False, order=2, alpha_s=1.0):
-    """Mesh and spatial-discretization parameters of a small periodic mesh."""
+def make_parameters(dim=2, simplicial=False, order=2, alpha_s=1.0, switch='sign', width=None):
+    """Mesh and spatial-discretization parameters of a small periodic mesh.
+
+    switch / width are spatial-discretization.upwind_switch / upwind_width; the default 'sign'
+    matches the legacy brackets the tests compare with.
+    """
     mesh_type = {1: 'line-periodic', 2: 'rectangle-periodic', 3: 'box-periodic'}[dim]
     return {'mesh': {'type': mesh_type, 'nx': 4, 'ny': 4, 'nz': 3, 'simplicial_cells': simplicial, 'dim': dim},
             'spatial-discretization': {'family': 'P-' if simplicial else 'Q', 'order': order, 'lump_mass': False,
-                                       'alpha_s': alpha_s, 'upwind_v': True}}
+                                       'alpha_s': alpha_s, 'upwind_v': True,
+                                       'upwind_switch': switch, 'upwind_width': width}}
 
 
 def random_function(V, rng, shift=0.0, scale=1.0):
@@ -260,9 +265,9 @@ def dim_mesh_id(case):
 DIM_CASES = [(bracket_name, dim, simplicial) for bracket_name in ('cf', 'lp') for dim, simplicial in DIM_MESHES]
 
 
-def general_setup(bracket_name, dim, simplicial, order=2):
+def general_setup(bracket_name, dim, simplicial, order=2, switch='sign', width=None):
     """Bracket with active densities h, S and an inactive tracer T in dim, on a periodic unit mesh."""
-    parameters = make_parameters(dim, simplicial, order, 1.0)
+    parameters = make_parameters(dim, simplicial, order, 1.0, switch, width)
     domain = SimpleNamespace(Lx=1.0, Ly=1.0, Lz=1.0, xc=0.5, yc=0.5, zc=0.5)
     mesh, spaces = get_mesh_and_spaces(parameters, domain)
     cls = AdvDensVariables_CF if bracket_name == 'cf' else AdvDensVariables_LP
@@ -404,3 +409,67 @@ def test_3d_vorticity_diagnostics(bracket_name, simplicial):
     for name in ('zeta', 'eta', 'q'):
         error = assemble(inner(diagnostics.vars[name] - reference, diagnostics.vars[name] - reference) * dx)
         assert error < 1e-10 * size, (name, error, size)
+
+
+# ---------------------------------------------------------------------------------------------
+# Smooth upwind switches (spatial-discretization.upwind_switch)
+# ---------------------------------------------------------------------------------------------
+
+SWITCH_CASES = [(bracket_name, dim, simplicial, switch) for bracket_name in ('cf', 'lp')
+                for dim, simplicial in [(1, False), (2, False), (2, True), (3, True)] for switch in ('tanh', 'algebraic')]
+
+
+def switch_id(case):
+    """Readable pytest id of a (bracket, dim, simplicial, switch) case."""
+    bracket_name, dim, simplicial, switch = case
+    return dim_mesh_id((bracket_name, dim, simplicial)) + "-" + switch
+
+
+@pytest.mark.parametrize("case", SWITCH_CASES, ids=switch_id)
+def test_smooth_switch_conserves_mass_and_energy(case):
+    """With a smooth upwind switch the brackets still conserve mass and energy exactly (random DG fields).
+
+    The width 0.5 is of the order of the random velocities, so the switch is far from sign on many
+    facets: conservation must not rely on alpha being +-alpha_s.
+    """
+    bracket_name, dim, simplicial, switch = case
+    mesh, spaces, variables, bracket = general_setup(bracket_name, dim, simplicial, order=2, switch=switch, width=0.5)
+    assert bracket.alpha_s.kind == switch
+    rng = np.random.default_rng(90 + dim)
+    xvars = {}
+    for name, V in zip(variables.varlist, variables.spacelist):
+        xvars[name] = random_function(V, rng, shift=1.0 if name == 'h' else 0.0, scale=0.1 if name == 'h' else 1.0)
+    for name, V in zip(variables.dhdx_var_list, variables.dfdx_spacelist()):
+        xvars[name] = random_function(V, rng)
+    momentum = variables.momentum
+    energy_tests = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    energy_tests[momentum.name] = xvars[momentum.dfdx_name]
+    for name, dfdx in zip(variables.advected_quantity_names, variables.dhdx_var_list[1:]):
+        energy_tests[name] = xvars[dfdx]
+    mass_tests = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    mass_tests['h'] = Function(spaces.DG).assign(1.0)
+    scale = abs(assemble(bracket.rhs(xvars, None, None, {**energy_tests, momentum.name: xvars[momentum.name]})))
+    assert scale > 1e-6
+    assert abs(assemble(bracket.rhs(xvars, None, None, energy_tests))) < 1e-11 * scale
+    assert abs(assemble(bracket.rhs(xvars, None, None, mass_tests))) < 1e-12 * scale
+
+
+def test_smooth_switch_differs_from_sign_and_converges():
+    """The tanh bracket differs from the sign bracket for a finite width, and converges to it as the width -> 0."""
+    def rhs_vector(switch, width):
+        _, spaces, variables, bracket = general_setup('lp', 2, True, order=1, switch=switch, width=width)
+        rng = np.random.default_rng(95)
+        xvars = {}
+        for name, V in zip(variables.varlist, variables.spacelist):
+            xvars[name] = random_function(V, rng, shift=1.0 if name == 'h' else 0.0, scale=0.1 if name == 'h' else 1.0)
+        for name, V in zip(variables.dhdx_var_list, variables.dfdx_spacelist()):
+            xvars[name] = random_function(V, rng)
+        tests = dict(zip(variables.varlist, TestFunctions(MixedFunctionSpace(variables.spacelist))))
+        return flat(assemble(bracket.rhs(xvars, None, None, tests)))
+
+    reference = rhs_vector('sign', None)
+    scale = np.max(np.abs(reference))
+    differences = [np.max(np.abs(rhs_vector('tanh', width) - reference)) for width in (1.0, 1e-6)]
+    assert differences[0] > 1e-3 * scale
+    # random velocities have |u . n| far above 1e-6 on (almost) every facet
+    assert differences[1] < 1e-6 * scale

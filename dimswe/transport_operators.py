@@ -270,7 +270,8 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
         ahat: the form it is tested with (same type as a), usually a test function. In the diamond
             term of a bracket the roles change: the velocity slot holds a test function and ahat
             the functional derivative B_a (TODO-diff-forms §1.1).
-        alpha_s: upwinding weight (1 = full upwinding, 0 = centred).
+        alpha_s: upwinding weight (1 = full upwinding, 0 = centred): a number (sign switch) or a
+            ``dimswe.dg_forms.UpwindSwitch`` (sign, or a smooth tanh / algebraic switch).
         n: FacetNormal.
         dx, dS: cell and interior-facet measures (dS_h + dS_v on extruded meshes).
         skip_cell_terms: None (default) drops each cell term whose differentiated factor (ahat,

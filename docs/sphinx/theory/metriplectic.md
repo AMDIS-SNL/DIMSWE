@@ -263,11 +263,35 @@ is upwinded with the velocity $v$ (CF) or $u$ (LP):
 
 $$
 \tilde a = \tfrac12\left[(1+\alpha)\,a^+ + (1-\alpha)\,a^-\right], \qquad
-\alpha = \alpha_s\,\operatorname{sign}(v^+\cdot n^+).
+\alpha = \alpha_s\, s(v^+\cdot n^+).
 $$
 
 `spatial-discretization.alpha_s` interpolates between central ($\alpha_s=0$) and full upwind
 ($\alpha_s=1$) fluxes. For order 1 (DG0 densities) the volume term vanishes and is skipped.
+
+(metri-upwind-switch)=
+**Upwind switch.** The switch $s$ is chosen by `spatial-discretization.upwind_switch`
+({py:class}`~dimswe.dg_forms.UpwindSwitch`):
+
+| `upwind_switch` | $s(x)$ |
+| --- | --- |
+| `tanh` (default) | $\tanh(x/\delta)$ |
+| `algebraic` | $x/\sqrt{x^2+\delta^2}$ |
+| `sign` | $\operatorname{sign}(x)$ (the classical upwinding) |
+
+with the fixed velocity scale $\delta$ = `spatial-discretization.upwind_width` (default $10^{-2}$, in the
+velocity units of the model). The sign switch is not differentiable where $v\cdot n$ vanishes or changes sign
+along a facet, so the discrete adjoints and Hessian-vector products are only exact away from such facets (UFL
+differentiates $\operatorname{sign}$ as zero). The smooth switches make the whole discrete operator
+differentiable. They change neither conservation property: mass and energy are conserved for any $\alpha$, since
+the transport and diamond terms share the same trace (see {ref}`metri-properties`). The upwind dissipation, proportional to
+$\alpha\,(v\cdot n)\,[a]^2$, stays non-negative because $x\,s(x) \ge 0$; it is only weaker, tending to central
+fluxes, where $|v\cdot n| \lesssim \delta$. For $|v\cdot n| \gg \delta$ the smooth switches equal
+$\operatorname{sign}$ up to exponentially (tanh) or algebraically small terms. Second derivatives scale like
+$1/\delta$, so Taylor tests need perturbations of the velocity small compared with $\delta$. The
+width is a fixed constant: choose it small compared with the typical normal velocities of the flow (the default
+suits flows with velocities of order 1 or larger in the model's units), and set `upwind_switch: sign` to
+reproduce the classical upwinding exactly.
 
 The **discrete diamond** is defined from $\mathcal{T}$ exactly as {eq}`metri-diamond` defines the continuous one,
 by exchanging the roles of the test function and the transporting field:
@@ -403,11 +427,12 @@ boundary machinery is in {py:mod}`dimswe.metriplectic_bcs`.
 
   $$
   h_b = \tfrac12\left[(1+\alpha)\, h + (1-\alpha)\, h_{\mathrm{ic}}\right], \qquad
-  \alpha = \alpha_s\,\operatorname{sign}(u_b\cdot n),
+  \alpha = \alpha_s\, s(u_b\cdot n),
   $$
 
-  so with full upwinding ($\alpha_s = 1$) $h_b = h_{\mathrm{ic}}$ on inflow facets ($u_b\cdot n < 0$) and
-  $h_b = h$, the interior value, on outflow facets ($u_b\cdot n > 0$). On walls ($u_b\cdot n = 0$) the flux
+  with the upwind switch $s$ above, so with full upwinding ($\alpha_s = 1$) and the sign switch
+  $h_b = h_{\mathrm{ic}}$ on inflow facets ($u_b\cdot n < 0$) and $h_b = h$, the interior value, on outflow
+  facets ($u_b\cdot n > 0$); a smooth switch blends the two where $|u_b\cdot n| \lesssim \delta$. On walls ($u_b\cdot n = 0$) the flux
   $h_b\, u_b\cdot n$ vanishes whatever $h_b$ is. (Every advected quantity $a$ has its $a_b$ in the same way, written
   $\tilde a_b$ above.)
 

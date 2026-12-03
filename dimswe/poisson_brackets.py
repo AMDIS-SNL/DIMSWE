@@ -28,7 +28,7 @@ from firedrake import Function, inner
 from ufl import as_ufl
 from ufl.classes import Zero
 
-from .dg_forms import BoundaryTrace, cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace, upwind_trace
+from .dg_forms import BoundaryTrace, UpwindSwitch, cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace, upwind_trace
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
@@ -78,7 +78,8 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         vars: a ``dimswe.variables.FormVariableSet`` (its first variable is the momentum or
             velocity; the others are the active and inactive advected quantities) providing
             ``get_total_density_expr``.
-        parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``.
+        parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``,
+            ``upwind_switch`` and ``upwind_width`` (``dimswe.dg_forms.UpwindSwitch``).
         boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` of the boundary faces (None
             on periodic meshes). On natural faces only the transport terms get boundary terms;
             the diamond terms have none, like their continuous counterparts (TODO-diff-forms
@@ -96,7 +97,10 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         self.active = [var for var in vars.variables if var.role == 'active']
         self.inactive = [var for var in vars.variables if var.role == 'inactive']
 #THIS STUFF SHOULD REALLY BE CONFIGURABLE PER ADVECTED QUANTITY I THINK..
-        self.alpha_s = parameters['spatial-discretization']['alpha_s']
+        # The upwind weight alpha_s s(v . n) of every upwinded trace: spatial-discretization.alpha_s
+        # with the switch s of upwind_switch / upwind_width (default: a smooth tanh switch, so the
+        # discrete operators are differentiable; 'sign' is the classical upwinding).
+        self.alpha_s = UpwindSwitch.from_parameters(parameters['spatial-discretization'])
         # The Coriolis parameter is a 2-form in 2D (a CG proxy, as the vorticity of CF lives in
         # CG); 1D and 3D models have no Coriolis term (TODO-diff-forms §1.5).
         self.has_coriolis = self.dim == 2

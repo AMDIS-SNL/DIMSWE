@@ -59,7 +59,8 @@ class AdvDensStatistics():
                 them (the rate at which ``total_<dens>`` decreases), with the bracket's upwinding
                 ``alpha_s``. It is computed by the brackets' own boundary terms and equals the
                 bracket's mass rate to round-off. Only form-based variable sets (CF, LP) support it.
-            alpha_s: upwinding weight of the boundary fluxes (spatial-discretization.alpha_s).
+            alpha_s: upwind weight of the boundary fluxes: a ``dimswe.dg_forms.UpwindSwitch``
+                (the brackets' switch, as built by the model) or a number (sign switch).
         """
         self.spaces = spaces
         self.hamiltonian = hamiltonian

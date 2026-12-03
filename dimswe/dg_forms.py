@@ -19,11 +19,19 @@ same pairing on one side only, with the outward normal n, and with the trace tak
 interior value and an exterior value from the boundary data (exterior_upwind_trace,
 exterior_facet_pairing, BoundaryTrace). On extruded meshes the interior-facet measure must be
 dS_h + dS_v; callers pass the measures they want.
+
+Upwind switch: every upwinded trace is ((1 + alpha) a^+ + (1 - alpha) a^-) / 2 with an upwind weight
+alpha = alpha_s s(v . n). The switch s is sign (the classical, non-differentiable upwinding) or a
+smooth approximation of it (UpwindSwitch: tanh(x / delta) or x / sqrt(x^2 + delta^2), with a fixed
+velocity scale delta), which makes the discrete operators differentiable where v . n changes sign
+or vanishes. Mass and energy conservation hold for any alpha; the dissipation alpha (v . n) [a]^2
+stays non-negative, and is weaker only where |v . n| < delta. The functions below take either a
+plain number alpha_s (sign switch, as before) or an UpwindSwitch.
 """
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from firedrake import dot, inner, sign
+from firedrake import dot, inner, sign, sqrt, tanh
 from ufl import as_ufl
 
 from .differential_forms import boundary_pairing, codifferential, exterior_derivative
@@ -37,20 +45,88 @@ def normal_component(w, n):
     return dot(w, n)
 
 
+# Allowed values of spatial-discretization.upwind_switch, and the default velocity scale delta of
+# the smooth switches (spatial-discretization.upwind_width). delta is dimensional: it is compared
+# with the normal velocity v . n, in the units of the model.
+UPWIND_SWITCHES = ('tanh', 'algebraic', 'sign')
+DEFAULT_UPWIND_SWITCH = 'tanh'
+DEFAULT_UPWIND_WIDTH = 1e-2
+
+
+@dataclass(frozen=True)
+class UpwindSwitch:
+    """Upwind weight alpha = alpha_s s(v . n) with a sign or smooth switch s.
+
+    Attributes:
+        alpha_s: upwinding strength (1 = full upwinding, 0 = centred).
+        kind: 'tanh' (s(x) = tanh(x / width)), 'algebraic' (s(x) = x / sqrt(x^2 + width^2)) or
+            'sign' (s(x) = sign(x), not differentiable at x = 0).
+        width: the velocity scale delta of the smooth switches (> 0; unused for 'sign'). For
+            |v . n| >> delta the smooth switches equal sign up to exponentially (tanh) or
+            algebraically small terms.
+    """
+    alpha_s: float
+    kind: str = DEFAULT_UPWIND_SWITCH
+    width: float = DEFAULT_UPWIND_WIDTH
+
+    def __post_init__(self):
+        """Validate the switch kind and width."""
+        if self.kind not in UPWIND_SWITCHES:
+            raise ValueError("spatial-discretization.upwind_switch must be one of " + str(list(UPWIND_SWITCHES))
+                             + ", got " + repr(self.kind))
+        if self.kind != 'sign':
+            width = self.width
+            if isinstance(width, bool) or not isinstance(width, (int, float)) or not width > 0:
+                raise ValueError("spatial-discretization.upwind_width must be a positive number, got " + repr(width))
+
+    @classmethod
+    def from_parameters(cls, disc):
+        """The switch of a spatial-discretization cfg section (alpha_s, upwind_switch, upwind_width)."""
+        kind = disc.get('upwind_switch', DEFAULT_UPWIND_SWITCH) or DEFAULT_UPWIND_SWITCH
+        width = disc.get('upwind_width', DEFAULT_UPWIND_WIDTH)
+        if width is None:
+            width = DEFAULT_UPWIND_WIDTH
+        return cls(disc['alpha_s'], kind, width)
+
+    def switch(self, un):
+        """s(un) for the normal velocity un (a UFL expression)."""
+        if self.kind == 'sign':
+            return sign(un)
+        delta = float(self.width)
+        if self.kind == 'tanh':
+            return tanh(un / delta)
+        return un / sqrt(un * un + delta * delta)
+
+    def weight(self, un):
+        """alpha = alpha_s s(un); exactly 0 (a centred trace, no switch in the kernels) for alpha_s = 0."""
+        if isinstance(self.alpha_s, (int, float)) and self.alpha_s == 0:
+            return 0.0
+        return self.alpha_s * self.switch(un)
+
+
+def upwind_alpha(alpha_s, un):
+    """Upwind weight for the normal velocity un: alpha_s may be an UpwindSwitch or a number (sign switch)."""
+    if isinstance(alpha_s, UpwindSwitch):
+        return alpha_s.weight(un)
+    return alpha_s * sign(un)
+
+
 def upwind_weight(v, n, alpha_s):
-    """alpha = alpha_s sign(v^+ . n^+): +alpha_s where v flows from + to -, -alpha_s the other way.
+    """alpha = alpha_s s(v^+ . n^+): +alpha_s where v flows from + to -, -alpha_s the other way.
 
     v is the velocity that decides the upwind side; alpha_s = 1 is full upwinding and 0 is centred.
-    sign(0) = 0, so the trace is centred where v . n vanishes.
+    alpha_s is a number (s = sign; sign(0) = 0, so the trace is centred where v . n vanishes) or an
+    UpwindSwitch (sign or a smooth switch, see the module doc).
     """
-    return alpha_s * sign(normal_component(v('+'), n('+')))
+    return upwind_alpha(alpha_s, normal_component(v('+'), n('+')))
 
 
 def upwind_trace(a, v, n, alpha_s):
     """Upwind facet value a~ = ((1 + alpha) a^+ + (1 - alpha) a^-) / 2 with alpha = upwind_weight.
 
-    For alpha_s = 1 this is the value on the side the velocity v comes from; for alpha_s = 0 it is
-    the average. a may be a scalar, vector or tensor expression.
+    For alpha_s = 1 (sign switch) this is the value on the side the velocity v comes from; for
+    alpha_s = 0 it is the average. alpha_s may be a number or an UpwindSwitch. a may be a scalar,
+    vector or tensor expression.
     """
     alpha = upwind_weight(v, n, alpha_s)
     return 0.5 * ((1. + alpha) * a('+') + (1. - alpha) * a('-'))
@@ -147,15 +223,16 @@ class BoundaryTrace:
 
 
 def exterior_upwind_trace(a, a_exterior, v, n, alpha_s):
-    """Boundary value of a: ((1 + alpha) a + (1 - alpha) a_ext) / 2, alpha = alpha_s sign(v . n).
+    """Boundary value of a: ((1 + alpha) a + (1 - alpha) a_ext) / 2, alpha = alpha_s s(v . n).
 
     a is the interior value (exterior facets have one side), a_exterior the boundary data (None:
-    the interior value itself) and n the outward normal. For alpha_s = 1 this is a on outflow facets
-    (v . n > 0) and a_ext on inflow facets.
+    the interior value itself) and n the outward normal. For alpha_s = 1 (sign switch) this is a on
+    outflow facets (v . n > 0) and a_ext on inflow facets. alpha_s may be a number (sign switch) or
+    an UpwindSwitch.
     """
     if a_exterior is None:
         return a
-    alpha = alpha_s * sign(normal_component(v, n))
+    alpha = upwind_alpha(alpha_s, normal_component(v, n))
     return 0.5 * ((1. + alpha) * a + (1. - alpha) * a_exterior)
 
 

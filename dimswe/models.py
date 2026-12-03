@@ -27,6 +27,7 @@ from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
 from .metriplectic_bcs import build_boundary_data
 from .assembly import zero_bc_rows
+from .dg_forms import UpwindSwitch
 
 from firedrake import Constant, inner, assemble
 
@@ -439,11 +440,11 @@ class MetriplecticModel(Model):
         if has_dynamics_statistics:
             if parameters['model']['poisson_bracket'] == 'cf' and parameters['model']['hamiltonian'] in ['tswe', 'mtswe', 'ce']:
                 self.statistics = AdvDensStatistics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
-                                                       boundary=self.boundary, alpha_s=parameters['spatial-discretization']['alpha_s'])
+                                                       boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
                 self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             elif parameters['model']['poisson_bracket'] == 'lp' and parameters['model']['hamiltonian'] in ['tswe', 'mtswe', 'ce']:
                 self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
-                                                       boundary=self.boundary, alpha_s=parameters['spatial-discretization']['alpha_s'])
+                                                       boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
                 self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond)
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger)

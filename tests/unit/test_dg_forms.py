@@ -15,8 +15,8 @@ from firedrake import (FacetNormal, Function, FunctionSpace, SpatialCoordinate,
                        VectorFunctionSpace, as_vector, assemble, conditional, cos, dS, dot, dx, gt,
                        inner, pi, sin)
 
-from dimswe.dg_forms import (cellwise_weak_codifferential, cellwise_weak_d, facet_pairing,
-                             normal_component, upwind_trace)
+from dimswe.dg_forms import (UpwindSwitch, cellwise_weak_codifferential, cellwise_weak_d, exterior_upwind_trace,
+                             facet_pairing, normal_component, upwind_trace)
 from dimswe.differential_forms import (boundary_pairing, codifferential, exterior_derivative,
                                        is_scalar_form)
 from dimswe.meshes import get_mesh_and_spaces
@@ -92,6 +92,80 @@ def test_upwind_trace(alpha_s):
         expected = 0.5 * (a('+') + a('-'))
     assert assemble((a('+') - a('-')) ** 2 * dS) > 1e-3  # a really jumps
     assert assemble((trace - expected) ** 2 * dS) < 1e-24
+
+
+@pytest.mark.parametrize("kind", ['tanh', 'algebraic'])
+def test_smooth_switch_tends_to_sign(kind):
+    """The smooth upwind traces converge to the sign-switch trace as the width delta -> 0.
+
+    The DG0 velocity has |v . n| >= 0.21 on every facet, so for delta << 0.21 the smooth switch is
+    sign up to tiny terms (tanh: exponentially small; algebraic: O(delta^2)).
+    """
+    mesh, spaces = periodic_mesh_and_spaces(2, simplicial=True)
+    n = FacetNormal(mesh)
+    a = random_dg_field(spaces, True, numpy.random.default_rng(2))
+    v = constant_velocity(mesh, 2)
+    reference = upwind_trace(a, v, n, UpwindSwitch(1.0, 'sign'))
+    # a number alpha_s is the sign switch, as before
+    assert assemble((upwind_trace(a, v, n, 1.0) - reference) ** 2 * dS) < 1e-28
+    errors = [assemble((upwind_trace(a, v, n, UpwindSwitch(1.0, kind, width)) - reference) ** 2 * dS)
+              for width in (1e-1, 1e-2, 1e-3)]
+    assert errors[0] > errors[1] > errors[2] or errors[1] < 1e-24
+    assert errors[2] < 1e-8 * assemble(reference ** 2 * dS)
+
+
+def test_smooth_switch_is_differentiable_at_stagnation():
+    """At v . n = 0 the smooth switch is centred and has the finite slope alpha_s / delta.
+
+    The derivative of the trace in the velocity is (a+ - a-) / 2 * d alpha / d(v . n), which is
+    alpha_s / delta for tanh and the algebraic switch at v . n = 0 (sign: UFL treats it as 0).
+    """
+    from firedrake import derivative
+    from ufl.algorithms import expand_derivatives
+    mesh, spaces = periodic_mesh_and_spaces(1, simplicial=False)
+    n = FacetNormal(mesh)
+    R = FunctionSpace(mesh, 'R', 0)
+    speed = Function(R).assign(0.0)
+    direction = Function(R).assign(1.0)
+    a = random_dg_field(spaces, True, numpy.random.default_rng(3))
+    jump_sq = assemble((a('+') - a('-')) ** 2 * dS)
+    for kind in ('tanh', 'algebraic'):
+        switch = UpwindSwitch(1.0, kind, 0.05)
+        trace = upwind_trace(a, speed, n, switch)
+        assert abs(assemble((trace - 0.5 * (a('+') + a('-'))) ** 2 * dS)) < 1e-28   # centred at v . n = 0
+        slope = expand_derivatives(derivative(trace, speed, direction))
+        # d trace / d speed = (a+ - a-) / 2 * n+ / delta (n+ = +-1 in 1D)
+        expected = 0.5 * (a('+') - a('-')) * n('+')[0] / 0.05
+        assert assemble((slope - expected) ** 2 * dS) < 1e-20 * jump_sq / 0.05 ** 2
+
+
+def test_exterior_upwind_trace_with_switch():
+    """On exterior facets the smooth switch gives ((1 + alpha) a + (1 - alpha) a_ext) / 2 with alpha = tanh(v . n / delta)."""
+    from firedrake import UnitSquareMesh, ds, tanh
+    mesh = UnitSquareMesh(3, 3)
+    n = FacetNormal(mesh)
+    X = SpatialCoordinate(mesh)
+    v = as_vector([1.0 + 0.0 * X[0], 0.3 + 0.0 * X[0]])
+    a = 1.0 + X[0] * X[1]
+    a_ext = 2.0 - X[1]
+    switch = UpwindSwitch(0.8, 'tanh', 0.2)
+    alpha = 0.8 * tanh(dot(v, n) / 0.2)
+    expected = 0.5 * ((1.0 + alpha) * a + (1.0 - alpha) * a_ext)
+    assert assemble((exterior_upwind_trace(a, a_ext, v, n, switch) - expected) ** 2 * ds) < 1e-28
+
+
+def test_upwind_switch_validation():
+    """Unknown switches and non-positive widths are rejected; the cfg defaults are tanh with width 1e-2."""
+    with pytest.raises(ValueError):
+        UpwindSwitch(1.0, 'smooth')
+    for width in (0.0, -1.0, None, True):
+        with pytest.raises(ValueError):
+            UpwindSwitch(1.0, 'tanh', width)
+    UpwindSwitch(1.0, 'sign', 0.0)   # the sign switch has no width
+    default = UpwindSwitch.from_parameters({'alpha_s': 0.5})
+    assert (default.alpha_s, default.kind, default.width) == (0.5, 'tanh', 1e-2)
+    chosen = UpwindSwitch.from_parameters({'alpha_s': 1.0, 'upwind_switch': 'algebraic', 'upwind_width': 0.3})
+    assert (chosen.kind, chosen.width) == ('algebraic', 0.3)
 
 
 def test_normal_component_in_1d():
