@@ -398,7 +398,7 @@ class Profile:
     translation on a periodic mesh. It is the ordinary distance up to O(d^3 / L^2).
 
     Args:
-        kind: 'gaussian' (amplitude exp(-|X - c|^2 / w^2)), 'cosine-bell' (amplitude
+        kind: 'gaussian' (amplitude exp(-abs(X - c)^2 / w^2)), 'cosine-bell' (amplitude
             (1 + cos(pi r / w)) / 2 for r < w, C1), 'slotted-cylinder' (amplitude inside the disk /
             ball of radius w around c, except a slot of width w/3 through c, discontinuous) or
             'constant' (amplitude).

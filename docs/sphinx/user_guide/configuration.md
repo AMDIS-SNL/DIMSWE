@@ -37,25 +37,25 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 
 ## Which blocks a model uses
 
-| Block | Time-dependent models (`advdens-cf-h1`, `metriplectic`) | Elliptic models (`elliptic`, `elliptic-eigen`) |
-| --- | --- | --- |
-| {ref}`cfg-model` | yes | yes (only `type`) |
-| {ref}`cfg-mesh` | yes | yes |
-| {ref}`cfg-spatial-discretization` | yes | yes |
-| {ref}`cfg-timestepping` | yes | no |
-| {ref}`cfg-output` | yes | yes |
-| {ref}`cfg-plot` | `plot_model.py` only | no |
-| {ref}`cfg-initial-conditions` | yes | no |
-| {ref}`cfg-hyperviscosity`, {ref}`cfg-threewayphysics` | when listed in `model.forcing_terms` | no |
-| {ref}`cfg-elliptic` | no | yes |
-| {ref}`cfg-elliptic-problem` | no | yes (optional) |
+| Block | Shallow-water models (`advdens-cf-h1`, `metriplectic`) | Advection (`advection`) | Elliptic models (`elliptic`, `elliptic-eigen`) |
+| --- | --- | --- | --- |
+| {ref}`cfg-model` | yes | yes ({ref}`cfg-advection`) | yes (only `type`) |
+| {ref}`cfg-mesh` | yes | yes | yes |
+| {ref}`cfg-spatial-discretization` | yes | yes | yes |
+| {ref}`cfg-timestepping` | yes | yes | no |
+| {ref}`cfg-output` | yes | yes | yes |
+| {ref}`cfg-plot` | `plot_model.py` only | `plot_model.py` only | no |
+| {ref}`cfg-initial-conditions` | yes | yes ({ref}`cfg-advection-ics`) | no |
+| {ref}`cfg-hyperviscosity`, {ref}`cfg-threewayphysics` | when listed in `model.forcing_terms` | no | no |
+| {ref}`cfg-elliptic` | no | no | yes |
+| {ref}`cfg-elliptic-problem` | no | no | yes (optional) |
 
 (cfg-model)=
 ## `model`
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `type` | string | *required* | `advdens-cf-h1`: H1 curl-form formulation (CG velocity). `metriplectic`: CF or LP formulation, chosen by `poisson_bracket`. `elliptic`: Hodge Laplacian problem. `elliptic-eigen`: Hodge Laplacian eigenproblem. |
+| `type` | string | *required* | `advdens-cf-h1`: H1 curl-form formulation (CG velocity). `metriplectic`: CF or LP formulation, chosen by `poisson_bracket`. `advection`: linear advection of differential forms by a prescribed velocity ({ref}`cfg-advection`). `elliptic`: Hodge Laplacian problem. `elliptic-eigen`: Hodge Laplacian eigenproblem. |
 | `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). |
 | `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
 | `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `dg1limiter` (upwind DG transport of the DG densities and tracers; H1 formulation). Each needs its block below. |
@@ -65,6 +65,21 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 | `tracer_complexes` | mapping | `{}` | CF/LP only, 2D 1-form tracers only: `curl-div` (default, H(div)) or `grad-curl` (H(curl)). |
 | `boundary_conditions` | mapping | `{}` | CF/LP only, non-periodic meshes: one entry per mesh face (`left`, `right`, `bottom`, `top`, `back`, `front`; `inner`/`outer` on radial meshes) with `natural` or `essential`. Every face needs one; fully periodic meshes take none. `natural` faces get weak inflow/outflow terms with data from the initial condition (no normal velocity in the data = wall). `essential` is rejected for LP (its variables have no trace); for CF it is a wall ($v\cdot n = F\cdot n = 0$), and the initial condition must have no normal velocity there (open essential faces raise `NotImplementedError`). Rejected by `advdens-cf-h1`. See {ref}`metri-boundaries`. |
 | `boundary_data` | string | `initial-condition` | Data of the natural faces: `initial-condition` (the initial condition at the current time) or `homogeneous` (the interior state: extrapolation). |
+
+(cfg-advection)=
+### `model` keys of the advection model
+
+`model.type: advection` ({doc}`../theory/advection`) ignores the shallow-water keys above
+(`hamiltonian`, `poisson_bracket`, `tracer_*`) and reads:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `quantities` | list | *required* | One mapping per advected form: `name` (an identifier, not `u`, `velocity`, `div_velocity` or `t`), `degree` (0 to the dimension; default the dimension, a density), `complex` (2D 1-forms: `curl-div` = H(div), default, or `grad-curl` = H(curl)), `index_set` (the directions of the constant form $dx^I$ that shapes a `0 < k < dim` form; default the first `k`), `bundle` (`S`, default, or `CV` for a covector-valued top form in DGV; `VV` is not implemented) and `direction` (the constant covector of a `CV` form; default $e_x$). A bare string is a density. |
+| `velocity_space` | string | `hdiv` | `hdiv` (H(div)) or `dgv` (vector DG). |
+| `velocity_mode` | string | `auto` | `fixed` (one projection at $t_0$, steady velocities only), `aux` (an auxiliary variable: the velocity at every stage time) or `auto` (`fixed` if the velocity is steady). |
+| `forcing_terms` | list | `[]` | Must be empty. |
+| `boundary_conditions` | mapping | `{}` | Non-periodic meshes: every face `natural` (inflow data from the initial condition at the current time, outflow the interior value); `essential` is rejected. |
+| `boundary_data` | string | `initial-condition` | `initial-condition` or `homogeneous` (the interior values). |
 
 (cfg-mesh)=
 ## `mesh`
@@ -191,6 +206,29 @@ timestepping:
 | `galewsky` | 2 | not defined (cannot be used with the built-in box meshes) |
 | `gaussian`, `RP1`, `RP2`, `RP3` | 1 | unit interval |
 
+(cfg-advection-ics)=
+### Advection initial conditions
+
+The advection model (`model.type: advection`) has its own initial conditions
+({py:mod}`dimswe.advection_initial_conditions`, {ref}`adv-ics`). The domain is $[0, L_x]	imes[0, L_y]	imes[0, L_z]$
+for box meshes (centred at the origin for the disk, annulus and ball).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | *required* | `advection-translation`, `advection-rotation`, `advection-affine`, `advection-deformation` or `advection-compression`. |
+| `Lx`, `Ly`, `Lz` | float | `1` | Domain lengths. |
+| `profiles` | mapping | `gaussian` | Per quantity: `gaussian`, `cosine-bell`, `slotted-cylinder` or `constant`. |
+| `centers` | mapping | off-centre by $L_x/4$ (2D/3D) | Per quantity: the profile centre. |
+| `cx`, `cy`, `cz` | float | `0` | An offset added to every centre (IC-parameter optimization). |
+| `width` | float | `0.125` | Profile width relative to the smallest length. |
+| `amplitude_value`, `background` | float | `1`; `0` (`1` for densities and CV forms) | Profile peak and background. |
+| `u0`, `direction` | float, list | `1`, $e_x$ | Translation speed and direction; `u0` also scales the deformation and compression flows. |
+| `period` | float | `1` | Rotation period, deformation period, or the time scale of the amplitude. |
+| `axis` | list | `[1, 1, 1]` | 3D rotation axis. |
+| `amplitude` | string | `constant` | `constant`, `cosine` (reversing) or `ramp`: the time dependence of the rotation and affine flows. |
+| `translation_velocity` | list | none | A moving centre $c(t) = c_0 + v t$ (rotation and affine flows). |
+| `flow`, `lambdas`, `gamma` | string, list, float | `shear`, `[1, -1, 0]`, `1` | `advection-affine`: strain rates or shear rate. |
+
 (cfg-hyperviscosity)=
 ## `hyperviscosity`
 
@@ -315,8 +353,8 @@ These values are recognized by the code but do not currently work, or are ignore
 problems, including ones not tied to a cfg key, is in {doc}`../known_bugs`.
 
 - **Model types.** `model.type: maxwell` is not available: `maxwell.cfg` is not accepted by `get_model`.
-  The `ce` Hamiltonian is not implemented by the CF and LP brackets. `model.type: advection` is being
-  added (TODO-advection-model.md); for now it supports fully periodic meshes with a steady velocity only.
+  The `ce` Hamiltonian is not implemented by the CF and LP brackets. `model.type: advection` supports
+  natural faces only, and no vector-valued forms (see {ref}`adv-output` and its limitations).
 - **Forcing.** The forcing term `cgtransport` refers to a class that is commented out.
 - **Initial conditions.** `ModifiedSod`, `ToroTest3`, `ToroTest4`, `StationaryContact`, `SlowShock`,
   `PeakProblem`, `LeBlanc`, `StreamCollision`, `RCVCR`, `VaccumExpansionLeft` and `VaccumExpansionRight`

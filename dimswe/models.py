@@ -68,8 +68,9 @@ class Model():
 
     Thin delegation layer: every public method forwards to ``self.dynamics``
     (a ``Dynamics`` subclass), ``self.diagnostics`` or ``self.statistics``.
-    Concrete subclasses (``AdvDensH1Model``, ``MetriplecticModel``) build those
-    objects in their ``__init__`` and may override ``create_initcond``.
+    Concrete subclasses (``AdvDensH1Model``, ``MetriplecticModel`` and
+    ``dimswe.advection.AdvectionModel``) build those objects in their ``__init__``
+    and may override ``create_initcond``.
     """
 
     def get_max_wavespeed(self):

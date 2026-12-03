@@ -817,6 +817,29 @@ Per quantity `a`:
        - the IC-parameter Taylor test.
 8. **Docs** (§4.10), and the docs build test (`tests/integration/test_docs_build.py`) updated for
    the new page and modules.
+   - Notes (done; the docs build could not be run here, so the RST was checked by hand and with a
+     scan for substitution-like `|...|` pairs, which broke the build before):
+     - **`docs/sphinx/theory/advection.md`** (in the theory toctree after `metriplectic`):
+       - the equation and the quantity table; the velocity modes; the conservation properties;
+       - boundaries; the affine-flow exact solutions; the ICs; the statistics and diagnostics;
+       - limitations.
+     - **`configuration.md`:**
+       - an `advection` column in the "Which blocks a model uses" table, and the `model.type` row;
+       - the subsections `cfg-advection` (model keys) and `cfg-advection-ics` (IC names and
+         keys);
+       - the model-type limitation updated.
+     - **`api/index.rst`:** `dimswe.advection`, `dimswe.advection_config`,
+       `dimswe.advection_initial_conditions`, `dimswe.plotting.plot_advection` and
+       `workflows.advection_convergence`.
+     - **Other docs:** `getting_started.md` (the root cfgs, convergence summaries); `README.md`
+       (an advection bullet group); the `dimswe/__init__.py` and `Model` docstrings;
+       `TODO-documentation.md` (the old limitations marked fixed).
+     - **Docstrings:** five `|u|` / `|X - c|` uses rewritten as `abs(...)` (they are RST
+       substitution references).
+     - **`known_bugs.md`:** nothing left to remove (step 2 did it).
+     - **`tests/integration/test_docs_build.py`:** checks `theory/advection.html` and the autodoc
+       entries of `dimswe.advection`, `dimswe.advection_initial_conditions` and
+       `dimswe.plotting.plot_advection`.
 
 ## 6. Testing plan
 

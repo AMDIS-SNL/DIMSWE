@@ -248,7 +248,7 @@ class AdvectionDynamics(Dynamics):
         return l2_project(self.prescribed_velocity(time), target)
 
     def _max_speed(self, u):
-        """max |u| at the nodes of a DG space (all ranks); H(div) dofs are fluxes, not velocities."""
+        """max abs(u) at the nodes of a DG space (all ranks); H(div) dofs are fluxes, not velocities."""
         from firedrake import FunctionSpace
         speed = abs(u) if self.vars.dim == 1 else sqrt(inner(u, u))
         degree = max(self.spaces.order, 1)
@@ -258,9 +258,9 @@ class AdvectionDynamics(Dynamics):
         return self.mesh.comm.allreduce(local, op=_mpi_max())
 
     def get_max_wavespeed(self, name=None):
-        """The maximum speed |u| of the velocity, sampled at the nodes of a DG space (all ranks).
+        """The maximum speed abs(u) of the velocity, sampled at the nodes of a DG space (all ranks).
 
-        H(div) degrees of freedom are fluxes, not velocities, so |u| is interpolated into a DG
+        H(div) degrees of freedom are fluxes, not velocities, so abs(u) is interpolated into a DG
         space of the velocity's degree first (a nodal sample, a lower bound of the true maximum).
         A time-dependent velocity is sampled at the initial condition's velocity_sample_times
         (WAVESPEED_SAMPLES times over one period, where the IC has one), since it may vanish at

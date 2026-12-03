@@ -93,7 +93,7 @@ CASES: dict[str, dict[str, Any]] = {
                  "ics": {"name": "advection-rotation", "period": 1.0, "axis": [1.0, 1.0, 1.0],
                          "translation_velocity": [0.3, 0.3, 0.3], "width": 0.15}},
 }
-# Default CFL number |u| dt / h (upwind DG1 + RK4 is stable up to about 0.46).
+#: Default CFL number abs(u) dt / h (upwind DG1 + RK4 is stable up to about 0.46).
 DEFAULT_CFL = 0.2
 
 
@@ -105,7 +105,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Cells per direction for each run (sets mesh.nx, mesh.ny and mesh.nz)")
     parser.add_argument("--case", choices=sorted(CASES),
                         help="Built-in case: replaces the template's mesh type, quantities and initial condition")
-    parser.add_argument("--cfl", type=float, default=DEFAULT_CFL, help="CFL number |u| dt / h of every run")
+    parser.add_argument("--cfl", type=float, default=DEFAULT_CFL, help="CFL number abs(u) dt / h of every run")
     parser.add_argument("--final-time", type=float,
                         help="Final time (default: the case's, or the template's num_steps * dt)")
     parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="PATH=VALUE",
@@ -147,7 +147,7 @@ def case_settings(template: dict[str, Any], case: str | None, final_time: float 
 
 
 def time_steps(nx: int, final_time: float, speed: float, cfl: float, length: float = 1.0) -> tuple[int, float]:
-    """(num_steps, dt) reaching final_time with |u| dt / h <= cfl, h = length / nx."""
+    """(num_steps, dt) reaching final_time with abs(u) dt / h <= cfl, h = length / nx."""
     if not (final_time > 0 and speed > 0 and cfl > 0):
         raise ValueError("final time, speed and CFL number must be positive")
     num_steps = max(1, math.ceil(final_time * speed * nx / (cfl * length)))
