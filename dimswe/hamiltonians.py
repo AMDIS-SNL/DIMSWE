@@ -247,12 +247,16 @@ class ThermalShallowWater_Hamiltonian_Base(Hamiltonian_Base):
             self.bottom_topography = Function(vars.spaces.CG, name='topo')
 
     def initialize(self, varexpr):
-        """Interpolate the bottom topography from ``varexpr``.
+        """Interpolate the bottom topography b (in H and B_S = h/2 + b) from ``varexpr``.
+
+        Called by the dynamics' ``initialize`` (``MetriplecticDynamics``, ``AdvDensCF_H1_Dynamics``),
+        so Model.initialize sets it from the model's initial condition.
 
         Args:
-            varexpr: dict of UFL expressions; reads ``varexpr['bottom_topography']``.
+            varexpr: dict of UFL expressions; reads ``varexpr['bottom_topography']``, which defaults
+                to 0 when absent (the 1D initial conditions do not set it).
         """
-        self.bottom_topography.interpolate(varexpr['bottom_topography'])
+        self.bottom_topography.interpolate(varexpr.get('bottom_topography', 0.0))
 
 class ThermalShallowWater_Hamiltonian_LP(ThermalShallowWater_Hamiltonian_Base):
     """Lie-Poisson Hamiltonian for the thermal shallow-water equations.

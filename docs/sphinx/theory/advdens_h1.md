@@ -145,6 +145,4 @@ See {ref}`cfg-timestepping` for the options.
 
 - The linearized dynamics (`linear_rhs`) are not implemented for the H1 dynamics, the hyperviscosity, the
   DG1 transport or the moist physics.
-- The topography $b$ in $B_S$ comes from the Hamiltonian, whose topography is never initialized, so it is
-  zero in every run (see {doc}`../known_bugs`).
 - The 3D diagnostics of the H1 model are not implemented.

@@ -927,6 +927,17 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
        to `sign`; conservation with smooth switches in 1D/2D/3D; convergence of the bracket to the
        sign bracket), the wall cfgs back to `alpha_s: 1` with `tanh`, `δ = 0.1`.
 9. **Topography fix** (§4.6), separate commit.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - `MetriplecticDynamics.initialize` and `AdvDensCF_H1_Dynamics.initialize` call
+       `hamiltonian.initialize(varexpr)`, so `Model.initialize` sets the Hamiltonian's `b` (in `H`
+       and `B_S = h/2 + b`). `Hamiltonian.initialize` defaults `bottom_topography` to 0 (1D ICs).
+     - **Changes results** for initial conditions with topography (`TC5`); the others (`b = 0`,
+       including every test cfg) are unchanged. Paths that call `Model.initialize` (run_model,
+       `workflows/opt_helpers.build_model`, the gradient tests) get `b` automatically.
+     - Docs: the `known_bugs.md` entry and the warnings in `metriplectic.md` / `advdens_h1.md`
+       removed.
+     - Tests: `tests/unit/test_topography.py` (TC5 with CF, LP and H1: `b` is the mountain after
+       `initialize`; `H` and `B_S` contain it; zero for the double vortex and the 1D gaussian).
 
 ## 6. Testing plan
 

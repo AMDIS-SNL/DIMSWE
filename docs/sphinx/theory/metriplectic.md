@@ -200,11 +200,10 @@ In CF, $F$ is the mass flux and lives in $H(\mathrm{div})$; in LP, $u$ is the ve
 DG vector space of $m$. $B_h$ and $B_S$ are DG functions in both. In LP, the term $-h\nabla\tfrac12\lvert u\rvert^2$
 from $B_h$ cancels against $(\nabla u)^T m$ in $\mathcal{L}_u m$, which recovers the usual momentum equation.
 
-```{warning}
-The Hamiltonian's topography Function is set by `Hamiltonian.initialize`, which no model currently calls.
-The topography in $H$ and $B_S$ is therefore zero in every run, even for initial conditions with
-topography such as `TC5` (whose initial depth is still built around the mountain). See {doc}`../known_bugs`.
-```
+The topography $b$ is interpolated from the initial condition's `bottom_topography` by
+`Hamiltonian.initialize`, which the dynamics call from `Model.initialize` (it is zero for initial conditions
+without topography, and for the 1D ones, which do not set it). Before this was fixed, $b$ stayed zero in every
+run, so results for initial conditions with topography such as `TC5` changed with the fix.
 
 (metri-discrete)=
 ## Discrete formulation
