@@ -28,6 +28,7 @@ every module are still being added.
 :caption: Introduction
 
 getting_started
+install_firedrake_main
 overview
 ```
 

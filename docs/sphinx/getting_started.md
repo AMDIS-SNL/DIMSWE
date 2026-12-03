@@ -18,6 +18,10 @@ This also installs the remaining runtime dependencies (NumPy, SciPy, Matplotlib,
 build this documentation, add the `docs` extra (`pip install -e ".[docs]"`) and run `make -C docs html`;
 the result is in `docs/_build/html`.
 
+The learned (JAX neural-network) components need Firedrake `main` instead of a release; the
+analytic models run on both. {doc}`install_firedrake_main` installs a non-editable Firedrake
+`main` with SLEPc, JAX and VTK in a second environment, `~/venv-firedrake-main`.
+
 ## Running a model
 
 Every run is described by a YAML configuration file (cfg); every block and key is listed in
