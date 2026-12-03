@@ -269,7 +269,9 @@ $$
 ($\alpha_s=1$) fluxes. For order 1 (DG0 densities) the volume term vanishes and is skipped.
 
 (metri-upwind-switch)=
-**Upwind switch.** The switch $s$ is chosen by `spatial-discretization.upwind_switch`
+#### Upwind switch
+
+The switch $s$ is chosen by `spatial-discretization.upwind_switch`
 ({py:class}`~dimswe.dg_forms.UpwindSwitch`):
 
 | `upwind_switch` | $s(x)$ |

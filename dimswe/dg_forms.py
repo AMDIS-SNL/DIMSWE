@@ -25,7 +25,7 @@ alpha = alpha_s s(v . n). The switch s is sign (the classical, non-differentiabl
 smooth approximation of it (UpwindSwitch: tanh(x / delta) or x / sqrt(x^2 + delta^2), with a fixed
 velocity scale delta), which makes the discrete operators differentiable where v . n changes sign
 or vanishes. Mass and energy conservation hold for any alpha; the dissipation alpha (v . n) [a]^2
-stays non-negative, and is weaker only where |v . n| < delta. The functions below take either a
+stays non-negative, and is weaker only where abs(v . n) < delta. The functions below take either a
 plain number alpha_s (sign switch, as before) or an UpwindSwitch.
 """
 from dataclasses import dataclass
@@ -62,7 +62,7 @@ class UpwindSwitch:
         kind: 'tanh' (s(x) = tanh(x / width)), 'algebraic' (s(x) = x / sqrt(x^2 + width^2)) or
             'sign' (s(x) = sign(x), not differentiable at x = 0).
         width: the velocity scale delta of the smooth switches (> 0; unused for 'sign'). For
-            |v . n| >> delta the smooth switches equal sign up to exponentially (tanh) or
+            abs(v . n) >> delta the smooth switches equal sign up to exponentially (tanh) or
             algebraically small terms.
     """
     alpha_s: float
