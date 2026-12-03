@@ -65,9 +65,17 @@ When a Firedrake release includes this code, nothing in DIMSWE has to change.
        had no `subfunctions`.
   - Environment only, not code: SLEPc and matplotlib were missing from the `main` venv. They
     caused 7 failures, 1 failure and 3 uncollectable modules.
-- **CI** runs in `firedrakeproject/firedrake:latest` (the release), where the learned-component
-  tests skip with the gate's message. Running them needs a Firedrake `main` install, or a CI job
-  on a Firedrake `main` image (section 7).
+- **CI** (`.github/workflows/auto-test.yml`) runs every job twice:
+  - against the release (`firedrakeproject/firedrake:latest`), where the learned-component tests
+    skip with the gate's message;
+  - against Firedrake `main`, using Firedrake's developer image
+    `firedrakeproject/firedrake-vanilla-default:dev-main`. Firedrake rebuilds it on every push to
+    its `main` (PETSc `main` with SLEPc, Firedrake/UFL/FIAT/pyadjoint `main`). CI never builds
+    PETSc or Firedrake, so there is no build to cache.
+
+  The `main` jobs log the Firedrake commit they tested and fail early if the gate rejects the
+  image (so the learned-component tests cannot silently skip there). Kernel caches are kept
+  separately per version.
 
 Firedrake (`firedrake/external_operators/ml_operator.py`, `firedrake/ml/jax/ml_operator.py`):
 
@@ -430,9 +438,9 @@ It reuses `qsat`, the topography, `get_physics_measure`, `tau_v`, `tau_r` and `d
 ## 7. Tests (AGENTS.md: unit for isolated logic, integration for workflows; deterministic seeds)
 
 Only `py_compile` is possible in the agent environment, so the user runs these. The
-learned-component tests need Firedrake `main` and skip elsewhere with the gate's message. Add a CI
-job on a Firedrake `main` image (or a `main` install in a container step) so that they run
-somewhere automatically. The release job keeps checking that analytic models work without JAX.
+learned-component tests need Firedrake `main` and skip elsewhere with the gate's message. CI
+runs them on the Firedrake `main` developer image (section 0). The release jobs keep checking
+that the analytic models work there.
 
 - `test_learned_components_compat.py` (done): gate detection for `main` and release layouts and
   for missing JAX (fake modules), the error message, and that importing the analytic models does
