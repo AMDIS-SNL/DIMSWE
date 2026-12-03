@@ -32,7 +32,6 @@ Mentioned in: {doc}`theory/metriplectic`, {doc}`theory/advdens_h1`.
 | an unknown `initial-conditions.name` | the error message of `get_advdens_initcond` and `get_maxwell_initcond` reads `parameters['initial-condition']` (missing "s") | `KeyError` instead of the intended `ValueError` |
 | `initial-conditions.name: isolatedvortices` | {py:meth}`~dimswe.initial_conditions.IsolatedVortices.get_value` uses attributes the constructor never sets (`H0`, `a`, `f`, `u0`, `g`, `c`, `zeta`, `q0`) | `AttributeError` |
 | `initial-conditions.name`: `geostrophicturbulence`, `gravitywave`, `galewsky` | the classes have no `get_value` (`Galewsky` also sets no domain size) | `AttributeError` |
-| `spatial-discretization.upwind_v: false` (CF) | {py:class}`~dimswe.poisson_brackets.CurlForm_AdvectedQuantities_Bracket` | `NotImplementedError` |
 | `plot_maxwell` | {py:func}`~dimswe.plotting.plot_maxwell.plot_maxwell` calls `get_initial_condition` and `get_dynamics`, which are not imported | `NameError` |
 | `EmptyEntropy().compute_total_entropy()` | {py:meth}`~dimswe.entropies.EmptyEntropy.compute_total_entropy` is defined without `self` | `TypeError` |
 | `KGRK2`, `KGRK3`, `SOMEDIRK`, `SOMEIMPLICITRK` | {py:mod}`dimswe.timestepping`: the Butcher tableaux are the undefined name `SOMETHING` (not selectable from a cfg) | `NameError` |
@@ -55,6 +54,10 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
   run (1D runs use the `gaussian` initial condition).
 - **Lie derivatives of vector-valued forms:** {py:func}`~dimswe.transport_operators.VVLieDerivative` (and the
   `VV` bundle of {py:func}`~dimswe.transport_operators.lie_derivative`) raise `NotImplementedError` for every degree.
+- **Open essential CF faces:** essential faces are walls only; an initial condition with normal velocity on an
+  essential face (now or later) raises `NotImplementedError` (see {ref}`metri-boundaries`).
+- **Auxiliary variables with a left-hand side that is nonlinear in them** raise `NotImplementedError` in
+  {py:class}`~dimswe.timestepping.GeneralRK` (state-dependent linear ones, like the CF potential vorticity, work).
 - **`mesh.scale_center_meshfile_coords`** has no effect.
 - **Ignored cfg keys:** some example cfgs set `model.metric_bracket`, `model.thermo`, `model.class`,
   `timestepping.avf_solver`, `timestepping.num_avf_quad` and `timestepping.kgrk2_name`, which no code reads.

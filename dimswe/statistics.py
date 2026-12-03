@@ -85,7 +85,7 @@ class AdvDensStatistics():
             self.statistics['l2norm_' + name] = np.zeros(nstat)
         self.boundary = boundary
         self.alpha_s = alpha_s
-        if boundary is not None:
+        if boundary is not None and boundary.has_natural:
             for dens in self.density_names:
                 self.statistic_names.append('boundary_flux_' + dens)
                 self.statistics['boundary_flux_' + dens] = np.zeros(nstat)
@@ -150,7 +150,7 @@ class AdvDensStatistics():
             self.total_density_expressions[dens] = xn[dens]*self.dx
         self.squared_norm_expressions = {name: inner(xn[name], xn[name])*self.dx for name in self.form_tracer_names}
         self.boundary_flux_expressions = {}
-        if self.boundary is not None:
+        if self.boundary is not None and self.boundary.has_natural:
             # The outward flux of a density is the boundary term of its weak Lie derivative tested
             # with 1, built by the same code as in the brackets (boundary_transport_terms) and with
             # 1 as a Function of the density's own space, so that the integrand, and hence the

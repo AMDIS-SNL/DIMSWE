@@ -528,7 +528,19 @@ class ParametricInitialCondition():
         self.x0.assign(0)
         for var, expr in self.exprs.items():
             self._project(('x0', var), self.x0_sub[var], expr)
+        self._apply_walls(self.x0)
         return create_flattened_numpy_arr_from_mixed_function(self.x0).copy()
+
+    def _apply_walls(self, func):
+        """Zero the essential-wall entries of an x-space Function, as Model.initialize does.
+
+        This is a fixed linear map applied after the projections, so it is applied to x0 and to
+        its first and second tangents alike, and the gradients stay exact (TODO-diff-forms step 8).
+        No-op without essential walls.
+        """
+        apply = getattr(self.model, 'apply_essential_bcs', None)
+        if apply is not None:
+            apply([func])
 
     @timed("ic map tangents")
     def tangents(self):
@@ -546,6 +558,7 @@ class ParametricInitialCondition():
             for var, dexpr in dexprs.items():
                 if dexpr is not None:
                     self._project(('tangent', j, var), tangent_sub[var], dexpr)
+            self._apply_walls(tangent)
             tangent_arrs.append(create_flattened_numpy_arr_from_mixed_function(tangent).copy())
         return tangent_arrs
 
@@ -627,6 +640,7 @@ class ParametricInitialCondition():
                 for var, d2expr in exprs.items():
                     if d2expr is not None:
                         self._project(('second', j, k, var), second_sub[var], d2expr)
+                self._apply_walls(second)
                 arr = create_flattened_numpy_arr_from_mixed_function(second).copy()
                 result[j][k] = arr
                 result[k][j] = arr

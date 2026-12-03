@@ -306,8 +306,13 @@ with the discrete diamond and Lie derivative of weight $\phi = h$ (so $\langle b
   ({py:func}`~dimswe.dg_forms.cellwise_weak_codifferential`, since $\zeta = -\delta v$ in the curl-div complex),
   and $F^\perp$, $f F^\perp$ are interior products of the 2-forms $1$ and $f$ with $F$
   ({py:func}`~dimswe.differential_forms.interior_product`; the velocity components are grad-curl 1-form proxies).
-  This is the `upwind_v: true` path, the only one that currently works; `upwind_v: false`
-  (an auxiliary potential vorticity $q$ in CG) raises `NotImplementedError` in the constructor.
+  This is the `upwind_v: true` path. With `upwind_v: false` the potential vorticity
+  $q = (\zeta + f)/h$ is instead an auxiliary variable in the $(n-2)$-forms (CG in 2D, $H(\mathrm{curl})$ in 3D;
+  1D has none), from $\ip{\hat q}{h\,q} = \ip{v}{\delta\hat q} + \ip{\hat q}{f}$ plus the boundary terms of the
+  weak curl (natural and essential faces, see {ref}`metri-boundaries`), and the vorticity term is
+  $\ip{\hat v}{i_F q}$ (in 2D $\ip{\hat v}{q F^\perp}$). Since $F\cdot i_F q = 0$ pointwise, this conserves energy
+  for any $q$. Its auxiliary left-hand side depends on the state through $h$, which the time steppers support by
+  reassembling the operator and differentiating it in the adjoint steps ({doc}`time_stepping`).
 - **Densities** are transported by the mass flux, $\partial_t a + \div(aF/h) = 0$, with the upwinded facet value
   of $a$ divided by the facet average of $h$. For $a = h$ this is the continuity equation $\partial_t h + \div F = 0$
   up to the facet ratio $\tilde h/\{h\}$.
@@ -373,10 +378,21 @@ boundary machinery is in {py:mod}`dimswe.metriplectic_bcs`.
   Faces where the data have no normal velocity are therefore **walls**: no mass, tracer or energy flux, and the
   semi-discrete energy is conserved exactly.
 - **Essential faces** constrain the variables that have a trace. The densities and the LP momentum are $n$-forms
-  (DG) without one, so LP models reject essential faces; for CF they fix the normal velocity, which needs
-  `DirichletBC` support in the time steppers and raises `NotImplementedError` for now. The planned CF essential
-  condition is $v\cdot n = g\cdot n$ with $g = v_{\mathrm{ic}}(t)$, together with $F\cdot n = h_b\, g\cdot n$ for the
-  mass flux, while the densities keep their natural (upwinded) transport terms with $u_b = g$.
+  (DG) without one, so LP models reject essential faces (`ValueError`). For CF, essential faces are
+  **walls only** for now: $v\cdot n = 0$ and $F\cdot n = 0$, imposed strongly with homogeneous `DirichletBC`s on
+  the normal traces of $v$ (in the stage solves) and of the mass flux $F$ (in its auxiliary solve), see
+  {doc}`time_stepping`. The initial condition must have no normal velocity on the essential faces at any time
+  (checked when the model is built, with the time derivative from `ufl.diff`); open or time-dependent essential
+  faces raise `NotImplementedError` (future work). On walls:
+  - the weak curl of the vorticity term (both `upwind_v` variants) and of the vorticity diagnostics uses the
+    interior velocity as the tangential boundary value (free slip);
+  - the transport of a $k$-form tracer with $0 < k < n$ gets the boundary part of its weak $d(i_u a)$ with the
+    interior values; the density fluxes $a\, u\cdot n$ vanish exactly, since $F\cdot n = 0$;
+  - the diamond terms have no boundary terms, as on natural faces.
+
+  So walls conserve mass and, for densities and 0-forms, energy exactly. The planned open essential condition is
+  $v\cdot n = g\cdot n$ with $g = v_{\mathrm{ic}}(t)$, together with $F\cdot n = h_b\, g\cdot n$ for the mass flux,
+  while the densities keep their natural (upwinded) transport terms with $u_b = g$.
 
 **Boundary data and boundary values.** Two depths appear on the boundary, and they are different:
 
@@ -396,7 +412,7 @@ boundary machinery is in {py:mod}`dimswe.metriplectic_bcs`.
   $\tilde a_b$ above.)
 
 The mass flux through the boundary is $h_b\, u_b\cdot n$: outflow is set by the interior and only inflow by the
-data, so the data never over-determine the depth on outflow facets. For the planned CF essential faces the mass
+data, so the data never over-determine the depth on outflow facets. For the planned open CF essential faces the mass
 flux $F$ gets the same value, $F\cdot n = h_b\, g\cdot n$, so that $F\cdot n$ equals the density's mass flux on every
 facet, walls and open faces alike. The alternative $F\cdot n = h_{\mathrm{ic}}\, g\cdot n$ would be simpler (data only),
 but it disagrees with the mass flux on outflow facets wherever the interior depth differs from the data. The price

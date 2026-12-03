@@ -137,12 +137,13 @@ def _adv_dens(bracket_name, dim):
     return variables
 
 
-def test_upwind_v_false_still_raises():
-    """The q-auxiliary-variable path of the CF bracket is still rejected by the constructor."""
-    parameters = make_parameters(2)
-    parameters['spatial-discretization']['upwind_v'] = False
-    with pytest.raises(NotImplementedError):
-        CurlForm_AdvectedQuantities_Bracket(None, ThermalShallowWaterVariables_CF(None, []), parameters)
+def test_upwind_v_false_has_q_aux_variable():
+    """The q variant (upwind_v: false) is accepted, with the aux variable q in 2D and 3D only (step 8)."""
+    for dim, expected in ((1, []), (2, ['q']), (3, ['q'])):
+        parameters = make_parameters(dim)
+        parameters['spatial-discretization']['upwind_v'] = False
+        bracket = CurlForm_AdvectedQuantities_Bracket(None, ThermalShallowWaterVariables_CF(None, [], dim=dim), parameters)
+        assert bracket.get_aux_vars_list() == expected
 
 
 @pytest.mark.parametrize("bracket_name", ['cf', 'lp'])

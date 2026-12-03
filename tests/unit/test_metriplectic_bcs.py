@@ -117,7 +117,7 @@ def test_periodic_mesh_has_no_boundary_data():
 
 def test_bc_config_validation():
     """Missing faces, bad types and modes are ValueErrors; essential faces are rejected for LP (n-forms)
-    and not implemented yet for CF (step 8)."""
+    and are walls for CF (step 8)."""
     parameters, mesh, _ = bounded_mesh(2, False)
     for bracket in ('cf', 'lp'):
         config = MetriplecticBCConfig.from_parameters(parameters, mesh, variables_for(bracket, 2))
@@ -135,8 +135,10 @@ def test_bc_config_validation():
     essential = mesh_parameters(2, False, bcs='essential')
     with pytest.raises(ValueError):
         MetriplecticBCConfig.from_parameters(essential, mesh, variables_for('lp', 2))
-    with pytest.raises(NotImplementedError):
-        MetriplecticBCConfig.from_parameters(essential, mesh, variables_for('cf', 2))
+    config = MetriplecticBCConfig.from_parameters(essential, mesh, variables_for('cf', 2))
+    assert [face.name for face in config.essential_faces] == FACES[2]
+    assert config.natural_faces == [] and config.natural_measure() is None
+    assert config.essential_measure() is not None
 
 
 @pytest.mark.parametrize("dim, simplicial", [(1, False), (2, False), (2, True), (3, False), (3, True)])
@@ -462,3 +464,258 @@ def test_vorticity_diagnostics_with_boundary(bracket, dim, simplicial):
     assert size > 1e-6
     error = assemble(inner(diagnostics.vars['zeta'] - reference, diagnostics.vars['zeta'] - reference) * dx)
     assert error < 1e-10 * size, (error, size)
+
+
+# ---------------------------------------------------------------------------------------------
+# Essential CF walls (TODO-diff-forms step 8)
+# ---------------------------------------------------------------------------------------------
+
+WALL_MESHES = [(2, False), (2, True), (3, False), (3, True)]
+
+
+def wall_velocity(mesh, dim):
+    """A smooth velocity with zero normal component on every face of the box (a closed flow).
+
+    Component i is sin(pi x_i / L_i) times a smooth function of the other coordinates, so it
+    vanishes on the two faces normal to x_i.
+    """
+    X = SpatialCoordinate(mesh)
+    lengths = [DOMAIN.Lx, DOMAIN.Ly, DOMAIN.Lz][:dim]
+    components = []
+    for i in range(dim):
+        others = 1.0
+        for j in range(dim):
+            if j != i:
+                others = others * (1.0 + 0.3 * (i + 1) * cos(pi * X[j] / lengths[j]))
+        components.append(sin(pi * X[i] / lengths[i]) * others)
+    return as_vector(components)
+
+
+def wall_setup(dim, simplicial, velocity=None, upwind_v=True):
+    """CF bracket with every face essential (walls) and an initial condition with that velocity."""
+    parameters, mesh, spaces = bounded_mesh(dim, simplicial, bcs='essential')
+    parameters['mesh']['dim'] = dim
+    parameters['spatial-discretization']['upwind_v'] = upwind_v
+    variables = variables_for('cf', dim, spaces)
+    hamiltonian = ThermalShallowWater_Hamiltonian_CF(variables, spaces)
+    X = SpatialCoordinate(mesh)
+    values = {'h': 2.0 + 0.1 * X[0], 'S': 1.0 + 0.0 * X[0], 'T': 1.0 + 0.0 * X[0],
+              'v': wall_velocity(mesh, dim) if velocity is None else velocity(mesh)}
+    initcond = SimpleNamespace(get_value=lambda mesh_, t: values)
+    boundary = build_boundary_data(parameters, mesh, initcond, variables, hamiltonian)
+    bracket = CurlForm_AdvectedQuantities_Bracket(spaces, variables, parameters, boundary=boundary)
+    bracket.initialize({'coriolis': 1.0 + 0.5 * sin(2 * pi * X[0])} if dim == 2 else {})
+    return SimpleNamespace(parameters=parameters, mesh=mesh, spaces=spaces, variables=variables,
+                           hamiltonian=hamiltonian, boundary=boundary, bracket=bracket, initcond=initcond)
+
+
+def test_walls_boundary_data():
+    """Essential CF faces give boundary data with walls only: no natural measure, no boundary state."""
+    setup = wall_setup(2, False)
+    boundary = setup.boundary
+    assert boundary is not None and boundary.has_essential and not boundary.has_natural
+    assert [face.name for face in boundary.essential_faces] == FACES[2]
+    assert setup.bracket.boundary_state({}, Constant(0.0)) is None
+    one = Function(FunctionSpace(setup.mesh, 'DG', 0)).assign(1.0)
+    perimeter = 2 * (DOMAIN.Lx + DOMAIN.Ly)
+    assert abs(assemble(one * boundary.essential_measure) - perimeter) < 1e-10 * perimeter
+
+
+def test_walls_reject_normal_flow():
+    """An initial condition with normal velocity on an essential face, now or later, is rejected."""
+    through = lambda mesh: as_vector([1.0 + 0.0 * SpatialCoordinate(mesh)[0], 0.0])
+    with pytest.raises(NotImplementedError):
+        wall_setup(2, False, velocity=through)
+    with pytest.raises(NotImplementedError):
+        # zero at t = 0, but a time-dependent normal flow: the time derivative is checked as well
+        parameters, mesh, spaces = bounded_mesh(2, False, bcs='essential')
+        variables = variables_for('cf', 2, spaces)
+        hamiltonian = ThermalShallowWater_Hamiltonian_CF(variables, spaces)
+        X = SpatialCoordinate(mesh)
+        initcond = SimpleNamespace(get_value=lambda mesh_, t: {'h': 2.0 + 0.0 * X[0], 'S': 1.0 + 0.0 * X[0],
+                                                                'T': 1.0 + 0.0 * X[0],
+                                                                'v': as_vector([t * (1.0 + 0.0 * X[0]), 0.0])})
+        build_boundary_data(parameters, mesh, initcond, variables, hamiltonian)
+    # a zero velocity (no domain) is a wall
+    wall_setup(2, False, velocity=lambda mesh: as_vector([0.0, 0.0]))
+
+
+@pytest.mark.parametrize("dim, simplicial", WALL_MESHES)
+def test_essential_bcs_constrain_the_normal_trace(dim, simplicial):
+    """The homogeneous DirichletBCs of the walls zero the normal trace of an Hdiv field on every face."""
+    setup = wall_setup(dim, simplicial)
+    V = setup.spaces.Hdiv
+    rng = np.random.default_rng(800 + dim)
+    field = random_function(V, rng)
+    n = FacetNormal(setup.mesh)
+    before = assemble(dot(field, n) ** 2 * setup.boundary.essential_measure)
+    assert before > 1e-6
+    for bc in setup.boundary.essential_bcs(V, 0):
+        bc.apply(field)
+    assert assemble(dot(field, n) ** 2 * setup.boundary.essential_measure) < 1e-24 * before
+
+
+def wall_state(setup, rng):
+    """Random interior state with v . n = F . n = 0 on the walls (h near 2)."""
+    xvars = random_state(setup, rng)
+    for name in ('v', 'F'):
+        for bc in setup.boundary.essential_bcs(xvars[name].function_space(), 0):
+            bc.apply(xvars[name])
+    return xvars
+
+
+@pytest.mark.parametrize("dim, simplicial", WALL_MESHES)
+def test_walls_conserve_mass_and_energy_cf(dim, simplicial):
+    """With v . n = F . n = 0 on the walls the CF bracket conserves mass and energy exactly (random fields)."""
+    setup = wall_setup(dim, simplicial)
+    rng = np.random.default_rng(900 + dim)
+    xvars = wall_state(setup, rng)
+    variables = setup.variables
+    momentum = variables.momentum
+    mass_tests = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    mass_tests['h'] = Function(setup.spaces.DG).assign(1.0)
+    energy_tests = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    energy_tests[momentum.name] = xvars[momentum.dfdx_name]
+    for name, dfdx in zip(variables.advected_quantity_names, variables.dhdx_var_list[1:]):
+        energy_tests[name] = xvars[dfdx]
+    scale = abs(assemble(setup.bracket.rhs(xvars, Constant(0.0), None, {**energy_tests, momentum.name: xvars[momentum.name]})))
+    assert scale > 1e-6
+    assert abs(assemble(setup.bracket.rhs(xvars, Constant(0.0), None, mass_tests))) < 1e-12 * scale
+    assert abs(assemble(setup.bracket.rhs(xvars, Constant(0.0), None, energy_tests))) < 1e-11 * scale
+
+
+@pytest.mark.parametrize("dim, simplicial", WALL_MESHES)
+def test_walls_bracket_is_strong_for_continuous_fields(dim, simplicial):
+    """Continuous fields with v . n = F . n = 0 on the walls and h = 1: the CF momentum equation is strong.
+
+    The wall term of the weak vorticity uses the interior (slip) velocity, so it is consistent:
+    (vhat, i_F(omega)) + 2D Coriolis + sum_a (vhat, a grad B_a), for a continuous vhat with
+    vhat . n = 0 on the walls.
+    """
+    setup = wall_setup(dim, simplicial)
+    mesh, variables = setup.mesh, setup.variables
+    rng = np.random.default_rng(1000 + dim)
+    velocity = Function(VectorFunctionSpace(mesh, 'CG', 2)).interpolate(wall_velocity(mesh, dim))
+    xvars = {'h': Function(FunctionSpace(mesh, 'CG', 2)).assign(1.0), 'v': velocity, 'F': velocity}
+    for name in ('S', 'T', 'B_h', 'B_S'):
+        xvars[name] = smooth_field(mesh, dim, True, rng)
+    vhat = Function(VectorFunctionSpace(mesh, 'CG', 2)).interpolate(
+        as_vector([float(rng.uniform(0.5, 1.5)) * component for component in wall_velocity(mesh, dim)]))
+    xhats = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    xhats['v'] = vhat
+    weak = assemble(setup.bracket.rhs(xvars, Constant(0.0), None, xhats))
+    strong = sum(assemble(dot(vhat, xvars[a] * grad(xvars['B_' + a])) * dx) for a in ('h', 'S'))
+    if dim == 2:
+        strong += assemble((curl2D(velocity) + setup.bracket.coriolis) * dot(vhat, rot2D(velocity)) * dx)
+    else:
+        strong += assemble(dot(vhat, cross(curl(velocity), velocity)) * dx)
+    assert abs(strong) > 1e-3
+    assert abs(weak - strong) < 1e-9 * max(1.0, abs(strong)), (weak, strong)
+
+
+@pytest.mark.parametrize("dim, simplicial", WALL_MESHES)
+def test_vorticity_diagnostics_with_walls(dim, simplicial):
+    """With walls, the weak vorticity (with the interior-velocity wall term) is the projection of curl v."""
+    setup = wall_setup(dim, simplicial)
+    diagnostics = AdvDensDiagnostics_CF(setup.spaces, setup.hamiltonian, setup.variables, None, dim, boundary=setup.boundary)
+    X = SpatialCoordinate(setup.mesh)
+    diagnostics.initialize({'coriolis': 0.0 * X[0]} if dim == 2 else {})
+    rng = np.random.default_rng(1100 + dim)
+    velocity = smooth_field(setup.mesh, dim, False, rng)
+    xn = {'h': Function(FunctionSpace(setup.mesh, 'CG', 2)).assign(1.0), 'v': velocity,
+          'S': smooth_field(setup.mesh, dim, True, rng), 'T': smooth_field(setup.mesh, dim, True, rng)}
+    diagnostics.create_diagnostics(xn, Constant(0.0), None)
+    diagnostics.compute_diagnostics()
+    V = diagnostics.vars['zeta'].function_space()
+    qhat, qtrial = TestFunction(V), TrialFunction(V)
+    reference = Function(V)
+    solve(inner(qtrial, qhat) * dx == inner(curl2D(velocity) if dim == 2 else curl(velocity), qhat) * dx, reference,
+          solver_parameters=overall_solver_parameters['zetadiag'])
+    size = assemble(inner(reference, reference) * dx)
+    assert size > 1e-6
+    error = assemble(inner(diagnostics.vars['zeta'] - reference, diagnostics.vars['zeta'] - reference) * dx)
+    assert error < 1e-10 * size, (error, size)
+
+
+# ---------------------------------------------------------------------------------------------
+# The q variant (upwind_v: false) with boundary terms (TODO-diff-forms step 8)
+# ---------------------------------------------------------------------------------------------
+
+def solve_q(bracket, xvars, t=Constant(0.0)):
+    """Solve the q aux equation (qhat, rho q) = rhs of compute_q_expressions for the state xvars."""
+    V = bracket.q_space
+    q = Function(V)
+    expressions = {}
+    bracket.compute_q_expressions({**xvars, 'q': TrialFunction(V)}, t, None, {'q': TestFunction(V)}, expressions)
+    lhs, rhs = expressions['q']
+    solve(lhs == rhs, q, solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
+    return q
+
+
+@pytest.mark.parametrize("boundary", ['natural', 'essential'])
+@pytest.mark.parametrize("dim, simplicial", WALL_MESHES)
+def test_q_variant_with_boundary_is_the_projected_vorticity(boundary, dim, simplicial):
+    """With boundary terms, q = (curl v + f) / rho for continuous fields (natural: exact data; walls).
+
+    The q equation (qhat, rho q) = (d v, qhat) + (qhat, f) is solved with rho = 1, and compared with
+    the L2 projection of the strong vorticity plus f.
+    """
+    rng = np.random.default_rng(1200 + dim + (7 if boundary == 'essential' else 0))
+    if boundary == 'essential':
+        setup = wall_setup(dim, simplicial, upwind_v=False)
+        velocity = Function(VectorFunctionSpace(setup.mesh, 'CG', 2)).interpolate(wall_velocity(setup.mesh, dim))
+    else:
+        holder = {}
+
+        def initial_values(mesh):
+            fields = {'h': Function(FunctionSpace(mesh, 'CG', 2)).assign(1.0), 'S': smooth_field(mesh, dim, True, rng),
+                      'T': smooth_field(mesh, dim, True, rng), 'v': smooth_field(mesh, dim, False, rng)}
+            holder.update(fields)
+            return fields
+
+        parameters, mesh, spaces = bounded_mesh(dim, simplicial)
+        parameters['mesh']['dim'] = dim
+        parameters['spatial-discretization']['upwind_v'] = False
+        variables = variables_for('cf', dim, spaces)
+        hamiltonian = ThermalShallowWater_Hamiltonian_CF(variables, spaces)
+        values = initial_values(mesh)
+        boundary_data = build_boundary_data(parameters, mesh, SimpleNamespace(get_value=lambda mesh_, t: values),
+                                            variables, hamiltonian)
+        bracket = CurlForm_AdvectedQuantities_Bracket(spaces, variables, parameters, boundary=boundary_data)
+        X = SpatialCoordinate(mesh)
+        bracket.initialize({'coriolis': 1.0 + 0.5 * sin(2 * pi * X[0])} if dim == 2 else {})
+        setup = SimpleNamespace(mesh=mesh, bracket=bracket)
+        velocity = holder['v']
+    xvars = {'h': Function(FunctionSpace(setup.mesh, 'CG', 2)).assign(1.0), 'v': velocity,
+             'S': smooth_field(setup.mesh, dim, True, rng), 'T': smooth_field(setup.mesh, dim, True, rng)}
+    q = solve_q(setup.bracket, xvars)
+    V = q.function_space()
+    vorticity = curl2D(velocity) + setup.bracket.coriolis if dim == 2 else curl(velocity)
+    reference = Function(V)
+    solve(inner(TrialFunction(V), TestFunction(V)) * dx == inner(vorticity, TestFunction(V)) * dx, reference,
+          solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
+    size = assemble(inner(reference, reference) * dx)
+    assert size > 1e-6
+    error = assemble(inner(q - reference, q - reference) * dx)
+    assert error < 1e-10 * size, (error, size)
+
+
+@pytest.mark.parametrize("dim, simplicial", WALL_MESHES)
+def test_q_variant_with_walls_conserves_mass_and_energy(dim, simplicial):
+    """The q variant with walls: exact mass and energy conservation for random fields and any q."""
+    setup = wall_setup(dim, simplicial, upwind_v=False)
+    rng = np.random.default_rng(1300 + dim)
+    xvars = wall_state(setup, rng)
+    xvars['q'] = random_function(setup.bracket.q_space, rng)
+    variables = setup.variables
+    momentum = variables.momentum
+    mass_tests = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    mass_tests['h'] = Function(setup.spaces.DG).assign(1.0)
+    energy_tests = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    energy_tests[momentum.name] = xvars[momentum.dfdx_name]
+    for name, dfdx in zip(variables.advected_quantity_names, variables.dhdx_var_list[1:]):
+        energy_tests[name] = xvars[dfdx]
+    scale = abs(assemble(setup.bracket.rhs(xvars, Constant(0.0), None, {**energy_tests, momentum.name: xvars[momentum.name]})))
+    assert scale > 1e-6
+    assert abs(assemble(setup.bracket.rhs(xvars, Constant(0.0), None, mass_tests))) < 1e-12 * scale
+    assert abs(assemble(setup.bracket.rhs(xvars, Constant(0.0), None, energy_tests))) < 1e-11 * scale

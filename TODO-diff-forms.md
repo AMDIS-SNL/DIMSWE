@@ -204,7 +204,9 @@ inflow/outflow, so document this and test only walls and supercritical/advective
 Boundary data provider (§4.7): `BoundaryData.evaluate(xvars, t)` evaluates `initcond.get_value(mesh, t)`
 for the state variables (implemented in step 7). The IC needs no extra keys.
 
-Essential CF faces (decided after step 7, implemented in step 8):
+Essential CF faces (decided after step 7). **Step 8 implemented walls only** (`v·n = F·n = 0`, both
+homogeneous DirichletBCs; see the step 8 notes). The open and time-dependent case below is future
+work (§9), and may be superseded by a U-based CF formulation (Wimmer), where `U` is data-only:
 
 - **Density transport on essential faces** uses the same boundary velocity as natural faces, the
   data velocity `u_b = g = v_ic(t)`. The density flux is `h̃_b g·n`, with `h̃_b` the upwinded
@@ -400,9 +402,8 @@ time:
   and transport terms.
 - Density transport via `lie_derivative` with `TransportVelocity(F/ρ, avg F/avg ρ, upwind=v)`.
 - `compute_q_expressions` (`upwind_v: false`) is written with `exterior_derivative(q̂, n-2)`, with q
-  in `form_space(n-2)` plus the `B_{n-2}` boundary term with IC data. It still raises in the
-  constructor, because the timestepper limitation (aux vars with non-constant lhs) is unrelated to
-  this refactor.
+  in `form_space(n-2)` plus the `B_{n-2}` boundary term with IC data. Enabled in step 8, together
+  with the time-stepper support for aux variables with a state-dependent lhs.
 
 ### 4.6 Hamiltonians and diagnostics
 
@@ -454,6 +455,10 @@ time:
   matrix) and skip it entirely when the data are time-independent (detect with `ġ == 0`).
 
 ### 4.8 Essential BCs in the time steppers (`timestepping.py`, `assembly.py`)
+
+> **Status:** step 8 implemented the wall case only (homogeneous BCs on `v` and `F`), which needs
+> neither `ġ`, the reset nor linearized data. The rest of this section describes the open and
+> time-dependent case (future work, §9).
 
 The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSolver`), with
 `x_{n+1} = x_n + dt Σ b_i F_i`. The design is:
@@ -843,12 +848,66 @@ The explicit RK stage solves are `M F_i = r_i` (`AffineSolver` + shared `MassSol
          - bounded rectangle (double vortex; both data modes) and bounded line runs;
          - a missing BC is an error;
          - H1 rejects BCs.
-8. **Essential BCs**: `MassSolver`/`AffineSolver`/`mass_solver_key` with `bcs`, RK forward stages
-   (increment data + final reset), initialization, then the adjoint/tangent/second-order paths with
-   homogeneous BCs for `v` and linearized BCs for `F` (`F·n = (h_b g)·n`, state-dependent on
-   outflow facets, §1.6), and their gradient/HVP tests (walls and open faces). The face-wise
-   normal-trace projection of `F`'s data. Density transport on essential faces with the data
-   velocity `g`. Frozen-data warning for IC-parameter optimization (§4.8).
+8. **Essential CF walls, the general aux-adjoint fix, and the CF q variant.** The first attempt (a
+   trace multiplier for `F`, open faces planned) was rolled back. Open/time-dependent faces moved
+   to §9.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **Walls (`v = F = 0` on the boundary, normal traces):**
+       - Both conditions are homogeneous and state-independent, so both are plain DirichletBCs:
+         `v` on the x space (stage solves), `F` on the aux space (aux solves).
+       - Discrete adjoint: the forward increments solve `M_bc F_i = P r_i`, so the exact adjoint
+         is the same constrained solve with homogeneous BCs for `μ_i`, `ν_i` and for the tangent
+         and second-order stages. The `λ`/`λ̇` increments and the step update stay unconstrained
+         (the constrained entries of `x_n` are carried unchanged). No reset and no `ġ`.
+       - `Model.initialize` zeroes the wall dofs of the initial state; the IC-parameter map of
+         `optimize.py` applies the same zeroing to `x0` and its first and second tangents (a fixed
+         linear map, so the gradients stay exact).
+     - **General aux-adjoint fix (`timestepping.py`):**
+       - the derivatives of the aux equations with respect to the state, the stages and the
+         coefficients use the full aux residual `R_W = lhs_W − rhs_W`, so a state-dependent lhs is
+         differentiated;
+       - `residual_muaux = action(adjoint(A_i), ν_i) − ...` with `A_i = d lhs_W^i / dW_i`, and
+         per-stage operators `mass_muaux[i] = adjoint(mass_aux[i])` for the aux-adjoint and
+         second-order aux-adjoint solves;
+       - `_operator_is_constant`: aux operators that depend on `xk`, a stage, the coefficients,
+         `t` or `dt` are not factored once; their solves always use the reference
+         `LinearVariationalSolver` with `constant_jacobian=False`. An lhs nonlinear in `W` raises.
+     - **`assembly.py`:** `MassSolver(bcs=)`, `bcs_key` in `mass_solver_key`,
+       `shared_mass_solver(bcs=)`, `AffineSolver(bcs=)` with the residual check on the
+       unconstrained rows (`bc_row_mask`), `zero_bc_rows`.
+     - **`metriplectic_bcs.py`:** CF essential faces accepted (LP still `ValueError`);
+       `essential_faces`/`essential_measure`; `BoundaryData.has_natural`/`has_essential`;
+       `check_walls` (the IC normal velocity and its `ufl.diff` time derivative must vanish on the
+       essential faces, else `NotImplementedError`); `essential_bcs(space, index)`;
+       `build_boundary_data` returns data when there are only essential faces.
+     - **`poisson_brackets.py`:**
+       - `boundary_state` is None without natural faces; `wall_measure`;
+       - `vorticity_boundary_terms`: natural faces upwinded with the data, walls with the
+         interior `v` (free slip); used by the upwinded vorticity and by `compute_q_expressions`;
+       - `wall_terms`: the transport of `k`-forms with `0 < k < n` gets its exterior-facet terms
+         with the interior state on walls (densities: zero flux since `F·n = 0`; 0-forms: none);
+         the diamond terms get none (as on natural faces), so such active forms have the
+         continuous boundary energy flux;
+       - the q variant is enabled (2D and 3D), with natural and wall boundary terms.
+     - **Models, diagnostics, statistics:** `Model.get_essential_bcs`, `get_essential_aux_bcs`,
+       `apply_essential_bcs`; the diagnostics' weak curl gets the wall term; the boundary-flux
+       statistics only exist with natural faces.
+     - **Docs:** `metriplectic.md` (walls-only limitation, q variant), `time_stepping.md` (aux
+       operator `L_W(x)`, full-residual adjoint, walls), `configuration.md`, `known_bugs.md`.
+     - **Tests:**
+       - `tests/tswe-cf-walls.cfg`, `tests/tswe-cf-q-walls.cfg` (density wave, periodic in y, x
+         walls, `alpha_s: 0` so the Taylor tests see a smooth map);
+       - `tests/unit/test_essential_walls.py` (both cfgs): setup, a forward step keeps
+         `v·n = F·n = 0` with exact mass and energy to RK4 accuracy, IC gradient and HVP Taylor
+         tests, tangent and second-order adjoint step Taylor tests; the q of the aux solve equals
+         the PV diagnostic; state-dependent aux operators take the reassembling path;
+       - `tests/unit/test_metriplectic_bcs.py`: walls-only boundary data, the wall check, the BCs
+         zero the normal trace, wall mass/energy conservation, strong form with walls, wall
+         vorticity diagnostics, q variant equals the projected vorticity with natural faces and
+         walls, q-variant conservation with walls;
+       - `tests/unit/test_poisson_brackets.py`: the q variant has the `q` aux variable in 2D/3D;
+       - `tests/integration/test_metriplectic_forms.py`: `run_model` wall runs (both variants), a
+         periodic q-variant run, LP rejects essential faces, open CF essential faces raise.
 9. **Topography fix** (§4.6), separate commit.
 
 ## 6. Testing plan
@@ -990,4 +1049,10 @@ Integration (`tests/integration/`):
   momentum-first rule would need relaxing for them.
 - Compressible Euler (`ce`) Hamiltonian, MHD (`B` an Hdiv 2-form, transported by the 3D 2-form operator of §5 step 5; still needs its Hamiltonian and coupling), Maxwell and
   Euler–Maxwell (the commented-out sketches), expressed as `FormVariable` specs.
-- `upwind_v: false` CF path (blocked on aux variables with a non-constant lhs in time stepping).
+- **Open and time-dependent essential CF faces** (split from step 8): `v·n = g·n` with
+  `g = v_ic(t)`, `F·n = h_b g·n` (§1.6, decision 8), density transport with `u_b = g`. Needs
+  non-homogeneous DirichletBCs with a lifting in `MassSolver`, `ġ` from `ufl.diff` in the stage
+  increments, an end-of-step reset with `P` in the adjoint and tangent steps, and solution-dependent
+  `F` data. The planned U-based CF formulation (Wimmer), with `U` data-only, may replace this.
+- Faster solves for state-dependent aux operators (the q variant): for example a cellwise or
+  factored-per-stage operator instead of the reassembling `LinearVariationalSolver`.

@@ -211,3 +211,54 @@ def test_h1_model_rejects_boundary_conditions():
     parameters['model']['boundary_conditions'] = {'left': 'natural'}
     with pytest.raises(ValueError):
         get_model(parameters, EmptyLogger())
+
+
+# ---------------------------------------------------------------------------------------------
+# Essential CF walls and the q variant (TODO-diff-forms step 8)
+# ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("upwind_v", [True, False])
+def test_cf_walls_run(upwind_v, tmp_path):
+    """run_model on the CF wall cfg (and its q variant): finite statistics, exact mass, no boundary flux stats."""
+    parameters = get_parameters('tests/tswe-cf-walls.cfg')
+    parameters['output']['outfile_name'] = str(tmp_path / 'walls')
+    parameters['spatial-discretization']['upwind_v'] = upwind_v
+    model = run_model(parameters)
+    statistics = read_statistics(tmp_path / 'walls.h5')
+    for name in model.get_statistics_list():
+        assert name in statistics and np.all(np.isfinite(statistics[name])), name
+    assert not any(name.startswith('boundary_flux_') for name in statistics)
+    # run_model uses iterative (CG) mass solves, so the mass is conserved to the solver tolerance
+    mass = statistics['total_h']
+    assert np.max(np.abs(mass - mass[0])) < 1e-6 * abs(mass[0])
+
+
+@pytest.mark.parametrize("upwind_v", [True, False])
+def test_cf_q_variant_runs_periodic(upwind_v, tmp_path):
+    """The CF q variant (upwind_v: false) runs on the periodic double vortex, like the upwinded vorticity."""
+    parameters = parameters_for('cf', tmp_path, 'qvar', False)
+    parameters['spatial-discretization']['upwind_v'] = upwind_v
+    model = run_model(parameters)
+    statistics = read_statistics(tmp_path / 'qvar.h5')
+    for name in model.get_statistics_list():
+        assert name in statistics and np.all(np.isfinite(statistics[name])), name
+    assert ('q' in model.get_aux_var_list()) == (not upwind_v)
+
+
+def test_lp_rejects_essential_faces():
+    """LP variables are n-forms without a trace: essential faces are a ValueError."""
+    parameters = get_parameters(CFGS['lp'])
+    parameters['mesh']['type'] = 'rectangle'
+    parameters['model']['boundary_conditions'] = {face: 'essential' for face in ('left', 'right', 'bottom', 'top')}
+    with pytest.raises(ValueError):
+        get_model(parameters, EmptyLogger())
+
+
+def test_cf_open_essential_faces_are_not_implemented():
+    """Essential CF faces with normal flow in the initial condition (open faces) raise NotImplementedError."""
+    parameters = get_parameters('tests/tswe-cf-walls.cfg')
+    # periodic in x, walls on the y faces: the density wave's v = (0, sin 2 pi x) flows through them
+    parameters['mesh']['periodic_directions'] = ['x']
+    parameters['model']['boundary_conditions'] = {'bottom': 'essential', 'top': 'essential'}
+    with pytest.raises(NotImplementedError):
+        get_model(parameters, EmptyLogger())

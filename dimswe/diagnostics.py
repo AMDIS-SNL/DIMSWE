@@ -285,17 +285,20 @@ class FormVorticityDiagnostics(AdvDensDiagnostics):
         q = (zeta + f) / rho, eta = zeta + f and zeta, each from its weak (mass-matrix) form. With
         natural boundary faces the weak curl (d v, qhat) = (v, delta qhat) + int B_1(v_b, qhat) gets
         its boundary term, with the exterior velocity v_b of the boundary data at time t (the
-        interior v in the 'homogeneous' mode).
+        interior v in the 'homogeneous' mode); essential faces (walls) use the interior v.
         """
         if self.dim < 2:
             return
         qhat = self.testvars['q']
         qtrial = self.trialvars['q']
         zeta_rhs = inner(v, codifferential(qhat, 2, self.dim, COVECTOR_COMPLEX)) * self.dx
-        if self.boundary is not None:
+        if self.boundary is not None and self.boundary.has_natural:
             state = self.boundary.evaluate(self.xn, t)
             v_boundary = v if state.homogeneous else state.velocity
             zeta_rhs = zeta_rhs + boundary_pairing(v_boundary, qhat, 1, self.dim, COVECTOR_COMPLEX, self.spaces.n) * state.measure
+        if self.boundary is not None and self.boundary.has_essential:
+            # essential faces (CF walls): the boundary trace is the interior velocity (free slip)
+            zeta_rhs = zeta_rhs + boundary_pairing(v, qhat, 1, self.dim, COVECTOR_COMPLEX, self.spaces.n) * self.boundary.essential_measure
         eta_rhs = zeta_rhs
         if self.has_coriolis:
             eta_rhs = eta_rhs + inner(qhat, self.coriolis) * self.dx

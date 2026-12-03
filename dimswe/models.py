@@ -26,6 +26,7 @@ from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
 from .metriplectic_bcs import build_boundary_data
+from .assembly import zero_bc_rows
 
 from firedrake import Constant, inner, assemble
 
@@ -255,9 +256,46 @@ class Model():
         t.assign(self.initcond.get_t0())
         varexpr = self.initcond.get_value(self.mesh, t)
         self.dynamics.initialize(xn, varexpr)
+        self.apply_essential_bcs(xn)
         if self.has_dynamics_statistics:
             self.diagnostics.initialize(varexpr)
             self.statistics.initialize(varexpr)
+
+    def get_essential_bcs(self):
+        """Homogeneous DirichletBCs of the essential walls on the x space (empty list without them).
+
+        The time steppers impose them on the stage solves (TODO-diff-forms step 8). Models without
+        essential faces (all but CF with walls) return an empty list.
+        """
+        return list(getattr(self, '_essential_bcs', []))
+
+    def get_essential_aux_bcs(self):
+        """Homogeneous DirichletBCs of the essential walls on the aux space (empty list without them).
+
+        For CF walls these constrain the mass flux F = dH/dv (F . n = 0); the time steppers impose
+        them on the aux solves.
+        """
+        return list(getattr(self, '_essential_aux_bcs', []))
+
+    def apply_essential_bcs(self, xn):
+        """Set the constrained (wall) entries of the state xn to zero (no-op without essential walls).
+
+        xn is a dict of state sub-functions (as passed to initialize) or a list whose first entry
+        is the x-space Function. The initial state then satisfies v . n = 0 on the walls exactly,
+        which the constrained stage increments preserve.
+        """
+        bcs = self.get_essential_bcs()
+        if not bcs:
+            return
+        if isinstance(xn, dict):
+            # the sub-function of the constrained variable shares its values with the mixed
+            # Function, and the BC nodes index into it (the BCs are homogeneous, so zeroing the
+            # nodes is the same as applying them)
+            target = xn[self._essential_variable]
+            for bc in bcs:
+                target.dat.data_with_halos[bc.nodes] = 0.0
+        else:
+            zero_bc_rows(xn[0], bcs)
 
     def norm(self, v):
         """Return the ``L^2`` norm of a Firedrake Function ``v`` using ``spaces.dx``."""
@@ -409,6 +447,16 @@ class MetriplecticModel(Model):
                 self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond)
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger)
+        # Essential walls (CF only, TODO-diff-forms step 8): v . n = 0 on the x space and
+        # F . n = 0 on the aux space (F = dH/dv), both homogeneous, imposed by the time steppers.
+        if self.boundary is not None and self.boundary.has_essential:
+            momentum = vars.momentum
+            self._essential_variable = momentum.name
+            self._essential_bcs = self.boundary.essential_bcs(self.dynamics.xspace, self.dynamics.xvarlist.index(momentum.name))
+            self._essential_aux_bcs = []
+            if momentum.dfdx_name in self.dynamics.auxvarlist:
+                self._essential_aux_bcs = self.boundary.essential_bcs(self.dynamics.auxspace,
+                                                                      self.dynamics.auxvarlist.index(momentum.dfdx_name))
 
 
 def get_model(parameters, logger, has_dynamics_statistics=True, mesh=None):

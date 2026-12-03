@@ -7,8 +7,8 @@ This module provides the two concrete Poisson bracket implementations used by
   momentum ``m``;
 - ``CurlForm_AdvectedQuantities_Bracket`` – the curl-form (CF) bracket in the ``H(div)``
   velocity ``v`` and mass flux ``F``, with an upwinded vorticity term (or, with
-  ``upwind_v: false``, the potential vorticity ``q`` as an auxiliary variable, which is not
-  supported by the time steppers yet).
+  ``upwind_v: false``, the potential vorticity ``q`` as an auxiliary variable, whose
+  left-hand side (qhat, rho q) depends on the state).
 
 Both are written with the differential-forms operators (TODO-diff-forms step 4): every advected
 quantity of the variable set (a ``dimswe.variables.FormVariable``) is transported by
@@ -28,10 +28,10 @@ from firedrake import Function, inner
 from ufl import as_ufl
 from ufl.classes import Zero
 
-from .dg_forms import cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace, upwind_trace
+from .dg_forms import BoundaryTrace, cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace, upwind_trace
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
-from .transport_operators import TransportVelocity, lie_derivative
+from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 # The velocity and momentum components are grad-curl 1-form proxies; the variable spaces use the
 # curl-div complex (both conventions are defined in dimswe.variables).
 from .variables import COVECTOR_COMPLEX
@@ -79,9 +79,11 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             velocity; the others are the active and inactive advected quantities) providing
             ``get_total_density_expr``.
         parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``.
-        boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` of the natural boundary faces
-            (None on periodic meshes). Only the transport terms get boundary terms; the diamond
-            terms have none, like their continuous counterparts (TODO-diff-forms §1.6).
+        boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` of the boundary faces (None
+            on periodic meshes). On natural faces only the transport terms get boundary terms;
+            the diamond terms have none, like their continuous counterparts (TODO-diff-forms
+            §1.6). On essential faces (CF walls, F . n = v . n = 0) the transport terms get the
+            wall terms of the interior state (wall_terms), and again the diamond terms none.
     """
 
     def __init__(self, spaces, vars, parameters, boundary=None):
@@ -137,7 +139,32 @@ class AdvectedQuantitiesBracket(PoissonBracket):
 
     def boundary_state(self, xvars, t):
         """Boundary data at time t (``BoundaryState``), or None without natural boundary faces."""
-        return None if self.boundary is None else self.boundary.evaluate(xvars, t)
+        if self.boundary is None or not self.boundary.has_natural:
+            return None
+        return self.boundary.evaluate(xvars, t)
+
+    @property
+    def wall_measure(self):
+        """Facet measure of the essential faces (CF walls), or None without them."""
+        if self.boundary is None or not self.boundary.has_essential:
+            return None
+        return self.boundary.essential_measure
+
+    def wall_terms(self, var, velocity, a, ahat):
+        """Wall (essential-face) terms of the transport of var: its exterior-facet terms with the interior state.
+
+        The cellwise weak d(i_u a) of a k-form a (k >= 1) needs the boundary trace of i_u a,
+        otherwise it imposes tr(i_u a) = 0 on the boundary. On a wall there is no inflow, so the
+        interior values are used (boundary_transport_terms with no exterior value). Only degrees
+        0 < k < dim have such a term: for the densities (k = dim) it is the flux a (u . n), which
+        vanishes since F . n = 0 holds exactly on the walls (and the rows of the momentum test
+        functions with vtest . n != 0 there are constrained), and 0-forms have none. Returns 0
+        without walls or for those degrees.
+        """
+        measure = self.wall_measure
+        if measure is None or not (1 <= var.form.degree < var.form.dim):
+            return 0
+        return boundary_transport_terms(var.form, BoundaryTrace(measure, velocity.cell, None), a, ahat, self.alpha_s, self.n)
 
     def transport_terms(self, xvars, xhats, velocity, test_velocity, boundary_state=None):
         """Transport of every advected quantity, and the diamond terms of the active ones.
@@ -145,7 +172,12 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         sum_a [ (ahat, L_u a) - (B_a, L_what a) ] over the active quantities, plus (ahat, L_u a)
         over the inactive ones, where velocity transports the state and test_velocity holds the
         momentum test function in its velocity slot (the diamond term, TODO-diff-forms §1.1).
-        With boundary_state, the transport terms get the boundary fluxes of the natural faces.
+        With boundary_state, the transport terms get the boundary fluxes of the natural faces;
+        with essential walls, the wall terms (wall_terms). The diamond terms get neither: their
+        cellwise weak form without boundary terms is already consistent with the pointwise
+        diamond operator. So walls conserve energy exactly for densities and 0-forms (which have
+        no wall term), while an active k-form with 0 < k < dim has the boundary energy flux
+        -int B_{k-1}(i_u a, B_a) of the continuous system.
         """
         terms = []
         for var in self.active + self.inactive:
@@ -154,6 +186,9 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             trace = None if boundary_state is None else boundary_state.trace(var.name)
             terms.append(lie_derivative(var.form, velocity, a, xhats[var.name], self.alpha_s, self.n,
                                         self.dx, self.dS, skip_cell_terms=skip, boundary=trace))
+            wall = self.wall_terms(var, velocity, a, xhats[var.name])
+            if not isinstance(wall, int):
+                terms.append(wall)
             if var.role == 'active':
                 terms.append(-lie_derivative(var.form, test_velocity, a, xvars[var.dfdx_name], self.alpha_s,
                                              self.n, self.dx, self.dS, skip_cell_terms=skip))
@@ -223,12 +258,16 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     with the vorticity 2-form omega = d v of the velocity as a (grad-curl) 1-form (curl2D v in 2D,
     curl v in 3D; 1D has none), is (omega, phi) with phi = i_F^*(vtest / rho) (vtest . F^perp / rho
     in 2D, F x vtest / rho in 3D). It is computed with an upwinded v on facets
-    (``upwind_v: true``, the only setting that currently works), as the cellwise weak exterior
-    derivative of v with the upwind trace (TODO-diff-forms §1.3). In 2D the Coriolis 2-form f adds
-    (vtest, i_F(f) / rho).
-    ``upwind_v: false`` would solve for the potential vorticity ``q`` as an auxiliary variable
-    (``compute_q_expressions``), but the constructor raises ``NotImplementedError`` for it, since
-    auxiliary variables with a non-constant left-hand side are not supported by the time steppers.
+    (``upwind_v: true``), as the cellwise weak exterior derivative of v with the upwind trace
+    (TODO-diff-forms §1.3). In 2D the Coriolis 2-form f adds (vtest, i_F(f) / rho).
+    ``upwind_v: false`` instead solves for the potential vorticity ``q`` = (omega + f) / rho as an
+    auxiliary variable (``compute_q_expressions``, in 2D and 3D) and uses (vtest, i_F(q)). Its
+    left-hand side (qhat, rho q) depends on the state, which the time steppers handle by
+    reassembling the aux operator and differentiating it in the adjoints (TODO-diff-forms step 8).
+
+    Boundaries: on natural faces the weak vorticity gets the boundary term of the velocity data;
+    on essential faces (walls, v . n = F . n = 0) it gets that of the interior velocity (free
+    slip), and the advected quantities the wall terms of ``AdvectedQuantitiesBracket``.
 
     Args:
         spaces: DeRhamComplex (or ``None`` during symbolic tracing).
@@ -241,8 +280,6 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     def __init__(self, spaces, vars, parameters, boundary=None):
         AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters, boundary)
         self.upwind_v = parameters['spatial-discretization']['upwind_v']
-        if not self.upwind_v:
-            raise NotImplementedError('Auxiliary variables with non-constant lhs (ex. q in curl-form bracet) are not properly implemented in timestepping')
         # The potential vorticity is stored in the (n-2)-forms of the curl-div complex (CG in 2D,
         # Hcurl in 3D), whose proxies are those of the vorticity 2-form in the grad-curl convention.
         self.vorticity_degree = self.dim - 2
@@ -273,13 +310,36 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
 #WHAT SHOULD ACTUALLY BE DONE HERE?
             return []
 
+    def vorticity_boundary_terms(self, v, z, boundary_state):
+        """Exterior-facet terms of the weak vorticity (d v, z) = sum_K (v, delta z)_K + boundary terms.
+
+        On natural faces the boundary trace of v is upwinded between the interior and the
+        exterior velocity of boundary_state (the tangential velocity data; the interior v in
+        the 'homogeneous' mode); on essential faces (walls) it is the interior v (free slip).
+        z is the 2-form proxy paired with d v (phi = i_F^*(vtest / rho), or the test function
+        qhat of the q variant). Returns 0 without boundary faces.
+        """
+        dim = self.dim
+        terms = 0
+        if boundary_state is not None:
+            v_exterior = None if boundary_state.homogeneous else boundary_state.velocity
+            v_boundary = exterior_upwind_trace(v, v_exterior, boundary_state.transport_velocity, self.n, self.alpha_s)
+            terms = exterior_facet_pairing(v_boundary, z, 1, dim, COVECTOR_COMPLEX, self.n) * boundary_state.measure
+        if self.wall_measure is not None:
+            wall = exterior_facet_pairing(v, z, 1, dim, COVECTOR_COMPLEX, self.n) * self.wall_measure
+            terms = wall if isinstance(terms, int) else terms + wall
+        return terms
+
     def compute_q_expressions(self, xvars, t, coeff, xhats, expressions):
         """Populate ``expressions`` with the weak-form pair for the potential vorticity ``q``.
 
-        Only active when ``upwind_v`` is ``False``. Builds the mass-weighted ``q`` system
-        ``(qhat, rho q) = (v, delta qhat) + (qhat, f)``: (d v, qhat) for the vorticity 2-form d v
-        of the (grad-curl) 1-form v, integrated by parts (delta qhat = -skewgrad qhat in 2D,
-        curl qhat in 3D), with the Coriolis term only in 2D.
+        Only active when ``upwind_v`` is ``False`` (2D and 3D). Builds the mass-weighted ``q``
+        system ``(qhat, rho q) = (d v, qhat) + (qhat, f)``: (d v, qhat) for the vorticity 2-form
+        d v of the (grad-curl) 1-form v, integrated by parts, (v, delta qhat) (delta qhat =
+        -skewgrad qhat in 2D, curl qhat in 3D) plus the boundary terms of natural and essential
+        faces (vorticity_boundary_terms), with the Coriolis term only in 2D. qhat is conforming
+        (CG in 2D, Hcurl in 3D), so interior facets need no terms. The left-hand side depends on
+        the state through rho.
 
         Args:
             xvars: dict of state variables; reads ``'v'``, ``'q'``, and quantities
@@ -294,8 +354,10 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             q = xvars['q']
             total_dens = self.total_density_func(xvars)
             qhat = xhats['q']
-    #MISSING BOUNDARY TERMS...
             rhs = inner(v, codifferential(qhat, 2, self.dim, COVECTOR_COMPLEX)) * self.dx
+            boundary_terms = self.vorticity_boundary_terms(v, qhat, self.boundary_state(xvars, t))
+            if not isinstance(boundary_terms, int):
+                rhs = rhs + boundary_terms
             if self.has_coriolis:
                 rhs = rhs + inner(qhat, self.coriolis) * self.dx
             expressions['q'] = [inner(qhat, total_dens * q) * self.dx, rhs]
@@ -338,17 +400,18 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             phi = interior_product_adjoint(F, vtest / total_dens, 2, dim, COVECTOR_COMPLEX)
             vtilde = upwind_trace(v, v, self.n, self.alpha_s)
             rhs_expr = cellwise_weak_d(v, vtilde, phi, 1, dim, COVECTOR_COMPLEX, self.n, self.dx, self.dS)
-            if boundary_state is not None:
-                # Exterior-facet part of the weak d v: the boundary trace of v is upwinded between
-                # the interior and the exterior velocity (the tangential velocity data).
-                v_exterior = None if boundary_state.homogeneous else boundary_state.velocity
-                v_boundary = exterior_upwind_trace(v, v_exterior, boundary_state.transport_velocity, self.n, self.alpha_s)
-                rhs_expr = rhs_expr + exterior_facet_pairing(v_boundary, phi, 1, dim, COVECTOR_COMPLEX, self.n) * boundary_state.measure
+            # Exterior-facet part of the weak d v (natural faces: upwinded with the velocity data;
+            # walls: the interior v)
+            boundary_terms = self.vorticity_boundary_terms(v, phi, boundary_state)
+            if not isinstance(boundary_terms, int):
+                rhs_expr = rhs_expr + boundary_terms
             if self.has_coriolis:
                 coriolis_force = interior_product(F, self.coriolis / total_dens, 2, 2, COVECTOR_COMPLEX)
                 rhs_expr = rhs_expr + inner(vtest, coriolis_force) * self.dx
         elif dim >= 2:
-            q = xvars['q']  # q has the Coriolis parameter in it
+            # q = (omega + f) / rho has the Coriolis parameter in it; (F, i_F q) = 0, so the term
+            # conserves energy for any q
+            q = xvars['q']
             rhs_expr = inner(vtest, interior_product(F, q, 2, dim, COVECTOR_COMPLEX)) * self.dx
 
         # Transport by F / rho (upwinded with v); the diamond terms carry the test velocity / rho.
