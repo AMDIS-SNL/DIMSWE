@@ -45,6 +45,26 @@ When a Firedrake release includes this code, nothing in DIMSWE has to change.
   per-component `dat.data` / `vec` uses exist (elliptic, harmonic, bernstein, positivity). They
   only touch plain Functions and are expected to work, but the full test suite on `main` is the
   check.
+  - First full run on `main` (2026-12-03): 530 failures, from six causes, all fixed portably.
+    `dimswe/firedrake_compat.py` collects the helpers.
+    1. Boundary markers: `mesh.exterior_facets.unique_markers` / `.subset()` are gone
+       (`facet_markers` replaces them). On extruded meshes `exterior_facets` raises, and the
+       extruded topology has its own plex. `boundary_conditions` now reads the DMPlex "Face Sets"
+       label directly, on the base plex for extruded meshes, counting owned exterior facets
+       (support size 1). That is the same on both versions. This caused almost all of the
+       elliptic, harmonic, mesh-type and boundary failures.
+    2. `space.dof_dset.field_ises` became `space.field_ises` (`field_index_sets`), in the mass
+       solver's field-by-field inverse and the eigen fieldsplit.
+    3. **Silent:** pyop3 `Dat.zero()` / `Dat.assign()` are lazy by default (they return an
+       unexecuted `Assignment`). DIMSWE's `dat.zero()` calls did nothing on `main`, including
+       the AffineSolver unknown before each stage solve. Fixed with `Function/Cofunction.zero()`
+       (`zero_function`), which is eager on both. Never use `Dat`-level assignment methods.
+    4. `cell_node_map()` became a property holding an `op3.Map` (`cell_node_array`, test only).
+    5. A mixed `dat[i]` indexes axis labels on pyop3; use `subfunctions[i]` (test only).
+    6. A regression from the `numpy_helpers` change: `test_affine_solver`'s `FakeFunction`
+       had no `subfunctions`.
+  - Environment only, not code: SLEPc and matplotlib were missing from the `main` venv. They
+    caused 7 failures, 1 failure and 3 uncollectable modules.
 - **CI** runs in `firedrakeproject/firedrake:latest` (the release), where the learned-component
   tests skip with the gate's message. Running them needs a Firedrake `main` install, or a CI job
   on a Firedrake `main` image (section 7).

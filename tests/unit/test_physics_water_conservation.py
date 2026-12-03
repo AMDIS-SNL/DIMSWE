@@ -42,7 +42,8 @@ def test_physics_sources_conserve_total_water(cfg):
 
     sources = assemble(physics.rhs(x_split, setup.t0, None, xhats))
     names = model.get_x_var_list()
-    blocks = [sources.dat[names.index(name)].data_ro for name in ('Qv', 'Qc', 'Qr')]
+    # subfunctions, not sources.dat[i]: pyop3 (Firedrake main) indexes a mixed Dat by axis label
+    blocks = [sources.subfunctions[names.index(name)].dat.data_ro for name in ('Qv', 'Qc', 'Qr')]
     total = sum(float(np.sum(block)) for block in blocks)   # = int (Sv + Sc + Sr) h dx (partition of unity)
     scale = sum(float(np.sum(np.abs(block))) for block in blocks)
 

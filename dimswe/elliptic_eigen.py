@@ -33,6 +33,7 @@ from .boundary_conditions import BC_TYPES, FACE_LOCATIONS
 from .elliptic import (EllipticConfig, build_block_layout, build_essential_bc_lists, build_harmonic_basis,
                        hodge_bilinear_form, riesz_form, split_arguments)
 from .elliptic_solvers import eigen_inner_solver_options
+from .firedrake_compat import field_index_sets
 from .numerical_harmonic import physical_eigenpairs
 from .elliptic_coefficients import EllipticCoefficients
 from .elliptic_problems import get_elliptic_problem
@@ -401,7 +402,7 @@ class HodgeLaplacianEigenproblem():
         if self.layout.num_blocks > 1:
             pc = st.getKSP().getPC()
             pc.setType('fieldsplit')
-            pc.setFieldSplitIS(*[(str(i), iset) for i, iset in enumerate(self.W.dof_dset.field_ises)])
+            pc.setFieldSplitIS(*[(str(i), iset) for i, iset in enumerate(field_index_sets(self.W))])
 
     def _normalized(self, mode):
         """Copy of a mode scaled to unit L2 norm of its u part (in a space without BC lifting)."""

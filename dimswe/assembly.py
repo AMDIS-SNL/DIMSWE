@@ -31,6 +31,7 @@ import itertools
 
 import numpy as np
 
+from .firedrake_compat import field_index_sets, zero_function
 from .numpy_helpers import create_flattened_numpy_arr_from_mixed_function, set_mixed_function_from_flattened_array
 
 # relative tolerance of the validation against a plain assemble (both run the same kernels, so
@@ -72,8 +73,8 @@ class FiredrakeAssemblyBackend():
                 ("assemble(tensor=)", from_assemble_with_tensor)]
 
     def zero(self, tensor):
-        """Zero the output tensor in place."""
-        tensor.dat.zero()
+        """Zero the output tensor in place (eagerly: Dat.zero() is lazy on pyop3)."""
+        zero_function(tensor)
 
     def flatten(self, tensor):
         """Return a rank-local flattened copy of the tensor values."""
@@ -490,7 +491,7 @@ class MassSolver():
         space = self._row_space()
         nfields = len(space)
         petscmat = self._petscmat()
-        field_ises = list(space.dof_dset.field_ises)
+        field_ises = field_index_sets(space)
         scale = petscmat.norm(PETSc.NormType.INFINITY)
         for i in range(nfields):
             for j in range(nfields):
@@ -778,7 +779,7 @@ class AffineSolver():
         """Solve with the reference solver (built on first use); return -r0 if returns_rhs, else None."""
         rhs_flat = None
         if self.returns_rhs:
-            self.var.dat.zero()
+            zero_function(self.var)
             rhs_flat = -self._get_assembler().assemble_flat()
         if self.reference is None:
             self.reference = self.make_reference()
@@ -792,7 +793,7 @@ class AffineSolver():
         if self.strategy == 'reference':
             return self._solve_reference()
         # var enters the residual only through M var: zeroing it leaves exactly r0
-        self.var.dat.zero()
+        zero_function(self.var)
         if self._validated >= self.validate_calls:
             # steady path: solve M var = r0 straight from the assembler's tensor and flip the
             # sign of the solution, without numpy copies; only the increments flatten r0
