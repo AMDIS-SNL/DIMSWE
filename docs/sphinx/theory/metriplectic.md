@@ -351,7 +351,22 @@ Forcing terms listed in `model.forcing_terms` add their own `rhs` to {eq}`metri-
 
 - `threewayphysics` ({py:class}`~dimswe.physics.ThreeWayPhysics`, moist model): exchange between
   $Q_v$, $Q_c$, $Q_r$ and the source of $S$;
+- `neuralthreewayphysics` ({py:class}`~dimswe.neural_physics.NeuralThreeWayPhysics`, moist model, Firedrake
+  main): the same exchange with learned condensation, evaporation and autoconversion rates, see
+  {ref}`metri-learned-physics`;
 - `hyperviscosity` and `dg1limiter` are written for the H1 formulation, see {doc}`advdens_h1`.
+
+(metri-learned-physics)=
+### Learned moist physics
+
+{py:class}`~dimswe.neural_physics.NeuralThreeWayPhysics` keeps the structure of `threewayphysics`; a network
+(JAX, evaluated at the quadrature points of the physics measure) only supplies the three rates, condensation
+$C$, evaporation $E$ and autoconversion $A$, from the features $q_v, q_c, q_r, s, h, q_\mathrm{sat}$ and $b$.
+With `mode: residual`, they are the analytic rates times $\exp(N_k)$ (a zero-initialized last layer starts at
+the analytic physics); with `mode: rates`, they are $r_0\,\mathrm{softplus}(N_k)$. In both modes the caps
+$C \le \max(0, q_v/\Delta t)$, $E \le q_c/\Delta t$ and $A \le \max(0, q_c/\Delta t - E)$ keep $q_v, q_c \ge 0$
+over one Euler step, and the sources $S_v = E - C$, $S_c = C - E - A$, $S_r = A$, $S_b = E - C$ are one
+integrand on one quadrature rule, so total water is conserved discretely.
 
 ## Time integration
 

@@ -58,6 +58,7 @@ outside the geometric-mechanics framework.
    dimswe.assembly
    dimswe.initial_conditions
    dimswe.physics
+   dimswe.neural_physics
    dimswe.positivity
 
 Time stepping

@@ -480,6 +480,36 @@ It reuses `qsat`, the topography, `get_physics_measure`, `tau_v`, `tau_r` and `d
   `timestepping.termlist` uses `neuralthreewayphysics` in place of `threewayphysics` (LieSplit
   substep, Euler).
 
+**Status: implemented.**
+
+- *Modules.* `dimswe/neural_physics.py` holds the config parsing (no JAX; unknown keys rejected)
+  and `NeuralThreeWayPhysics`. `dimswe/ml/rates.py` holds `PhysicsRate` (one rate per kernel)
+  and `physics_network`.
+- *Three scalar operators on one weights vector.* Each rate is its own operator, evaluating
+  output k of the shared MLP. This keeps every operator scalar (no indexing of a vector
+  operator); the cost is three evaluations of a small network per point.
+  `ParameterGradient` sums the three VJPs into the shared weights.
+- *Measure.* The whole integrand uses the point space's measure, the same rule as
+  `get_physics_measure`: `dx(degree=2r+2)` by default, or the GLL rule (FInAT `KMV`) with
+  `lump_mass`.
+- *Rates mode.* `rate_scale` defaults to `q0/dt`. `gamma_r` and `qprecip` are not used, so
+  `L` is the only coefficient.
+- *Extra cap* `C ≤ max(0, qv/dt)` (not in the original plan). Learned condensation could
+  otherwise drive `qv` negative in one step. The analytic condensation `γ_v (qv − q_sat)/dt`,
+  with `0 < γ_v ≤ 1`, is always strictly below the cap, so the residual mode still starts
+  exactly at `ThreeWayPhysics`.
+- *Tests.* `tests/unit/test_neural_physics.py`:
+  - On any Firedrake: config errors and modes.
+  - On main:
+    - the zero-initialized residual equals `ThreeWayPhysics` on a state that switches every
+      branch (CF, LP);
+    - water conservation with random weights in both modes;
+    - one capped Euler step keeps `Qv` and `Qc` ≥ 0;
+    - the parameter vector per mode, and weights files;
+    - Taylor tests in `[coefficients, weights]` from a state away from the kinks
+      (supersaturated vapour, `qc` well above `qprecip`), through the new `prepare` hook of
+      `tests/gradient_helpers.setup_problem`.
+
 ## 6. Training workflow
 
 - **Twin experiments as the reference demonstration:**

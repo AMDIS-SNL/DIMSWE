@@ -13,6 +13,7 @@ base class, and two concrete subclasses:
 """
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
 from .neural_hamiltonians import NeuralThermalShallowWater_Hamiltonian_CF, NeuralThermalShallowWater_Hamiltonian_LP
+from .neural_physics import NeuralThreeWayPhysics
 from .variables import ThermalShallowWaterVariables_CF_H1, MoistThermalShallowWaterVariables_CF_H1
 from .variables import ThermalShallowWaterVariables_CF, MoistThermalShallowWaterVariables_CF
 from .variables import ThermalShallowWaterVariables_LP, MoistThermalShallowWaterVariables_LP
@@ -66,7 +67,8 @@ def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, 
 def get_forcing_terms(parameters, vars, spaces, initcond):
     """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
 
-    Supported names are ``'hyperviscosity'``, ``'threewayphysics'`` and ``'dg1limiter'``.
+    Supported names are ``'hyperviscosity'``, ``'threewayphysics'``, ``'neuralthreewayphysics'``
+    (learned rates, Firedrake main) and ``'dg1limiter'``.
     The ``'cgtransport'`` branch refers to a class that is commented out in
     transport_operators.py, so selecting it raises ``NameError`` at runtime.
 
@@ -85,6 +87,8 @@ def get_forcing_terms(parameters, vars, spaces, initcond):
             forcing_terms.append(Hyperviscosity(parameters, vars, spaces))
         elif forcing_term == 'threewayphysics':
             forcing_terms.append(ThreeWayPhysics(parameters, vars, spaces, initcond))
+        elif forcing_term == 'neuralthreewayphysics':
+            forcing_terms.append(NeuralThreeWayPhysics(parameters, vars, spaces, initcond))
         elif forcing_term == 'dg1limiter':
             forcing_terms.append(DG1LimiterTransport(parameters, vars, spaces))
         elif forcing_term == 'cgtransport':

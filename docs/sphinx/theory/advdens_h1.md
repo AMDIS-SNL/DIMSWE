@@ -122,7 +122,8 @@ applied.
 **Moist physics** ({py:class}`~dimswe.physics.ThreeWayPhysics`, `threewayphysics`, moist model only)
 exchanges water between $Q_v$, $Q_c$ and $Q_r$ and adds the matching source to $S$. All its source terms use
 one quadrature rule (`threewayphysics.quadrature_degree`, default $2r + 2$, or the GLL rule with
-`lump_mass`), so that total water is conserved.
+`lump_mass`), so that total water is conserved. `neuralthreewayphysics` is the same with learned rates
+(see {ref}`metri-learned-physics`).
 
 (h1-time)=
 ## Time integration

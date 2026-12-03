@@ -77,16 +77,22 @@ def build_model(cfg=DEFAULT_CFG):
     )
 
 
-def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG):
+def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG, prepare=None):
     """Build an adjoint optimization problem whose truth is the unperturbed model trajectory.
 
     The truth is integrated for nsteps from the cfg's initial condition and coefficients. With
     obs_steps None, the loss is the final-state L2Objective; otherwise it is an
     ObservationL2Objective comparing at obs_steps, optionally with per-variable weights.
 
+    prepare(setup), if given, is called on the build_model namespace before the truth is
+    integrated, for example to replace the initial state (setup.x0_sub) by one away from the
+    kinks of the moist physics.
+
     Returns the build_model namespace extended with objective and optimizer.
     """
     setup = build_model(cfg)
+    if prepare is not None:
+        prepare(setup)
     xns, xn_subs, tns = create_states(setup.model, nsteps)
     compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
     if obs_steps is None:
