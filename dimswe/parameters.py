@@ -64,6 +64,9 @@ overall_solver_parameters['rhdiag'] = basic_linear_system
 overall_solver_parameters['qsatdiag'] = basic_linear_system
 # DG0 (vector) mass matrices are diagonal, so Jacobi-preconditioned CG converges in one iteration
 overall_solver_parameters['positivitydiag'] = basic_linear_system
+# Advection-model diagnostics (velocity, its divergence, exact solutions and errors), see
+# dimswe.advection: direct, so the exact/error fields are free of iterative-solver noise.
+overall_solver_parameters['advdiag'] = {'ksp_type': 'preonly', 'pc_type': 'lu'}
 #
 
 # Elliptic (Hodge Laplacian) solvers, see dimswe/elliptic.py and TODO-elliptic §4.6.

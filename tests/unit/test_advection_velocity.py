@@ -177,7 +177,12 @@ def test_ic_gradient_taylor_with_aux_velocity():
 
 
 def test_ic_hessp_taylor_with_aux_velocity():
-    """The Hessian-vector product is exact through the aux velocity (the gradient is linear: exact HVP)."""
+    """The Hessian-vector product is exact through the aux velocity.
+
+    The advection is linear in the state and the velocity does not depend on it, so the misfit is
+    quadratic and the gradient linear: every Hessian Taylor remainder is at round-off relative to
+    the gradient change (assert_taylor_convergence and assert_repeatable treat that as exact).
+    """
     setup = gradient_problem(2)
     x0 = flat(setup.x0[0])
     direction = np.random.default_rng(51).standard_normal(x0.size)

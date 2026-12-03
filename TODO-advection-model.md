@@ -674,6 +674,31 @@ Per quantity `a`:
      - energy is conserved with centred fluxes and divergence-free `u`, and decays with upwinding;
      - min/max and positivity statistics are correct on known fields;
      - `l2error_*` is NaN where undefined.
+   - Notes (done, py_compile only; tests to be run on Firedrake):
+     - **`AdvectionStatistics`:**
+       - `energy_<a>` for every quantity; `total_<a>`, `min_<a>`, `max_<a>` (dof extrema over all
+         ranks) for 0-forms and densities;
+       - `l2error_<a>` when the IC has an exact solution; NaN at the times where it is unknown
+         (`exact_at` reads the IC's `exact_times`);
+       - the `CellPositivity` extrema of the densities.
+       - The forms are built once in `create_statistics`, in the shared time Constant, so the
+         exact solutions are evaluated at the current time.
+     - **`AdvectionDiagnostics`:**
+       - `velocity`, `div_velocity`, `<a>_exact`, `<a>_error` (zero fields where the exact
+         solution is unknown), and the positivity fields;
+       - the projections use `LinearVariationalSolver`s built once (`_Projector`, solver
+         parameters `advdiag`: LU) and reassemble only the right-hand side each output.
+     - **Other files:** `dimswe/parameters.py` gets `overall_solver_parameters['advdiag']`.
+       `test_advection_dynamics.py` now checks name subsets, not the exact step-2 lists.
+     - **Tests** (`tests/unit/test_advection_statistics.py`):
+       - the names per quantity type, with and without an exact solution;
+       - energy, totals and dof extrema on hand-set states, and a small initial error;
+       - the exact and error diagnostics;
+       - density totals to round-off for steady, time-dependent and divergent velocities;
+       - the 0-form total kept for divergence-free `u` and changed for the compression flow;
+       - centred energy within the RK4 error; strictly decaying DG energy with `sign` upwinding;
+       - NaN errors between the deformation's exact times, and zero error fields there;
+       - `run_model` writes every statistic.
 5. **Natural boundaries:**
    - the `MetriplecticBCConfig` hook (essential rejected), the BoundaryTrace terms and
      `boundary_flux_<dens>`;

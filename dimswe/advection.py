@@ -7,8 +7,9 @@ prescribed velocity u from the initial condition:
 - AdvectionDynamics: the weak right-hand side sum_a (ahat, L_u a), built with
   dimswe.transport_operators.lie_derivative and the upwind switch of the cfg;
 - AdvectionModel: the Model that run_model, the time steppers and the optimization use;
-- AdvectionDiagnostics, AdvectionStatistics: minimal versions (the velocity field and the energy
-  norm of every quantity); the full sets follow in step 4 of the plan.
+- AdvectionDiagnostics, AdvectionStatistics: the velocity and its divergence, exact solutions and
+  errors, and the positivity fields; the energy norms, totals, dof extrema, L2 errors and
+  positivity extrema (TODO-advection-model §4.5, §4.6).
 
 The velocity is the L2 projection of the initial condition's velocity into its space ('hdiv' or
 'dgv', model.velocity_space), in one of two modes (model.velocity_mode, TODO-advection-model §1.3):
@@ -27,7 +28,7 @@ The cfg is validated by dimswe.advection_config, and the initial conditions are 
 dimswe.advection_initial_conditions.
 """
 import numpy as np
-from firedrake import Function, MixedFunctionSpace, assemble, div, inner, sqrt
+from firedrake import Function, MixedFunctionSpace, assemble, div, dx, inner, sqrt
 
 from .advection_config import AdvectionConfig, mesh_dimension
 from .dg_forms import UpwindSwitch
@@ -232,7 +233,7 @@ class AdvectionDynamics(Dynamics):
         """
         from firedrake import Constant
         from .harmonic_forms import l2_project
-        time = t if hasattr(t, 'ufl_shape') else Constant(float(t))
+        time = t if hasattr(t, 'ufl_shape') else Constant(_time_value(t))
         return l2_project(self.prescribed_velocity(time), target)
 
     def _max_speed(self, u):
@@ -335,21 +336,92 @@ def _mpi_max():
     return MPI.MAX
 
 
-class AdvectionDiagnostics:
-    """Diagnostics of the advection model (minimal version, TODO-advection-model steps 2-3).
+class _Projector:
+    """L2 projection of a fixed UFL expression into a Function, with a solver built once.
 
-    Fields: 'velocity' (the velocity at the output time, in the velocity space: the fixed Function,
-    or in the aux mode the projection of u_ic at the current time, since the aux variable of the
-    state holds the last stage's value) and 'div_velocity' (its divergence, projected into DG). The
-    exact-solution and positivity fields follow in step 4.
+    The diagnostics project the same expressions (in the time Constant and the state) at every
+    output step; a LinearVariationalSolver built once reassembles the right-hand side at the current
+    values.
     """
 
-    def __init__(self, spaces, dynamics):
+    def __init__(self, expr, target):
+        from firedrake import LinearVariationalProblem, LinearVariationalSolver, TestFunction, TrialFunction
+        from .parameters import overall_solver_parameters
+        V = target.function_space()
+        trial, test = TrialFunction(V), TestFunction(V)
+        problem = LinearVariationalProblem(inner(trial, test) * dx(domain=V.mesh()), inner(expr, test) * dx(domain=V.mesh()),
+                                           target, constant_jacobian=True)
+        self.solver = LinearVariationalSolver(problem, solver_parameters=overall_solver_parameters['advdiag'],
+                                              options_prefix='advdiag')
+
+    def project(self):
+        """Project the expression at the current values of its coefficients."""
+        self.solver.solve()
+
+
+def _exact_solution(initcond, mesh, t):
+    """The initial condition's exact solution {quantity: UFL expression in t}, or None if it has none."""
+    return initcond.exact(mesh, t)
+
+
+def _time_value(t):
+    """The value of a time Constant (or number) as a float."""
+    if hasattr(t, 'dat'):
+        return float(np.asarray(t.dat.data_ro).reshape(-1)[0])
+    return float(t)
+
+
+def exact_at(initcond, t, rtol=1e-9):
+    """True if the initial condition's exact() is the exact solution at the time t (a float).
+
+    exact_times() is None for every time (or no exact solution at all, then exact() is None); a
+    tuple lists the only times at which it is (advection-deformation: t0 and t0 + T).
+    """
+    times = initcond.exact_times()
+    if times is None:
+        return True
+    return any(abs(t - time) <= rtol * max(1.0, abs(time)) for time in times)
+
+
+class AdvectionDiagnostics:
+    """Diagnostics of the advection model (TODO-advection-model §4.6).
+
+    Fields (written to the checkpoint and VTK):
+
+    - 'velocity': the velocity at the output time, in the velocity space (the fixed Function, or
+      in the aux mode the projection of u_ic at the current time, since the aux variable of the
+      state holds the last stage's value);
+    - 'div_velocity': its divergence, projected into DG;
+    - '<a>_exact', '<a>_error' for every quantity, when the initial condition has an exact
+      solution: its projection into the quantity's space at the output time, and the difference
+      state - exact (zero fields at times where the exact solution is not known, see exact_at);
+    - the CellPositivity fields of the densities ('<dens>_cellmean', '<dens>_cellmin').
+
+    Args:
+        spaces: the DeRhamComplex.
+        dynamics: the AdvectionDynamics.
+        initcond: the AdvectionIC.
+    """
+
+    def __init__(self, spaces, dynamics, initcond):
+        from .positivity import CellPositivity
         self.spaces = spaces
         self.dynamics = dynamics
+        self.initcond = initcond
+        quantities = dynamics.vars
         self.var_list = ['velocity', 'div_velocity']
         self.vars = {'velocity': Function(dynamics.velocity_space, name='velocity'),
                      'div_velocity': Function(spaces.DG, name='div_velocity')}
+        self.has_exact = bool(getattr(initcond, 'has_exact_solution', False)) or initcond.exact_times() is not None
+        self.exact_names = list(quantities.varlist) if self.has_exact else []
+        for name, V in zip(quantities.varlist, quantities.spacelist):
+            if name in self.exact_names:
+                for suffix in ('_exact', '_error'):
+                    self.var_list.append(name + suffix)
+                    self.vars[name + suffix] = Function(V, name=name + suffix)
+        self.positivity = CellPositivity(spaces, quantities, quantities.density_names, spaces.dx)
+        self.var_list += self.positivity.field_names()
+        self.vars.update(self.positivity.fields)
 
     def get_diagnostics_list(self):
         """The diagnostic field names."""
@@ -360,43 +432,82 @@ class AdvectionDiagnostics:
         return self.vars
 
     def initialize(self, varexpr):
-        """Nothing to initialize (the fields are computed from the dynamics' velocity)."""
+        """Nothing to initialize (the fields are computed from the state and the dynamics' velocity)."""
         return None
 
     def create_diagnostics(self, xn, t, coeff):
-        """Remember the state and time (the fields only depend on the velocity in this step)."""
+        """Remember the state and the time Constant, and build the projections and positivity solvers once."""
         self.xn = xn
         self.t = t
+        dynamics = self.dynamics
+        # the velocity: in the aux mode the projection of u_ic(t); in the fixed mode a copy
+        self.velocity_projector = _Projector(dynamics.prescribed_velocity(t), self.vars['velocity']) if dynamics.has_aux else None
+        u = self.vars['velocity']
+        divergence = u.dx(0) if dynamics.vars.dim == 1 else div(u)
+        self.divergence_projector = _Projector(divergence, self.vars['div_velocity'])
+        exact = _exact_solution(self.initcond, dynamics.mesh, t) if self.exact_names else None
+        self.exact_projectors = {} if exact is None else {name: _Projector(exact[name], self.vars[name + '_exact'])
+                                                          for name in self.exact_names}
+        self.positivity.create(xn)
 
     def compute_diagnostics(self):
-        """The velocity at the current time, and its divergence projected into DG."""
-        from .harmonic_forms import l2_project
-        if self.dynamics.has_aux:
-            self.dynamics.project_velocity(self.t, self.vars['velocity'])
+        """Compute every field at the current state and time."""
+        if self.velocity_projector is not None:
+            self.velocity_projector.project()
         else:
             self.vars['velocity'].assign(self.dynamics.velocity)
-        u = self.vars['velocity']
-        divergence = u.dx(0) if self.dynamics.vars.dim == 1 else div(u)
-        l2_project(divergence, self.vars['div_velocity'])
+        self.divergence_projector.project()
+        if self.exact_projectors:
+            known = exact_at(self.initcond, _time_value(self.t))
+            for name, projector in self.exact_projectors.items():
+                exact, error = self.vars[name + '_exact'], self.vars[name + '_error']
+                if known:
+                    projector.project()
+                    error.assign(self.xn[name] - exact)
+                else:
+                    exact.assign(0.0)
+                    error.assign(0.0)
+        self.positivity.compute()
 
 
 class AdvectionStatistics:
-    """Statistics of the advection model (minimal version, TODO-advection-model step 2).
+    """Statistics of the advection model (TODO-advection-model §4.5).
 
-    energy_<a> = 1/2 int a . a for every quantity. Totals, min/max, positivity, boundary fluxes and
-    errors follow in step 4.
+    Per quantity a:
+
+    - energy_<a> = 1/2 int a . a (every quantity);
+    - total_<a> = int a, min_<a>, max_<a> (0-forms and densities): the extrema are over the
+      degrees of freedom of the quantity on all ranks, which for the Lagrange CG/DG elements are
+      its nodal values (not the pointwise extrema of the polynomial);
+    - l2error_<a> = || a - a_exact(t) || when the initial condition has an exact solution, NaN at
+      times where it is not known (advection-deformation: only at t0 and t0 + T);
+    - <dens>_cellmean_min/max, <dens>_cellmin_min/max (densities), from CellPositivity.
 
     Args:
         spaces: the DeRhamComplex.
         quantities: the AdvectedQuantitySet.
+        initcond: the AdvectionIC.
         nstat: number of statistics samples.
     """
 
-    def __init__(self, spaces, quantities, nstat):
+    def __init__(self, spaces, quantities, initcond, nstat):
+        from .positivity import CellPositivity
         self.spaces = spaces
         self.quantities = quantities
-        self.statistic_names = ['energy_' + name for name in quantities.varlist]
-        self.statistics = {name: np.zeros(nstat) for name in self.statistic_names}
+        self.initcond = initcond
+        self.mesh = spaces.mesh
+        self.has_exact = bool(getattr(initcond, 'has_exact_solution', False)) or initcond.exact_times() is not None
+        names = []
+        for name in quantities.varlist:
+            names.append('energy_' + name)
+            if name in quantities.scalar_names:
+                names += ['total_' + name, 'min_' + name, 'max_' + name]
+            if self.has_exact:
+                names.append('l2error_' + name)
+        self.positivity = CellPositivity(spaces, quantities, quantities.density_names, spaces.dx)
+        names += self.positivity.statistic_names()
+        self.statistic_names = names
+        self.statistics = {name: np.zeros(nstat) for name in names}
 
     def get_statistics_list(self):
         """The statistic names."""
@@ -411,14 +522,47 @@ class AdvectionStatistics:
         return None
 
     def create_statistics(self, xn, t, coeff):
-        """Build the energy forms of the state xn once."""
-        self.forms = {'energy_' + name: 0.5 * inner(xn[name], xn[name]) * self.spaces.dx
-                      for name in self.quantities.varlist}
+        """Build the integral forms of the state xn once (assembled at the current values of xn and t)."""
+        self.xn = xn
+        self.t = t
+        dx = self.spaces.dx
+        self.forms = {}
+        for name in self.quantities.varlist:
+            self.forms['energy_' + name] = 0.5 * inner(xn[name], xn[name]) * dx
+            if name in self.quantities.scalar_names:
+                self.forms['total_' + name] = xn[name] * dx
+        self.error_forms = {}
+        if self.has_exact:
+            exact = _exact_solution(self.initcond, self.mesh, t)
+            for name in self.quantities.varlist:
+                difference = xn[name] - exact[name]
+                self.error_forms['l2error_' + name] = inner(difference, difference) * dx
+        self.positivity.create(xn)
+
+    def _dof_extrema(self, name):
+        """(min, max) of the degrees of freedom of the quantity name, over all ranks."""
+        from mpi4py import MPI
+        values = np.asarray(self.xn[name].dat.data_ro).reshape(-1)
+        comm = self.mesh.comm
+        local_min = float(values.min()) if values.size else np.inf
+        local_max = float(values.max()) if values.size else -np.inf
+        return comm.allreduce(local_min, op=MPI.MIN), comm.allreduce(local_max, op=MPI.MAX)
 
     def compute_statistics(self, step, stat_step):
         """Assemble every statistic into sample stat_step."""
         for name, form in self.forms.items():
             self.statistics[name][stat_step] = assemble(form)
+        for name in self.quantities.scalar_names:
+            low, high = self._dof_extrema(name)
+            self.statistics['min_' + name][stat_step] = low
+            self.statistics['max_' + name][stat_step] = high
+        if self.error_forms:
+            known = exact_at(self.initcond, _time_value(self.t))
+            for name, form in self.error_forms.items():
+                self.statistics[name][stat_step] = np.sqrt(max(assemble(form), 0.0)) if known else np.nan
+        self.positivity.compute()
+        for name, value in self.positivity.domain_extrema().items():
+            self.statistics[name][stat_step] = value
 
 
 class AdvectionModel(Model):
@@ -461,8 +605,8 @@ class AdvectionModel(Model):
         self.has_dynamics_statistics = has_dynamics_statistics
         if has_dynamics_statistics:
             nstat = parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1
-            self.statistics = AdvectionStatistics(self.spaces, self.quantities, nstat)
-            self.diagnostics = AdvectionDiagnostics(self.spaces, self.dynamics)
+            self.statistics = AdvectionStatistics(self.spaces, self.quantities, self.initcond, nstat)
+            self.diagnostics = AdvectionDiagnostics(self.spaces, self.dynamics, self.initcond)
 
     def _is_fully_periodic(self, parameters):
         """True if every direction of the mesh is periodic (no boundary faces)."""
