@@ -151,14 +151,10 @@ def coefficient_paths(model: Any) -> list[str]:
 
     The order matches how the dynamics builds its mixed coefficient space: its coefficient owners
     in order (the Hamiltonian, then the forcing terms), and within an owner the order of
-    get_coeff(). All coefficients are R-space scalars. Network weights (dimswe.ml) are part of the
-    model's parameter vector but have no cfg path; this workflow does not handle them yet.
+    get_coeff(). All coefficients are R-space scalars. Network weights (dimswe.ml) have no cfg
+    path: they follow these coefficients in the model's parameter vector, and the workflow handles
+    them per network (workflows/learned.py).
     """
-    if model.has_network_weights():
-        raise ValueError(
-            "the model trains network weights " + str(model.get_network_weight_names()) + ", which the "
-            "optimize_params workflow does not handle yet (TODO-jax-nn.md section 6)"
-        )
     paths = []
     for owner in model.dynamics.get_coefficient_owners():
         for name, _ in owner.get_coeff():
@@ -172,12 +168,19 @@ def coefficient_paths(model: Any) -> list[str]:
 
 
 def enable_coefficients(parameters: dict[str, Any], dotted_paths: list[str]) -> None:
-    """Set treat_as_coeffs on every forcing-term section containing an optimized coefficient."""
+    """Set treat_as_coeffs on every section containing an optimized coefficient.
+
+    The sections are active forcing terms and, with a learned Hamiltonian (tswe-nn, mtswe-nn), the
+    neural_hamiltonian block (workflows.learned.coefficient_sections).
+    """
+    from workflows.learned import coefficient_sections
+
+    sections = coefficient_sections(parameters)
     for path in dotted_paths:
         section = path.split(".")[0]
         if not isinstance(parameters.get(section), dict) or "treat_as_coeffs" not in parameters[section]:
             raise ValueError(f"'{path}' is not a coefficient of a forcing term with treat_as_coeffs")
-        if section not in parameters["model"].get("forcing_terms", []):
+        if section not in sections:
             raise ValueError(f"'{path}' belongs to forcing term '{section}', which is not active in model.forcing_terms")
         parameters[section]["treat_as_coeffs"] = True
 

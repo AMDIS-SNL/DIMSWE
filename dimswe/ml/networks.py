@@ -200,6 +200,29 @@ class MLP(PointwiseNetwork):
         W, b = params[-1]
         return W @ h + b
 
+    def with_random_output_layer(self, theta, seed, scale):
+        """Return theta with the last layer replaced by seeded normal values of the given scale.
+
+        A residual network (zero_last_layer) is the zero function at initialization; this gives a
+        nonzero network of the same configuration, for example the "teacher" of a twin experiment
+        (workflows/make_teacher_weights.py), whose weights load into the same network.
+
+        Args:
+            theta: flat parameter vector of this network.
+            seed: integer seed of the jax.random key.
+            scale: standard deviation of the last-layer weights and biases.
+
+        Returns:
+            flat float64 numpy array.
+        """
+        params = self._unravel(jnp.asarray(theta))
+        W, b = params[-1]
+        key_W, key_b = jax.random.split(jax.random.PRNGKey(int(seed)))
+        params = list(params[:-1]) + [(float(scale) * jax.random.normal(key_W, W.shape),
+                                       float(scale) * jax.random.normal(key_b, b.shape))]
+        flat, _ = ravel_pytree(params)
+        return np.asarray(flat, dtype=np.float64)
+
 
 def _positive(raw):
     """Map unconstrained weights to positive ones (softplus), for the convexity constraint."""

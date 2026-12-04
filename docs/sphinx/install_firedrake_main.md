@@ -118,8 +118,9 @@ The last command must not report skipped modules. A skip reason of "learned comp
 unsupported here" means this environment is not the one with Firedrake `main`.
 
 The shell wrappers (`run_model.sh`, `plot_model.sh`, `workflows/*.sh`) activate
-`~/venv-firedrake` (the release). In the `main` environment, run the Python scripts directly,
-for example `python run_model.py <cfg>`.
+`~/venv-firedrake` (the release) by default. Set `DIMSWE_VENV` to use this environment instead,
+for example `export DIMSWE_VENV=~/venv-firedrake-main`, or run the Python scripts directly
+(`python run_model.py <cfg>`).
 
 ## Updating
 

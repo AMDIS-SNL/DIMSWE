@@ -307,6 +307,29 @@ def test_gradient_in_residual_scale_and_weights(tmp_path, bracket, energy_part, 
     assert_taylor_convergence(rates)
 
 
+@needs_learned_components
+@pytest.mark.jax
+def test_gradient_in_weights_without_coefficients(tmp_path):
+    """Network weights as the only parameters (treat_as_coeffs false), as the workflow allows."""
+    setup = setup_problem(3, obs_steps=[1, 3], cfg=write_cfg(tmp_path, 'cf', block=block(treat_as_coeffs=False)))
+    model = setup.model
+    assert not model.has_coeff() and model.get_coeff_size() == 0 and setup.coeff is None
+    rng = np.random.default_rng(9)
+    x = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
+    assert model.get_parameter_size() == x.size
+    scale = np.abs(x) + 1.0e-2
+    direction = rng.standard_normal(x.size)
+    eps_list = list(2.5e-3 * 0.5 ** np.arange(6))
+
+    def run_test():
+        make_problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale)
+        return reduced_taylor_test(make_problem, direction, eps_list=eps_list)
+
+    _, remainders, rates = assert_repeatable(run_test)
+    print(remainders, rates)
+    assert_taylor_convergence(rates)
+
+
 # ---------------------------------------------------------------------------------------------
 # Convexity of ICNN energies (JAX only)
 # ---------------------------------------------------------------------------------------------

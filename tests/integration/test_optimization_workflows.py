@@ -503,7 +503,7 @@ def test_run_job_forwards_second_order_options_to_optimize():
     source = (WORKFLOWS / "optimize_params.py").read_text(encoding="utf-8")
     run_job_source = source[source.index("def run_job("):source.index("def main(")]
     for text in ('use_hessp=optimizer_spec["use_hessp"]', 'use_bounds=bool(optimizer_spec["use_bounds"])',
-                 'optimizer_spec["xtol"]', "History(names, problem=problem)",
+                 'optimizer_spec["xtol"]', "History(names, problem=problem, networks=state.history_networks)",
                  '"optimizer": optimizer_summary(optimizer_spec, result, problem, gtol)'):
         assert text in run_job_source, text
 

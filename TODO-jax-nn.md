@@ -540,6 +540,54 @@ It reuses `qsat`, the topography, `get_physics_measure`, `tau_v`, `tau_r` and `d
   `workflows/examples/optimize_nn_physics.cfg`, plus truth/model cfgs at the repository root
   (`tswe-nn.cfg`, `mtswe-cf-nnphysics.cfg`) and small test copies under `tests/`.
 
+**Status: implemented, first-order only.**
+
+- *Spec.* `workflows/learned.py` (pure Python, plus lazy model-side helpers):
+  - `model_changes` (`overrides` and whole `blocks`) turn the truth cfg into the trained model.
+    They are recorded in result.yaml and re-applied by `validate.py`; the spec's existing
+    `overrides` stay optimization-only.
+  - `networks.<block>: {fixed, scale}`: by default every active network is trained (coeffs
+    target) or fixed (ic targets).
+  - Coefficient sections include `neural_hamiltonian` with a `-nn` Hamiltonian.
+  - `optimizer.weight_decay` (default 0) wraps the ReducedProblem's full-space objective,
+    gradient and HVP.
+  - A learned spec may have no free coefficient if a network is trained.
+- *optimize_params.*
+  - The coeffs problem is `[named coefficients, weights]`: weights unbounded, with their own
+    scales and free mask.
+  - `History` records `<block>.weights_norm` and `.weights_change` columns.
+  - The initial-gradient report gives per-network gradient norms.
+  - Weights are written to `weights/{initial,optimal}__<block>.npz`, and the cfgs'
+    `weights_file` points to them.
+  - Parameters missing from the truth cfg get no true value.
+  - `coefficient_paths` no longer rejects models with weights.
+- *Second-order methods.* Not "unchanged" as planned: section 3 left HVPs with network weights
+  unimplemented, so learned specs reject HVP methods (Newton-CG with `use_hessp: false` is
+  allowed). The `compare_optimizers.py` L-BFGS-B vs Newton-CG run waits for HVPs in the weights.
+- *Twin experiments.*
+  - Hamiltonian: the truth is the learned model with teacher weights
+    (`make_teacher_weights.py`: the block's network with a random last layer, via
+    `MLP.with_random_output_layer`). The truth is realizable, and no test-only analytic
+    Hamiltonian is needed.
+  - Physics: the analytic `threewayphysics` L-sweep (`truth_coeff_sweep.cfg`), fitted by residual
+    `neuralthreewayphysics` with `L` trained next to the network.
+  - Both go through the existing `run_pipeline.sh`.
+- *Pretraining.* `pretrain_nn.py` (+ `.sh`, example `pretrain_nn_hamiltonian.cfg`):
+  - fits `mlp`/`icnn` energies to the analytic `hS/2` (`+ S b`) and their h and S derivatives
+    (Sobolev-type, `derivative_weight`), or `rates`-mode physics to the analytic rates;
+  - points from every rank are gathered, the fit is the same on every rank, and rank 0 writes.
+- *Environment.* All shell wrappers honour `DIMSWE_VENV` (default `~/venv-firedrake`), so they
+  can run in the Firedrake-main environment.
+- *Fixed on the way.* Unresolved merge-conflict markers in workflows/README.md (from main,
+  commit 86a5b42) were resolved to the newer side.
+- *Tests.*
+  - `tests/unit/test_learned_workflow.py` (pure Python): specs, model changes, networks, the
+    second-order rejection, weight decay, history, validation cfgs, pretraining specs,
+    examples, wrappers.
+  - `tests/integration/test_learned_workflow_end_to_end.py` (main): a teacher twin through
+    optimize_params (with gradient check and weight decay), validate, and pretrain_nn.
+  - `test_neural_hamiltonian.py` gains a weights-only (no coefficients) gradient Taylor test.
+
 ## 7. Tests (AGENTS.md: unit for isolated logic, integration for workflows; deterministic seeds)
 
 Only `py_compile` is possible in the agent environment, so the user runs these. The

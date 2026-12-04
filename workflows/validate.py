@@ -30,7 +30,6 @@ if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from workflows.common import (
-    deep_copy_parameters,
     find_job_dirs,
     dump_yaml,
     load_yaml,
@@ -85,11 +84,14 @@ def case_parameters(result: dict[str, Any], case: str, truth_parameters: dict[st
     """Build the parameters of a validation run: the truth cfg with the case's parameter values.
 
     Using the truth cfg as the base (rather than optimal.cfg alone) keeps each truth run's own
-    non-optimized settings when an optimization was done jointly over several truth runs.
+    non-optimized settings when an optimization was done jointly over several truth runs. A job
+    with learned components also gets its model_changes (the model it trained) and, per network,
+    the case's weights file (workflows.learned.parameters_for_case).
     """
     from workflows.common import set_by_dotted_path
+    from workflows.learned import parameters_for_case
 
-    parameters = deep_copy_parameters(truth_parameters)
+    parameters = parameters_for_case(truth_parameters, result, case)
     if result["target"] in ("coeffs", "ic-params"):
         for name, entry in result["parameters"].items():
             value = entry["optimal"] if case == "optimal" else entry["initial"]
@@ -362,6 +364,8 @@ def summary_row(result: dict[str, Any], plan: dict[str, Any], summary: dict[str,
         "nhvp": optimizer.get("nhvp", 0),
         "hessp_used": optimizer.get("hessp_used", False),
     }
+    for block, entry in (result.get("networks") or {}).items():
+        row[f"{block}__weights_change"] = entry["change_norm"] if plan["case"] == "optimal" else 0.0
     for name, entry in (result.get("parameters") or {}).items():
         row[f"{name}__true"] = entry.get("true", float("nan"))
         row[f"{name}__value"] = entry["optimal"] if plan["case"] == "optimal" else entry["initial"]

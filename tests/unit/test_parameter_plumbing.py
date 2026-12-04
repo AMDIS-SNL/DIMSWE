@@ -210,11 +210,14 @@ def test_weight_gradient_is_not_zero(tmp_path, monkeypatch):
 @needs_learned_components
 @pytest.mark.jax
 def test_no_hessian_vector_products_with_network_weights(tmp_path, monkeypatch):
-    """HVPs in the network weights are not wired yet: the problem has none, and hessp says so."""
+    """HVPs in the network weights are not wired yet: the problem has none, and hessp says so.
+
+    The coefficients still have cfg paths for the workflow (workflows.opt_helpers.coefficient_paths).
+    """
     setup = learned_setup(tmp_path, monkeypatch)
     x = parameter_point(setup)
     assert not setup.optimizer.reduced_problem(x, opt_type='coeffs').has_hessp()
     with pytest.raises(NotImplementedError, match="network weights"):
         setup.optimizer.hessp(x, None, np.ones_like(x))
-    with pytest.raises(ValueError, match="trains network weights"):
-        coefficient_paths(setup.model)
+    # the workflow names the coefficients; the weights follow them in the parameter vector
+    assert coefficient_paths(setup.model) == ['hyperviscosity.s', 'hyperviscosity.c0', 'learnedrelaxation.relaxation_rate']

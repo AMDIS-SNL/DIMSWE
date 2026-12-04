@@ -13,7 +13,12 @@ needs, and minimizes the loss with dimswe.optimize. Each optimization writes its
                            optimizer iteration
         optimal.cfg        truth cfg with the optimal parameters written back
         optimal_ic.h5      optimized initial state (ic-field target only)
+        weights/           initial and optimal network weights (models with learned components)
         taylor-test.yaml   gradient check results (when optimizer.check_gradient is enabled)
+
+Learned components (dimswe.ml): the spec's model_changes turn the truth cfg into the model being
+trained (for example model.hamiltonian: tswe-nn and a neural_hamiltonian block), and the coeffs
+target then trains the network weights next to the listed coefficients (workflows/learned.py).
 
 Truth runs of time-invariant (elliptic) models are optimized as steady-state problems instead: one
 forward/adjoint solve per evaluation and no time window (see workflows/steady_state.py for the spec).
@@ -81,6 +86,9 @@ DEFAULT_OPTIMIZER = {
     # they apply, and LU-factors the rest; diagonal and cellwise restrict that choice; factor
     # always LU-factors (the previous behaviour). All are exact; each cheap inverse is checked once.
     "mass_inverse": "auto",
+    # weight decay (lambda/2) ||theta - theta0||^2 on the trained network weights, with theta0 the
+    # initial weights (workflows/learned.py); 0 switches it off
+    "weight_decay": 0.0,
 }
 
 # allowed optimizer.checkpoint values (dimswe.optimize.CHECKPOINT_MODES, kept in sync by
@@ -221,6 +229,10 @@ def validate_optimizer_spec(optimizer_spec: dict[str, Any], target: str, paramet
         raise ValueError(f"optimizer.mass_inverse must be one of {', '.join(MASS_INVERSE_MODES)}, "
                          f"not {optimizer_spec['mass_inverse']!r}")
 
+    from workflows.learned import validate_weight_decay
+
+    validate_weight_decay(optimizer_spec.get("weight_decay", 0.0))
+
     xtol = optimizer_spec["xtol"]
     if xtol is not None:
         if isinstance(xtol, bool) or not isinstance(xtol, (int, float)) or xtol <= 0:
@@ -248,10 +260,19 @@ def load_spec(path: Path) -> dict[str, Any]:
     if target in ("ic-field", "ic-params") and spec["window"]["start_index"] != 0:
         raise ValueError("Initial-condition targets must use window.start_index 0")
     spec["parameters"] = normalize_parameter_specs(target, spec.get("parameters"))
+    from workflows.learned import normalize_model_changes, normalize_network_specs
 
-    if target in ("coeffs", "ic-params") and not spec["parameters"]:
+    spec["model_changes"] = normalize_model_changes(spec.get("model_changes"))
+    spec["networks"] = normalize_network_specs(spec.get("networks"))
+    # the coeffs target can train network weights alone; whether the model has any is only known
+    # from the truth cfg, so check_spec_against_truth checks that something is free
+    learned = target == "coeffs" and bool(spec["model_changes"]["blocks"] or spec["networks"]
+                                          or spec["model_changes"]["overrides"])
+
+    if target in ("coeffs", "ic-params") and not spec["parameters"] and not learned:
         raise ValueError(f"Target '{target}' needs a parameters section")
-    if target in ("coeffs", "ic-params") and all(entry["fixed"] for entry in spec["parameters"].values()):
+    if (target in ("coeffs", "ic-params") and spec["parameters"] and not learned
+            and all(entry["fixed"] for entry in spec["parameters"].values())):
         raise ValueError("At least one parameter must be free")
     # parameter kinds are checked against each truth cfg in check_spec_against_truth
     for parameter_path in spec["parameters"]:
@@ -270,25 +291,48 @@ def load_spec(path: Path) -> dict[str, Any]:
 
 
 def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, Any]) -> None:
-    """Check that the optimized parameters exist in a truth cfg and have the expected kind."""
+    """Check that the optimized parameters exist in a truth cfg and have the expected kind.
+
+    The checks use the model cfg, which is the truth cfg with the spec's model_changes (and, for
+    the active components, its overrides), so the parameters of learned blocks added by
+    model_changes are found. Learned components also get their networks resolved, and their
+    optimizer restrictions (no Hessian-vector products yet) checked.
+    """
+    from workflows.learned import (
+        apply_model_changes,
+        check_learned_optimizer,
+        coefficient_sections,
+        resolve_networks,
+    )
+
+    model_parameters = apply_model_changes(truth_parameters, spec.get("model_changes"))
     paths = list(spec["parameters"])
-    check_paths_exist(truth_parameters, paths, f"truth cfg for '{spec['optimization_name']}'")
+    check_paths_exist(model_parameters, paths, f"truth cfg (with model_changes) for '{spec['optimization_name']}'")
     check_paths_exist(
-        truth_parameters,
+        model_parameters,
         [path for path in spec["overrides"] if not path.startswith("output.")],
         "optimization overrides",
     )
+    # the model actually used for optimization, i.e. after overrides
+    effective = deep_copy_parameters(model_parameters)
+    for path, value in spec["overrides"].items():
+        set_by_dotted_path(effective, path, value)
     expected = "coeff" if spec["target"] == "coeffs" else "ic"
     for path in paths:
-        kind = classify_parameter(path, truth_parameters)
+        kind = classify_parameter(path, model_parameters)
         if kind != expected:
             raise ValueError(f"'{path}' is a '{kind}' parameter, but target '{spec['target']}' needs '{expected}'")
         if spec["target"] == "coeffs":
             section = path.split(".")[0]
-            # check the model actually used for optimization, i.e. after overrides
-            forcing_terms = spec["overrides"].get("model.forcing_terms", truth_parameters["model"].get("forcing_terms", []))
-            if section not in forcing_terms:
+            if section not in coefficient_sections(effective):
                 raise ValueError(f"Coefficient '{path}' belongs to inactive forcing term '{section}'")
+    networks = resolve_networks(spec, effective)
+    check_learned_optimizer(spec["optimizer"], effective, HESSP_METHODS)
+    if spec["target"] == "coeffs":
+        free_coefficients = [path for path, entry in spec["parameters"].items() if not entry["fixed"]]
+        free_networks = [block for block, entry in networks.items() if entry["free"]]
+        if not free_coefficients and not free_networks:
+            raise ValueError("At least one parameter or network must be free")
 
 
 def plan_jobs(spec: dict[str, Any], truth_runs: list[dict[str, Any]], output_dir: Path) -> list[dict[str, Any]]:
@@ -377,11 +421,17 @@ class History:
     (an object with nfev / njev / nhvp counters, normally the ReducedProblem), the cumulative
     numbers of objective, gradient and Hessian-vector-product evaluations so far are appended,
     which shows the cost per iteration of first- versus second-order methods.
+
+    networks, for models with trained network weights, lists (block, start, stop, initial) for
+    each network: its slice of the parameter vector after the named coefficients and its initial
+    weights. Each network then gets the columns <block>.weights_norm and <block>.weights_change
+    (||theta|| and ||theta - theta0||) instead of one column per weight.
     """
 
-    def __init__(self, names: list[str] | None, problem: Any = None):
+    def __init__(self, names: list[str] | None, problem: Any = None, networks: list[tuple] | None = None):
         self.names = names
         self.problem = problem
+        self.networks = networks or []
         self.rows: list[dict[str, Any]] = []
 
     def __call__(self, iteration: int, x_full: Any, fun_value: float | None, grad_norm: float | None) -> None:
@@ -391,8 +441,18 @@ class History:
             "grad_norm": float("nan") if grad_norm is None else grad_norm,
         }
         if self.names is not None:
-            for name, value in zip(self.names, x_full, strict=True):
+            # the weights of trained networks follow the named coefficients
+            expected = len(self.names) + sum(stop - start for _, start, stop, _ in self.networks)
+            if len(x_full) != expected:
+                raise ValueError(f"History expected {expected} parameter values, got {len(x_full)}")
+            for name, value in zip(self.names, x_full[:len(self.names)], strict=True):
                 row[name] = float(value)
+        for block, start, stop, initial in self.networks:
+            import numpy as np
+
+            theta = np.asarray(x_full[start:stop], dtype=float)
+            row[f"{block}.weights_norm"] = float(np.linalg.norm(theta))
+            row[f"{block}.weights_change"] = float(np.linalg.norm(theta - np.asarray(initial, dtype=float)))
         if self.problem is not None:
             for counter in HISTORY_COUNTERS:
                 row[counter] = int(getattr(self.problem, counter, 0))
@@ -423,14 +483,22 @@ class Job:
         self.schedule = job["schedule"]
         truth_runs = job["truth_runs"]
 
-        # the model setup comes from the (first) truth run, so dt and discretization match the truth
+        from workflows.learned import apply_model_changes, resolve_networks
+
+        # the model setup comes from the (first) truth run, so dt and discretization match the truth;
+        # model_changes turn it into the model being trained (learned components)
         self.truth_parameters = truth_runs[0]["parameters"]
-        parameters = deep_copy_parameters(self.truth_parameters)
+        parameters = apply_model_changes(self.truth_parameters, spec.get("model_changes"))
         for path, value in spec["overrides"].items():
             set_by_dotted_path(parameters, path, value)
         if self.target == "coeffs":
             enable_coefficients(parameters, list(spec["parameters"]))
         self.parameters = parameters
+        self.networks = resolve_networks(spec, parameters)
+        # filled by build_problem for models with network weights
+        self.layout: list[dict[str, Any]] = []
+        self.history_networks: list[tuple] = []
+        self.initial_weights = None
 
         indices = needed_output_indices(self.schedule)
         loaded_runs = [load_truth_run(run["checkpoint"], indices) for run in truth_runs]
@@ -465,14 +533,15 @@ class Job:
 
             names = coefficient_paths(self.model)
             resolved = resolve_parameter_values(self.spec, self.parameters, names)
-            initial = np.array([resolved[name]["initial"] for name in names])
+            initial = np.array([resolved[name]["initial"] for name in names], dtype=float)
             model_lb, model_ub = self.model.get_coeff_bounds()
             lb = np.array(model_lb, dtype=float)
             ub = np.array(model_ub, dtype=float)
             for k, name in enumerate(names):
                 if resolved[name]["bounds"] is not None:
                     lb[k], ub[k] = resolved[name]["bounds"]
-            free = np.array([resolved[name]["free"] for name in names])
+            # dtype: a model whose only parameters are network weights has no named coefficients
+            free = np.array([resolved[name]["free"] for name in names], dtype=bool)
             # with optimizer.use_bounds false the bounds are never passed to scipy, so the start
             # point need not lie inside them
             if self.spec["optimizer"]["use_bounds"]:
@@ -491,9 +560,18 @@ class Job:
                 resolved[name]["scale"] if resolved[name]["scale"] is not None else (abs(resolved[name]["initial"]) or 1.0)
                 for name in names
             ], dtype=float)
+            weight_mask = np.zeros(len(names), dtype=bool)
+            if self.model.has_network_weights():
+                initial, lb, ub, scale, free, weight_mask = self.append_network_weights(
+                    initial, lb, ub, scale, free)
             problem = self.optimizer.reduced_problem(
                 initial, opt_type="coeffs", bounds=(lb, ub), scaling_factors=scale, free_mask=free
             )
+            if weight_mask.any():
+                from workflows.learned import add_weight_decay
+
+                add_weight_decay(problem, weight_mask, initial[weight_mask],
+                                 float(self.spec["optimizer"]["weight_decay"]))
             return problem, names, resolved
 
         if self.target == "ic-params":
@@ -531,6 +609,35 @@ class Job:
         return problem, None, resolved
 
 
+    def append_network_weights(self, initial: Any, lb: Any, ub: Any, scale: Any, free: Any) -> tuple:
+        """Append the network weights to the coefficient arrays of the coeffs problem.
+
+        The parameter vector is [coefficients, weights] (dimswe.dynamics); the weights are
+        unbounded, scaled by networks.<block>.scale, and free unless networks.<block>.fixed.
+        Returns the extended (initial, lb, ub, scale, free) and the mask of trained weights.
+        """
+        import numpy as np
+
+        from workflows.learned import network_layout
+
+        self.layout = network_layout(self.model)
+        theta = np.asarray(self.model.get_numpy_weights(), dtype=float)
+        self.initial_weights = theta.copy()
+        w_free = np.zeros(theta.size, dtype=bool)
+        w_scale = np.ones(theta.size)
+        ncoeff = len(initial)
+        for entry in self.layout:
+            block = entry["block"]
+            piece = slice(entry["offset"], entry["offset"] + entry["size"])
+            w_free[piece] = self.networks[block]["free"]
+            w_scale[piece] = self.networks[block]["scale"]
+            self.history_networks.append((block, ncoeff + piece.start, ncoeff + piece.stop, theta[piece].copy()))
+        weight_mask = np.concatenate([np.zeros(ncoeff, dtype=bool), w_free])
+        return (np.concatenate([initial, theta]), np.concatenate([lb, np.full(theta.size, -np.inf)]),
+                np.concatenate([ub, np.full(theta.size, np.inf)]), np.concatenate([scale, w_scale]),
+                np.concatenate([free, w_free]), weight_mask)
+
+
 def run_taylor_test(problem: Any, job_dir: Path) -> dict[str, Any]:
     """Run a Taylor test of the reduced gradient in a fixed random direction."""
     import numpy as np
@@ -549,11 +656,12 @@ def run_taylor_test(problem: Any, job_dir: Path) -> dict[str, Any]:
     return result
 
 
-def initial_gradient_report(problem: Any, names: list[str] | None) -> dict[str, Any]:
+def initial_gradient_report(problem: Any, names: list[str] | None, networks: list[tuple] | None = None) -> dict[str, Any]:
     """Evaluate the loss and gradient at the starting point and describe them.
 
     The evaluation is memoized by the ReducedProblem, so the optimizer reuses it at no extra cost.
-    Gradient components are in the scaled optimizer variables (value / scale).
+    Gradient components are in the scaled optimizer variables (value / scale). Trained networks
+    (History's networks entries) are reported by the norm of their gradient part.
     """
     import numpy as np
 
@@ -565,11 +673,18 @@ def initial_gradient_report(problem: Any, names: list[str] | None) -> dict[str, 
         "grad_max": float(np.max(np.abs(gradient))) if gradient.size else 0.0,
     }
     if names is not None:
-        free_names = [name for name, free in zip(names, problem.free_mask, strict=True) if free]
-        report["gradient"] = {name: float(value) for name, value in zip(free_names, gradient, strict=True)}
+        # the gradient over the full parameter vector, zero on fixed entries
+        full = np.zeros(len(problem.free_mask))
+        full[np.asarray(problem.free_mask, dtype=bool)] = gradient
+        report["gradient"] = {name: float(full[k]) for k, name in enumerate(names) if problem.free_mask[k]}
+        for block, start, stop, _ in networks or []:
+            if np.any(problem.free_mask[start:stop]):
+                report.setdefault("network_gradient_norm", {})[block] = float(np.linalg.norm(full[start:stop]))
     root_print(f"  initial loss {report['loss']:.6e}, |grad| {report['grad_norm']:.3e}, max |grad_i| {report['grad_max']:.3e}")
     for name, value in report.get("gradient", {}).items():
         root_print(f"    dJ/d({name}/scale) = {value:.3e}")
+    for block, value in report.get("network_gradient_norm", {}).items():
+        root_print(f"    |dJ/d({block} weights/scale)| = {value:.3e}")
     return report
 
 
@@ -595,9 +710,15 @@ def optimizer_gtol(optimizer_spec: dict[str, Any], report: dict[str, Any]) -> fl
 
 
 def true_values(job: dict[str, Any], names: list[str]) -> dict[str, float] | None:
-    """Return the truth parameter values for a per-run job (None for joint jobs)."""
-    from workflows.common import get_by_dotted_path
+    """Return the truth parameter values of a job (None for joint jobs whose runs differ).
 
+    Parameters that the truth cfg does not have (those of a learned block added by
+    model_changes) have no true value and are left out.
+    """
+    from workflows.common import get_by_dotted_path, has_dotted_path
+
+    names = [name for name in names
+             if all(has_dotted_path(run["parameters"], name) for run in job["truth_runs"])]
     if len(job["truth_runs"]) != 1:
         values = {}
         for name in names:
@@ -664,11 +785,11 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
     if check_gradient or spec["optimizer"]["check_gradient"]:
         run_taylor_test(problem, job_dir)
 
-    report = initial_gradient_report(problem, names)
+    report = initial_gradient_report(problem, names, state.history_networks)
     if report["grad_max"] == 0.0:
         raise RuntimeError(ZERO_GRADIENT_MESSAGE.format(loss=report["loss"]))
 
-    history = History(names, problem=problem)
+    history = History(names, problem=problem, networks=state.history_networks)
     # record the checkpoint mode actually used (null in the spec resolves per timestepper)
     optimizer_spec = {**spec["optimizer"], "checkpoint": state.optimizer.checkpoint}
     gtol = optimizer_gtol(optimizer_spec, report)
@@ -721,7 +842,7 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
     optimal_parameters = deep_copy_parameters(state.parameters)
     if names is not None:
         initial_values = {name: resolved[name]["initial"] for name in names}
-        optimal_values = {name: float(value) for name, value in zip(names, x_opt, strict=True)}
+        optimal_values = {name: float(value) for name, value in zip(names, x_opt[:len(names)], strict=True)}
         summary["parameters"] = {
             name: {
                 "initial": initial_values[name],
@@ -732,7 +853,7 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         }
         truths = true_values(job, names)
         if truths is not None:
-            for name in names:
+            for name in truths:
                 entry = summary["parameters"][name]
                 entry["true"] = truths[name]
                 entry["abs_error"] = abs(entry["optimal"] - truths[name])
@@ -743,6 +864,9 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         initial_parameters = deep_copy_parameters(state.parameters)
         for name, value in initial_values.items():
             set_by_dotted_path(initial_parameters, name, value)
+        if state.layout:
+            summary["networks"] = write_network_weights(state, x_opt[len(names):], job_dir,
+                                                        initial_parameters, optimal_parameters)
     else:
         # ic-field: write the optimized initial state, and record which IC parameters seeded the guess
         from dimswe.numpy_helpers import set_mixed_function_from_flattened_array
@@ -759,12 +883,53 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         for name in resolved:
             set_by_dotted_path(initial_parameters, name, resolved[name]["initial"])
 
+    # the trained model relative to the truth cfg, which validate.py applies again
+    summary["model_changes"] = spec.get("model_changes") or {"overrides": {}, "blocks": {}}
+
     if rank == 0:
         write_csv(job_dir / "history.csv", history.rows)
         dump_yaml(to_builtin(optimal_parameters), job_dir / "optimal.cfg")
         dump_yaml(to_builtin(initial_parameters), job_dir / "initial_guess.cfg")
         dump_yaml(to_builtin(summary), job_dir / "result.yaml")
     MPI.COMM_WORLD.barrier()
+
+
+def write_network_weights(state: Job, optimal_weights: Any, job_dir: Path,
+                          initial_parameters: dict[str, Any], optimal_parameters: dict[str, Any]) -> dict[str, Any]:
+    """Write a job's initial and optimal network weights and point the cfgs at them.
+
+    Each network's weights go to weights/{initial,optimal}__<block>.npz (with the network
+    configuration, as dimswe.ml.networks.save_params writes them); initial_guess.cfg and
+    optimal.cfg get the matching <block>.weights_file. Returns the networks section of
+    result.yaml: per block the number of weights, whether they were trained, the two files and
+    the norms of the weights and of their change.
+    """
+    import numpy as np
+
+    from workflows.learned import save_weights, weight_file_paths
+
+    optimal_weights = np.asarray(optimal_weights, dtype=float)
+    paths = weight_file_paths(job_dir, [entry["block"] for entry in state.layout])
+    save_weights(state.layout, state.initial_weights, {block: files["initial"] for block, files in paths.items()})
+    save_weights(state.layout, optimal_weights, {block: files["optimal"] for block, files in paths.items()})
+    networks = {}
+    for entry in state.layout:
+        block = entry["block"]
+        piece = slice(entry["offset"], entry["offset"] + entry["size"])
+        initial_parameters[block]["weights_file"] = paths[block]["initial"]
+        optimal_parameters[block]["weights_file"] = paths[block]["optimal"]
+        networks[block] = {
+            "n_params": entry["size"],
+            "free": state.networks[block]["free"],
+            "scale": state.networks[block]["scale"],
+            "initial_weights_file": paths[block]["initial"],
+            "optimal_weights_file": paths[block]["optimal"],
+            "initial_norm": float(np.linalg.norm(state.initial_weights[piece])),
+            "optimal_norm": float(np.linalg.norm(optimal_weights[piece])),
+            "change_norm": float(np.linalg.norm(optimal_weights[piece] - state.initial_weights[piece])),
+        }
+        root_print(f"  {block}: {entry['size']} weights, |theta - theta0| = {networks[block]['change_norm']:.3e}")
+    return networks
 
 
 def load_steady_spec(path: Path) -> dict[str, Any]:
