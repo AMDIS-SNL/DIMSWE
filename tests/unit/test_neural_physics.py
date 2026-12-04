@@ -148,8 +148,14 @@ def test_residual_starts_at_analytic_physics(tmp_path, bracket):
 @pytest.mark.jax
 @pytest.mark.parametrize("mode", ["residual", "rates"])
 def test_learned_sources_conserve_total_water(tmp_path, mode):
-    """With random weights, the Qv, Qc and Qr sources still sum to zero (one integrand, one measure)."""
-    setup = build_model(write_cfg(tmp_path, 'cf', mode=mode, treat_as_coeffs=False))
+    """With random weights, the Qv, Qc and Qr sources still sum to zero (one integrand, one measure).
+
+    In rates mode the rates are scaled to 1e-3 q0/dt: at the default q0/dt, evaporation exceeds the
+    cloud water of this state (qc ~ qprecip), its cap takes all of it and rain is correctly zero.
+    The capped regime is covered by test_one_step_keeps_vapour_and_cloud_nonnegative.
+    """
+    extra = {'rate_scale': 1.0e-3 * 0.002 / 400.0} if mode == 'rates' else {}
+    setup = build_model(write_cfg(tmp_path, 'cf', mode=mode, treat_as_coeffs=False, **extra))
     model = setup.model
     physics = physics_term(model)
     randomize_weights(physics, seed=1)
