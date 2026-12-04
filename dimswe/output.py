@@ -58,6 +58,41 @@ class Output():
 
         self.statistics = self.model.get_statistics()
         self.diagnostics = self.model.get_diagnostics()
+        # standalone copies of sub-functions of single-block mixed spaces, see _savable
+        self._copies = {}
+
+    @staticmethod
+    def _save_aux_block(func):
+        """Whether to checkpoint the whole aux block func (xn1): only if it has more than one variable.
+
+        Firedrake's CheckpointFile recursed without end when loading Functions back from a file
+        that held a single-block mixed Function (the advection model's aux block, which only holds
+        the velocity u) next to Functions of the same sub-space (u itself, the 'velocity'
+        diagnostic). No code reads xn1 back (the workflows only read xn0), and the aux variables
+        are saved by name with output_aux_vars, so nothing is lost by skipping it.
+        """
+        return len(func.function_space()) > 1
+
+    def _savable(self, name, func):
+        """The Function to checkpoint (and write to VTK) for the sub-function func named name.
+
+        A sub-function of a mixed space with a single block (for example the advection model's aux
+        space, which holds only the velocity u) is copied into a Function of its collapsed space
+        first: loading such a sub-function back from a checkpoint recursed inside Firedrake
+        (CheckpointFile._load_function_space). Sub-functions of multi-block mixed spaces are saved
+        as before.
+        """
+        V = func.function_space()
+        parent = getattr(V, 'parent', None)
+        if parent is None or len(parent) != 1:
+            return func
+        copy = self._copies.get(name)
+        if copy is None:
+            from firedrake import Function
+            copy = Function(V.collapse(), name=func.name())
+            self._copies[name] = copy
+        copy.assign(func)
+        return copy
 
     def output_mesh(self):
         """Save the model mesh to the HDF5 checkpoint file."""
@@ -83,13 +118,18 @@ class Output():
         self.logger.output('output at step ' + str(step) + ' and output_step ' + str(output_step) + ' and stat_step ' + str(stat_step), 0)
         with CheckpointFile(self.chkpoint_name, 'a') as chkpoint_file:
 
+            # the whole x block xn0 (read back by the workflows, opt_helpers.TRUTH_STATE_NAME); the
+            # aux block xn1 is saved only when it has several variables (see _save_aux_block), and
+            # models without aux variables have xn = [x, None]
             for i in range(len(self.xn)):
-                chkpoint_file.save_function(self.xn[i], idx=output_step, name='xn'+str(i))
+                if self.xn[i] is not None and (i == 0 or self._save_aux_block(self.xn[i])):
+                    chkpoint_file.save_function(self.xn[i], idx=output_step, name='xn'+str(i))
 
             self.vtk_vars = []
             for i,var in enumerate(self.x_var_list):
-                chkpoint_file.save_function(self.xn_sub[var], idx=output_step, name=var)
-                self.vtk_vars.append(self.xn_sub[var])
+                func = self._savable(var, self.xn_sub[var])
+                chkpoint_file.save_function(func, idx=output_step, name=var)
+                self.vtk_vars.append(func)
 
             for i,var in enumerate(self.coeff_list):
                 chkpoint_file.save_function(self.coeff_sub[var], idx=output_step, name=var)
@@ -98,8 +138,9 @@ class Output():
 
             if self.output_aux_vars:
                 for var in self.aux_var_list:
-                    chkpoint_file.save_function(self.xn_sub[var], idx=output_step, name=var)
-                    self.vtk_vars.append(self.xn_sub[var])
+                    func = self._savable(var, self.xn_sub[var])
+                    chkpoint_file.save_function(func, idx=output_step, name=var)
+                    self.vtk_vars.append(func)
 
             for var in self.diagnostics_list:
                 chkpoint_file.save_function(self.diagnostics[var], idx=output_step, name=var)

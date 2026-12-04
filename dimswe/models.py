@@ -25,6 +25,9 @@ from .entropies import EmptyEntropy
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
+from .metriplectic_bcs import build_boundary_data
+from .assembly import zero_bc_rows
+from .dg_forms import UpwindSwitch
 
 from firedrake import Constant, inner, assemble
 
@@ -65,13 +68,14 @@ class Model():
 
     Thin delegation layer: every public method forwards to ``self.dynamics``
     (a ``Dynamics`` subclass), ``self.diagnostics`` or ``self.statistics``.
-    Concrete subclasses (``AdvDensH1Model``, ``MetriplecticModel``) build those
-    objects in their ``__init__`` and may override ``create_initcond``.
+    Concrete subclasses (``AdvDensH1Model``, ``MetriplecticModel`` and
+    ``dimswe.advection.AdvectionModel``) build those objects in their ``__init__``
+    and may override ``create_initcond``.
     """
 
     def get_max_wavespeed(self):
-        """Return the maximum wavespeed estimate from the dynamics object."""
-        return self.dynamics.get_max_wavespeed(name)
+        """Return the maximum wavespeed estimate from the dynamics object (used by dt_type: cfl)."""
+        return self.dynamics.get_max_wavespeed()
 
     def get_x_var(self, name):
         """Allocate and return a new state (x) variable Function and its sub/split views."""
@@ -254,9 +258,46 @@ class Model():
         t.assign(self.initcond.get_t0())
         varexpr = self.initcond.get_value(self.mesh, t)
         self.dynamics.initialize(xn, varexpr)
+        self.apply_essential_bcs(xn)
         if self.has_dynamics_statistics:
             self.diagnostics.initialize(varexpr)
             self.statistics.initialize(varexpr)
+
+    def get_essential_bcs(self):
+        """Homogeneous DirichletBCs of the essential walls on the x space (empty list without them).
+
+        The time steppers impose them on the stage solves (TODO-diff-forms step 8). Models without
+        essential faces (all but CF with walls) return an empty list.
+        """
+        return list(getattr(self, '_essential_bcs', []))
+
+    def get_essential_aux_bcs(self):
+        """Homogeneous DirichletBCs of the essential walls on the aux space (empty list without them).
+
+        For CF walls these constrain the mass flux F = dH/dv (F . n = 0); the time steppers impose
+        them on the aux solves.
+        """
+        return list(getattr(self, '_essential_aux_bcs', []))
+
+    def apply_essential_bcs(self, xn):
+        """Set the constrained (wall) entries of the state xn to zero (no-op without essential walls).
+
+        xn is a dict of state sub-functions (as passed to initialize) or a list whose first entry
+        is the x-space Function. The initial state then satisfies v . n = 0 on the walls exactly,
+        which the constrained stage increments preserve.
+        """
+        bcs = self.get_essential_bcs()
+        if not bcs:
+            return
+        if isinstance(xn, dict):
+            # the sub-function of the constrained variable shares its values with the mixed
+            # Function, and the BC nodes index into it (the BCs are homogeneous, so zeroing the
+            # nodes is the same as applying them)
+            target = xn[self._essential_variable]
+            for bc in bcs:
+                target.dat.data_with_halos[bc.nodes] = 0.0
+        else:
+            zero_bc_rows(xn[0], bcs)
 
     def norm(self, v):
         """Return the ``L^2`` norm of a Firedrake Function ``v`` using ``spaces.dx``."""
@@ -309,6 +350,10 @@ class AdvDensH1Model(Model):
 
     def __init__(self, parameters, logger, has_dynamics_statistics=True, mesh=None):
         """Initialize the H1 curl-form advected-density model from parameters."""
+        for key in ('tracer_degrees', 'tracer_complexes', 'boundary_conditions'):
+            if parameters['model'].get(key):
+                raise ValueError("model." + key + " is only supported by the metriplectic (CF/LP) models, "
+                                 "not by advdens-cf-h1")
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
 
@@ -356,28 +401,37 @@ class MetriplecticModel(Model):
 #THEN ADVS DENS IS JUST A SPECIAL CASE
 #BUT FOR NOW THIS WORKS
 
+        # Optional form degrees and 2D complexes of the tracers (TODO-diff-forms §3), and the
+        # dimension of the mesh (1D, 2D or 3D; set by get_mesh_and_spaces).
+        tracer_forms = {'tracer_degrees': parameters['model'].get('tracer_degrees') or {},
+                        'tracer_complexes': parameters['model'].get('tracer_complexes') or {},
+                        'dim': parameters['mesh']['dim']}
         if parameters['model']['poisson_bracket'] == 'cf':
             if parameters['model']['hamiltonian'] == 'tswe':
-                vars = ThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'])
+                vars = ThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
                 hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
             elif parameters['model']['hamiltonian'] == 'mtswe':
-                vars = MoistThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'])
+                vars = MoistThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
                 hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
             else:
                 raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
-            poisson_brackets = [CurlForm_AdvectedQuantities_Bracket(self.spaces, vars, parameters), ]
+            bracket_cls = CurlForm_AdvectedQuantities_Bracket
         elif parameters['model']['poisson_bracket'] == 'lp':
             if parameters['model']['hamiltonian'] == 'tswe':
-                vars = ThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'])
+                vars = ThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
                 hamiltonian = ThermalShallowWater_Hamiltonian_LP(vars, self.spaces)
             elif parameters['model']['hamiltonian'] == 'mtswe':
-                vars = MoistThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'])
+                vars = MoistThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
                 hamiltonian = ThermalShallowWater_Hamiltonian_LP(vars, self.spaces)
             else:
                 raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
-            poisson_brackets = [LiePoisson_AdvectedQuantities_Bracket(self.spaces, vars, parameters), ]
+            bracket_cls = LiePoisson_AdvectedQuantities_Bracket
         else:
             raise ValueError("poisson bracket " + parameters['model']['poisson_bracket'] + " is unknown")
+        # Natural boundary conditions on non-periodic meshes (None when fully periodic), with data
+        # from the model's initial condition (TODO-diff-forms §1.6).
+        self.boundary = build_boundary_data(parameters, self.mesh, self.initcond, vars, hamiltonian)
+        poisson_brackets = [bracket_cls(self.spaces, vars, parameters, boundary=self.boundary), ]
 
 #ADD METRIC BRACKET STUFF
         entropy = EmptyEntropy()
@@ -386,13 +440,25 @@ class MetriplecticModel(Model):
         self.has_dynamics_statistics=has_dynamics_statistics
         if has_dynamics_statistics:
             if parameters['model']['poisson_bracket'] == 'cf' and parameters['model']['hamiltonian'] in ['tswe', 'mtswe', 'ce']:
-                self.statistics = AdvDensStatistics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1)
-                self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'])
+                self.statistics = AdvDensStatistics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
+                                                       boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
+                self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             elif parameters['model']['poisson_bracket'] == 'lp' and parameters['model']['hamiltonian'] in ['tswe', 'mtswe', 'ce']:
-                self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1)
-                self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'])
+                self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
+                                                       boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
+                self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond)
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger)
+        # Essential walls (CF only, TODO-diff-forms step 8): v . n = 0 on the x space and
+        # F . n = 0 on the aux space (F = dH/dv), both homogeneous, imposed by the time steppers.
+        if self.boundary is not None and self.boundary.has_essential:
+            momentum = vars.momentum
+            self._essential_variable = momentum.name
+            self._essential_bcs = self.boundary.essential_bcs(self.dynamics.xspace, self.dynamics.xvarlist.index(momentum.name))
+            self._essential_aux_bcs = []
+            if momentum.dfdx_name in self.dynamics.auxvarlist:
+                self._essential_aux_bcs = self.boundary.essential_bcs(self.dynamics.auxspace,
+                                                                      self.dynamics.auxvarlist.index(momentum.dfdx_name))
 
 
 def get_model(parameters, logger, has_dynamics_statistics=True, mesh=None):
@@ -407,9 +473,10 @@ def get_model(parameters, logger, has_dynamics_statistics=True, mesh=None):
     elif parameters['model']['type'] == 'metriplectic':
         return MetriplecticModel(parameters, logger, has_dynamics_statistics=has_dynamics_statistics, mesh=mesh)
     elif parameters['model']['type'] == 'advection':
-        # FLAG: AdvectionModel is not defined anywhere, so this branch raises NameError
-        # (pre-existing; left unchanged).
-        return AdvectionModel(parameters, logger, has_dynamics_statistics=has_dynamics_statistics)
+        # Linear advection of k-forms with a prescribed velocity (TODO-advection-model.md).
+        # Imported here: dimswe.advection imports this module (for Model).
+        from .advection import AdvectionModel
+        return AdvectionModel(parameters, logger, has_dynamics_statistics=has_dynamics_statistics, mesh=mesh)
     elif parameters['model']['type'] == 'elliptic':
         # Time-invariant Hodge Laplacian problem (TODO-elliptic); has_dynamics_statistics does not
         # apply. Imported here so the time-dependent models do not depend on the elliptic modules.

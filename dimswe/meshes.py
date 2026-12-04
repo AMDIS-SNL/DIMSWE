@@ -7,7 +7,7 @@ is the foundation for all discretizations in DIMSWE and exposes the five FEEC fa
 P-, P+, S- and S.
 """
 from firedrake import IntervalMesh, PeriodicIntervalMesh, RectangleMesh, PeriodicRectangleMesh, BoxMesh, PeriodicBoxMesh, Mesh, FacetNormal
-from firedrake import FunctionSpace, VectorFunctionSpace, dx, ds, dS, ExtrudedMesh
+from firedrake import FunctionSpace, VectorFunctionSpace, dx, ds, dS, ds_b, ds_t, ds_v, dS_h, dS_v, ExtrudedMesh
 from firedrake import Function, CellDiameter
 import finat
 import FIAT
@@ -852,14 +852,24 @@ class DeRhamComplex():
         self._build_from_table('S')
 
     def _build_measures(self, parameters):
-        """dx, dS, ds: GLL rules for Q with lump_mass, the default rules otherwise."""
+        """dx, dS, ds: GLL rules for Q with lump_mass, the default rules otherwise.
+
+        On extruded meshes (the 3D Q boxes) Firedrake splits the facets into horizontal and vertical
+        ones, so dS is dS_h + dS_v (all interior facets) and ds is ds_v + ds_t + ds_b (all exterior
+        facets). Both are UFL measure sums: multiply an integrand by them, do not call them.
+        """
+        extruded = self.cell.startswith('extruded')
         if parameters['spatial-discretization'].get('lump_mass', False):
             gll_rule = gauss_lobatto_legendre_cube_rule(dimension=parameters['mesh']['dim'], degree=ufl_attribute(self.CG.ufl_element(), 'degree'))
             gll_surf_rule = gauss_lobatto_legendre_cube_rule(dimension=parameters['mesh']['dim']-1, degree=ufl_attribute(self.CG.ufl_element(), 'degree'))
             self.dx = dx(scheme=gll_rule)
-            self.dS = dS(scheme=gll_surf_rule)
-            self.ds = ds(scheme=gll_surf_rule)
+            if extruded:
+                self.dS = dS_h(scheme=gll_surf_rule) + dS_v(scheme=gll_surf_rule)
+                self.ds = ds_v(scheme=gll_surf_rule) + ds_t(scheme=gll_surf_rule) + ds_b(scheme=gll_surf_rule)
+            else:
+                self.dS = dS(scheme=gll_surf_rule)
+                self.ds = ds(scheme=gll_surf_rule)
         else:
             self.dx = dx
-            self.dS = dS
-            self.ds = ds
+            self.dS = dS_h + dS_v if extruded else dS
+            self.ds = ds_v + ds_t + ds_b if extruded else ds

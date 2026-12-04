@@ -17,7 +17,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = PROJECT_ROOT / "workflows"
 RUNS_DIR = PROJECT_ROOT / "runs"
 GENERATED_DIR = WORKFLOWS_DIR / "generated"
+# Vector-valued fields of the shallow-water models (models without get_vector_variable_names).
 VECTOR_VARIABLES = {"m", "v", "u", "F"}
+# Fields that are data, not solution quantities, so error tables and default plots skip them: the
+# shallow-water Coriolis and topography fields, and the advection model's prescribed velocity.
+FIXED_FIELDS = ("coriolis", "bottom_topography", "velocity", "div_velocity")
+# Suffixes of the advection model's exact-solution diagnostics (the reference, not a solution field).
+REFERENCE_FIELD_SUFFIXES = ("_exact", "_error")
 
 
 def load_yaml(path: str | Path) -> dict[str, Any]:
@@ -264,9 +270,26 @@ def quantity_categories(model: Any, output_aux_vars: bool) -> dict[str, list[str
     return categories
 
 
-def is_vector_quantity(name: str) -> bool:
-    """Classify a quantity using the existing vector naming convention."""
-    return name in VECTOR_VARIABLES
+def vector_names_for(model: Any) -> set[str]:
+    """The names of a model's vector-valued fields: its get_vector_variable_names, or VECTOR_VARIABLES."""
+    getter = getattr(model, "get_vector_variable_names", None)
+    if getter is None:
+        return set(VECTOR_VARIABLES)
+    return set(getter())
+
+
+def is_vector_quantity(name: str, vector_names: Any = None) -> bool:
+    """Classify a quantity as vector-valued.
+
+    vector_names is the model's set of vector names (vector_names_for); without it the shallow-water
+    convention VECTOR_VARIABLES is used.
+    """
+    return name in (VECTOR_VARIABLES if vector_names is None else vector_names)
+
+
+def is_fixed_field(name: str) -> bool:
+    """True for fields that are data or references, not solutions (FIXED_FIELDS, ``*_exact``, ``*_error``)."""
+    return name in FIXED_FIELDS or name.endswith(REFERENCE_FIELD_SUFFIXES)
 
 
 VALUE_SPEC_KINDS = ("values", "linspace", "geomspace", "random")

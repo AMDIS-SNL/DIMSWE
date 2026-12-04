@@ -37,30 +37,49 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 
 ## Which blocks a model uses
 
-| Block | Time-dependent models (`advdens-cf-h1`, `metriplectic`) | Elliptic models (`elliptic`, `elliptic-eigen`) |
-| --- | --- | --- |
-| {ref}`cfg-model` | yes | yes (only `type`) |
-| {ref}`cfg-mesh` | yes | yes |
-| {ref}`cfg-spatial-discretization` | yes | yes |
-| {ref}`cfg-timestepping` | yes | no |
-| {ref}`cfg-output` | yes | yes |
-| {ref}`cfg-plot` | `plot_model.py` only | no |
-| {ref}`cfg-initial-conditions` | yes | no |
-| {ref}`cfg-hyperviscosity`, {ref}`cfg-threewayphysics` | when listed in `model.forcing_terms` | no |
-| {ref}`cfg-elliptic` | no | yes |
-| {ref}`cfg-elliptic-problem` | no | yes (optional) |
+| Block | Shallow-water models (`advdens-cf-h1`, `metriplectic`) | Advection (`advection`) | Elliptic models (`elliptic`, `elliptic-eigen`) |
+| --- | --- | --- | --- |
+| {ref}`cfg-model` | yes | yes ({ref}`cfg-advection`) | yes (only `type`) |
+| {ref}`cfg-mesh` | yes | yes | yes |
+| {ref}`cfg-spatial-discretization` | yes | yes | yes |
+| {ref}`cfg-timestepping` | yes | yes | no |
+| {ref}`cfg-output` | yes | yes | yes |
+| {ref}`cfg-plot` | `plot_model.py` only | `plot_model.py` only | no |
+| {ref}`cfg-initial-conditions` | yes | yes ({ref}`cfg-advection-ics`) | no |
+| {ref}`cfg-hyperviscosity`, {ref}`cfg-threewayphysics` | when listed in `model.forcing_terms` | no | no |
+| {ref}`cfg-elliptic` | no | no | yes |
+| {ref}`cfg-elliptic-problem` | no | no | yes (optional) |
 
 (cfg-model)=
 ## `model`
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `type` | string | *required* | `advdens-cf-h1`: H1 curl-form formulation (CG velocity). `metriplectic`: CF or LP formulation, chosen by `poisson_bracket`. `elliptic`: Hodge Laplacian problem. `elliptic-eigen`: Hodge Laplacian eigenproblem. |
+| `type` | string | *required* | `advdens-cf-h1`: H1 curl-form formulation (CG velocity). `metriplectic`: CF or LP formulation, chosen by `poisson_bracket`. `advection`: linear advection of differential forms by a prescribed velocity ({ref}`cfg-advection`). `elliptic`: Hodge Laplacian problem. `elliptic-eigen`: Hodge Laplacian eigenproblem. |
 | `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). |
 | `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
 | `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `dg1limiter` (upwind DG transport of the DG densities and tracers; H1 formulation). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
 | `dg_tracer_names` | list of strings | *required* (time-dependent) | Names of additional DG tracers (H1 formulation; use `[]` otherwise), with entries in `initial-conditions.dg_tracer_init_conds`. |
+| `tracer_degrees` | mapping | `{}` | CF/LP only. Form degree `k` (0 to the dimension) of tracers in `tracer_names`; tracers not listed are densities (degree = dimension, DG). Other degrees live in the conforming space of `k`-forms: CG for 0-forms, H(div) or H(curl) for 2D 1-forms, H(curl)/H(div) for 3D 1-/2-forms. 0-forms are transported by centred Galerkin advection (no upwinding). Non-density tracers get an `l2norm_<name>` statistic instead of `total_<name>` and positivity. Rejected by `advdens-cf-h1`. |
+| `tracer_complexes` | mapping | `{}` | CF/LP only, 2D 1-form tracers only: `curl-div` (default, H(div)) or `grad-curl` (H(curl)). |
+| `boundary_conditions` | mapping | `{}` | CF/LP only, non-periodic meshes: one entry per mesh face (`left`, `right`, `bottom`, `top`, `back`, `front`; `inner`/`outer` on radial meshes) with `natural` or `essential`. Every face needs one; fully periodic meshes take none. `natural` faces get weak inflow/outflow terms with data from the initial condition (no normal velocity in the data = wall). `essential` is rejected for LP (its variables have no trace); for CF it is a wall ($v\cdot n = F\cdot n = 0$), and the initial condition must have no normal velocity there (open essential faces raise `NotImplementedError`). Rejected by `advdens-cf-h1`. See {ref}`metri-boundaries`. |
+| `boundary_data` | string | `initial-condition` | Data of the natural faces: `initial-condition` (the initial condition at the current time) or `homogeneous` (the interior state: extrapolation). |
+
+(cfg-advection)=
+### `model` keys of the advection model
+
+`model.type: advection` ({doc}`../theory/advection`) ignores the shallow-water keys above
+(`hamiltonian`, `poisson_bracket`, `tracer_*`) and reads:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `quantities` | list | *required* | One mapping per advected form: `name` (an identifier, not `u`, `velocity`, `div_velocity` or `t`), `degree` (0 to the dimension; default the dimension, a density), `complex` (2D 1-forms: `curl-div` = H(div), default, or `grad-curl` = H(curl)), `index_set` (the directions of the constant form $dx^I$ that shapes a `0 < k < dim` form; default the first `k`), `bundle` (`S`, default, or `CV` for a covector-valued top form in DGV; `VV` is not implemented) and `direction` (the constant covector of a `CV` form; default $e_x$). A bare string is a density. |
+| `velocity_space` | string | `hdiv` | `hdiv` (H(div)) or `dgv` (vector DG). |
+| `velocity_mode` | string | `auto` | `fixed` (one projection at $t_0$, steady velocities only), `aux` (an auxiliary variable: the velocity at every stage time) or `auto` (`fixed` if the velocity is steady). |
+| `forcing_terms` | list | `[]` | Must be empty. |
+| `boundary_conditions` | mapping | `{}` | Non-periodic meshes: every face `natural` (inflow data from the initial condition at the current time, outflow the interior value); `essential` is rejected. |
+| `boundary_data` | string | `initial-condition` | `initial-condition` or `homogeneous` (the interior values). |
 
 (cfg-mesh)=
 ## `mesh`
@@ -115,7 +134,10 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | `family` | string | *required* | FEEC family: `Q` (tensor product), `P-` / `P+` (simplicial trimmed / full polynomials), `S` (serendipity, 2D, $r\ge2$). `S-` is defined but rejected. See [the discrete spaces](../theory/hodge_laplacian.md#discrete-spaces) for the elements. |
 | `lump_mass` | bool | `false` | Lumped (Gauss–Lobatto–Legendre) mass matrices; `Q` family only, and not for elliptic models. |
 | `alpha_s` | float | *required* (CF, LP, `dg1limiter`) | Upwinding weight of the facet terms in the transport operators: `1` is full upwinding, `0` central fluxes. |
-| `upwind_v` | bool | *required* (CF) | Must be `true`; `false` raises `NotImplementedError`. |
+| `upwind_switch` | string | `tanh` | CF/LP: the switch $s$ of the upwind weight $\alpha_s\, s(v\cdot n)$: `tanh` ($\tanh(x/\delta)$), `algebraic` ($x/\sqrt{x^2+\delta^2}$), or `sign` (classical, non-differentiable upwinding). The smooth switches make the adjoints and Hessian-vector products exact also where $v\cdot n$ vanishes. See {ref}`metri-upwind-switch`. (`dg1limiter` always uses `sign`.) |
+| `upwind_width` | float | `0.01` | The fixed velocity scale $\delta > 0$ of the smooth switches, in the model's velocity units. Ignored for `sign`. |
+| `upwind_v` | bool | *required* (CF) | `true`: the vorticity term uses the upwinded velocity on facets. `false`: the potential vorticity `q` is an auxiliary variable (2D and 3D), with a state-dependent left-hand side whose solves are reassembled every time (slower). |
+| `boundary_quadrature_degree` | int | `2 * order + 2` | CF/LP with `model.boundary_conditions`: quadrature degree of the natural-face integrals. It is fixed (not estimated) so that every boundary term, inside the bracket or in the `boundary_flux_<dens>` statistics, uses the same rule; the statistics then equal the bracket's mass rate to round-off. |
 | `use_split_form` | mapping | *required* (`advdens-cf-h1`) | One bool per advected density of the H1 formulation (`h`, `S`, tracers, DG tracers): `true` uses the split (skew-symmetric) form of its advection terms. |
 
 (cfg-timestepping)=
@@ -124,7 +146,7 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `method` | string | *required* | `RK4`, `Euler`, `SSPRK3`, `SSPRK43` (explicit Runge–Kutta), or `LieSplit` (composition, configured by the three lists below). |
-| `dt_type` | string | *required* | `direct`: use `dt`. `cfl` computes `dt` from `cfl_const`, but this path does not work for the current models (see {ref}`cfg-limitations`). |
+| `dt_type` | string | *required* | `direct`: use `dt`. `cfl` computes `dt = cfl_const * min spacing / max wave speed`; only meaningful for `advection` (see {ref}`cfg-limitations`). |
 | `dt` | float | *required* | Time step (also used by `threewayphysics` as its relaxation time). |
 | `num_steps` | int | *required* | Number of time steps. |
 | `cfl_const` | float | *required* (`cfl`) | CFL number. |
@@ -174,6 +196,7 @@ timestepping:
 | `ox`, `oy` | float | *required* (`doublevortex`) | Vortex offsets of the double vortex. |
 | `tracer_init_conds` | list of strings | *required* (with tracers) | One entry per `model.tracer_names`: `block` or `gaussian`. |
 | `dg_tracer_init_conds` | list of strings | *required* (with DG tracers) | One entry per `model.dg_tracer_names`: `block` or `gaussian`. |
+| `tracer_index_sets` | mapping | `{}` | For tracers of degree `0 < k < dim` (`model.tracer_degrees`): the directions of the constant form $dx^I$ that multiplies the profile, for example `{T1: [y]}`; defaults to the first `k` directions. 0-form tracers are the profile itself (not multiplied by `h`). |
 
 | `name` | Dim | Domain |
 | --- | --- | --- |
@@ -182,6 +205,29 @@ timestepping:
 | `densitywave` | 2 | unit square |
 | `galewsky` | 2 | not defined (cannot be used with the built-in box meshes) |
 | `gaussian`, `RP1`, `RP2`, `RP3` | 1 | unit interval |
+
+(cfg-advection-ics)=
+### Advection initial conditions
+
+The advection model (`model.type: advection`) has its own initial conditions
+({py:mod}`dimswe.advection_initial_conditions`, {ref}`adv-ics`). The domain is $[0, L_x]	imes[0, L_y]	imes[0, L_z]$
+for box meshes (centred at the origin for the disk, annulus and ball).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | *required* | `advection-translation`, `advection-rotation`, `advection-affine`, `advection-deformation` or `advection-compression`. |
+| `Lx`, `Ly`, `Lz` | float | `1` | Domain lengths. |
+| `profiles` | mapping | `gaussian` | Per quantity: `gaussian`, `cosine-bell`, `slotted-cylinder` or `constant`. |
+| `centers` | mapping | off-centre by $L_x/4$ (2D/3D) | Per quantity: the profile centre. |
+| `cx`, `cy`, `cz` | float | `0` | An offset added to every centre (IC-parameter optimization). |
+| `width` | float | `0.125` | Profile width relative to the smallest length. |
+| `amplitude_value`, `background` | float | `1`; `0` (`1` for densities and CV forms) | Profile peak and background. |
+| `u0`, `direction` | float, list | `1`, $e_x$ | Translation speed and direction; `u0` also scales the deformation and compression flows. |
+| `period` | float | `1` | Rotation period, deformation period, or the time scale of the amplitude. |
+| `axis` | list | `[1, 1, 1]` | 3D rotation axis. |
+| `amplitude` | string | `constant` | `constant`, `cosine` (reversing) or `ramp`: the time dependence of the rotation and affine flows. |
+| `translation_velocity` | list | none | A moving centre $c(t) = c_0 + v t$ (rotation and affine flows). |
+| `flow`, `lambdas`, `gamma` | string, list, float | `shear`, `[1, -1, 0]`, `1` | `advection-affine`: strain rates or shear rate. |
 
 (cfg-hyperviscosity)=
 ## `hyperviscosity`
@@ -306,15 +352,15 @@ block is optional.
 These values are recognized by the code but do not currently work, or are ignored. The full list of known
 problems, including ones not tied to a cfg key, is in {doc}`../known_bugs`.
 
-- **Model types.** `model.type: advection` and `maxwell` are not available: `advection` refers to an
-  undefined model class, and `maxwell` (`maxwell.cfg`) is not accepted by `get_model`. The `ce`
-  Hamiltonian is not implemented by the CF and LP brackets.
+- **Model types.** `model.type: maxwell` is not available: `maxwell.cfg` is not accepted by `get_model`.
+  The `ce` Hamiltonian is not implemented by the CF and LP brackets. `model.type: advection` supports
+  natural faces only, and no vector-valued forms (see {ref}`adv-output` and its limitations).
 - **Forcing.** The forcing term `cgtransport` refers to a class that is commented out.
 - **Initial conditions.** `ModifiedSod`, `ToroTest3`, `ToroTest4`, `StationaryContact`, `SlowShock`,
   `PeakProblem`, `LeBlanc`, `StreamCollision`, `RCVCR`, `VaccumExpansionLeft` and `VaccumExpansionRight`
   are listed in `get_advdens_initcond` but fail with a `NameError`.
-- **Time step.** `timestepping.dt_type: cfl` fails: `Model.get_max_wavespeed` passes an undefined name. Use
-  `dt_type: direct`.
+- **Time step.** `timestepping.dt_type: cfl` is only meaningful for `model.type: advection`: the shallow-water
+  dynamics return a placeholder wave speed (the speed of light). Use `dt_type: direct` for them.
 - **Ignored keys.** `mesh.scale_center_meshfile_coords` has no effect yet. Some example cfgs contain keys
   that no code reads: `model.metric_bracket`, `model.thermo`, `model.class`, `timestepping.avf_solver`,
   `timestepping.num_avf_quad`, `timestepping.kgrk2_name`.

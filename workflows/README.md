@@ -15,11 +15,12 @@ This directory contains helper scripts for generating simulation cfg files, runn
 - `elliptic_solver_scaling.py`: iteration/time scaling study of the elliptic solvers over resolution, order, solver and coefficient contrast (`summary.yaml`/`.csv`, `iterations.png`).
 - `steady_state.py`: steady-state coefficient optimization of elliptic (time-invariant) truth runs, used automatically by `optimize_params.py` (see [Steady-state optimization](#steady-state-optimization)).
 - `elliptic_convergence.py`: run an `nx` refinement sweep of an elliptic cfg (`model.type: elliptic`) and summarize the observed convergence rates (see [Elliptic convergence sweeps](#elliptic-convergence-sweeps)).
+- `advection_convergence.py`: run an `nx` refinement sweep of an advection cfg (`model.type: advection`), or of a built-in exact-solution case, with a fixed CFL number, and summarize the observed rates of every quantity (see [Advection workflows](#advection-workflows)).
 - `optimizer_baseline.sh`: run the representative L-BFGS-B vs Newton-CG problem and save or check the optimizer regression baseline (see [Comparing optimizer methods](#comparing-optimizer-methods)).
 - `profile_hvp.sh`: profile the objective, gradient and Hessian-vector-product evaluations of one optimization job, with an optional PETSc flamegraph (see [Profiling evaluations](#profiling-evaluations)).
 - `verify_hessp.sh`: staged verification of the second-order (Hessian-vector-product) optimization support, from unit tests to an optional full workflow run (see [Checking gradients](#checking-gradients)).
 - `common.py`, `opt_helpers.py`, `losses.py`: shared helpers (pure-Python, Firedrake-side, and loss construction).
-- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `optimize_params.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`: thin Firedrake-environment wrappers for the Python scripts.
+- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `optimize_params.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`: thin Firedrake-environment wrappers for the Python scripts.
 
 The Python entrypoints can also be called directly as scripts from the repository root, for example `python -I workflows/generate_cfgs.py ...`, which keeps imports isolated while still allowing the scripts to add the project root to `sys.path` explicitly.
 
@@ -171,6 +172,14 @@ The comparison script uses the same model-driven quantity discovery used by the 
 - statistics from `model.get_statistics_list()`
 
 This keeps comparison plotting aligned with the same quantities currently available through `plot_model.py`.
+Vector-valued quantities (drawn as quiver plots) are the model's `get_vector_variable_names()` when it
+provides one (the advection model: its 1-forms, covector-valued forms and velocity), and otherwise the
+shallow-water names `m`, `v`, `u`, `F` (`workflows/common.py`, `vector_names_for`).
+
+Validation error tables and the default validation plots skip the fields that are data rather than
+solutions (`workflows/common.py`, `is_fixed_field`): `coriolis`, `bottom_topography`, the advection
+model's prescribed `velocity` and `div_velocity`, and its exact-solution references `*_exact` and
+`*_error`.
 
 
 # Parameter optimization workflow
@@ -608,6 +617,52 @@ the expected rates; skip with `--no-plot`, or redraw later with `python plot_mod
 Static field plots of one elliptic run (`python plot_model.py <run cfg>`): 1D line plots (`u_h` over
 `u_exact`), 2D scalar plots for scalar proxies and quiver + magnitude plots for 1-forms; 3D runs are
 VTK-only.
+
+## Advection workflows
+
+The advection model (`model.type: advection`, see `advection.cfg` and
+[the advection notes](https://amdis-snl.github.io/DIMSWE/theory/advection.html)) is a time-dependent
+model like the shallow-water ones, so `generate_cfgs.py`, `run_batch.py`, `compare_runs.py`,
+`optimize_params.py` and `validate.py` work with it unchanged. It has no forcing terms, so there are
+no coefficients to optimize; the `ic-params` and `ic-field` targets apply. The initial-condition
+parameters are the profile centre offsets `initial-conditions.cx`/`cy`/`cz`, `width` and
+`amplitude_value` (the velocity parameters are frozen at the model's own initial condition).
+
+Examples:
+
+- `examples/advection_sweep.cfg`: the velocity space, upwind switch, upwinding strength and order on
+  the bounded rotation test case.
+- `examples/advection_truth_sweep.cfg` and `examples/optimize_advection_ic.cfg`: truth runs of a
+  translated gaussian with random centre offsets `cx`, and the recovery of `(cx, cy)`:
+
+  ```bash
+  bash workflows/generate_cfgs.sh workflows/examples/advection_truth_sweep.cfg
+  bash workflows/run_batch.sh 2 --skip-existing --manifest workflows/generated/truth-advection/manifest.yaml
+  bash workflows/optimize_params.sh 2 workflows/examples/optimize_advection_ic.cfg
+  ```
+
+`advection_convergence.py` runs a refinement sweep against the exact solution:
+
+```bash
+bash workflows/advection_convergence.sh 1 advection.cfg --case rotation-2d --nx 8 16 32
+```
+
+- `--case` builds the run from a built-in case, with every implemented quantity type of its
+  dimension: `translation-2d`, `translation-3d` (periodic), `rotation-2d`, `rotation-2d-cosine`,
+  `rotation-3d`, `strain-2d`, `shear-2d`, `shear-2d-cosine`, `moving-rotation-2d` and `helix-3d`
+  (bounded, natural faces with exact inflow data). Without `--case` the template cfg is used as is;
+  its initial condition must have an exact solution at the final time.
+- The time step is scaled with the cell size to a fixed CFL number (`--cfl`, default 0.2; upwind DG1
+  with RK4 is stable up to about 0.46), and every run reaches the same final time (`--final-time`,
+  default: the case's, or the template's `num_steps * dt`).
+- `--nx`, `--set`, `--name`, `--runs-root`, `--skip-existing` and `--no-plot` work as for
+  `elliptic_convergence.py`.
+
+Outputs: the same layout as the elliptic sweeps (`summary.yaml` with an `advection` section — case,
+final time, CFL number and the expected rate per quantity — and one row per resolution with every
+final `l2error_<a>` and its `rate_*`, `summary.csv`, `convergence.png`), so
+`python plot_model.py runs/<name>/summary.yaml` redraws the plot. The expected rate is the spatial
+order for every quantity (a lower bound: smooth data on uniform meshes can converge faster).
 
 ## Steady-state optimization
 

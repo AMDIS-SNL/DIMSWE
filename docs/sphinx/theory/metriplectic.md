@@ -25,8 +25,12 @@ list of metric brackets and {py:class}`~dimswe.entropies.EmptyEntropy`
 Hamiltonian dynamics plus forcing terms; dissipation comes only from forcing terms.
 ```
 
-Both formulations are two-dimensional in the code: the 3D branches of the brackets raise
-`NotImplementedError`.
+Both formulations work in 1D, 2D and 3D: the brackets and diagnostics are written with the differential-forms
+operators for any dimension. The Coriolis term exists only in 2D, and the CF vorticity term only in 2D and 3D
+(it is $(\hat v, i_F(\omega)/\rho)$ with the vorticity 2-form $\omega = dv$: $\zeta F^\perp$ in 2D,
+$\omega\times F$ in 3D). The shallow-water variable sets take the dimension of the mesh; 1D models run with the
+`gaussian` initial condition, while 3D models still lack an initial condition. On the extruded 3D boxes the
+interior-facet measure is $dS_h + dS_v$.
 
 (metri-continuous)=
 ## Continuous formulation: general advected quantities
@@ -152,11 +156,16 @@ equation $\partial_t h + \div F = 0$.
 ## Variable sets
 
 A variable set ({py:mod}`dimswe.variables`) fixes the state variables, their spaces and the names of their
-functional derivatives. It describes each variable by a **bundle** and a **form degree**, which together select
-its finite element space (`get_diff_form_space`): bundle `S` is a scalar-valued form, `VV` and `CV` are
+functional derivatives. The CF and LP sets are {py:class}`~dimswe.variables.FormVariableSet`s: lists of
+{py:class}`~dimswe.variables.FormVariable`, each a named differential form
+({py:class}`~dimswe.differential_forms.FormType`) with a role (the momentum, or an active or inactive advected
+quantity) and the names of its functional derivatives. The form type is a **bundle**, a **form degree** and,
+in 2D, a complex; together they select the conforming finite element space
+({py:func}`~dimswe.differential_forms.get_diff_form_space`): bundle `S` is a scalar-valued form, `VV` and `CV` are
 vector- and covector-valued forms. The densities are `S` forms of degree $n$ (DG); the LP momentum is a `CV`
-form of degree $n$ (DG vectors); the CF velocity is an `S` form of degree $n-1$, which in 2D is represented in
-$H(\mathrm{div})$. *Active* densities enter the Hamiltonian, *inactive* ones are only advected.
+form of degree $n$ (DG vectors); the CF velocity is an `S` form of degree $n-1$, which in 2D is the 1-form space
+of the curl-div complex, $H(\mathrm{div})$. *Active* densities enter the Hamiltonian, *inactive* ones are only
+advected. All the name lists and the spaces of the functional derivatives are derived from the variables.
 
 | Formulation | Class | State | Spaces | Functional derivatives |
 | --- | --- | --- | --- | --- |
@@ -191,11 +200,10 @@ In CF, $F$ is the mass flux and lives in $H(\mathrm{div})$; in LP, $u$ is the ve
 DG vector space of $m$. $B_h$ and $B_S$ are DG functions in both. In LP, the term $-h\nabla\tfrac12\lvert u\rvert^2$
 from $B_h$ cancels against $(\nabla u)^T m$ in $\mathcal{L}_u m$, which recovers the usual momentum equation.
 
-```{warning}
-The Hamiltonian's topography Function is set by `Hamiltonian.initialize`, which no model currently calls.
-The topography in $H$ and $B_S$ is therefore zero in every run, even for initial conditions with
-topography such as `TC5` (whose initial depth is still built around the mountain). See {doc}`../known_bugs`.
-```
+The topography $b$ is interpolated from the initial condition's `bottom_topography` by
+`Hamiltonian.initialize`, which the dynamics call from `Model.initialize` (it is zero for initial conditions
+without topography, and for the 1D ones, which do not set it). Before this was fixed, $b$ stayed zero in every
+run, so results for initial conditions with topography such as `TC5` changed with the fix.
 
 (metri-discrete)=
 ## Discrete formulation
@@ -226,11 +234,20 @@ so that the bracket sees discrete functional derivatives in the same spaces as t
 (metri-transport)=
 ### Discrete Lie derivative and diamond
 
-The continuous pairings $\langle \hat a, \mathcal{L}_w a\rangle$ are replaced by upwinded DG forms. The code has one
-function per bundle ({py:func}`~dimswe.transport_operators.SVLieDerivative`,
-{py:func}`~dimswe.transport_operators.VVLieDerivative`, {py:func}`~dimswe.transport_operators.CVLieDerivative`),
-each with a branch per form degree, mirroring the general formulation. Two branches are implemented: `S` forms
-of degree $n$ (densities) and `CV` forms of degree $n$ (the momentum); the others raise `NotImplementedError`.
+The continuous pairings $\langle \hat a, \mathcal{L}_w a\rangle$ are replaced by upwinded DG forms, computed by
+{py:func}`~dimswe.transport_operators.lie_derivative` for a form type
+({py:class}`~dimswe.differential_forms.FormType`: degree, dimension, bundle, complex) and a
+{py:class}`~dimswe.transport_operators.TransportVelocity`. It is built from Cartan's formula with the cellwise
+weak exterior derivative of {py:mod}`dimswe.dg_forms`. Implemented are `S` forms of every degree in their
+conforming spaces and `CV` forms of degree $n$ (the momentum); `CV` forms of lower degree and `VV` forms (any
+degree) raise `NotImplementedError`. For an `S` form, $d(i_u a)$ is the cellwise weak exterior derivative of the
+flux $i_u a$ with its upwinded facet value (this is where upwinding enters; for densities it is the upwind DG
+scheme below), and $i_u(d a)$ is a strong volume term, because the conforming space makes the trace of $a$ that $d$
+needs continuous. 0-forms (CG) have only the second term, so they are transported by centred Galerkin advection
+$(u\cdot\nabla a, \hat a)$ without upwinding. Tracers of these degrees are selected with `model.tracer_degrees`. The brackets still call the previous per-bundle
+interface ({py:func}`~dimswe.transport_operators.SVLieDerivative`,
+{py:func}`~dimswe.transport_operators.CVLieDerivative`), which now wraps `lie_derivative`;
+{py:func}`~dimswe.transport_operators.VVLieDerivative` always raises `NotImplementedError`.
 
 For a density $a$, transported by a vector field $w$ with a weight $\phi$ (the total density $h$ in CF, $1$ in LP):
 
@@ -245,11 +262,37 @@ is upwinded with the velocity $v$ (CF) or $u$ (LP):
 
 $$
 \tilde a = \tfrac12\left[(1+\alpha)\,a^+ + (1-\alpha)\,a^-\right], \qquad
-\alpha = \alpha_s\,\operatorname{sign}(v^+\cdot n^+).
+\alpha = \alpha_s\, s(v^+\cdot n^+).
 $$
 
 `spatial-discretization.alpha_s` interpolates between central ($\alpha_s=0$) and full upwind
 ($\alpha_s=1$) fluxes. For order 1 (DG0 densities) the volume term vanishes and is skipped.
+
+(metri-upwind-switch)=
+#### Upwind switch
+
+The switch $s$ is chosen by `spatial-discretization.upwind_switch`
+({py:class}`~dimswe.dg_forms.UpwindSwitch`):
+
+| `upwind_switch` | $s(x)$ |
+| --- | --- |
+| `tanh` (default) | $\tanh(x/\delta)$ |
+| `algebraic` | $x/\sqrt{x^2+\delta^2}$ |
+| `sign` | $\operatorname{sign}(x)$ (the classical upwinding) |
+
+with the fixed velocity scale $\delta$ = `spatial-discretization.upwind_width` (default $10^{-2}$, in the
+velocity units of the model). The sign switch is not differentiable where $v\cdot n$ vanishes or changes sign
+along a facet, so the discrete adjoints and Hessian-vector products are only exact away from such facets (UFL
+differentiates $\operatorname{sign}$ as zero). The smooth switches make the whole discrete operator
+differentiable. They change neither conservation property: mass and energy are conserved for any $\alpha$, since
+the transport and diamond terms share the same trace (see {ref}`metri-properties`). The upwind dissipation, proportional to
+$\alpha\,(v\cdot n)\,[a]^2$, stays non-negative because $x\,s(x) \ge 0$; it is only weaker, tending to central
+fluxes, where $|v\cdot n| \lesssim \delta$. For $|v\cdot n| \gg \delta$ the smooth switches equal
+$\operatorname{sign}$ up to exponentially (tanh) or algebraically small terms. Second derivatives scale like
+$1/\delta$, so Taylor tests need perturbations of the velocity small compared with $\delta$. The
+width is a fixed constant: choose it small compared with the typical normal velocities of the flow (the default
+suits flows with velocities of order 1 or larger in the model's units), and set `upwind_switch: sign` to
+reproduce the classical upwinding exactly.
 
 The **discrete diamond** is defined from $\mathcal{T}$ exactly as {eq}`metri-diamond` defines the continuous one,
 by exchanging the roles of the test function and the transporting field:
@@ -284,8 +327,17 @@ with the discrete diamond and Lie derivative of weight $\phi = h$ (so $\langle b
   $\psi = \hat v\cdot F^\perp/h$, the pairing $\ip{\psi}{\zeta}$ is written in broken weak form,
   $-\int_\Omega \skewgrad\psi\cdot v\,\dd x$ plus facet terms
   $\int_e (\psi^+ n^{\perp +} + \psi^- n^{\perp -})\cdot\tilde v\,\dd s$ with the upwinded velocity $\tilde v$ (same
-  $\alpha$ as above). This is the `upwind_v: true` path, the only one that currently works; `upwind_v: false`
-  (an auxiliary potential vorticity $q$ in CG) raises `NotImplementedError` in the constructor.
+  $\alpha$ as above). In the code this is the cellwise weak codifferential of $v$ with the upwind trace
+  ({py:func}`~dimswe.dg_forms.cellwise_weak_codifferential`, since $\zeta = -\delta v$ in the curl-div complex),
+  and $F^\perp$, $f F^\perp$ are interior products of the 2-forms $1$ and $f$ with $F$
+  ({py:func}`~dimswe.differential_forms.interior_product`; the velocity components are grad-curl 1-form proxies).
+  This is the `upwind_v: true` path. With `upwind_v: false` the potential vorticity
+  $q = (\zeta + f)/h$ is instead an auxiliary variable in the $(n-2)$-forms (CG in 2D, $H(\mathrm{curl})$ in 3D;
+  1D has none), from $\ip{\hat q}{h\,q} = \ip{v}{\delta\hat q} + \ip{\hat q}{f}$ plus the boundary terms of the
+  weak curl (natural and essential faces, see {ref}`metri-boundaries`), and the vorticity term is
+  $\ip{\hat v}{i_F q}$ (in 2D $\ip{\hat v}{q F^\perp}$). Since $F\cdot i_F q = 0$ pointwise, this conserves energy
+  for any $q$. Its auxiliary left-hand side depends on the state through $h$, which the time steppers support by
+  reassembling the operator and differentiating it in the adjoint steps ({doc}`time_stepping`).
 - **Densities** are transported by the mass flux, $\partial_t a + \div(aF/h) = 0$, with the upwinded facet value
   of $a$ divided by the facet average of $h$. For $a = h$ this is the continuity equation $\partial_t h + \div F = 0$
   up to the facet ratio $\tilde h/\{h\}$.
@@ -323,7 +375,80 @@ Because the diamond terms are built from the same forms as the transport terms, 
   and $\nabla 1 = 0$: the integral of every density, active or inactive, is conserved.
 
 The explicit time integration conserves these only up to the time-discretization error (mass exactly, being
-linear). Forcing terms (hyperviscosity, physics) change them by design.
+linear). Forcing terms (hyperviscosity, physics) change them by design. These statements hold on periodic meshes
+and with walls; open boundaries exchange mass and energy, see below.
+
+(metri-boundaries)=
+### Boundary conditions
+
+On non-periodic meshes every face of the mesh gets a type in `model.boundary_conditions` (the face names and
+parser of the elliptic problems, {py:mod}`dimswe.boundary_conditions`); fully periodic meshes need none. The
+boundary machinery is in {py:mod}`dimswe.metriplectic_bcs`.
+
+- **Natural faces** get exterior-facet transport terms ({py:class}`~dimswe.dg_forms.BoundaryTrace`): the exterior
+  state is taken from the initial condition at the current (stage) time, the transport velocity $u_b$ on the
+  boundary is that of the exterior state ($u = m/\rho$ for LP, $F/\rho = v$ for CF), and the boundary value of
+  every advected quantity is upwinded with $u_b\cdot n$: the interior value on outflow facets, the data on inflow
+  facets. A density thus gets the flux $\tilde a_b\, u_b\cdot n$, and a $k$-form tracer of lower degree also the
+  upwind correction of its conforming trace (for a 0-form, $(a_{\mathrm{ext}} - a)\, u_b\cdot n$ on inflow
+  facets). The CF vorticity term gets the boundary part of its weak curl, with the exterior velocity as tangential
+  data, and so do the vorticity diagnostics. With `model.boundary_data: homogeneous` the interior state and
+  velocity are used instead (extrapolation).
+- **Only the transport terms** have boundary terms. The diamond terms keep none, like their continuous
+  counterparts (the force $a\nabla B_a$), so for continuous fields and exact data the discrete equations are the
+  strong ones. The mass budget is $\mathrm{d}/\mathrm{d}t \int a = -\oint \tilde a_b\, u_b\cdot n$, reported as
+  the statistic `boundary_flux_<dens>` (computed from the brackets' own boundary terms, on the natural-face
+  measure with the fixed degree `spatial-discretization.boundary_quadrature_degree`, so it equals the bracket's
+  mass rate to round-off), and the energy budget is $\mathrm{d}H/\mathrm{d}t = -\oint (\ldots)\, u_b\cdot n$.
+  Faces where the data have no normal velocity are therefore **walls**: no mass, tracer or energy flux, and the
+  semi-discrete energy is conserved exactly.
+- **Essential faces** constrain the variables that have a trace. The densities and the LP momentum are $n$-forms
+  (DG) without one, so LP models reject essential faces (`ValueError`). For CF, essential faces are
+  **walls only** for now: $v\cdot n = 0$ and $F\cdot n = 0$, imposed strongly with homogeneous `DirichletBC`s on
+  the normal traces of $v$ (in the stage solves) and of the mass flux $F$ (in its auxiliary solve), see
+  {doc}`time_stepping`. The initial condition must have no normal velocity on the essential faces at any time
+  (checked when the model is built, with the time derivative from `ufl.diff`); open or time-dependent essential
+  faces raise `NotImplementedError` (future work). On walls:
+  - the weak curl of the vorticity term (both `upwind_v` variants) and of the vorticity diagnostics uses the
+    interior velocity as the tangential boundary value (free slip);
+  - the transport of a $k$-form tracer with $0 < k < n$ gets the boundary part of its weak $d(i_u a)$ with the
+    interior values; the density fluxes $a\, u\cdot n$ vanish exactly, since $F\cdot n = 0$;
+  - the diamond terms have no boundary terms, as on natural faces.
+
+  So walls conserve mass and, for densities and 0-forms, energy exactly. The planned open essential condition is
+  $v\cdot n = g\cdot n$ with $g = v_{\mathrm{ic}}(t)$, together with $F\cdot n = h_b\, g\cdot n$ for the mass flux,
+  while the densities keep their natural (upwinded) transport terms with $u_b = g$.
+
+**Boundary data and boundary values.** Two depths appear on the boundary, and they are different:
+
+- $h_{\mathrm{ic}}$ is the **data**: the depth of the initial condition on the boundary at the current time. It is
+  the exterior state of the natural (and planned essential) conditions and does not depend on the solution.
+- $h_b$ is the **boundary value used in the fluxes**: the upwinded trace between the interior depth $h$ and the
+  data ({py:func}`~dimswe.dg_forms.exterior_upwind_trace`),
+
+  $$
+  h_b = \tfrac12\left[(1+\alpha)\, h + (1-\alpha)\, h_{\mathrm{ic}}\right], \qquad
+  \alpha = \alpha_s\, s(u_b\cdot n),
+  $$
+
+  with the upwind switch $s$ above, so with full upwinding ($\alpha_s = 1$) and the sign switch
+  $h_b = h_{\mathrm{ic}}$ on inflow facets ($u_b\cdot n < 0$) and $h_b = h$, the interior value, on outflow
+  facets ($u_b\cdot n > 0$); a smooth switch blends the two where $|u_b\cdot n| \lesssim \delta$. On walls ($u_b\cdot n = 0$) the flux
+  $h_b\, u_b\cdot n$ vanishes whatever $h_b$ is. (Every advected quantity $a$ has its $a_b$ in the same way, written
+  $\tilde a_b$ above.)
+
+The mass flux through the boundary is $h_b\, u_b\cdot n$: outflow is set by the interior and only inflow by the
+data, so the data never over-determine the depth on outflow facets. For the planned open CF essential faces the mass
+flux $F$ gets the same value, $F\cdot n = h_b\, g\cdot n$, so that $F\cdot n$ equals the density's mass flux on every
+facet, walls and open faces alike. The alternative $F\cdot n = h_{\mathrm{ic}}\, g\cdot n$ would be simpler (data only),
+but it disagrees with the mass flux on outflow facets wherever the interior depth differs from the data. The price
+of the consistent choice is that $F$'s boundary data depend on the solution (the interior $h$ on outflow facets),
+which the adjoint and tangent-linear solves have to account for.
+
+These natural conditions are upwind, characteristic-free data: well suited to walls and to inflow/outflow of
+advected quantities, but not guaranteed to be well-posed for subcritical open boundaries of the full shallow-water
+system. The data are frozen at the model's own initial condition (they are not rebuilt when initial-condition
+parameters are optimized).
 
 (metri-forcing)=
 ## Forcing terms

@@ -173,7 +173,8 @@ def test_summarize_series_splits_training_and_forecast():
 @pytest.mark.parametrize(
     "name",
     ["truth_coeff_sweep.cfg", "truth_ic_sweep.cfg", "optimize_coeff.cfg", "optimize_ic_params.cfg", "optimize_ic_field.cfg",
-     "optimize_coeff_trust_constr.cfg", "optimize_ic_params_newton_cg.cfg"],
+     "optimize_coeff_trust_constr.cfg", "optimize_ic_params_newton_cg.cfg", "advection_truth_sweep.cfg",
+     "optimize_advection_ic.cfg", "advection_sweep.cfg"],
 )
 def test_example_optimization_cfgs_are_valid_yaml(name):
     data = yaml.safe_load((WORKFLOWS / "examples" / name).read_text(encoding="utf-8"))
@@ -183,7 +184,7 @@ def test_example_optimization_cfgs_are_valid_yaml(name):
 @pytest.mark.parametrize(
     "name",
     ["optimize_coeff.cfg", "optimize_ic_params.cfg", "optimize_ic_field.cfg",
-     "optimize_coeff_trust_constr.cfg", "optimize_ic_params_newton_cg.cfg"],
+     "optimize_coeff_trust_constr.cfg", "optimize_ic_params_newton_cg.cfg", "optimize_advection_ic.cfg"],
 )
 def test_example_optimization_specs_pass_validation(name):
     from workflows.optimize_params import load_spec

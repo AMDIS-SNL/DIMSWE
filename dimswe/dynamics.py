@@ -638,6 +638,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
                 ``variableset.initialize`` and each forcing term's ``initialize``.
         """
         self.variableset.initialize(varexpr, x)
+        # the Hamiltonian's bottom topography (in H and B_S); it used to be left at zero
+        self.hamiltonian.initialize(varexpr)
         for term in self.forcing_terms:
             term.initialize(varexpr)
         self.coriolis.interpolate(varexpr['coriolis'])
@@ -757,7 +759,6 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             if terms == 'all' or term.name in terms:
                 rhs = rhs + term.rhs(xvars, t, coeff, xhats)
         return rhs
-        self.logger.output('computing rhs', 1)
 
     def linear_rhs(self, const_state, xstar, xhats, terms='all'):
         """Not implemented: raises NotImplementedError.
@@ -769,11 +770,6 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             terms: term filter (not used).
         """
         raise NotImplementedError
-
-
-
-
-        self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger)
 
 
 class MetriplecticDynamics(Dynamics):
@@ -889,16 +885,18 @@ class MetriplecticDynamics(Dynamics):
         return sp.constants.c
 
     def initialize(self, x, varexpr):
-        """Initialize the variable set, all brackets, and all forcing terms.
+        """Initialize the variable set, the Hamiltonian, all brackets, and all forcing terms.
 
         Args:
             x: dict of Firedrake Functions for the state variables.
             varexpr: dict of UFL initialization expressions passed to
-                ``vars.initialize``, each bracket's ``initialize``, and each
-                forcing term's ``initialize``.
+                ``vars.initialize``, the Hamiltonian's ``initialize`` (bottom topography),
+                each bracket's ``initialize``, and each forcing term's ``initialize``.
         """
 
         self.vars.initialize(varexpr, x)
+        # the Hamiltonian's bottom topography (in H and B_S); it used to be left at zero
+        self.hamiltonian.initialize(varexpr)
         for bracket in self.poisson_brackets:
             bracket.initialize(varexpr)
         for metric_bracket in self.metric_brackets:
@@ -1044,7 +1042,6 @@ class MetriplecticDynamics(Dynamics):
             if terms == 'all' or term.name in terms:
                 rhs = rhs + term.rhs(xvars, t, coeff, xhats)
         return rhs
-        self.logger.output('computing rhs', 1)
 
 #FIX THIS
     def linear_rhs(self, const_state, xstar, xhats, terms='all'):

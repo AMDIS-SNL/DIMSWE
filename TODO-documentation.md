@@ -106,6 +106,7 @@ docs/
    - Workflow spec files (`runs`, `fixed`, `parameters`, `optimizer`, …) are not repeated; the page links to the workflows guide.
    - Limitations found and documented, not fixed:
      - `model.type: advection` and `maxwell`, the `ce` Hamiltonian, and the `cgtransport` forcing do not work.
+       (Later fixed: `advection` is implemented, see TODO-advection-model.md.)
      - Eleven 1D initial conditions fail with `NameError` (undefined `params`).
      - `dt_type: cfl` fails (`Model.get_max_wavespeed` uses an undefined name).
      - `scale_center_meshfile_coords` has no effect.
@@ -135,6 +136,7 @@ docs/
      - `transport_operators.VVLieDerivative` returns the unassigned `expr`.
      - `entropies.EmptyEntropy.compute_total_entropy` has no `self`.
      - `models.Model.get_max_wavespeed` uses an undefined `name`, and the `advection` model type refers to an undefined class.
+       (Both later fixed in TODO-advection-model.md step 2.)
      - `plotting/plot_maxwell.py` calls the unimported `get_initial_condition` and `get_dynamics`.
      - Not implemented: `linear_rhs` of `ThreeWayPhysics`, `DG1LimiterTransport` and `Hyperviscosity` (and other `compute_dfdx_linear` methods); `upwind_v: false` in the CF bracket; 3D H1 diagnostics; the metric bracket classes (placeholders).
      - Dead code: logging after `return` in the two dynamics `rhs` methods, and code after `raise` in `AdvDensCF_H1_Dynamics.linear_rhs`.

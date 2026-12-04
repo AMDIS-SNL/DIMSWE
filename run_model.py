@@ -8,7 +8,23 @@ from firedrake.petsc import PETSc
 from firedrake import Constant
 
 def calculate_timestep(cfl_const, mindx, wavespeed):
+    """The time step cfl_const * mindx / wavespeed of dt_type: cfl."""
     return cfl_const * mindx / wavespeed
+
+
+def minimum_cell_spacing(mesh):
+    """The smallest uniform cell spacing (mesh.dx, mesh.dy, mesh.dz) set by DIMSWE, or the smallest cell diameter.
+
+    The spacings are only set on uniform periodic box meshes (dimswe.meshes.set_mesh_spacing), and
+    not every direction exists in 1D/2D; otherwise the smallest cell diameter is used.
+    """
+    spacings = [getattr(mesh, name) for name in ('dx', 'dy', 'dz') if isinstance(getattr(mesh, name, None), (int, float))]
+    if spacings:
+        return min(spacings)
+    from firedrake import CellDiameter, Function, FunctionSpace
+    diameter = Function(FunctionSpace(mesh, 'DG', 0)).interpolate(CellDiameter(mesh))
+    with diameter.dat.vec_ro as values:
+        return values.min()[1]
 
 
 def run_elliptic(model, parameters, logger, output_callback=None):
@@ -78,7 +94,7 @@ def run_model(parameters, mesh=None, initial_state=None, output_callback=None):
 #SUPER HACKY RIGHT NOW
 #THIS IS A HORRIBLE HACK FOR MAXWELL IN A BOX USING LOWEST ORDER SPACES
     if parameters['timestepping']['dt_type'] == 'cfl':
-        min_dx = min(min(model.mesh.dx, model.mesh.dy), model.mesh.dz)
+        min_dx = minimum_cell_spacing(model.mesh)
         wavespeed = model.get_max_wavespeed()
         parameters['timestepping']['dt'] = calculate_timestep(parameters['timestepping']['cfl_const'], min_dx, wavespeed)
         logger.output('calculated cfl-based dt as ' + str(parameters['timestepping']['dt']), 0)

@@ -7,7 +7,7 @@ from firedrake import Constant, assemble, ds, ds_v, ds_t, ds_b, dx
 from dimswe.meshes import (annotate_mesh, build_mesh, get_mesh_and_spaces, get_periodic_directions,
                            get_domain_bounds, mesh_size, set_dimension)
 from dimswe.ufl_helpers import ufl_attribute
-from dimswe.variables import get_diff_form_space
+from dimswe.differential_forms import get_diff_form_space
 
 
 def make_domain(Lx=2.0, Ly=3.0, Lz=0.5, xc=1.0, yc=-1.0, zc=0.0):
@@ -126,7 +126,7 @@ def test_hex_box_is_extruded_for_all_periodicities(periodic):
         assert abs(assemble(Constant(1.0) * ds_b(domain=mesh)) - cap) < 1e-12
     # k-form spaces come from the existing helper.
     for k, expected in enumerate([spaces.CG, spaces.Hcurl, spaces.Hdiv, spaces.DG]):
-        assert get_diff_form_space(spaces, 'S', k, 3, False) is expected
+        assert get_diff_form_space(spaces, 'S', k, 3, None) is expected
 
 
 @pytest.mark.parametrize("periodic", [['x'], ['y'], ['z'], ['x', 'y'], ['x', 'z'], ['y', 'z']])
@@ -186,8 +186,8 @@ def test_line_meshes(mesh_type, periodic):
     expected_periodic = ('x',) if (periodic or mesh_type == 'line-periodic') else ()
     assert spaces.periodic_directions == expected_periodic
     assert abs(assemble(Constant(1.0) * dx(domain=mesh)) - domain.Lx) < 1e-12
-    assert get_diff_form_space(spaces, 'S', 0, 1, False) is spaces.CG
-    assert get_diff_form_space(spaces, 'S', 1, 1, False) is spaces.DG
+    assert get_diff_form_space(spaces, 'S', 0, 1, None) is spaces.CG
+    assert get_diff_form_space(spaces, 'S', 1, 1, None) is spaces.DG
 
 
 def test_reused_mesh_is_annotated():
@@ -208,3 +208,28 @@ def test_mesh_size():
     domain = make_domain(Lx=1.0, Ly=1.0)
     mesh, _ = get_mesh_and_spaces(make_parameters('rectangle', nx=4, ny=4), domain)
     assert abs(mesh_size(mesh) - (2 * 0.25**2) ** 0.5) < 1e-10
+
+
+@pytest.mark.parametrize("periodic", [[], ['x'], ['x', 'y', 'z']])
+def test_extruded_complex_facet_measures_cover_all_facets(periodic):
+    """On the extruded Q boxes spaces.dS / spaces.ds cover all interior / exterior facets (TODO-diff-forms step 6).
+
+    dS = dS_h + dS_v and ds = ds_v + ds_t + ds_b, so the facet areas are those of the whole box: each
+    bounded direction has (n - 1) interior planes, each periodic direction n, and every bounded
+    direction contributes two boundary faces.
+    """
+    from firedrake import Function, FunctionSpace
+    domain = make_domain()
+    parameters = make_parameters('box', periodic, nx=4, ny=3, nz=3)
+    mesh, spaces = get_mesh_and_spaces(parameters, domain)
+    one = Function(FunctionSpace(mesh, 'DG', 0)).assign(1.0)
+    lengths = {'x': domain.Lx, 'y': domain.Ly, 'z': domain.Lz}
+    cells = {'x': 4, 'y': 3, 'z': 3}
+    interior, exterior = 0.0, 0.0
+    for d in 'xyz':
+        area = lengths['x'] * lengths['y'] * lengths['z'] / lengths[d]
+        interior += (cells[d] if d in periodic else cells[d] - 1) * area
+        exterior += 0.0 if d in periodic else 2 * area
+    assert abs(assemble(one('+') * spaces.dS) - interior) < 1e-10 * interior
+    if exterior > 0.0:
+        assert abs(assemble(one * spaces.ds) - exterior) < 1e-10 * exterior

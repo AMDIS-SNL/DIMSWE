@@ -26,13 +26,16 @@ With model coefficients $\theta$ (for example the hyperviscosity or physics para
 ```{math}
 :label: ts-semidiscrete
 
-M\,\dot x = f(x, W; \theta), \qquad L_W W = g(x; \theta),
+M\,\dot x = f(x, W; \theta), \qquad L_W(x; \theta)\, W = g(x; \theta),
 ```
 
 where $f(x, W;\theta)[\hat x] = -\mathrm{rhs}(x;\hat x)$ is the model's weak right-hand side (with the
 sign convention of {eq}`metri-weak`), and $L_W W = g$ collects the auxiliary equations, each given by the
 model as a pair of forms (`compute_aux_expressions`: left-hand side and right-hand side). For the
-projections, $L_W$ is a mass matrix.
+projections, $L_W$ is a mass matrix. The left-hand side must be linear in $W$, but it may depend on the
+state and the coefficients: the potential vorticity of the CF `upwind_v: false` variant has
+$L_W(x)\,q = (\hat q, h\, q)$. We write $R_W(x, W;\theta) = L_W(x;\theta)\,W - g(x;\theta)$ for the
+auxiliary residual.
 
 (ts-rk)=
 ## Explicit Runge–Kutta methods
@@ -45,14 +48,15 @@ $x_{n+1} = N(x_n;\theta)$ as
 
 \begin{aligned}
 \xi_i &= x_n + \Delta t \sum_{j<i} A_{ij} F_j, \qquad t_i = t_n + c_i \Delta t,\\
-L_W\, W_i &= g(\xi_i; \theta),\\
+L_W(\xi_i; \theta)\, W_i &= g(\xi_i; \theta),\\
 M F_i &= f(\xi_i, W_i; \theta),\\
 x_{n+1} &= x_n + \Delta t \sum_i b_i F_i .
 \end{aligned}
 ```
 
-Each stage is two linear solves with constant operators: one for the auxiliary variables and one mass
-solve for the stage derivative $F_i$. The methods selectable with `timestepping.method` are:
+Each stage is two linear solves: one for the auxiliary variables and one mass solve for the stage derivative
+$F_i$. The mass matrix is constant; the auxiliary operator is constant except for state-dependent left-hand
+sides, which are reassembled for every solve (see {ref}`ts-implementation`). The methods selectable with `timestepping.method` are:
 
 | `method` | Stages | Order | $c$ | $b$ |
 | --- | --- | --- | --- | --- |
@@ -99,15 +103,18 @@ $(\partial N/\partial x)^T\lambda_{n+1}$ and $(\partial N/\partial\theta)^T\lamb
 $$
 \begin{aligned}
 M\mu_i &= \Delta t\, b_i\, M\lambda_{n+1} + \sum_{j>i}\Big(\frac{\partial f_j}{\partial F_i}\Big)^T\mu_j
-          + \sum_{j>i}\Big(\frac{\partial g_j}{\partial F_i}\Big)^T\nu_j,\\
-M_W\nu_i &= \Big(\frac{\partial f_i}{\partial W_i}\Big)^T\mu_i,\\
-r^\lambda_n &= \sum_i \Big(\frac{\partial f_i}{\partial x}\Big)^T\mu_i + \Big(\frac{\partial g_i}{\partial x}\Big)^T\nu_i,
+          - \sum_{j>i}\Big(\frac{\partial R_{W,j}}{\partial F_i}\Big)^T\nu_j,\\
+L_W(\xi_i;\theta)^T\nu_i &= \Big(\frac{\partial f_i}{\partial W_i}\Big)^T\mu_i,\\
+r^\lambda_n &= \sum_i \Big(\frac{\partial f_i}{\partial x}\Big)^T\mu_i - \Big(\frac{\partial R_{W,i}}{\partial x}\Big)^T\nu_i,
 \qquad
-r^\theta_n = \sum_i \Big(\frac{\partial f_i}{\partial \theta}\Big)^T\mu_i + \Big(\frac{\partial g_i}{\partial \theta}\Big)^T\nu_i,
+r^\theta_n = \sum_i \Big(\frac{\partial f_i}{\partial \theta}\Big)^T\mu_i - \Big(\frac{\partial R_{W,i}}{\partial \theta}\Big)^T\nu_i,
 \end{aligned}
 $$
 
-and $\lambda_n = \lambda_{n+1} + M^{-1} r^\lambda_n$. The partial derivatives are not written by hand: they
+and $\lambda_n = \lambda_{n+1} + M^{-1} r^\lambda_n$. The derivatives of the auxiliary equations are those of
+the full residual $R_W = L_W W - g$, so a state-dependent left-hand side is differentiated as well (for a
+constant $L_W$, $-\partial R_W/\partial x = \partial g/\partial x$), and the auxiliary adjoint solve uses the
+transpose of the actual auxiliary operator. The partial derivatives are not written by hand: they
 are `ufl.derivative`s of the stage forms. The forward stages are first recomputed from the stored state $x_n$
 (or restored, see {ref}`ts-reuse`).
 
@@ -117,7 +124,7 @@ the stages forward with tangent stage values:
 
 $$
 \dot\xi_i = w_n + \Delta t\sum_{j<i} A_{ij}\dot F_j,\quad
-L_W\dot W_i = \frac{\partial g}{\partial\xi}\dot\xi_i + \frac{\partial g}{\partial\theta}\dot\theta,\quad
+L_W\dot W_i = -\frac{\partial R_W}{\partial\xi}\dot\xi_i - \frac{\partial R_W}{\partial\theta}\dot\theta,\quad
 M\dot F_i = \frac{\partial f}{\partial\xi}\dot\xi_i + \frac{\partial f}{\partial W}\dot W_i + \frac{\partial f}{\partial\theta}\dot\theta,
 $$
 
@@ -153,8 +160,11 @@ derivatives of these residuals, and the tangent-linear and second-order forms ar
 derivatives (`directional_derivative`). The second-order forms are built lazily, on the first tangent or
 second-order call, so a plain simulation pays nothing for them.
 
-**Solves.** Every equation of an explicit step is affine in its unknown, with a constant operator (the mass
-matrix of the unknown's space, or the auxiliary left-hand side). Each is an
+**Solves.** Every equation of an explicit step is affine in its unknown, with an operator that is the mass
+matrix of the unknown's space, or the auxiliary operator $L_W$ (or its transpose for $\nu_i$, $\dot\nu_i$).
+An auxiliary operator that depends on the state, the stage values, the coefficients or the time
+(`_operator_is_constant`, for example the $(\hat q, h\,q)$ of the CF q variant) cannot be factored once: its
+solves use a `LinearVariationalSolver` that reassembles the operator on every solve. All other solves are an
 {py:class}`~dimswe.assembly.AffineSolver`: one assembly of the residual at zero, then one solve with a shared,
 factored operator. The factorizations are cached on the model ({py:func}`~dimswe.assembly.shared_mass_solver`),
 so all stages, adjoints and sub-integrators of a step share one factorization per operator. With
@@ -163,6 +173,16 @@ of repeated assemblies use {py:class}`~dimswe.assembly.PersistentAssembler`. Eac
 the plain Firedrake solve on its first uses and falls back to it if they disagree. The PETSc options of each
 solve are looked up by name in {py:data}`~dimswe.parameters.overall_solver_parameters` (`erkstage-f` for
 the stage derivatives, `erkstage-aux` for the auxiliary stages, and so on).
+
+**Essential walls.** With essential CF faces (walls, $v\cdot n = F\cdot n = 0$; see {ref}`metri-boundaries`)
+the model provides homogeneous `DirichletBC`s for $v$ (`Model.get_essential_bcs`, on the state space) and for
+$F$ (`get_essential_aux_bcs`, on the auxiliary space). The stage solves are then constrained: $M F_i = f_i$
+becomes $M_{bc} F_i = P f_i$, with the constrained rows of the operator replaced by the identity and those of
+the right-hand side zeroed ({py:class}`~dimswe.assembly.MassSolver`), and the same for the auxiliary solves.
+The discrete adjoint of a constrained solve is the same constrained solve with homogeneous conditions, so
+$\mu_i$, $\nu_i$ and the tangent and second-order stage solves use the same conditions. The $\lambda$
+increments and the step update are unconstrained: the constrained entries of $x_n$ are carried unchanged, and
+`Model.initialize` (and the initial-condition parameter map of the optimization) zero them initially.
 
 **Stage storage.** The integrators keep their stage values in internal Functions; `reset_internal_vars`
 zeroes them, and the optimization calls it before every step so that every evaluation is repeatable.
@@ -185,7 +205,10 @@ Both store exactly the values the solves would produce, so the results are uncha
 
 - Only explicit tableaux are implemented; the incomplete classes `KGRK2`, `KGRK3`, `SOMEDIRK` and
   `SOMEIMPLICITRK` cannot be constructed (see {doc}`../known_bugs`).
-- The adjoint steps treat the auxiliary left-hand side $L_W$ as the auxiliary mass matrix $M_W$, which holds
-  for the projections and Laplacians the current models use.
+- The auxiliary left-hand side must be linear in $W$ (a nonlinear one raises `NotImplementedError`), and $g$
+  must not depend on $W$. State-dependent left-hand sides are reassembled on every solve, which is slower than
+  the shared factorizations.
+- Essential boundary conditions are walls only (homogeneous); time-dependent data would need a lifting and an
+  end-of-step reset (see `TODO-diff-forms.md`).
 - With iterative stage solvers, recomputed stages match the forward pass only to the solver tolerance, so the
   derivatives are exact only to that tolerance. The Taylor tests use direct solvers.

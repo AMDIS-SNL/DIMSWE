@@ -38,6 +38,8 @@ act on, and the models and dynamics assembled from them.
    dimswe.entropies
    dimswe.dynamics
    dimswe.dissipation
+   dimswe.advection
+   dimswe.advection_config
 
 Discretization and physics
 --------------------------
@@ -52,10 +54,13 @@ outside the geometric-mechanics framework.
 
    dimswe.meshes
    dimswe.transport_operators
+   dimswe.dg_forms
+   dimswe.metriplectic_bcs
    dimswe.ufl_helpers
    dimswe.bernstein
    dimswe.assembly
    dimswe.initial_conditions
+   dimswe.advection_initial_conditions
    dimswe.physics
    dimswe.positivity
 
@@ -137,6 +142,7 @@ Plotting routines for saved runs (``plot_model.py``).
 
    dimswe.plotting.plotting
    dimswe.plotting.plot_adv_dens
+   dimswe.plotting.plot_advection
    dimswe.plotting.plot_maxwell
    dimswe.plotting.plot_elliptic
 
@@ -165,4 +171,5 @@ together.
    workflows.compare_optimizers
    workflows.profile_hvp
    workflows.elliptic_convergence
+   workflows.advection_convergence
    workflows.elliptic_solver_scaling
