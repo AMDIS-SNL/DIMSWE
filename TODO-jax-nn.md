@@ -672,11 +672,15 @@ are not repeated):
   - **Velocity features rejected.** Unknown keys are rejected, with a message that the kinetic
     energy is never learned.
   - **Residual at init.** It equals the analytic model.
-  - **Energy conservation.** A short RK4 run conserves a learned (teacher) energy as well as the
-    analytic run conserves its own: the drift is within a factor 10, at dt and dt/2. A
-    convergence-rate version (drift falling as dt⁴) was tried and dropped: the analytic CF
-    model's drift only halved with dt (1.05e-8 → 5.3e-9 over 6 × 800 s). So it is not RK4's
-    time error alone, which is worth understanding separately (see Open questions).
+  - **Energy conservation.** The semi-discrete system conserves a learned energy exactly, for any
+    network: testing the `B_h` projection with `q = ∂h/∂t` gives `⟨B_h, ∂h/∂t⟩ = d/dt ∫_P e dx_P`,
+    and the same for `S`. So over a fixed time the drift of a short RK4 run is time error: the
+    test checks that it shrinks when dt is halved (ratio ≤ 0.75, dt 400 → 200), for a teacher
+    energy and for the analytic model. Two other versions were dropped:
+    - drift falling as dt⁴: the analytic CF model's drift only halved with dt (see Open
+      questions);
+    - within a factor 10 of the analytic drift: the teacher's drift was 25× the analytic one at
+      dt 800, plausibly because it changes the waves, not a consistency problem.
 - *Physics* (`test_neural_physics.py`):
   - **JAX copy of the analytic rates.** `PhysicsRate.__call__` is patched before the build;
     the rates-mode operators then give the `ThreeWayPhysics` sources (CF, LP, branch-switching
