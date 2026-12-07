@@ -672,10 +672,11 @@ are not repeated):
   - **Velocity features rejected.** Unknown keys are rejected, with a message that the kinetic
     energy is never learned.
   - **Residual at init.** It equals the analytic model.
-  - **Energy conservation.** Replaced "a short RK4 run conserves energy as well as the analytic
-    run" by a sharper statement: over a fixed time, halving dt cuts the energy drift by more
-    than 8 (RK4: 16), for the learned (teacher) energy as for the analytic one. An energy
-    projection inconsistent with B would leave a drift that does not shrink with dt.
+  - **Energy conservation.** A short RK4 run conserves a learned (teacher) energy as well as the
+    analytic run conserves its own: the drift is within a factor 10, at dt and dt/2. A
+    convergence-rate version (drift falling as dt⁴) was tried and dropped: the analytic CF
+    model's drift only halved with dt (1.05e-8 → 5.3e-9 over 6 × 800 s). So it is not RK4's
+    time error alone, which is worth understanding separately (see Open questions).
 - *Physics* (`test_neural_physics.py`):
   - **JAX copy of the analytic rates.** `PhysicsRate.__call__` is patched before the build;
     the rates-mode operators then give the `ThreeWayPhysics` sources (CF, LP, branch-switching
@@ -804,6 +805,15 @@ third order the HVP of a learned Hamiltonian needs (`e'''`, `test_higher_derivat
 - JAX stays an optional dependency. Analytic runs must not import it.
 
 ## Open questions
+
+- **Energy drift of the analytic metriplectic models.** The docs state that the semi-discrete
+  system conserves energy for any upwinding, so an explicit RK4 run should drift by O(dt⁴) over
+  a fixed time. In the CF double vortex of `tests/mtswe-cf.cfg` (6×6, order 2, `alpha_s: 1`,
+  `upwind_v: true`), the relative drift over 4800 s went only from 1.05e-8 (dt 800) to 5.3e-9
+  (dt 400). Possible causes to check: something first order in dt in the stepping (for example
+  a lagged auxiliary quantity), solver tolerances, or a conservation property that does not
+  hold with these upwinding settings. It does not affect the learned components, whose energy
+  consistency the JAX-analytic tests check exactly.
 
 - Whether the spike (section 1) passes on Firedrake `main`. If item 1 fails there, use the
   fallback in section 1 (explicit higher-derivative assembly methods).
