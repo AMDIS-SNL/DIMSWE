@@ -3,7 +3,8 @@
 The detection logic is tested with fake modules in sys.modules (an entry of None makes a module
 unimportable), so these tests run without Firedrake or JAX and cover both the supported layout
 (Firedrake main and UFL main) and the unsupported one (Firedrake 2026.10.0 with UFL 2026.2.x).
-A last test checks, in a subprocess, that the analytic models do not import dimswe.ml.
+Subprocess tests check that the analytic models do not import dimswe.ml, and that building a
+learned component on an unsupported install raises the explanation without importing JAX.
 """
 
 import importlib
@@ -115,3 +116,53 @@ def test_operator_module_refuses_unsupported_install(monkeypatch):
     monkeypatch.delitem(sys.modules, 'dimswe.ml.pointwise_operator', raising=False)
     with pytest.raises(compat.IncompatibleFiredrakeError, match="Analytic models are not affected"):
         importlib.import_module('dimswe.ml.pointwise_operator')
+
+
+_BUILD_UNSUPPORTED = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import firedrake  # noqa: F401
+import dimswe.ml.compat as compat
+
+jax_before = 'jax' in sys.modules
+# an unsupported install, whatever this one is
+compat.learned_components_problems = lambda: ['UFL 2026.2.0 records external-operator derivatives at the form level']
+from tests.gradient_helpers import build_model
+try:
+    build_model(sys.argv[2])
+except compat.IncompatibleFiredrakeError as error:
+    assert 'Analytic models are not affected' in str(error), str(error)
+else:
+    raise AssertionError('building a learned component did not raise IncompatibleFiredrakeError')
+heavy = [m for m in sys.modules if m.startswith('dimswe.ml.') and m != 'dimswe.ml.compat']
+assert not heavy, heavy
+assert jax_before or 'jax' not in sys.modules, 'jax was imported'
+"""
+
+
+@pytest.mark.parametrize("component", ["hamiltonian", "physics"])
+def test_building_learned_component_on_unsupported_install_raises_before_jax(tmp_path, component):
+    """A model with a learned component fails at build time with the explanation, importing no JAX.
+
+    Runs in a fresh interpreter with the check faked to report an unsupported stack, so it is
+    meaningful on any install (and checks that nothing but dimswe.ml.compat was imported).
+    """
+    pytest.importorskip("firedrake")
+    import yaml
+
+    if component == "hamiltonian":
+        with open("tests/mtswe-cf.cfg") as handle:
+            parameters = yaml.safe_load(handle)
+        parameters["model"]["hamiltonian"] = "tswe-nn"
+        parameters["neural_hamiltonian"] = {"hidden": [4], "treat_as_coeffs": False}
+    else:
+        with open("tests/mtswe-cf-physics.cfg") as handle:
+            parameters = yaml.safe_load(handle)
+        parameters["model"]["forcing_terms"] = ["neuralthreewayphysics"]
+        parameters["timestepping"]["termlist"] = [["model"], ["neuralthreewayphysics"]]
+        parameters["neuralthreewayphysics"] = {"hidden": [4], "gamma_r": 0.001, "qprecip": 0.0001, "L": 10.0,
+                                               "treat_as_coeffs": False}
+    cfg = tmp_path / f"{component}.cfg"
+    cfg.write_text(yaml.safe_dump(parameters), encoding="utf-8")
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    subprocess.run([sys.executable, "-I", "-c", _BUILD_UNSUPPORTED, repo, str(cfg)], check=True, cwd=repo)

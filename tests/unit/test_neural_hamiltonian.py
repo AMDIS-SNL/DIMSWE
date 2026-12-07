@@ -11,7 +11,12 @@
   - the flux (F or u) never contains a network: the kinetic energy is not learned;
   - the energy statistics (total energy and the modelled energy part);
   - weights files;
-  - Taylor tests of the gradient in [residual_scale, weights].
+  - Taylor tests of the gradient in [residual_scale, weights];
+  - a "JAX-analytic" energy (hS/2, or hS/2 + S b, written in JAX and evaluated by the learned
+    Hamiltonian's operators) gives the analytic Hamiltonian's functional derivatives, energy and
+    trajectory to round-off, for both brackets and both energy parts;
+  - the energy drift of a short RK4 run with a learned energy falls at the RK4 rate as dt is
+    halved, as the analytic model's does (the semi-discrete system conserves the learned energy).
 - ICNN densities are convex in (h, S) (JAX only).
 """
 
@@ -23,10 +28,11 @@ import yaml
 
 pytest.importorskip("firedrake")
 
-from firedrake import Function, TestFunction, assemble, derivative  # noqa: E402
+from firedrake import Function, SpatialCoordinate, TestFunction, assemble, cos, derivative, pi, sin  # noqa: E402
 from ufl.algorithms.analysis import extract_type  # noqa: E402
 from ufl.core.external_operator import ExternalOperator  # noqa: E402
 
+from dimswe.hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP  # noqa: E402
 from dimswe.logger import EmptyLogger  # noqa: E402
 from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
 from dimswe.models import AdvDensH1Model, split_hamiltonian_name  # noqa: E402
@@ -53,7 +59,7 @@ BASE_CFGS = {'cf': 'tests/mtswe-cf.cfg', 'lp': 'tests/mtswe-lp.cfg'}
 H0, G = 750.0, 9.80616  # DoubleVortex
 
 
-def write_cfg(tmp_path, bracket='cf', hamiltonian='tswe-nn', block=None, num_steps=3, name=None):
+def write_cfg(tmp_path, bracket='cf', hamiltonian='tswe-nn', block=None, num_steps=3, name=None, dt=None):
     """Write a metriplectic double-vortex cfg (from tests/mtswe-{cf,lp}.cfg) and return its path.
 
     Args:
@@ -62,11 +68,14 @@ def write_cfg(tmp_path, bracket='cf', hamiltonian='tswe-nn', block=None, num_ste
         block: the neural_hamiltonian block (omitted when None).
         num_steps: timestepping.num_steps.
         name: file name (default from the other arguments).
+        dt: timestepping.dt (default: the base cfg's).
     """
     with open(BASE_CFGS[bracket]) as handle:
         parameters = yaml.safe_load(handle)
     parameters['model']['hamiltonian'] = hamiltonian
     parameters['timestepping']['num_steps'] = num_steps
+    if dt is not None:
+        parameters['timestepping']['dt'] = dt
     if block is not None:
         parameters['neural_hamiltonian'] = dict(block)
     path = tmp_path / (name or f"{hamiltonian}-{bracket}.cfg")
@@ -328,6 +337,126 @@ def test_gradient_in_weights_without_coefficients(tmp_path):
     _, remainders, rates = assert_repeatable(run_test)
     print(remainders, rates)
     assert_taylor_convergence(rates)
+
+
+def jax_analytic_energy(monkeypatch):
+    """Make every learned energy density the analytic one, written in JAX (call before building).
+
+    hS/2 for (h, S) features (energy_part internal) and hS/2 + S b for (h, S, b) (potential); the
+    network and its weights are ignored. Everything downstream (the operators and their feature
+    derivatives B_h, B_S, the forms, the timestepper) runs unchanged on this density, so it must
+    reproduce the analytic Hamiltonian. Built with architecture mlp, so the whole modelled energy
+    is the operator's.
+    """
+    from dimswe.ml.energies import LearnedEnergyDensity
+
+    def analytic(self, z, theta):
+        """hS/2 (+ S b) at one point."""
+        density = z[0] * z[1] / 2.
+        return density + z[1] * z[2] if self.n_features == 3 else density
+
+    monkeypatch.setattr(LearnedEnergyDensity, '__call__', analytic)
+
+
+ANALYTIC_HAMILTONIANS = {'cf': ThermalShallowWater_Hamiltonian_CF, 'lp': ThermalShallowWater_Hamiltonian_LP}
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket", ["cf", "lp"])
+@pytest.mark.parametrize("energy_part", ["internal", "potential"])
+def test_jax_analytic_energy_reproduces_analytic_hamiltonian(tmp_path, monkeypatch, bracket, energy_part):
+    """Functional derivatives (F or u, B_h, B_S) and the total energy match the analytic Hamiltonian.
+
+    The topography is nonzero, so the S b term (analytic for internal, learned for potential) is
+    tested. The learned terms are integrated on the point-space measure, the analytic ones on
+    spaces.dx; both are exact for these polynomial integrands, so the match is to round-off.
+    """
+    jax_analytic_energy(monkeypatch)
+    setup = build_model(write_cfg(tmp_path, bracket, block=block(energy_part=energy_part, architecture='mlp',
+                                                                 treat_as_coeffs=False)))
+    learned = setup.model.dynamics.hamiltonian
+    analytic = ANALYTIC_HAMILTONIANS[bracket](setup.model.dynamics.vars, setup.model.spaces)
+    X, Y = SpatialCoordinate(setup.model.mesh)
+    L = setup.model.initcond.Lx
+    topography = 30.0 * sin(2 * pi * X / L) * cos(2 * pi * Y / L)
+    for hamiltonian in (learned, analytic):
+        hamiltonian.bottom_topography.interpolate(topography)
+
+    state, xhats = standalone_state(setup)
+    dx = setup.model.spaces.dx
+    learned_expressions, analytic_expressions = {}, {}
+    learned.compute_dfdx_expressions(state, None, None, xhats, learned_expressions)
+    analytic.compute_dfdx_expressions(state, None, None, xhats, analytic_expressions)
+    for name, (_, rhs) in analytic_expressions.items():
+        expected = assemble(rhs).dat.data_ro
+        got = assemble(learned_expressions[name][1]).dat.data_ro
+        assert np.allclose(got, expected, rtol=0, atol=1e-12 * np.max(np.abs(expected))), name
+    expected_energy = assemble(analytic.compute_total_energy(state) * dx)
+    assert np.isclose(assemble(learned.total_energy_form(state, None, dx)), expected_energy, rtol=1e-12)
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket, energy_part", [("cf", "internal"), ("lp", "potential")])
+def test_jax_analytic_energy_reproduces_analytic_trajectory(tmp_path, monkeypatch, bracket, energy_part):
+    """The JAX-analytic learned model integrates like the analytic model (RK4, two steps)."""
+    jax_analytic_energy(monkeypatch)
+    nsteps = 2
+    finals = []
+    for hamiltonian, extra in (('tswe', None), ('tswe-nn', block(energy_part=energy_part, architecture='mlp',
+                                                                treat_as_coeffs=False))):
+        setup = build_model(write_cfg(tmp_path, bracket, hamiltonian=hamiltonian, block=extra))
+        xns, xn_subs, tns = create_states(setup.model, nsteps)
+        compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
+        finals.append(flat(xns[nsteps][0]))
+    assert np.allclose(finals[1], finals[0], rtol=0, atol=1e-11 * np.max(np.abs(finals[0])))
+
+
+def energy_drift(cfg, steps, teacher=None):
+    """Relative change of the total energy over a run of the given number of steps.
+
+    teacher: (seed, scale) of a random last layer for the learned energy (None: as built).
+    """
+    from dimswe.ml.weights import get_weights, set_weights
+
+    setup = build_model(cfg)
+    hamiltonian = setup.model.dynamics.hamiltonian
+    if teacher is not None:
+        theta = hamiltonian.network.with_random_output_layer(get_weights(hamiltonian.weights), *teacher)
+        set_weights(hamiltonian.weights, theta)
+    xns, xn_subs, tns = create_states(setup.model, steps)
+    compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, steps, setup.dt, setup.x0, setup.t0)
+    dx = setup.model.spaces.dx
+    energy = [assemble(hamiltonian.total_energy_form(xn_subs[k], setup.coeff_sub or None, dx)) for k in (0, steps)]
+    return abs(energy[1] - energy[0]) / abs(energy[0])
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket", ["cf", "lp"])
+def test_learned_energy_drift_converges_at_rk4_rate(tmp_path, bracket):
+    """Over a fixed time, halving dt cuts the energy drift by about 2^4, for the learned as for the analytic energy.
+
+    The semi-discrete system conserves the discrete energy for any upwinding (docs, metriplectic
+    conservation properties), learned or not, because the projected B are its exact variational
+    derivatives; the drift is then RK4's time error. A projection inconsistent with the energy
+    would leave a drift that does not shrink with dt. The learned energy is a residual network
+    with a random last layer (a "teacher", 20 % or so of the analytic B_h variation).
+    """
+    steps, dt = 6, 800.0
+    learned_block = block(residual_scale=1.0e-3, treat_as_coeffs=False, hidden=[8])
+    drifts = {}
+    for label, hamiltonian, extra, teacher in (('analytic', 'tswe', None, None),
+                                               ('learned', 'tswe-nn', learned_block, (11, 1.0))):
+        drifts[label] = [energy_drift(write_cfg(tmp_path, bracket, hamiltonian=hamiltonian, block=extra, dt=dt / k,
+                                                num_steps=steps * k, name=f"{label}-{k}.cfg"), steps * k, teacher)
+                         for k in (1, 2)]
+    print(drifts)
+    for label, (coarse, fine) in drifts.items():
+        if coarse < 1e-12:
+            continue  # at round-off: nothing to measure
+        assert fine < coarse / 8.0, f"{label} energy drift {coarse:.3e} -> {fine:.3e}: not RK4's time error"
 
 
 # ---------------------------------------------------------------------------------------------

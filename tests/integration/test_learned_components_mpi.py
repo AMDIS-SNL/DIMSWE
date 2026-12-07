@@ -1,0 +1,167 @@
+"""Parallel smoke tests of the learned components (marked mpi; run with ``mpiexec -n 2 pytest -m mpi``).
+
+A serial reference cannot be computed inside an mpiexec run, so these compare quantities that do
+not depend on the partition (as tests/integration/test_elliptic_iterative_solvers.py does):
+
+- a JAX copy of the analytic energy (hS/2) or of the analytic rates, run through the learned
+  Hamiltonian or physics, integrates exactly like the analytic model on the same partition; a
+  wrong treatment of quadrature-point values across ranks would break the match;
+- the gradient in the network weights passes a Taylor test on 2 ranks. The weights are
+  replicated on every rank and their gradient is a sum over the ranks' points, so a missing or
+  doubled reduction would fail it.
+
+Skipped in serial and where learned components are unsupported.
+"""
+
+import numpy as np
+import pytest
+import yaml
+
+pytest.importorskip("firedrake")
+
+from firedrake import COMM_WORLD  # noqa: E402
+
+from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
+from dimswe.optimize import compute_states, create_states  # noqa: E402
+from tests.gradient_helpers import (  # noqa: E402
+    assert_repeatable,
+    assert_taylor_convergence,
+    build_model,
+    flat,
+    reduced_taylor_test,
+    setup_problem,
+)
+
+_PROBLEMS = learned_components_problems()
+pytestmark = [
+    pytest.mark.mpi,
+    pytest.mark.jax,
+    pytest.mark.skipif(bool(_PROBLEMS), reason="learned components unsupported here: "
+                       + (incompatibility_message(_PROBLEMS) if _PROBLEMS else "")),
+]
+
+
+@pytest.fixture(autouse=True)
+def parallel_only():
+    """Skip in serial."""
+    if COMM_WORLD.size < 2:
+        pytest.skip("run with mpiexec -n 2 pytest -m mpi")
+
+
+def shared_tmp(tmp_path):
+    """A directory every rank sees (rank 0's tmp_path), for cfg files."""
+    return type(tmp_path)(COMM_WORLD.bcast(str(tmp_path), root=0))
+
+
+def write_cfg(directory, base, name, change):
+    """Write base with change(parameters) applied, on rank 0, and return the path on every rank."""
+    path = directory / name
+    if COMM_WORLD.rank == 0:
+        with open(base) as handle:
+            parameters = yaml.safe_load(handle)
+        change(parameters)
+        path.write_text(yaml.safe_dump(parameters), encoding="utf-8")
+    COMM_WORLD.barrier()
+    return str(path)
+
+
+def final_state(cfg, nsteps=2):
+    """The rank-local values of the state after nsteps."""
+    setup = build_model(cfg)
+    xns, xn_subs, tns = create_states(setup.model, nsteps)
+    compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
+    return flat(xns[nsteps][0])
+
+
+def assert_same_trajectory(learned, analytic):
+    """The global maximum difference is at round-off relative to the global maximum value."""
+    difference = COMM_WORLD.allreduce(float(np.max(np.abs(learned - analytic), initial=0.0)), op=max_op())
+    scale = COMM_WORLD.allreduce(float(np.max(np.abs(analytic), initial=0.0)), op=max_op())
+    assert scale > 0 and difference <= 1e-11 * scale, (difference, scale)
+
+
+def max_op():
+    """MPI.MAX."""
+    from mpi4py import MPI
+    return MPI.MAX
+
+
+def test_jax_analytic_energy_in_parallel(tmp_path, monkeypatch):
+    """The learned Hamiltonian with a JAX hS/2 integrates like tswe on 2 ranks."""
+    from dimswe.ml.energies import LearnedEnergyDensity
+
+    monkeypatch.setattr(LearnedEnergyDensity, '__call__', lambda self, z, theta: z[0] * z[1] / 2.)
+    directory = shared_tmp(tmp_path)
+
+    def learned(parameters):
+        """tswe-nn with a fully learned internal energy."""
+        parameters['model']['hamiltonian'] = 'tswe-nn'
+        parameters['neural_hamiltonian'] = {'architecture': 'mlp', 'hidden': [4], 'treat_as_coeffs': False}
+
+    def analytic(parameters):
+        """tswe."""
+        parameters['model']['hamiltonian'] = 'tswe'
+
+    assert_same_trajectory(final_state(write_cfg(directory, 'tests/mtswe-cf.cfg', 'learned.cfg', learned)),
+                           final_state(write_cfg(directory, 'tests/mtswe-cf.cfg', 'analytic.cfg', analytic)))
+
+
+def test_jax_analytic_rates_in_parallel(tmp_path, monkeypatch):
+    """neuralthreewayphysics with JAX analytic rates integrates like threewayphysics on 2 ranks."""
+    import jax.numpy as jnp
+
+    from dimswe.ml.rates import PhysicsRate
+
+    with open('tests/mtswe-cf-physics.cfg') as handle:
+        base = yaml.safe_load(handle)
+    dt = float(base['timestepping']['dt'])
+    gamma_r, qprecip, L = (float(base['threewayphysics'][name]) for name in ('gamma_r', 'qprecip', 'L'))
+
+    def analytic_rate(self, z, theta):
+        """The analytic ThreeWayPhysics rate of this component, before the caps."""
+        qv, qc, q_sat = z[0], z[1], z[5]
+        gamma_v = 1. / (1. + q_sat * 20. * L)
+        rates = (jnp.maximum(0.0, gamma_v * (qv - q_sat) / dt), jnp.maximum(0.0, gamma_v * (q_sat - qv) / dt),
+                 jnp.maximum(0.0, gamma_r * (qc - qprecip) / dt))
+        return rates[self.component]
+
+    monkeypatch.setattr(PhysicsRate, '__call__', analytic_rate)
+    directory = shared_tmp(tmp_path)
+
+    def learned(parameters):
+        """neuralthreewayphysics in rates mode, in place of threewayphysics."""
+        parameters['model']['forcing_terms'] = ['neuralthreewayphysics']
+        parameters['timestepping']['termlist'] = [['model'], ['neuralthreewayphysics']]
+        parameters['neuralthreewayphysics'] = {'mode': 'rates', 'hidden': [4], 'L': L, 'gamma_r': gamma_r,
+                                               'qprecip': qprecip, 'treat_as_coeffs': False}
+
+    assert_same_trajectory(final_state(write_cfg(directory, 'tests/mtswe-cf-physics.cfg', 'learned.cfg', learned)),
+                           final_state('tests/mtswe-cf-physics.cfg'))
+
+
+def test_weight_gradient_in_parallel(tmp_path):
+    """Taylor test of the gradient in the energy network's weights on 2 ranks (no coefficients)."""
+    directory = shared_tmp(tmp_path)
+
+    def learned(parameters):
+        """tswe-nn, residual, weights as the only parameters."""
+        parameters['model']['hamiltonian'] = 'tswe-nn'
+        parameters['neural_hamiltonian'] = {'hidden': [8], 'seed': 3, 'residual_scale': 0.05,
+                                            'treat_as_coeffs': False}
+
+    setup = setup_problem(3, obs_steps=[1, 3], cfg=write_cfg(directory, 'tests/mtswe-cf.cfg', 'weights.cfg', learned))
+    model = setup.model
+    rng = np.random.default_rng(9)  # the same on every rank, like the replicated weights
+    x = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
+    assert np.allclose(COMM_WORLD.bcast(x, root=0), x), "the weights must be replicated"
+    scale = np.abs(x) + 1.0e-2
+    direction = rng.standard_normal(x.size)
+    eps_list = list(2.5e-3 * 0.5 ** np.arange(6))
+
+    def run_test():
+        make_problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale)
+        return reduced_taylor_test(make_problem, direction, eps_list=eps_list)
+
+    _, remainders, rates = assert_repeatable(run_test)
+    print(remainders, rates)
+    assert_taylor_convergence(rates)

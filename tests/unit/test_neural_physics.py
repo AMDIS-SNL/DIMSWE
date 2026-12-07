@@ -4,6 +4,8 @@
 - NeuralThreeWayPhysics (Firedrake main; skipped elsewhere with the reason):
   - the residual mode with a zero last layer gives exactly the ThreeWayPhysics sources, in a
     state that switches every branch;
+  - a JAX copy of the analytic rates, evaluated by the rates-mode operators, gives the
+    ThreeWayPhysics sources too (both brackets), and the same trajectory;
   - total water is conserved with random weights, in both modes;
   - one Euler physics step keeps vapour and cloud water nonnegative with large learned rates;
   - coefficients (per mode) and network weights in the parameter vector, and weights files;
@@ -142,6 +144,73 @@ def test_residual_starts_at_analytic_physics(tmp_path, bracket):
     scale = np.max(np.abs(analytic_sources))
     assert scale > 0
     assert np.allclose(learned_sources, analytic_sources, rtol=0, atol=1e-12 * scale)
+
+
+def jax_analytic_rates(monkeypatch, parameters):
+    """Make the rates-mode network rates the analytic ThreeWayPhysics rates, in JAX (call before building).
+
+    Condensation, evaporation and autoconversion before the caps, from the features
+    (qv, qc, qr, s, h, q_sat, b), with gamma_r, qprecip and L from the neuralthreewayphysics block
+    and tau = dt; the network and its weights are ignored. The caps, sources and measure of
+    NeuralThreeWayPhysics then run unchanged on these rates, so the term must reproduce
+    ThreeWayPhysics.
+    """
+    import jax.numpy as jnp
+
+    from dimswe.ml.rates import PhysicsRate
+
+    block_values = parameters[NAME]
+    dt = float(parameters['timestepping']['dt'])
+    gamma_r, qprecip, L = (float(block_values[name]) for name in ('gamma_r', 'qprecip', 'L'))
+
+    def analytic(self, z, theta):
+        """The analytic rate of this component at one point."""
+        qv, qc, q_sat = z[0], z[1], z[5]
+        gamma_v = 1. / (1. + q_sat * 20. * L)  # beta2 / g = L
+        rates = (jnp.maximum(0.0, gamma_v * (qv - q_sat) / dt), jnp.maximum(0.0, gamma_v * (q_sat - qv) / dt),
+                 jnp.maximum(0.0, gamma_r * (qc - qprecip) / dt))
+        return rates[self.component]
+
+    monkeypatch.setattr(PhysicsRate, '__call__', analytic)
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket", ["cf", "lp"])
+def test_jax_analytic_rates_reproduce_three_way_physics(tmp_path, monkeypatch, bracket):
+    """JAX analytic rates through the rates-mode operators give the ThreeWayPhysics sources."""
+    cfg = write_cfg(tmp_path, bracket, mode='rates', treat_as_coeffs=False)
+    with open(cfg) as handle:
+        jax_analytic_rates(monkeypatch, yaml.safe_load(handle))
+    setup = build_model(cfg)
+    model = setup.model
+    learned = physics_term(model)
+    analytic = ThreeWayPhysics(setup.parameters, model.dynamics.vars, model.spaces, model.initcond)
+    x_split, xhats = branch_switching_state(model)
+    learned_sources = flat(assemble(learned.rhs(x_split, setup.t0, None, xhats)))
+    analytic_sources = flat(assemble(analytic.rhs(x_split, setup.t0, None, xhats)))
+    scale = np.max(np.abs(analytic_sources))
+    assert scale > 0
+    assert np.allclose(learned_sources, analytic_sources, rtol=0, atol=1e-12 * scale)
+
+
+@needs_learned_components
+@pytest.mark.jax
+def test_jax_analytic_rates_reproduce_three_way_physics_trajectory(tmp_path, monkeypatch):
+    """The JAX-analytic rates model integrates like the threewayphysics model (LieSplit, two steps)."""
+    from dimswe.optimize import compute_states, create_states
+
+    cfg = write_cfg(tmp_path, 'cf', mode='rates', treat_as_coeffs=False)
+    with open(cfg) as handle:
+        jax_analytic_rates(monkeypatch, yaml.safe_load(handle))
+    nsteps = 2
+    finals = []
+    for path in (BASE_CFGS['cf'], cfg):
+        setup = build_model(path)
+        xns, xn_subs, tns = create_states(setup.model, nsteps)
+        compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
+        finals.append(flat(xns[nsteps][0]))
+    assert np.allclose(finals[1], finals[0], rtol=0, atol=1e-11 * np.max(np.abs(finals[0])))
 
 
 @needs_learned_components

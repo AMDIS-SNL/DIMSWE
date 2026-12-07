@@ -646,6 +646,57 @@ Integration (`tests/integration/`):
   `weights_file`. Configs are validated (unknown architecture or mode, missing jax → clear error).
 - One `mpi`-marked smoke test: a 2-rank forward step with a neural Hamiltonian matches serial.
 
+**Status: done.** What section 7 asked for, and where it is (the items marked done above
+are not repeated):
+
+- *Gate on components.* `test_learned_components_compat.py::test_building_learned_component_on_unsupported_install_raises_before_jax`
+  builds a model with `tswe-nn` and one with `neuralthreewayphysics` in a fresh interpreter,
+  with the gate faked to report an unsupported stack. It checks for
+  `IncompatibleFiredrakeError` with the explanation, that nothing but `dimswe.ml.compat` was
+  imported, and that no JAX was. It runs on any install, the release included.
+- *`test_jax_pointwise_operator.py` items.* All are in `test_ml_pointwise_operator.py`:
+  forward, `replace` with RK stage expressions, JVP and VJP actions, second and third
+  derivatives, the θ derivative, the Jacobian matrix, and `PersistentAssembler`. `AffineSolver`
+  is exercised by every timestepping test with a learned component (the mass solves of
+  steps 3–6).
+- *`test_networks.py`.* Covered by `test_ml_networks.py`; `MLP.with_random_output_layer` is
+  checked by the end-to-end twin (the teacher differs from the analytic start).
+- *Hamiltonian* (`test_neural_hamiltonian.py`):
+  - **JAX-analytic.** `LearnedEnergyDensity.__call__` is patched to hS/2 (+ S b) before the
+    model is built, so the operators, their feature derivatives, the forms and the
+    timestepper all run on it unchanged. Then `F`/`u`, `B_h`, `B_S` and the total energy equal
+    the analytic Hamiltonian's to round-off (CF, LP × internal, potential, with nonzero
+    topography), and the RK4 trajectory equals the analytic one.
+  - **θ-independence of the kinetic part.** The flux form contains no external operator.
+  - **Velocity features rejected.** Unknown keys are rejected, with a message that the kinetic
+    energy is never learned.
+  - **Residual at init.** It equals the analytic model.
+  - **Energy conservation.** Replaced "a short RK4 run conserves energy as well as the analytic
+    run" by a sharper statement: over a fixed time, halving dt cuts the energy drift by more
+    than 8 (RK4: 16), for the learned (teacher) energy as for the analytic one. An energy
+    projection inconsistent with B would leave a drift that does not shrink with dt.
+- *Physics* (`test_neural_physics.py`):
+  - **JAX copy of the analytic rates.** `PhysicsRate.__call__` is patched before the build;
+    the rates-mode operators then give the `ThreeWayPhysics` sources (CF, LP, branch-switching
+    state) and the same LieSplit trajectory.
+  - **Residual at init.** It equals the analytic physics.
+  - **Water conservation and positivity.** Both are tested.
+- *Hamiltonian coefficients.* In `test_parameter_plumbing.py` (ordering, bounds, scaling, mixing
+  with forcing terms, Taylor test).
+- *Gradient Taylor tests.* For every component, in coefficients and weights, weights alone, and
+  weights without any coefficient, with `assert_repeatable`. HVP tests wait for HVPs with
+  network weights (section 3).
+- *Integration.* `test_learned_workflow_end_to_end.py`: a teacher twin through optimize_params
+  (the loss decreases; `result.yaml` and `history.csv` record the networks), validate, pretrain
+  (a loadable `weights_file`), and a weights-only job. Config validation is in the unit tests.
+- *MPI.* `test_learned_components_mpi.py` (`mpiexec -n 2 pytest -m mpi`, CI's mpi job on main). A
+  serial reference cannot be computed inside an mpiexec run, so it checks partition-independent
+  statements instead of "matches serial", as the existing elliptic MPI test does:
+  - the JAX-analytic energy and the JAX-analytic rates integrate like the analytic models on 2
+    ranks;
+  - the weight gradient passes a Taylor test on 2 ranks. The weights are replicated and their
+    gradient is a sum over the ranks, so a missing or doubled reduction would fail it.
+
 ## 8. Documentation
 
 - `docs/sphinx/theory/neural_operators.md`: the pointwise-operator design (symbolic
