@@ -15,8 +15,8 @@
   - a "JAX-analytic" energy (hS/2, or hS/2 + S b, written in JAX and evaluated by the learned
     Hamiltonian's operators) gives the analytic Hamiltonian's functional derivatives, energy and
     trajectory to round-off, for both brackets and both energy parts;
-  - the energy drift of a short RK4 run with a learned energy shrinks when dt is halved (the
-    semi-discrete system conserves it exactly, so the drift is time error).
+  - with centered fluxes, the energy drift of a short RK4 run with a learned energy shrinks when
+    dt is halved (the semi-discrete system conserves it, so the drift is time error).
 - ICNN densities are convex in (h, S) (JAX only).
 """
 
@@ -59,7 +59,8 @@ BASE_CFGS = {'cf': 'tests/mtswe-cf.cfg', 'lp': 'tests/mtswe-lp.cfg'}
 H0, G = 750.0, 9.80616  # DoubleVortex
 
 
-def write_cfg(tmp_path, bracket='cf', hamiltonian='tswe-nn', block=None, num_steps=3, name=None, dt=None):
+def write_cfg(tmp_path, bracket='cf', hamiltonian='tswe-nn', block=None, num_steps=3, name=None, dt=None,
+              alpha_s=None):
     """Write a metriplectic double-vortex cfg (from tests/mtswe-{cf,lp}.cfg) and return its path.
 
     Args:
@@ -69,6 +70,8 @@ def write_cfg(tmp_path, bracket='cf', hamiltonian='tswe-nn', block=None, num_ste
         num_steps: timestepping.num_steps.
         name: file name (default from the other arguments).
         dt: timestepping.dt (default: the base cfg's).
+        alpha_s: spatial-discretization.alpha_s, the facet upwinding weight (default: the base
+            cfg's 1, full upwinding; 0 is centered).
     """
     with open(BASE_CFGS[bracket]) as handle:
         parameters = yaml.safe_load(handle)
@@ -76,6 +79,8 @@ def write_cfg(tmp_path, bracket='cf', hamiltonian='tswe-nn', block=None, num_ste
     parameters['timestepping']['num_steps'] = num_steps
     if dt is not None:
         parameters['timestepping']['dt'] = dt
+    if alpha_s is not None:
+        parameters['spatial-discretization']['alpha_s'] = alpha_s
     if block is not None:
         parameters['neural_hamiltonian'] = dict(block)
     path = tmp_path / (name or f"{hamiltonian}-{bracket}.cfg")
@@ -441,34 +446,34 @@ def energy_drift(cfg, steps, teacher=None):
 @pytest.mark.jax
 @pytest.mark.parametrize("bracket", ["cf", "lp"])
 def test_learned_energy_drift_shrinks_with_dt(tmp_path, bracket):
-    """The energy drift of a short RK4 run with a learned energy shrinks when dt is halved.
+    """With centered fluxes, the energy drift of a short RK4 run with a learned energy is time error.
 
-    The semi-discrete system conserves the learned energy exactly, for any network. Testing the
-    B_h projection with q = dh/dt (in B_h's space) gives
-    <B_h, dh/dt> = int_P de/dh dh/dt dx_P = d/dt int_P e dx_P, and the same for S. So the drift
-    over a fixed time is time-discretization error and must shrink with dt. A learned B
-    inconsistent with the learned energy would add a drift that does not shrink with dt.
+    For any network, the semi-discrete brackets conserve the learned energy as they conserve
+    the analytic one. Testing the B_h projection with q = dh/dt (in B_h's space) gives
+    <B_h, dh/dt> = int_P de/dh dh/dt dx_P = d/dt int_P e dx_P, and the same for S. So with centered
+    fluxes (alpha_s 0) the drift over a fixed time must shrink with dt. A learned B inconsistent
+    with the learned energy would leave a drift that does not.
 
-    The learned energy is a residual network with a random last layer (a "teacher", 20 % or so of
-    the analytic B_h variation). Its drift is larger than the analytic model's (2.6e-7 against
-    1.05e-8 over 6 x 800 s, CF), plausibly because it changes the waves. So the analytic run is
-    only a sanity check of the setup, not a bound. The drift does not fall at RK4's rate here: the
-    analytic CF model's only halved with dt (see the plan's open questions), so the check is a
-    ratio of at most 0.75.
+    The test is centered because with full upwinding (alpha_s 1, the test cfgs' setting) the
+    analytic model's drift over 4800 s did not shrink with dt (1.05e-8, 5.30e-9, 5.56e-9 at
+    dt 800, 400, 200): the upwinded semi-discrete system itself changes the energy there (see
+    the plan's open questions). The learned energy is a residual network with a random last
+    layer (a "teacher"); the analytic run checks the setup.
     """
-    steps, dt = 12, 400.0
+    steps, dt = 6, 800.0
     learned_block = block(residual_scale=1.0e-3, treat_as_coeffs=False, hidden=[8])
     drifts = {}
     for label, hamiltonian, extra, teacher in (('analytic', 'tswe', None, None),
                                                ('learned', 'tswe-nn', learned_block, (11, 1.0))):
         drifts[label] = [energy_drift(write_cfg(tmp_path, bracket, hamiltonian=hamiltonian, block=extra, dt=dt / k,
-                                                num_steps=steps * k, name=f"{label}-{k}.cfg"), steps * k, teacher)
+                                                num_steps=steps * k, name=f"{label}-{k}.cfg", alpha_s=0.0),
+                                      steps * k, teacher)
                          for k in (1, 2)]
     print(drifts)
     for label, (coarse, fine) in drifts.items():
         if coarse < 1e-12:
             continue  # at round-off: nothing to measure
-        assert fine <= 0.75 * coarse, (
+        assert fine <= 0.25 * coarse, (
             f"{label} energy drift {coarse:.3e} (dt {dt}) -> {fine:.3e} (dt {dt / 2}): it does not shrink with dt")
 
 

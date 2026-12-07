@@ -674,13 +674,12 @@ are not repeated):
   - **Residual at init.** It equals the analytic model.
   - **Energy conservation.** The semi-discrete system conserves a learned energy exactly, for any
     network: testing the `B_h` projection with `q = ∂h/∂t` gives `⟨B_h, ∂h/∂t⟩ = d/dt ∫_P e dx_P`,
-    and the same for `S`. So over a fixed time the drift of a short RK4 run is time error: the
-    test checks that it shrinks when dt is halved (ratio ≤ 0.75, dt 400 → 200), for a teacher
-    energy and for the analytic model. Two other versions were dropped:
-    - drift falling as dt⁴: the analytic CF model's drift only halved with dt (see Open
-      questions);
-    - within a factor 10 of the analytic drift: the teacher's drift was 25× the analytic one at
-      dt 800, plausibly because it changes the waves, not a consistency problem.
+    and the same for `S`. So the learned energy is conserved wherever the analytic one is. The test
+    runs with centered fluxes (`alpha_s: 0`) and checks that the drift of a short RK4 run shrinks
+    when dt is halved (ratio ≤ 0.25, dt 800 → 400), for a teacher energy and for the analytic
+    model. With full upwinding the drift does not shrink with dt even for the analytic model (see
+    Open questions); there the teacher's drift was 2.6e-7 against 5.4e-9 for the analytic model,
+    at every dt.
 - *Physics* (`test_neural_physics.py`):
   - **JAX copy of the analytic rates.** `PhysicsRate.__call__` is patched before the build;
     the rates-mode operators then give the `ThreeWayPhysics` sources (CF, LP, branch-switching
@@ -810,14 +809,17 @@ third order the HVP of a learned Hamiltonian needs (`e'''`, `test_higher_derivat
 
 ## Open questions
 
-- **Energy drift of the analytic metriplectic models.** The docs state that the semi-discrete
-  system conserves energy for any upwinding, so an explicit RK4 run should drift by O(dt⁴) over
-  a fixed time. In the CF double vortex of `tests/mtswe-cf.cfg` (6×6, order 2, `alpha_s: 1`,
-  `upwind_v: true`), the relative drift over 4800 s went only from 1.05e-8 (dt 800) to 5.3e-9
-  (dt 400). Possible causes to check: something first order in dt in the stepping (for example
-  a lagged auxiliary quantity), solver tolerances, or a conservation property that does not
-  hold with these upwinding settings. It does not affect the learned components, whose energy
-  consistency the JAX-analytic tests check exactly.
+- **Energy is not conserved by the upwinded metriplectic brackets.** The metriplectic theory
+  page ("Discrete conservation properties") says the semi-discrete system conserves energy for
+  any upwinding. In the CF double vortex of `tests/mtswe-cf.cfg` (6×6, order 2, `alpha_s: 1`,
+  `upwind_v: true`, RK4), the relative energy drift over 4800 s does not shrink with dt: 1.05e-8,
+  5.30e-9, 5.56e-9 at dt 800, 400, 200. A drift that levels off like this is a property of the
+  semi-discrete system, not of the time stepping. A residual "teacher" energy shows the same
+  behaviour at 2.6e-7. Candidates to check: the upwinded vorticity term of the CF bracket
+  (`vtilde` with `alpha`), and the upwinded momentum transport of the LP bracket (`CVLieDerivative`
+  with `alpha_s`). The conservation argument may need centered facet values there, or it may be
+  a dissipation that the docs should state. The learned-energy drift test uses centered fluxes
+  for this reason.
 
 - Whether the spike (section 1) passes on Firedrake `main`. If item 1 fails there, use the
   fallback in section 1 (explicit higher-derivative assembly methods).
