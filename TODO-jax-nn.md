@@ -675,11 +675,11 @@ are not repeated):
   - **Energy conservation.** The semi-discrete system conserves a learned energy exactly, for any
     network: testing the `B_h` projection with `q = ∂h/∂t` gives `⟨B_h, ∂h/∂t⟩ = d/dt ∫_P e dx_P`,
     and the same for `S`. So the learned energy is conserved wherever the analytic one is. The test
-    runs with centered fluxes (`alpha_s: 0`) and checks that the drift of a short RK4 run shrinks
-    when dt is halved (ratio ≤ 0.25, dt 800 → 400), for a teacher energy and for the analytic
-    model. With full upwinding the drift does not shrink with dt even for the analytic model (see
-    Open questions); there the teacher's drift was 2.6e-7 against 5.4e-9 for the analytic model,
-    at every dt.
+    uses the production setting (full upwinding) and checks that the drift of a short RK4 run
+    shrinks when dt is halved (ratio ≤ 0.25, dt 800 → 400), for a teacher energy and for the
+    analytic model. It currently fails: the analytic drift does not shrink with dt, which points
+    to a bug in the analytic discretization (see Open questions).
+    `tests/unit/test_energy_conservation.py` checks the semi-discrete energy rate directly.
 - *Physics* (`test_neural_physics.py`):
   - **JAX copy of the analytic rates.** `PhysicsRate.__call__` is patched before the build;
     the rates-mode operators then give the `ThreeWayPhysics` sources (CF, LP, branch-switching
@@ -809,17 +809,29 @@ third order the HVP of a learned Hamiltonian needs (`e'''`, `test_higher_derivat
 
 ## Open questions
 
-- **Energy is not conserved by the upwinded metriplectic brackets.** The metriplectic theory
-  page ("Discrete conservation properties") says the semi-discrete system conserves energy for
-  any upwinding. In the CF double vortex of `tests/mtswe-cf.cfg` (6×6, order 2, `alpha_s: 1`,
-  `upwind_v: true`, RK4), the relative energy drift over 4800 s does not shrink with dt: 1.05e-8,
-  5.30e-9, 5.56e-9 at dt 800, 400, 200. A drift that levels off like this is a property of the
-  semi-discrete system, not of the time stepping. A residual "teacher" energy shows the same
-  behaviour at 2.6e-7. Candidates to check: the upwinded vorticity term of the CF bracket
-  (`vtilde` with `alpha`), and the upwinded momentum transport of the LP bracket (`CVLieDerivative`
-  with `alpha_s`). The conservation argument may need centered facet values there, or it may be
-  a dissipation that the docs should state. The learned-energy drift test uses centered fluxes
-  for this reason.
+- **Bug: the metriplectic runs do not conserve energy semi-discretely.** The brackets conserve
+  energy for any upwinding (metriplectic theory page, "Discrete conservation properties"). In
+  the CF double vortex of `tests/mtswe-cf.cfg` (6×6, order 2, full upwinding, no lumped mass,
+  RK4), the relative energy drift over 4800 s does not shrink with dt: 1.05e-8, 5.30e-9, 5.56e-9
+  at dt 800, 400, 200. A residual "teacher" energy drifts by 2.6e-7 at every dt. A drift that
+  levels off like this comes from the semi-discrete system, not the time stepping.
+  - *Not the upwinding itself.* Tested with (F, B), the CF terms cancel pointwise for any
+    `alpha_s`: the density terms are `SV(F, a, B_a) − SV(F, a, B_a)`, since `atilde` does not
+    depend on the test functions, and `Fpart = F·F⊥/ρ = 0`.
+  - *Hypothesis: quadrature.* The cancelling integrands are rational (`a/ρ`, `F·F⊥/ρ`,
+    `atilde/ρ_avg`), so not integrated exactly. Without lumped mass the measures are plain `dx`
+    and `dS` (`meshes.py`, `_build_measures`). Firedrake assembles a mixed form block by block,
+    with a quadrature degree estimated per block, and the cancelling terms sit in different
+    blocks (velocity block tested with F, density blocks tested with B_a). Different degrees
+    leave a quadrature error, independent of dt; a learned energy's richer B fields would make
+    it larger. With lumped mass all forms use one GLL rule, so this would not happen.
+  - *Test.* `tests/unit/test_energy_conservation.py` computes `dH/dt = H'(x0)[f(x0)]` from one
+    Euler step (no time error), for CF and LP, analytic and learned, lumped and not. If the
+    hypothesis holds, the lumped cases pass and the default-quadrature cases fail.
+  - *A fix would then be* one fixed quadrature degree for the bracket (and projection) measures
+    without lumped mass, for example `dx(degree=q)`, `dS(degree=q)` in `_build_measures`, with
+    q from the spatial-discretization block. That changes the results of every non-lumped run,
+    so it is the user's call.
 
 - Whether the spike (section 1) passes on Firedrake `main`. If item 1 fails there, use the
   fallback in section 1 (explicit higher-derivative assembly methods).

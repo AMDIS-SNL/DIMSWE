@@ -15,8 +15,8 @@
   - a "JAX-analytic" energy (hS/2, or hS/2 + S b, written in JAX and evaluated by the learned
     Hamiltonian's operators) gives the analytic Hamiltonian's functional derivatives, energy and
     trajectory to round-off, for both brackets and both energy parts;
-  - with centered fluxes, the energy drift of a short RK4 run with a learned energy shrinks when
-    dt is halved (the semi-discrete system conserves it, so the drift is time error).
+  - the energy drift of a short RK4 run with a learned energy shrinks when dt is halved, with
+    production upwinding (the semi-discrete system conserves it, so the drift is time error).
 - ICNN densities are convex in (h, S) (JAX only).
 """
 
@@ -446,19 +446,19 @@ def energy_drift(cfg, steps, teacher=None):
 @pytest.mark.jax
 @pytest.mark.parametrize("bracket", ["cf", "lp"])
 def test_learned_energy_drift_shrinks_with_dt(tmp_path, bracket):
-    """With centered fluxes, the energy drift of a short RK4 run with a learned energy is time error.
+    """The energy drift of a short RK4 run with a learned energy is time error (production upwinding).
 
-    For any network, the semi-discrete brackets conserve the learned energy as they conserve
-    the analytic one. Testing the B_h projection with q = dh/dt (in B_h's space) gives
-    <B_h, dh/dt> = int_P de/dh dh/dt dx_P = d/dt int_P e dx_P, and the same for S. So with centered
-    fluxes (alpha_s 0) the drift over a fixed time must shrink with dt. A learned B inconsistent
-    with the learned energy would leave a drift that does not.
+    The brackets conserve the energy for any upwinding, and for any network they conserve the
+    learned energy as they conserve the analytic one. Testing the B_h projection with q = dh/dt (in
+    B_h's space) gives <B_h, dh/dt> = int_P de/dh dh/dt dx_P = d/dt int_P e dx_P, and the same for
+    S. So the drift over a fixed time must shrink with dt. A learned B inconsistent with the
+    learned energy would leave a drift that does not.
 
-    The test is centered because with full upwinding (alpha_s 1, the test cfgs' setting) the
-    analytic model's drift over 4800 s did not shrink with dt (1.05e-8, 5.30e-9, 5.56e-9 at
-    dt 800, 400, 200): the upwinded semi-discrete system itself changes the energy there (see
-    the plan's open questions). The learned energy is a residual network with a random last
-    layer (a "teacher"); the analytic run checks the setup.
+    Known failure (a bug, not of the learned components): the analytic model's drift over
+    4800 s did not shrink with dt (1.05e-8, 5.30e-9, 5.56e-9 at dt 800, 400, 200), and the teacher's
+    was 2.6e-7 at every dt. tests/unit/test_energy_conservation.py checks the semi-discrete
+    energy rate directly, to locate it (see the plan's open questions). The learned energy is a
+    residual network with a random last layer (a "teacher"); the analytic run checks the setup.
     """
     steps, dt = 6, 800.0
     learned_block = block(residual_scale=1.0e-3, treat_as_coeffs=False, hidden=[8])
@@ -466,7 +466,7 @@ def test_learned_energy_drift_shrinks_with_dt(tmp_path, bracket):
     for label, hamiltonian, extra, teacher in (('analytic', 'tswe', None, None),
                                                ('learned', 'tswe-nn', learned_block, (11, 1.0))):
         drifts[label] = [energy_drift(write_cfg(tmp_path, bracket, hamiltonian=hamiltonian, block=extra, dt=dt / k,
-                                                num_steps=steps * k, name=f"{label}-{k}.cfg", alpha_s=0.0),
+                                                num_steps=steps * k, name=f"{label}-{k}.cfg"),
                                       steps * k, teacher)
                          for k in (1, 2)]
     print(drifts)
