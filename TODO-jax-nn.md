@@ -223,7 +223,7 @@ New, optional subpackage. The analytic models never import it.
 - **Derivatives** use `_ufl_expr_reconstruct_` (spike item 1):
   - feature `i`: `D_i(operands) * direction`.
   - vector `k` along an argument-free direction (a weight tangent): a **JVP operator**, with the
-    direction as an extra vector operand. The Jacobian is never formed; this was section 9's
+    direction as an extra vector operand. The Jacobian is never formed; this was section 10's
     memory item.
   - vector `k` along a direction with an `Argument`: `dot(J_k, direction)`.
 - **`parameter_gradient(form, weights)`** handles a 0-form, which may contain any operators,
@@ -236,7 +236,7 @@ New, optional subpackage. The analytic models never import it.
 Also done: the `jax` extra in `pyproject.toml`, the `jax` pytest marker, and `jax` in CI (where
 the learned-component tests skip on the release image).
 
-Not done (moved to later sections or section 9): persistent interpolators for features (a
+Not done (moved to later sections or section 10): persistent interpolators for features (a
 `Function.interpolate` per feature per evaluation for now), caching forward values per state
 version, and extruded meshes for point spaces (untested).
 
@@ -276,7 +276,7 @@ Two kinds of trainable parameters:
     (`test_theta_tangent`). The mixed second-derivative terms of the HVP *returned* in the
     weights (state–weight and weight–weight) are VJPs of JVPs of the model: the same pullback
     applied to the operators' directional derivatives. Second-order support for weights comes
-    after first-order training works (section 6).
+    after first-order training works (section 6), in section 8.
   - `save_params` / `load_params` keep the weights in `.npz` files (section 2). `result.yaml`
     records only the file path, not the weights.
 
@@ -297,7 +297,7 @@ Two kinds of trainable parameters:
 - *Gradient.* `GeneralRK` also builds `Σ_i action(rhs_Fi, μ_i) + action(rhs_Wi, μaux_i)`. Each
   adjoint step adds its weight gradient by `ParameterGradient` (JAX VJP) after the UFL
   coefficient gradient, and LieSplit sums the increments as before.
-- *Not yet.* Weight directions for tangent steps and HVPs: `set_numpy_parameters_direction`
+- *Not yet (section 8).* Weight directions for tangent steps and HVPs: `set_numpy_parameters_direction`
   rejects a nonzero weight direction, `_setup_hvp` raises, and `reduced_problem` has no `hessp`
   when the model has weights, so use L-BFGS-B. In `workflows/opt_helpers.coefficient_paths`,
   models with network weights raise (they get workflow support in section 6).
@@ -535,7 +535,7 @@ It reuses `qsat`, the topography, `get_physics_measure`, `tau_v`, `tau_r` and `d
 - **Second-order methods:** Newton-CG works unchanged, because the HVP forms are just
   `directional_derivative`s of UFL that now contain higher Jacobian operators. Add a
   `compare_optimizers.py` run of L-BFGS-B against Newton-CG on the twin problem. Cost grows with
-  `nθ` (section 9).
+  `nθ` (section 10).
 - Example cfgs: `workflows/examples/optimize_nn_hamiltonian.cfg` and
   `workflows/examples/optimize_nn_physics.cfg`, plus truth/model cfgs at the repository root
   (`tswe-nn.cfg`, `mtswe-cf-nnphysics.cfg`) and small test copies under `tests/`.
@@ -563,7 +563,8 @@ It reuses `qsat`, the topography, `get_physics_measure`, `tau_v`, `tau_r` and `d
   - `coefficient_paths` no longer rejects models with weights.
 - *Second-order methods.* Not "unchanged" as planned: section 3 left HVPs with network weights
   unimplemented, so learned specs reject HVP methods (Newton-CG with `use_hessp: false` is
-  allowed). The `compare_optimizers.py` L-BFGS-B vs Newton-CG run waits for HVPs in the weights.
+  allowed). The `compare_optimizers.py` L-BFGS-B vs Newton-CG run waits for HVPs in the weights
+  (section 8).
 - *Twin experiments.*
   - Hamiltonian: the truth is the learned model with teacher weights
     (`make_teacher_weights.py`: the block's network with a random last layer, via
@@ -685,7 +686,7 @@ are not repeated):
   with forcing terms, Taylor test).
 - *Gradient Taylor tests.* For every component, in coefficients and weights, weights alone, and
   weights without any coefficient, with `assert_repeatable`. HVP tests wait for HVPs with
-  network weights (section 3).
+  network weights (section 8).
 - *Integration.* `test_learned_workflow_end_to_end.py`: a teacher twin through optimize_params
   (the loss decreases; `result.yaml` and `history.csv` record the networks), validate, pretrain
   (a loadable `weights_file`), and a weights-only job. Config validation is in the unit tests.
@@ -697,7 +698,72 @@ are not repeated):
   - the weight gradient passes a Taylor test on 2 ranks. The weights are replicated and their
     gradient is a sum over the ranks, so a missing or doubled reduction would fail it.
 
-## 8. Documentation
+## 8. Second-order support for network weights
+
+Sections 3 and 6 stopped at first order: a model with network weights has no Hessian-vector
+products. `set_numpy_parameters_direction` rejects a nonzero weight direction, `_setup_hvp`
+raises, `reduced_problem` passes no `hessp`, and the workflow rejects second-order methods for
+learned specs. This step adds the weights to the existing forward-over-adjoint HVP, so Newton-CG
+and trust-constr can train learned components.
+
+The existing machinery covers most of it. `GeneralRK._setup_second_order` builds the tangent
+and second-order adjoint forms as `directional_derivative`s of the stage, adjoint and
+gradient residuals over (variable, direction) pairs, and coefficient directions are one of those
+pairs. A weight direction is a vector Real `Function` like the weights. A UFL derivative of a
+network operator in a weight direction is already a JVP operator
+(`test_weight_tangent_is_a_jvp_operator`), and `ParameterGradient` already differentiates forms
+that contain derivative operators (`test_gradient_of_a_derivative_form`). The kernels go to the
+third order the HVP of a learned Hamiltonian needs (`e'''`, `test_higher_derivatives`).
+
+- **Directions.**
+  - One weight-direction `Function` per network (`weights_dir`, a vector Real space like the
+    weights), owned by the timestepper next to `coeff_dir`.
+  - `set_numpy_parameters_direction` splits `[coefficients, weights]` and writes the weight part,
+    instead of rejecting it.
+  - LieSplit sets it once, as for the weights.
+- **Tangent steps.** Add the (weights, `weights_dir`) pairs to `_forward_pairs`, so the tangent
+  stage and auxiliary forms pick up the weight directions as JVP operators. No new solver: the
+  tangent systems keep their matrices; only the right-hand sides gain terms.
+- **Second-order adjoint.**
+  - The adjoint pairs already include the first-order and second-order adjoints. With the
+    weight pairs in `all_pairs`, the coefficient HVP increment (`residual_grad`'s directional
+    derivative) gains its coefficient–weight terms automatically.
+  - The HVP returned in the weights is the weight gradient of the directional derivative of
+    the adjoint-weighted residual. Build `weights_functional_dot =
+    directional_derivative(weights_functional, all_pairs)` once (step 3's `weights_functional`
+    holds `Σ_i action(rhs_Fi, μ_i) + action(rhs_Wi, μaux_i)`), and take
+    `ParameterGradient(weights_functional_dot, weights)` in `take_second_order_adjoint_step`.
+    That gives the state–weight terms (through `ẋ` and `μ̇`) and the weight–weight terms
+    (through `θ̇`) in one VJP sweep per operator.
+  - It returns next to the coefficient increment, and LieSplit sums it with `accumulate` as for
+    the gradient.
+- **Optimizer.**
+  - `_setup_hvp` no longer raises for weights.
+  - `_hvp_sweep` and `hessp` split the direction like the gradient and assemble `[coefficients,
+    weights]` HVPs.
+  - `reduced_problem` passes `full_hessp` again for models with weights. The weight-decay
+    wrapper already adds `λ v` on the weights.
+- **Workflow.**
+  - Drop the second-order rejection in `workflows/learned.check_learned_optimizer`, and its
+    tests (they become acceptance tests).
+  - Update the README's learned-components section and limitations ("first-order only").
+  - Point the examples' comments at the new options.
+- **Tests.**
+  - HVP Taylor tests (gradient differences against `hessp`, as `test_optimize_hvp.py`) in
+    weights alone, in `[coefficients, weights]` and in weights without coefficients. They cover
+    the learned Hamiltonian (CF and LP, residual and ICNN), the learned physics (both modes,
+    from the kink-free state of section 5) and the step 3 test relaxation term.
+  - Symmetry, `⟨v, H w⟩ = ⟨w, H v⟩`, in mixed coefficient and weight directions.
+  - Repeatability, as `test_optimize_hvp_repeatability.py`.
+  - A LieSplit model with weights in only one sub-integrator.
+  - A 2-rank HVP Taylor test in the weights, added to `test_learned_components_mpi.py`.
+  - The JAX-analytic models of section 7 give the analytic models' HVPs in coefficient
+    directions.
+- **Comparison.** A `compare_optimizers.py` run of L-BFGS-B against Newton-CG (and
+  trust-constr) on the Hamiltonian twin. It reports loss against wall time and evaluations per
+  iteration, which feeds the cost-versus-`nθ` profiling of section 10.
+
+## 9. Documentation
 
 - `docs/sphinx/theory/neural_operators.md`: the pointwise-operator design (symbolic
   linearization, point spaces), why energy and water conservation are kept, and the
@@ -707,7 +773,7 @@ are not repeated):
   `workflows/README.md`: pretraining, NN training examples, weights files.
 - `README.md`: the optional `jax` extra. API autosummary for `dimswe.ml`.
 
-## 9. Performance follow-ups (after correctness)
+## 10. Performance follow-ups (after correctness)
 
 - Cache each operator's forward output per operand-state version. The same `G_θ` appears in
   several forms per stage.
