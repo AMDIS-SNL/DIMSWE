@@ -454,10 +454,12 @@ def test_learned_energy_drift_shrinks_with_dt(tmp_path, bracket):
     S. So the drift over a fixed time must shrink with dt. A learned B inconsistent with the
     learned energy would leave a drift that does not.
 
-    Known failure (a bug, not of the learned components): the analytic model's drift over
-    4800 s did not shrink with dt (1.05e-8, 5.30e-9, 5.56e-9 at dt 800, 400, 200), and the teacher's
-    was 2.6e-7 at every dt. tests/unit/test_energy_conservation.py checks the semi-discrete
-    energy rate directly, to locate it (see the plan's open questions). The learned energy is a
+    This test found a bug in the analytic discretization: without lumped mass, each block of the
+    mixed form had its own estimated quadrature degree, which broke the brackets' energy
+    cancellation. The analytic drift over 4800 s did not shrink with dt (1.05e-8, 5.30e-9,
+    5.56e-9 at dt 800, 400, 200), and the teacher's was 2.6e-7 at every dt. Fixed by one degree
+    for all forms (spatial-discretization.quadrature_degree);
+    tests/unit/test_energy_conservation.py checks the semi-discrete rate. The learned energy is a
     residual network with a random last layer (a "teacher"); the analytic run checks the setup.
     """
     steps, dt = 6, 800.0

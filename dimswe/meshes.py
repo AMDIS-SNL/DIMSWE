@@ -120,6 +120,25 @@ def gauss_lobatto_legendre_cube_rule(dimension, degree):
         result = make_tensor_rule([result, line_rule])
     return result
 
+def quadrature_degree(parameters):
+    """The fixed quadrature degree of the spaces' measures without lumped mass.
+
+    spatial-discretization.quadrature_degree if given, else 3 * order: exact for the cubic
+    polynomial terms of the models (h|v|^2/2, its projections, mass matrices). One fixed degree
+    for every form keeps the brackets' energy cancellation exact (see DeRhamComplex measures).
+
+    Raises:
+        ValueError: if quadrature_degree is not a positive integer.
+    """
+    discretization = parameters['spatial-discretization']
+    degree = discretization.get('quadrature_degree')
+    if degree is None:
+        return 3 * int(discretization['order'])
+    if isinstance(degree, bool) or not isinstance(degree, int) or degree < 1:
+        raise ValueError(f"spatial-discretization.quadrature_degree must be a positive integer, got {degree!r}")
+    return degree
+
+
 def gauss_lobatto_legendre_line_rule(degree):
     """Return a GLL quadrature rule on the reference interval with degree+1 points.
 
@@ -852,7 +871,18 @@ class DeRhamComplex():
         self._build_from_table('S')
 
     def _build_measures(self, parameters):
-        """dx, dS, ds: GLL rules for Q with lump_mass, the default rules otherwise."""
+        """dx, dS, ds: GLL rules for Q with lump_mass, else one fixed quadrature degree.
+
+        Every form of a model must use the same rule for the energy argument of the brackets to
+        hold discretely. Tested with the functional derivatives, the bracket terms cancel
+        pairwise, but the cancelling integrands are rational (a/rho, F.F_perp/rho, ...) and sit in
+        different blocks of the mixed form. Firedrake assembles block by block, so with plain dx
+        and dS each block would get its own estimated degree and the cancellation would fail
+        (semi-discrete dH/dt of 1e-2 relative for CF, 2e-8 for LP;
+        tests/unit/test_energy_conservation.py). The degree is
+        spatial-discretization.quadrature_degree, default 3 * order (exact for the cubic
+        polynomial terms such as h|v|^2/2, its projections and the mass matrices).
+        """
         if parameters['spatial-discretization'].get('lump_mass', False):
             gll_rule = gauss_lobatto_legendre_cube_rule(dimension=parameters['mesh']['dim'], degree=ufl_attribute(self.CG.ufl_element(), 'degree'))
             gll_surf_rule = gauss_lobatto_legendre_cube_rule(dimension=parameters['mesh']['dim']-1, degree=ufl_attribute(self.CG.ufl_element(), 'degree'))
@@ -860,6 +890,7 @@ class DeRhamComplex():
             self.dS = dS(scheme=gll_surf_rule)
             self.ds = ds(scheme=gll_surf_rule)
         else:
-            self.dx = dx
-            self.dS = dS
-            self.ds = ds
+            degree = quadrature_degree(parameters)
+            self.dx = dx(degree=degree)
+            self.dS = dS(degree=degree)
+            self.ds = ds(degree=degree)

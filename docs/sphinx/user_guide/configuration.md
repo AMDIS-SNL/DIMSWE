@@ -115,6 +115,7 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | `order` | int | *required* | Polynomial order $r$ of the finite element spaces. |
 | `family` | string | *required* | FEEC family: `Q` (tensor product), `P-` / `P+` (simplicial trimmed / full polynomials), `S` (serendipity, 2D, $r\ge2$). `S-` is defined but rejected. See [the discrete spaces](../theory/hodge_laplacian.md#discrete-spaces) for the elements. |
 | `lump_mass` | bool | `false` | Lumped (Gauss–Lobatto–Legendre) mass matrices; `Q` family only, and not for elliptic models. |
+| `quadrature_degree` | int | $3r$ | Without `lump_mass`: the one quadrature degree of every cell and facet integral of the model (brackets, functional-derivative projections, mass matrices, energy). A single rule for all forms keeps the brackets' energy conservation exact; the default is exact for the cubic polynomial terms. Ignored with `lump_mass: true` (the GLL rule is used). |
 | `alpha_s` | float | *required* (CF, LP, `dg1limiter`) | Upwinding weight of the facet terms in the transport operators: `1` is full upwinding, `0` central fluxes. |
 | `upwind_v` | bool | *required* (CF) | Must be `true`; `false` raises `NotImplementedError`. |
 | `use_split_form` | mapping | *required* (`advdens-cf-h1`) | One bool per advected density of the H1 formulation (`h`, `S`, tracers, DG tracers): `true` uses the split (skew-symmetric) form of its advection terms. |

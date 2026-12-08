@@ -337,7 +337,11 @@ Because the diamond terms are built from the same forms as the transport terms, 
   {eq}`metri-weak` tested with $\hat v = F$ and $\hat a = B_a$. In that test the transport and diamond terms cancel
   pairwise by {eq}`metri-discrete-diamond`, for any upwinding. The vorticity and Coriolis terms vanish pointwise since
   $F\cdot F^\perp = 0$, and the LP momentum operator is antisymmetric, $\mathcal{T}_m(u, m, u) = 0$, facet terms
-  included. So $H$ is conserved by the semi-discrete Hamiltonian dynamics.
+  included. So $H$ is conserved by the semi-discrete Hamiltonian dynamics. Discretely, this needs every integral
+  to use one quadrature rule. The cancelling integrands are rational (for example $a/\rho$), so they are not
+  integrated exactly, and they sit in different blocks of the mixed form, which Firedrake assembles separately.
+  So the spaces' measures use the GLL rule with `lump_mass`, and otherwise one fixed degree
+  (`spatial-discretization.quadrature_degree`, default $3r$), never a per-block estimate.
 - **Mass.** Testing a density equation with $\hat a = 1$ gives zero, since the facet terms cancel ($n^+ = -n^-$)
   and $\nabla 1 = 0$: the integral of every density, active or inactive, is conserved.
 

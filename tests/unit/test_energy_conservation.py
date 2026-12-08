@@ -14,14 +14,15 @@ It runs with full upwinding (alpha_s 1, upwind_v, as in the test cfgs), with and
 mass, for the analytic thermal shallow-water Hamiltonian (any Firedrake) and for a learned
 residual energy with random last-layer weights (Firedrake main).
 
-Why both mass settings: with lumped mass every form uses one fixed GLL rule. Without it the
-measures are plain dx and dS, and Firedrake assembles a mixed form block by block, with a
-quadrature degree estimated per block. The terms that cancel in the energy argument are rational
-(a/rho, F.F_perp/rho, atilde/rho_avg) and sit in different blocks (the velocity block tested with
-F, the density blocks tested with B_a). So different degrees would break the cancellation by a
-quadrature error that does not depend on dt. The analytic CF run of tests/mtswe-cf.cfg has
-such an energy drift: 1.05e-8, 5.30e-9, 5.56e-9 over 4800 s at dt 800, 400, 200 (TODO-jax-nn.md,
-open questions).
+Why both mass settings: the terms that cancel in the energy argument are rational (a/rho,
+F.F_perp/rho, atilde/rho_avg) and sit in different blocks of the mixed form (the velocity block
+tested with F, the density blocks tested with B_a), which Firedrake assembles separately. So all
+forms must use one quadrature rule. With lumped mass that is the GLL rule. Without it, the
+measures used to be plain dx and dS, with a degree estimated per block. That broke the
+cancellation: relative dH/dt of 1e-2 (CF) and 2e-8 (LP), against 1e-11 lumped. It also gave an
+energy drift that did not shrink with dt (1.05e-8, 5.30e-9, 5.56e-9 over 4800 s at dt 800, 400,
+200). The spaces now use one fixed degree, spatial-discretization.quadrature_degree, default
+3 * order (dimswe.meshes.quadrature_degree).
 """
 
 import pytest
@@ -80,6 +81,16 @@ def energy_rate(cfg, teacher=None):
         direction.subfunctions[k].assign(xdot.subfunctions[k])
         contributions[name] = float(assemble(derivative(energy, x0, direction)))
     return float(assemble(derivative(energy, x0, xdot))), contributions
+
+
+def test_default_quadrature_degree_is_fixed():
+    """Without lumped mass the spaces' measures carry one fixed degree, 3 * order by default."""
+    from dimswe.meshes import quadrature_degree
+
+    assert quadrature_degree({'spatial-discretization': {'order': 2}}) == 6
+    assert quadrature_degree({'spatial-discretization': {'order': 3, 'quadrature_degree': 7}}) == 7
+    with pytest.raises(ValueError, match="positive integer"):
+        quadrature_degree({'spatial-discretization': {'order': 2, 'quadrature_degree': 0}})
 
 
 CASES = [pytest.param(bracket, learned, lump_mass, id=f"{bracket}-{'learned' if learned else 'analytic'}-"
