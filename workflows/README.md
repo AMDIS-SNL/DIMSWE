@@ -224,6 +224,7 @@ Second-order counterparts solve the same problems with Hessian-vector products. 
 |---|---|---|---|
 | `examples/optimize_coeff.cfg` | `examples/optimize_coeff_trust_constr.cfg` | `trust-constr` (handles the coefficient bounds) | `coeffs` |
 | `examples/optimize_ic_params.cfg` | `examples/optimize_ic_params_newton_cg.cfg` | `Newton-CG` (no bounds) | `ic-params` |
+| `examples/optimize_nn_hamiltonian.cfg` | `examples/optimize_nn_hamiltonian_newton_cg.cfg`, `examples/optimize_nn_hamiltonian_trust_constr.cfg` | `Newton-CG` (`use_bounds: false`), `trust-constr` | `coeffs` with network weights ([learned components](#learned-components)) |
 
 ## Step 1: truth data
 
@@ -573,7 +574,7 @@ optimizer:
 - `parameters` can list the coefficients of a learned block (for example `neuralthreewayphysics.L`, or `neural_hamiltonian.residual_scale`) like any coefficient. With trained networks, `parameters` may be empty or all fixed.
 - Network weights are unbounded. `networks.<block>.scale` sets their optimizer scaling.
 - Initial-condition targets keep the networks fixed.
-- **First-order methods only for now**: Hessian-vector products are not available for models with network weights. Second-order methods are rejected, except Newton-CG with `use_hessp: false` (finite differences of the gradient).
+- **Every optimizer method works**, second-order ones included: the Hessian-vector products cover the network weights. Their weight part is a JAX vector-Jacobian product of the directional derivative of the adjoint-weighted residual. Weight decay adds `λ v` to the weight part of each product. An HVP costs one forward tangent sweep and one combined adjoint sweep, as for coefficients, plus the networks' third derivatives for a learned energy.
 
 Outputs, in addition to the usual ones:
 
@@ -640,7 +641,6 @@ This writes `runs/pretrain/<pretrain_name>/weights.npz`, to use as the block's `
 - Checkpoints that pair a saved state with the truth mesh (`optimal_ic.h5`) must be loaded with the MPI rank count that wrote them.
 - Every state of a training window is kept in memory, so keep `window.num_steps` modest. A Hessian-vector product also keeps the tangent state of every step, which doubles this.
 - Hessian-vector products are implemented for the explicit RK and LieSplit time steppers (DIRK and implicit RK are not implemented at all). Second-order methods other than `trust-constr` cannot be used with bounds.
-- Models with learned components (network weights) are optimized with first-order methods only: their Hessian-vector products are not implemented yet.
 
 ## Notes
 

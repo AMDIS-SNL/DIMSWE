@@ -296,7 +296,7 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
     The checks use the model cfg, which is the truth cfg with the spec's model_changes (and, for
     the active components, its overrides), so the parameters of learned blocks added by
     model_changes are found. Learned components also get their networks resolved, and their
-    optimizer restrictions (no Hessian-vector products yet) checked.
+    optimizer settings (weight decay needs network weights) checked.
     """
     from workflows.learned import (
         apply_model_changes,
@@ -327,7 +327,7 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
             if section not in coefficient_sections(effective):
                 raise ValueError(f"Coefficient '{path}' belongs to inactive forcing term '{section}'")
     networks = resolve_networks(spec, effective)
-    check_learned_optimizer(spec["optimizer"], effective, HESSP_METHODS)
+    check_learned_optimizer(spec["optimizer"], effective)
     if spec["target"] == "coeffs":
         free_coefficients = [path for path, entry in spec["parameters"].items() if not entry["fixed"]]
         free_networks = [block for block, entry in networks.items() if entry["free"]]

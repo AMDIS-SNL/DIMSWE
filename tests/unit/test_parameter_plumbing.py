@@ -26,6 +26,8 @@ from tests.gradient_helpers import (  # noqa: E402
     assert_taylor_convergence,
     build_model,
     flat,
+    hessian_taylor_test,
+    reduced_hessian_taylor_test,
     reduced_taylor_test,
     setup_problem,
 )
@@ -207,17 +209,83 @@ def test_weight_gradient_is_not_zero(tmp_path, monkeypatch):
     assert np.linalg.norm(gradient[setup.model.get_coeff_size():]) > 0
 
 
+def parameter_direction(setup, x, seed, which="all"):
+    """A seeded full-space direction scaled like the parameters (weights only with which="weights")."""
+    rng = np.random.default_rng(seed)
+    direction = 0.1 * (np.abs(x) + 1.0e-2) * rng.standard_normal(x.size)
+    if which == "weights":
+        direction[:setup.model.get_coeff_size()] = 0.0
+    return direction
+
+
+HVP_EPS = list(2.5e-3 * 0.5 ** np.arange(6))
+
+
 @needs_learned_components
 @pytest.mark.jax
-def test_no_hessian_vector_products_with_network_weights(tmp_path, monkeypatch):
-    """HVPs in the network weights are not wired yet: the problem has none, and hessp says so.
+@pytest.mark.parametrize("which", ["all", "weights"])
+def test_hessp_with_network_weights(tmp_path, monkeypatch, which):
+    """Taylor test of the HVP in [coefficients, weights] (or weights alone) against gradient differences.
 
-    The coefficients still have cfg paths for the workflow (workflows.opt_helpers.coefficient_paths).
+    The model is a LieSplit with the learned relaxation in the first sub-integrator only (with the
+    model terms) and hyperviscosity in the second.
     """
     setup = learned_setup(tmp_path, monkeypatch)
     x = parameter_point(setup)
-    assert not setup.optimizer.reduced_problem(x, opt_type='coeffs').has_hessp()
-    with pytest.raises(NotImplementedError, match="network weights"):
-        setup.optimizer.hessp(x, None, np.ones_like(x))
+    full_jac = setup.optimizer.reduced_problem(x, opt_type='coeffs').full_jac
+    full_hessp = setup.optimizer.full_hessp('coeffs')
+    direction = parameter_direction(setup, x, 2, which)
+    _, remainders, rates, change = assert_repeatable(
+        lambda: hessian_taylor_test(full_jac, full_hessp, x, direction, eps_list=HVP_EPS))
+    print(remainders, rates)
+    assert_taylor_convergence(rates, remainders=remainders, change=change)
+    # the weight block of H v is not zero (the VJP path is used)
+    hv = full_hessp(x, direction)
+    assert np.linalg.norm(hv[setup.model.get_coeff_size():]) > 0
+
+
+@needs_learned_components
+@pytest.mark.jax
+def test_hessp_with_network_weights_is_symmetric(tmp_path, monkeypatch):
+    """u . (H v) = v . (H u) for mixed coefficient and weight directions."""
+    setup = learned_setup(tmp_path, monkeypatch)
+    x = parameter_point(setup)
+    full_hessp = setup.optimizer.full_hessp('coeffs')
+    u, v = parameter_direction(setup, x, 3), parameter_direction(setup, x, 4)
+    u_hv, v_hu = float(np.dot(u, full_hessp(x, v))), float(np.dot(v, full_hessp(x, u)))
+    print(u_hv, v_hu)
+    assert u_hv != 0
+    assert np.isclose(u_hv, v_hu, rtol=1e-6, atol=0.0)
+
+
+@needs_learned_components
+@pytest.mark.jax
+def test_hvp_sweep_gradient_with_network_weights_matches_jac(tmp_path, monkeypatch):
+    """The gradient returned by the combined HVP sweep equals jac, weights included."""
+    setup = learned_setup(tmp_path, monkeypatch)
+    x = parameter_point(setup)
+    expected = setup.optimizer.jac(x, None)
+    grad, _, _, _ = setup.optimizer._hvp_sweep(x, None, parameter_direction(setup, x, 5), None)
+    assert np.allclose(grad, expected, rtol=1e-10, atol=1e-10 * np.max(np.abs(expected)))
+
+
+@needs_learned_components
+@pytest.mark.jax
+def test_reduced_problem_with_network_weights_has_hessp(tmp_path, monkeypatch):
+    """ReducedProblem offers hessp with network weights, with scaling and a fixed coefficient."""
+    setup = learned_setup(tmp_path, monkeypatch)
+    x = parameter_point(setup)
+    scale = np.abs(x) + 1.0e-2
+    free = np.ones(x.size, dtype=bool)
+    free[0] = False
+
+    def make_problem():
+        """The reduced problem, with the first coefficient fixed."""
+        return setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale, free_mask=free)
+
+    direction = np.random.default_rng(6).standard_normal(int(np.count_nonzero(free))) * 0.1
+    _, remainders, rates, change = reduced_hessian_taylor_test(make_problem, direction, eps_list=HVP_EPS)
+    print(remainders, rates)
+    assert_taylor_convergence(rates, remainders=remainders, change=change)
     # the workflow names the coefficients; the weights follow them in the parameter vector
     assert coefficient_paths(setup.model) == ['hyperviscosity.s', 'hyperviscosity.c0', 'learnedrelaxation.relaxation_rate']

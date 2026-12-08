@@ -65,7 +65,7 @@ def compute_states_and_tangents(xns, tns, wns, timestepper, nsteps, dt, x0, w0, 
 
     x0 is the [x, aux] start state as for compute_states, w0 the x-space start tangent (a
     Function, or None for zero, as for coefficient-only directions), and t0 the start time. The
-    coefficient direction must already be set on the timestepper with set_numpy_coeff_direction.
+    parameter direction must already be set on the timestepper with set_numpy_parameters_direction.
     take_tangent_step also writes the forward update, so the states cost no extra forward solves.
     With checkpoint_prefix, step n restores its stage values from the slot
     (checkpoint_prefix, n) stored by compute_states instead of solving them,
@@ -990,10 +990,11 @@ class _ODEConstrainedOptimization():
             full_jac = lambda params: ic_map.backward(self.jac(None, ic_map.forward(params)[None, :], coeffs0=coeffs0))
         else:
             raise ValueError('unknown opt_type ' + str(opt_type))
-        # Hessian-vector products are always available; they cost nothing until scipy calls hessp
-        # (not yet with network weights: their second derivatives are not wired, TODO-jax-nn.md section 3)
+        # Hessian-vector products are always available (network weights included, by JAX
+        # vector-Jacobian products of their directional derivatives); they cost nothing until
+        # scipy calls hessp
         full_hessp = self.full_hessp(opt_type, coeffs0=coeffs0, ic_map=ic_map) \
-            if hasattr(self, 'full_hessp') and not self.model.has_network_weights() else None
+            if hasattr(self, 'full_hessp') else None
         return ReducedProblem(full_fun, full_jac, initial_guess, free_mask=free_mask, scaling_factors=scaling_factors, bounds=bounds, full_hessp=full_hessp)
 
     def optimize(self, initial_guess, method='L-BFGS-B', opt_type='coeffs', use_jacobian=True, coeffs0=None, gtol=1e-5, ftol=1e-5, #cg, bfgs
@@ -1244,9 +1245,6 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         Stage values, stage tangents and stage adjoints are never stored; the timestepper
         recomputes them from (x_{n-1}, w_{n-1}, lambda_n, lambda_dot_n) in every reverse step.
         """
-        if self.model.has_network_weights():
-            raise NotImplementedError("Hessian-vector products with network weights are not supported yet "
-                                      "(TODO-jax-nn.md section 3); use a first-order method such as L-BFGS-B")
         if getattr(self, '_hvp_ready', False):
             return
         with region("setup hvp"):
@@ -1261,7 +1259,7 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         self.delta_lambda_dot, _, _ = self.model.get_x_var('delta_lambda_dot')
         self.lambda_dot_source, _, _ = self.model.get_x_var('lambda_dot_source')
         self.obs_tangent_sources = [self.model.get_x_var('obs_tangent_source_' + str(step))[0] for step in self.obs_steps]
-        self.hess_coeffs = np.zeros(self.model.get_coeff_size())
+        self.hess_coeffs = np.zeros(self.model.get_parameter_size())
         self.hess_ics = np.zeros((self.objective.num_data_blocks, self.local_x_size))
 
         # second variation of the observation loss: sdot_n = d(source_form)/d(mismatch)[w_n]. For
@@ -1276,9 +1274,13 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
             solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'}, options_prefix='opt-proj-tangent')
 
     def _set_coeff_direction(self, coeffs_dir_arr):
-        """Set the timestepper coefficient direction theta_dot (None means zero)."""
-        if self.model.has_coeff():
-            self.timestepper.set_numpy_coeff_direction(coeffs_dir_arr)
+        """Set the timestepper parameter direction (None means zero).
+
+        coeffs_dir_arr is in parameter-vector order, [coefficients, network weights]; the weight
+        part becomes the model's weight directions.
+        """
+        if self.model.has_parameters():
+            self.timestepper.set_numpy_parameters_direction(coeffs_dir_arr)
 
     @timed("forward+tangent pass")
     def _compute_block_states_and_tangents(self, block_id, ics_arr, ics_dir_arr, checkpoint_prefix=None):
@@ -1350,9 +1352,10 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         # collective: every rank must call _checkpoint_matches
         reuse = self.checkpoint == 'stages' and self._checkpoint_matches(key)
         nblocks = self.objective.num_data_blocks
-        has_coeff = self.model.has_coeff()
-        grad_coeffs = np.zeros(self.model.get_coeff_size())
-        hess_coeffs = np.zeros(self.model.get_coeff_size())
+        # the coefficient blocks are in parameter-vector order, [coefficients, network weights]
+        has_coeff = self.model.has_parameters()
+        grad_coeffs = np.zeros(self.model.get_parameter_size())
+        hess_coeffs = np.zeros(self.model.get_parameter_size())
         grad_ics = np.zeros((nblocks, self.local_x_size))
         hess_ics = np.zeros((nblocks, self.local_x_size))
         self.delta_lambda.assign(0)
@@ -1474,7 +1477,8 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         elif opt_type == 'ics':
             return lambda ics, v: self.hessp(None, reshape(ics), ics_dir_arr=reshape(v), coeffs0=coeffs0)
         elif opt_type == 'coeffs+ics':
-            ncoeff = self.model.get_coeff_size()
+            # [coefficients, network weights] first, as in reduced_problem
+            ncoeff = self.model.get_parameter_size()
             return lambda x, v: self.hessp(x[:ncoeff], reshape(x[ncoeff:]), coeffs_dir_arr=v[:ncoeff], ics_dir_arr=reshape(v[ncoeff:]))
         elif opt_type == 'ic-params':
             if ic_map is None:

@@ -297,7 +297,7 @@ Two kinds of trainable parameters:
 - *Gradient.* `GeneralRK` also builds `Σ_i action(rhs_Fi, μ_i) + action(rhs_Wi, μaux_i)`. Each
   adjoint step adds its weight gradient by `ParameterGradient` (JAX VJP) after the UFL
   coefficient gradient, and LieSplit sums the increments as before.
-- *Not yet (section 8).* Weight directions for tangent steps and HVPs: `set_numpy_parameters_direction`
+- *Not yet, done in section 8.* Weight directions for tangent steps and HVPs: `set_numpy_parameters_direction`
   rejects a nonzero weight direction, `_setup_hvp` raises, and `reduced_problem` has no `hessp`
   when the model has weights, so use L-BFGS-B. In `workflows/opt_helpers.coefficient_paths`,
   models with network weights raise (they get workflow support in section 6).
@@ -564,7 +564,7 @@ It reuses `qsat`, the topography, `get_physics_measure`, `tau_v`, `tau_r` and `d
 - *Second-order methods.* Not "unchanged" as planned: section 3 left HVPs with network weights
   unimplemented, so learned specs reject HVP methods (Newton-CG with `use_hessp: false` is
   allowed). The `compare_optimizers.py` L-BFGS-B vs Newton-CG run waits for HVPs in the weights
-  (section 8).
+  (section 8). *Done in section 8: every method works, and the rejection is gone.*
 - *Twin experiments.*
   - Hamiltonian: the truth is the learned model with teacher weights
     (`make_teacher_weights.py`: the block's network with a random last layer, via
@@ -703,8 +703,7 @@ are not repeated):
 - *Hamiltonian coefficients.* In `test_parameter_plumbing.py` (ordering, bounds, scaling, mixing
   with forcing terms, Taylor test).
 - *Gradient Taylor tests.* For every component, in coefficients and weights, weights alone, and
-  weights without any coefficient, with `assert_repeatable`. HVP tests wait for HVPs with
-  network weights (section 8).
+  weights without any coefficient, with `assert_repeatable`. HVP tests came with section 8.
 - *Integration.* `test_learned_workflow_end_to_end.py`: a teacher twin through optimize_params
   (the loss decreases; `result.yaml` and `history.csv` record the networks), validate, pretrain
   (a loadable `weights_file`), and a weights-only job. Config validation is in the unit tests.
@@ -780,6 +779,64 @@ third order the HVP of a learned Hamiltonian needs (`e'''`, `test_higher_derivat
 - **Comparison.** A `compare_optimizers.py` run of L-BFGS-B against Newton-CG (and
   trust-constr) on the Hamiltonian twin. It reports loss against wall time and evaluations per
   iteration, which feeds the cost-versus-`nθ` profiling of section 10.
+
+**Status: implemented.**
+
+- *Directions.* `Dynamics.get_network_weight_directions()` creates, on first use, one direction
+  `Function` per weights `Function`, shared by all integrators like the weights.
+  `set_numpy_weight_directions` (None zeroes them) is called by
+  `TimeStepper.set_numpy_parameters_direction`, which no longer rejects weight directions.
+- *Forms.*
+  - `GeneralRK._forward_pairs` adds the (weights, direction) pairs.
+  - `directional_derivative` now also finds Functions that appear only as operands of external
+    operators (`_coefficient_ids`, through UFL's `extract_base_form_operators`), which the
+    weights do. Analytic forms are unaffected.
+  - `_build_second_order_solvers` builds `weights_functional_dot`, the directional derivative
+    of step 3's `weights_functional` over all pairs. `_weights_hvp_increment` takes its weight
+    gradient with a `ParameterGradient`.
+- *Returns.* `take_second_order_adjoint_step` returns its gradient and HVP increments in
+  parameter-vector order (`_parameter_increment`), as `take_adjoint_step` does. Results for
+  coefficient-only models are unchanged. LieSplit sums them as before.
+- *Optimizer.*
+  - `_setup_hvp` no longer raises.
+  - The HVP buffers are `get_parameter_size()` long.
+  - `_set_coeff_direction` uses `set_numpy_parameters_direction`.
+  - `full_hessp('coeffs+ics')` splits at the parameter size.
+  - `reduced_problem` always passes `full_hessp`.
+- *Workflow.* `check_learned_optimizer` only checks weight decay. The README states that every
+  method works. Two second-order twin examples: `optimize_nn_hamiltonian_newton_cg.cfg`
+  (`use_bounds: false`) and `optimize_nn_hamiltonian_trust_constr.cfg`. Each differs from the
+  L-BFGS-B example only in the name and optimizer section, for `compare_optimizers.sh`.
+- *Tests* (all HVP Taylor tests compare gradient differences, from eps 2.5e-3, run twice):
+  - `test_parameter_plumbing.py`, with the relaxation term in the first LieSplit sub-integrator
+    only:
+    - HVP Taylor tests in `[coefficients, weights]` and in weights alone, with a nonzero weight
+      block;
+    - symmetry in mixed directions;
+    - the HVP sweep's gradient against `jac`;
+    - the reduced problem's `hessp` with scaling and a fixed coefficient.
+  - `test_neural_hamiltonian.py`:
+    - HVP Taylor and symmetry for CF internal and LP potential in `[residual_scale, weights]`,
+      for weights alone, and for a model without coefficients;
+    - initial-state HVPs of the JAX-analytic energy equal the analytic model's (CF, LP). This
+      exercises the operators' second and third feature derivatives.
+  - `test_neural_physics.py`: HVP Taylor and symmetry, residual (CF) and rates (LP) modes, from
+    the kink-free state. The weights are in the second LieSplit sub-integrator only.
+  - `test_learned_workflow.py`: second-order methods are accepted for learned specs, and the
+    new examples are checked.
+  - `test_learned_workflow_end_to_end.py`: a Newton-CG job uses HVPs (`nhvp > 0`) and trains
+    the weights.
+  - `test_learned_components_mpi.py`: a 2-rank HVP Taylor test in the weights, with the same
+    HVP on every rank.
+- *Deviations from the list above.*
+  - The JAX-analytic HVP check uses initial-state directions: the JAX-analytic models have no
+    coefficients, and these directions go through the operators' second and third derivatives
+    as well.
+  - ICNN energies have no time-stepping HVP test. A fully learned random ICNN changes the
+    dynamics too much for a 3-step test. Their derivatives go through the same generic kernels,
+    tested to third order in `test_ml_kernels.py`.
+  - The L-BFGS-B vs Newton-CG/trust-constr comparison is set up (examples and command) but not
+    run here.
 
 ## 9. Documentation
 

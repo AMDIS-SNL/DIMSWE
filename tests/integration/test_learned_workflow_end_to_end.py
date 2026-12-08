@@ -7,7 +7,9 @@ weights (make_teacher_weights: the residual network with a random last layer). T
    weight decay and a gradient check: the loss decreases, the weights files and result.yaml
    network entries are written, and optimal.cfg points at the optimal weights;
 2. validate reruns the trained model from optimal.cfg's weights;
-3. pretrain_nn fits an mlp energy to the analytic hS/2 on the truth states.
+3. pretrain_nn fits an mlp energy to the analytic hS/2 on the truth states;
+4. a job whose only parameters are the weights, and a Newton-CG job, which uses
+   Hessian-vector products in the weights (TODO-jax-nn.md section 8).
 
 Serial, and skipped where learned components are unsupported.
 """
@@ -171,3 +173,30 @@ def test_weights_only_job(truth_run, tmp_path, monkeypatch):
     assert result["parameters"] == {}
     assert result["networks"]["neural_hamiltonian"]["free"]
     assert result["final_loss"] <= result["initial_loss"]
+
+
+def test_second_order_job_with_network_weights(truth_run, tmp_path, monkeypatch):
+    """A Newton-CG job on the twin: Hessian-vector products in the network weights are used."""
+    from workflows import optimize_params
+    from workflows.common import dump_yaml
+
+    run_dir, _ = truth_run
+    spec = {
+        "optimization_name": "newton",
+        "truth": {"runs": [str(run_dir)]},
+        "target": "coeffs",
+        "model_changes": {"overrides": {"neural_hamiltonian.weights_file": None}},
+        "window": {"start_index": 0, "num_steps": NUM_STEPS},
+        "losses": [{"type": "final"}],
+        "optimizer": {"method": "Newton-CG", "use_bounds": False, "maxiter": 2},
+        "output_root": str(tmp_path / "opt"),
+    }
+    spec_path = tmp_path / "optimize.cfg"
+    dump_yaml(spec, spec_path)
+    run_main(monkeypatch, optimize_params, spec_path)
+
+    result = yaml.safe_load((tmp_path / "opt" / "newton" / "truth__final" / "result.yaml").read_text())
+    assert result["optimizer"]["method"] == "Newton-CG"
+    assert result["optimizer"]["hessp_used"] and result["optimizer"]["nhvp"] > 0
+    assert result["final_loss"] <= result["initial_loss"]
+    assert result["networks"]["neural_hamiltonian"]["change_norm"] > 0

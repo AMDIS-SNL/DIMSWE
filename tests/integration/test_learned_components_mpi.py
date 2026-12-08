@@ -6,9 +6,9 @@ not depend on the partition (as tests/integration/test_elliptic_iterative_solver
 - a JAX copy of the analytic energy (hS/2) or of the analytic rates, run through the learned
   Hamiltonian or physics, integrates exactly like the analytic model on the same partition; a
   wrong treatment of quadrature-point values across ranks would break the match;
-- the gradient in the network weights passes a Taylor test on 2 ranks. The weights are
-  replicated on every rank and their gradient is a sum over the ranks' points, so a missing or
-  doubled reduction would fail it.
+- the gradient and the Hessian-vector product in the network weights pass Taylor tests on 2
+  ranks. The weights are replicated on every rank and their gradient and HVP are sums over the
+  ranks' points, so a missing or doubled reduction would fail them.
 
 Skipped in serial and where learned components are unsupported.
 """
@@ -28,6 +28,7 @@ from tests.gradient_helpers import (  # noqa: E402
     assert_taylor_convergence,
     build_model,
     flat,
+    hessian_taylor_test,
     reduced_taylor_test,
     setup_problem,
 )
@@ -165,3 +166,29 @@ def test_weight_gradient_in_parallel(tmp_path):
     _, remainders, rates = assert_repeatable(run_test)
     print(remainders, rates)
     assert_taylor_convergence(rates)
+
+
+def test_weight_hessp_in_parallel(tmp_path):
+    """Taylor test of the HVP in the energy network's weights on 2 ranks (no coefficients)."""
+    directory = shared_tmp(tmp_path)
+
+    def learned(parameters):
+        """tswe-nn, residual, weights as the only parameters."""
+        parameters['model']['hamiltonian'] = 'tswe-nn'
+        parameters['neural_hamiltonian'] = {'hidden': [8], 'seed': 3, 'residual_scale': 0.05,
+                                            'treat_as_coeffs': False}
+
+    setup = setup_problem(3, obs_steps=[1, 3], cfg=write_cfg(directory, 'tests/mtswe-cf.cfg', 'hvp.cfg', learned))
+    model = setup.model
+    rng = np.random.default_rng(10)  # the same on every rank, like the replicated weights
+    x = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
+    direction = 0.1 * (np.abs(x) + 1.0e-2) * rng.standard_normal(x.size)
+    full_jac = setup.optimizer.reduced_problem(x, opt_type='coeffs').full_jac
+    full_hessp = setup.optimizer.full_hessp('coeffs')
+    hv = full_hessp(x, direction)
+    assert np.allclose(COMM_WORLD.bcast(hv, root=0), hv), "the weight HVP must be the same on every rank"
+    eps_list = list(2.5e-3 * 0.5 ** np.arange(6))
+    _, remainders, rates, change = assert_repeatable(
+        lambda: hessian_taylor_test(full_jac, full_hessp, x, direction, eps_list=eps_list))
+    print(remainders, rates)
+    assert_taylor_convergence(rates, remainders=remainders, change=change)

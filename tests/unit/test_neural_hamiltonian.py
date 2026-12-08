@@ -11,7 +11,8 @@
   - the flux (F or u) never contains a network: the kinetic energy is not learned;
   - the energy statistics (total energy and the modelled energy part);
   - weights files;
-  - Taylor tests of the gradient in [residual_scale, weights];
+  - Taylor tests of the gradient in [residual_scale, weights], and of the Hessian-vector product
+    (with symmetry), weights alone and without coefficients included;
   - a "JAX-analytic" energy (hS/2, or hS/2 + S b, written in JAX and evaluated by the learned
     Hamiltonian's operators) gives the analytic Hamiltonian's functional derivatives, energy and
     trajectory to round-off, for both brackets and both energy parts;
@@ -46,6 +47,7 @@ from tests.gradient_helpers import (  # noqa: E402
     assert_taylor_convergence,
     build_model,
     flat,
+    hessian_taylor_test,
     reduced_taylor_test,
     setup_problem,
 )
@@ -344,6 +346,48 @@ def test_gradient_in_weights_without_coefficients(tmp_path):
     assert_taylor_convergence(rates)
 
 
+HVP_EPS = list(2.5e-3 * 0.5 ** np.arange(6))
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket, energy_part, which", [
+    ("cf", "internal", "all"), ("lp", "potential", "all"), ("cf", "internal", "weights"),
+    ("lp", "internal", "no-coefficients"),
+])
+def test_hessp_in_residual_scale_and_weights(tmp_path, bracket, energy_part, which):
+    """Taylor test of the HVP against gradient differences, with symmetry, for the learned energy.
+
+    which: "all" ([residual_scale, weights]), "weights" (a weight-only direction) or
+    "no-coefficients" (treat_as_coeffs false: the weights are the whole parameter vector). The
+    HVP of a learned energy uses the networks' third derivatives.
+    """
+    extra = block(energy_part=energy_part, treat_as_coeffs=(which != "no-coefficients"))
+    setup = setup_problem(3, obs_steps=[1, 3], cfg=write_cfg(tmp_path, bracket, block=extra))
+    model = setup.model
+    rng = np.random.default_rng(12)
+    weights = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
+    coeffs = flat(setup.coeff) * 1.05 if model.has_coeff() else np.zeros(0)
+    x = np.concatenate([coeffs, weights])
+    full_jac = setup.optimizer.reduced_problem(x, opt_type='coeffs').full_jac
+    full_hessp = setup.optimizer.full_hessp('coeffs')
+
+    def direction(seed):
+        """A seeded direction scaled like the parameters."""
+        d = 0.1 * (np.abs(x) + 1.0e-2) * np.random.default_rng(seed).standard_normal(x.size)
+        if which == "weights":
+            d[:coeffs.size] = 0.0
+        return d
+
+    _, remainders, rates, change = assert_repeatable(
+        lambda: hessian_taylor_test(full_jac, full_hessp, x, direction(13), eps_list=HVP_EPS))
+    print(remainders, rates)
+    assert_taylor_convergence(rates, remainders=remainders, change=change)
+    u, v = direction(14), direction(15)
+    u_hv, v_hu = float(np.dot(u, full_hessp(x, v))), float(np.dot(v, full_hessp(x, u)))
+    assert u_hv != 0 and np.isclose(u_hv, v_hu, rtol=1e-6, atol=0.0), (u_hv, v_hu)
+
+
 def jax_analytic_energy(monkeypatch):
     """Make every learned energy density the analytic one, written in JAX (call before building).
 
@@ -421,6 +465,30 @@ def test_jax_analytic_energy_reproduces_analytic_trajectory(tmp_path, monkeypatc
         compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
         finals.append(flat(xns[nsteps][0]))
     assert np.allclose(finals[1], finals[0], rtol=0, atol=1e-11 * np.max(np.abs(finals[0])))
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket", ["cf", "lp"])
+def test_jax_analytic_energy_reproduces_analytic_hvp(tmp_path, monkeypatch, bracket):
+    """Initial-state HVPs of the JAX-analytic learned model equal the analytic model's.
+
+    They involve the operators' second and third feature derivatives (through the tangent and
+    second-order adjoint forms), which must reproduce those of hS/2 exactly.
+    """
+    jax_analytic_energy(monkeypatch)
+    results = []
+    for hamiltonian, extra in (('tswe', None), ('tswe-nn', block(architecture='mlp', treat_as_coeffs=False))):
+        setup = setup_problem(2, obs_steps=[1, 2], cfg=write_cfg(tmp_path, bracket, hamiltonian=hamiltonian,
+                                                                 block=extra, name=f"{hamiltonian}-hvp.cfg"))
+        x0 = flat(setup.x0[0])
+        rng = np.random.default_rng(16)
+        direction = 0.01 * (np.abs(x0) + 1e-3 * np.max(np.abs(x0))) * rng.standard_normal(x0.size)
+        hessp = setup.optimizer.full_hessp('ics', coeffs0=setup.coeff)
+        results.append(np.asarray(hessp(x0 * 1.01, direction)))
+    scale = np.max(np.abs(results[0]))
+    assert scale > 0
+    assert np.allclose(results[1], results[0], rtol=0, atol=1e-9 * scale)
 
 
 def energy_drift(cfg, steps, teacher=None):

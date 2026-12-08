@@ -215,6 +215,8 @@ class Dynamics():
                 self.network_weights.append(weights)
                 self.network_weight_names.append(_owner_label(owner) + '.' + name)
         self.weights_size = sum(_real_size(weights) for weights in self.network_weights)
+        # tangent / Hessian directions of the weights, created on first use
+        self._weight_directions = None
 
     def get_coefficient_owners(self):
         """Return the parameter owners that own scalar coefficients, in coefficient order."""
@@ -531,6 +533,38 @@ class Dynamics():
         for weights in self.network_weights:
             size = _real_size(weights)
             set_weights(weights, values[offset:offset + size])
+            offset += size
+
+    def get_network_weight_directions(self):
+        """Return one direction Function per network weights Function (created on first use).
+
+        The directions live in the weights' vector Real spaces and are shared by every time
+        integrator, like the weights. They hold the weight part of a tangent / Hessian-vector
+        product direction (TimeStepper.set_numpy_parameters_direction).
+        """
+        if self._weight_directions is None:
+            from firedrake import Function
+            self._weight_directions = [Function(weights.function_space(), name=weights.name() + '_direction')
+                                       for weights in self.network_weights]
+        return list(self._weight_directions)
+
+    def set_numpy_weight_directions(self, values):
+        """Set the weight directions from one 1-D array (layout of get_numpy_weights); None zeroes them."""
+        if not self.network_weights:
+            return
+        directions = self.get_network_weight_directions()
+        if values is None:
+            for direction in directions:
+                direction.assign(0)
+            return
+        values = np.asarray(values, dtype=float).reshape(-1)
+        if values.size != self.weights_size:
+            raise ValueError("got " + str(values.size) + " weight direction values, the model has " + str(self.weights_size))
+        from .ml.weights import set_weights
+        offset = 0
+        for direction in directions:
+            size = _real_size(direction)
+            set_weights(direction, values[offset:offset + size])
             offset += size
 
     def get_parameter_size(self):

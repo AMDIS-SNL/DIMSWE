@@ -1,6 +1,6 @@
 """Workflow support for learned components (TODO-jax-nn.md section 6), without running a model.
 
-Spec handling (model_changes, networks, second-order restrictions, weight decay), the
+Spec handling (model_changes, networks, second-order methods, weight decay), the
 learned-model cfg used for optimization and validation, history columns, the weight-decay
 wrapper and the pretraining spec. Everything here is pure Python and runs on any install.
 """
@@ -99,16 +99,14 @@ def test_networks_default_to_trained_for_coeffs_and_fixed_for_initial_conditions
         resolve_networks({"target": "coeffs", "networks": normalize_network_specs({"neuralthreewayphysics": {}})}, truth)
 
 
-def test_second_order_methods_are_rejected_with_network_weights():
-    """No Hessian-vector products with network weights yet; Newton-CG with finite differences is allowed."""
+def test_second_order_methods_are_allowed_with_network_weights():
+    """Hessian-vector products cover network weights, so every method passes; weight decay needs weights."""
     truth = tswe_nn_truth()
     for method in HESSP_METHODS:
-        with pytest.raises(ValueError, match="not available for models with network weights"):
-            check_learned_optimizer({**DEFAULT_OPTIMIZER, "method": method}, truth, HESSP_METHODS)
-    check_learned_optimizer({**DEFAULT_OPTIMIZER, "method": "Newton-CG", "use_hessp": False}, truth, HESSP_METHODS)
-    check_learned_optimizer({**DEFAULT_OPTIMIZER, "method": "trust-constr"}, physics_truth(), HESSP_METHODS)
+        check_learned_optimizer({**DEFAULT_OPTIMIZER, "method": method}, truth)
+    check_learned_optimizer({**DEFAULT_OPTIMIZER, "method": "trust-constr", "weight_decay": 1e-3}, truth)
     with pytest.raises(ValueError, match="model has none"):
-        check_learned_optimizer({**DEFAULT_OPTIMIZER, "weight_decay": 1e-3}, physics_truth(), HESSP_METHODS)
+        check_learned_optimizer({**DEFAULT_OPTIMIZER, "weight_decay": 1e-3}, physics_truth())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -132,13 +130,28 @@ def test_physics_example_spec_against_its_truth():
         check_spec_against_truth(spec, physics_truth())
 
 
-def test_spec_with_learned_components_rejects_hessian_vector_products(tmp_path):
-    """trust-constr with the learned Hamiltonian fails at the truth check, with the remedy."""
+def test_spec_with_learned_components_accepts_second_order_methods(tmp_path):
+    """trust-constr (Hessian-vector products) with the learned Hamiltonian passes the truth check."""
     text = (EXAMPLES / "optimize_nn_hamiltonian.cfg").read_text(encoding="utf-8")
+    assert "method: L-BFGS-B" in text
     path = tmp_path / "spec.cfg"
     path.write_text(text.replace("method: L-BFGS-B", "method: trust-constr"), encoding="utf-8")
-    with pytest.raises(ValueError, match="L-BFGS-B"):
-        check_spec_against_truth(load_spec(path), tswe_nn_truth())
+    spec = load_spec(path)
+    assert spec["optimizer"]["method"] == "trust-constr"
+    check_spec_against_truth(spec, tswe_nn_truth())
+
+
+@pytest.mark.parametrize("name, method", [("optimize_nn_hamiltonian_newton_cg.cfg", "Newton-CG"),
+                                          ("optimize_nn_hamiltonian_trust_constr.cfg", "trust-constr")])
+def test_second_order_twin_examples(name, method):
+    """The second-order twin examples load, pass the truth check, and differ only in name and optimizer."""
+    spec = load_spec(EXAMPLES / name)
+    assert spec["optimizer"]["method"] == method
+    check_spec_against_truth(spec, tswe_nn_truth())
+    first_order, second_order = load_yaml(EXAMPLES / "optimize_nn_hamiltonian.cfg"), load_yaml(EXAMPLES / name)
+    for key in set(first_order) | set(second_order):
+        if key not in ("optimization_name", "optimizer"):
+            assert first_order.get(key) == second_order.get(key), key
 
 
 def test_networks_alone_need_something_free(tmp_path):
@@ -252,7 +265,8 @@ def test_pretraining_spec_and_block_checks(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["truth_nn_hamiltonian.cfg", "optimize_nn_hamiltonian.cfg", "optimize_nn_physics.cfg",
-                                  "pretrain_nn_hamiltonian.cfg"])
+                                  "pretrain_nn_hamiltonian.cfg", "optimize_nn_hamiltonian_newton_cg.cfg",
+                                  "optimize_nn_hamiltonian_trust_constr.cfg"])
 def test_learned_examples_are_valid_yaml(name):
     """The learned-component examples parse."""
     assert load_yaml(EXAMPLES / name)

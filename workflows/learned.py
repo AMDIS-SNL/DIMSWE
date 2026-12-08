@@ -146,21 +146,14 @@ def resolve_networks(spec: dict[str, Any], model_parameters: dict[str, Any]) -> 
     return resolved
 
 
-def check_learned_optimizer(optimizer_spec: dict[str, Any], model_parameters: dict[str, Any],
-                            hessp_methods: tuple[str, ...]) -> None:
-    """Reject Hessian-vector products with learned components (not available yet, section 3).
+def check_learned_optimizer(optimizer_spec: dict[str, Any], model_parameters: dict[str, Any]) -> None:
+    """Check the optimizer settings that concern learned components.
 
-    A model with network weights has no HVPs, even when the weights are fixed, so second-order
-    methods need use_hessp: false (Newton-CG then uses finite differences of the gradient).
+    Every method works with learned components, second-order ones included: the Hessian-vector
+    products cover the network weights (TODO-jax-nn.md section 8). weight_decay needs a model
+    with network weights.
     """
     active = active_learned_blocks(model_parameters)
-    method = str(optimizer_spec["method"]).upper()
-    if active and method in hessp_methods and optimizer_spec.get("use_hessp") is not False:
-        raise ValueError(
-            f"optimizer.method {optimizer_spec['method']} uses Hessian-vector products, which are not available for "
-            f"models with network weights ({active}) yet; use a first-order method such as L-BFGS-B "
-            "(or use_hessp: false with Newton-CG)"
-        )
     decay = optimizer_spec.get("weight_decay", 0.0)
     if decay and not active:
         raise ValueError("optimizer.weight_decay regularizes network weights, but the model has none")

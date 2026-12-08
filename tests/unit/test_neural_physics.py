@@ -9,8 +9,10 @@
   - total water is conserved with random weights, in both modes;
   - one Euler physics step keeps vapour and cloud water nonnegative with large learned rates;
   - coefficients (per mode) and network weights in the parameter vector, and weights files;
-  - Taylor tests of the gradient in [coefficients, weights], from a state away from the kinks of
-    the physics (supersaturated vapour, cloud water above the rain threshold).
+  - Taylor tests of the gradient and of the Hessian-vector product (with symmetry) in
+    [coefficients, weights], from a state away from the kinks of the physics (supersaturated
+    vapour, cloud water above the rain threshold); the weights live in the second LieSplit
+    sub-integrator only.
 """
 
 import numpy as np
@@ -29,6 +31,7 @@ from tests.gradient_helpers import (  # noqa: E402
     assert_taylor_convergence,
     build_model,
     flat,
+    hessian_taylor_test,
     reduced_taylor_test,
     setup_problem,
 )
@@ -344,3 +347,30 @@ def test_gradient_in_coefficients_and_weights(tmp_path, bracket, mode, which):
     _, remainders, rates = assert_repeatable(run_test)
     print(remainders, rates)
     assert_taylor_convergence(rates)
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket, mode", [("cf", "residual"), ("lp", "rates")])
+def test_hessp_in_coefficients_and_weights(tmp_path, bracket, mode):
+    """Taylor test of the HVP against gradient differences, with symmetry, away from the kinks."""
+    extra = {'rate_scale': 1.0e-4 / 400.0} if mode == 'rates' else {}
+    setup = setup_problem(3, obs_steps=[1, 3], cfg=write_cfg(tmp_path, bracket, mode=mode, **extra),
+                          prepare=away_from_kinks)
+    model = setup.model
+    rng = np.random.default_rng(7)
+    weights = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
+    x = np.concatenate([flat(setup.coeff) * 1.05, weights])
+    scale = np.abs(x)
+    scale[model.get_coeff_size():] += 1.0e-2
+    full_jac = setup.optimizer.reduced_problem(x, opt_type='coeffs').full_jac
+    full_hessp = setup.optimizer.full_hessp('coeffs')
+    directions = [0.1 * scale * np.random.default_rng(seed).standard_normal(x.size) for seed in (8, 9, 10)]
+    eps_list = list(2.5e-3 * 0.5 ** np.arange(6))
+    _, remainders, rates, change = assert_repeatable(
+        lambda: hessian_taylor_test(full_jac, full_hessp, x, directions[0], eps_list=eps_list))
+    print(remainders, rates)
+    assert_taylor_convergence(rates, remainders=remainders, change=change)
+    u, v = directions[1], directions[2]
+    u_hv, v_hu = float(np.dot(u, full_hessp(x, v))), float(np.dot(v, full_hessp(x, u)))
+    assert u_hv != 0 and np.isclose(u_hv, v_hu, rtol=1e-6, atol=0.0), (u_hv, v_hu)

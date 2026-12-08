@@ -49,17 +49,40 @@ def depends_on(form, func):
     return any(coefficient is func for coefficient in extract_coefficients(form))
 
 
+def _coefficient_ids(form):
+    """Return the ids of the Functions a form depends on, including operands of its operators.
+
+    Network weights (dimswe.ml) appear only as operands of external operators; they are
+    collected explicitly here, so their (weights, direction) pairs are not skipped.
+    """
+    present = {id(coefficient) for coefficient in extract_coefficients(form)}
+    for operator in _base_form_operators(form):
+        for operand in operator.ufl_operands:
+            present.update(id(coefficient) for coefficient in extract_coefficients(operand))
+    return present
+
+
+def _base_form_operators(form):
+    """Return the external (base-form) operators of a form; none for analytic models."""
+    try:
+        from ufl.algorithms.analysis import extract_base_form_operators
+    except ImportError:  # older UFL: no base-form operators to find
+        return []
+    return extract_base_form_operators(form)
+
+
 def directional_derivative(form, pairs):
     """Return the Gateaux derivative of form in the direction given by (Function, direction) pairs.
 
     The result is sum_k derivative(form, u_k, du_k) over the pairs whose Function u_k actually
-    appears in form, with derivatives expanded so that the directions du_k appear explicitly
-    (later derivatives with respect to a direction, as done when extracting a linear solve for
-    it, then work). Returns None if form depends on none of the Functions.
+    appears in form (directly or as an operand of an external operator, as network weights do),
+    with derivatives expanded so that the directions du_k appear explicitly (later derivatives
+    with respect to a direction, as done when extracting a linear solve for it, then work).
+    Returns None if form depends on none of the Functions.
     """
     # one walk of the form for its coefficients, instead of one per pair (depends_on); the
     # second-order setup calls this for large forms with 2 x nstages + 3 pairs
-    present = {id(coefficient) for coefficient in extract_coefficients(form)}
+    present = _coefficient_ids(form)
     result = None
     for func, direction in pairs:
         if func is None or id(func) not in present:
@@ -225,17 +248,18 @@ class TimeStepper():
     def set_numpy_parameters_direction(self, values):
         """Set the parameter direction (tangent/HVP) from a parameter vector (None zeroes it).
 
-        Only scalar-coefficient directions are supported yet: second-order derivatives in the
-        network weights come later (TODO-jax-nn.md section 3), so a nonzero weight direction
-        raises NotImplementedError.
+        values is [rank-local flattened coefficient direction, network-weight direction]; the
+        coefficient part goes to coeff_dir and the weight part to the model's weight-direction
+        Functions (shared by all integrators, like the weights).
         """
         if values is None:
             self.set_numpy_coeff_direction(None)
+            self.model.set_numpy_weight_directions(None)
             return
         coeff_part, weights_part = split_parameter_vector(self.model, values)
-        if np.any(weights_part != 0):
-            raise NotImplementedError("tangent and Hessian directions in the network weights are not supported yet")
         self.set_numpy_coeff_direction(coeff_part if self.model.has_coeff() else None)
+        if self.model.has_network_weights():
+            self.model.set_numpy_weight_directions(weights_part)
 
     def set_coeff_direction(self, coeff_dir_val):
         """Set the coefficient direction theta_dot from a Function, or zero it if coeff_dir_val is None."""
@@ -713,8 +737,10 @@ class GeneralRK(TimeStepper):
     def _forward_pairs(self):
         """Return (Function, direction) pairs for all forward quantities a stage form depends on.
 
-        These are the step start state xk, every stage value F_j and aux value W_j, and the
-        coefficients, paired with their tangents.
+        These are the step start state xk, every stage value F_j and aux value W_j, the
+        coefficients and the network weights, paired with their tangents. A derivative of a
+        network operator in a weight direction is a JVP operator, so the weight pairs need no
+        special treatment in the forms.
         """
         pairs = [(self.xk[0], self.wk)]
         for i in range(self.nstages):
@@ -723,6 +749,8 @@ class GeneralRK(TimeStepper):
                 pairs.append((self.Fi[i][0][1], self.Fdoti[i][0][1]))
         if self.model.has_coeff():
             pairs.append((self.coeff, self.coeff_dir))
+        if self.model.has_network_weights():
+            pairs.extend(zip(self.model.get_network_weights(), self.model.get_network_weight_directions()))
         return pairs
 
     def _adjoint_pairs(self):
@@ -810,6 +838,16 @@ class GeneralRK(TimeStepper):
         if self.model.has_coeff():
             residual = directional_derivative(self.residual_grad, all_pairs)
             self.L_delta_grad_dot = -residual
+
+        # network-weight Hessian-vector-product increment: the weight gradient (JAX VJP) of the
+        # directional derivative of the adjoint-weighted stage residuals. The weight gradient of
+        # weights_functional is the first-order increment, so this is its derivative along the
+        # tangents (x, stages, coefficients, weights) and the second-order adjoints, by
+        # symmetry of the mixed second derivatives
+        self.weights_functional_dot = None
+        if self.weights_functional is not None:
+            self.weights_functional_dot = directional_derivative(self.weights_functional, all_pairs)
+        self._weights_hvp = None
 
     def _affine_solver(self, name, residual, var, mass_form, trial, parameters_key, options_prefix, returns_rhs=False):
         """Return an AffineSolver for residual(var) = 0, registered in _stage_solvers under name (if given).
@@ -1019,6 +1057,23 @@ class GeneralRK(TimeStepper):
         with region("weights gradient increments"):
             return np.concatenate(self._weights_gradient.compute())
 
+    def _weights_hvp_increment(self):
+        """Return this step's network-weight HVP increment (numpy), or None without weights.
+
+        The weight gradient of weights_functional_dot at the current stage values, tangents,
+        first-order and second-order stage adjoints (ParameterGradient). Call after the
+        second-order stage adjoints are solved.
+        """
+        if self.weights_functional is None:
+            return None
+        if self.weights_functional_dot is None:
+            return np.zeros(self.model.get_weights_size())
+        if self._weights_hvp is None:
+            from .ml.pointwise_operator import ParameterGradient
+            self._weights_hvp = ParameterGradient(self.weights_functional_dot, self.model.get_network_weights())
+        with region("weights hessian increments"):
+            return np.concatenate(self._weights_hvp.compute())
+
     def _parameter_increment(self, coeff_rhs, weights_rhs):
         """Join coefficient and weight increments in parameter-vector order (None without parameters)."""
         if not self.model.has_parameters():
@@ -1136,8 +1191,9 @@ class GeneralRK(TimeStepper):
         and lambda_dot_n - lambda_dot_{n+1}. Returns the flattened dual increments
         (delta_lambda_rhs, delta_grad_rhs, delta_lambda_dot_rhs, delta_hess_coeff_rhs): the first
         two equal the outputs of take_adjoint_step, the last two are their directional
-        derivatives, i.e. this step's contributions to H_x0 v and H_theta v. The coefficient
-        entries are None when the model has no coefficients.
+        derivatives, i.e. this step's contributions to H_x0 v and H_theta v. The parameter
+        entries are in parameter-vector order, [coefficients, network weights], and None when the
+        model has neither. The direction is set with set_numpy_parameters_direction.
 
         If stages_slot is given, the forward and tangent stages are restored from values saved
         for exactly this step (store_stages(stages_slot, tangents=True), or the
@@ -1185,15 +1241,18 @@ class GeneralRK(TimeStepper):
 
         # first-order increments, identical to take_adjoint_step (skipped with adjoint_slot)
         first_order = adjoint_slot is None
-        delta_grad_rhs = None
-        delta_hess_coeff_rhs = None
+        coeff_grad_rhs = None
+        coeff_hess_rhs = None
         delta_lambda_rhs = None
         if self.model.has_coeff():
             if first_order:
                 with region("gradient increments"):
-                    delta_grad_rhs = self._assemble_increment('L_delta_grad')
+                    coeff_grad_rhs = self._assemble_increment('L_delta_grad')
             with region("hessian increments"):
-                delta_hess_coeff_rhs = self._assemble_increment('L_delta_grad_dot')
+                coeff_hess_rhs = self._assemble_increment('L_delta_grad_dot')
+        # parameter-vector increments, [coefficients, network weights] (the weight parts by VJPs)
+        delta_grad_rhs = self._parameter_increment(coeff_grad_rhs, self._weights_increment()) if first_order else None
+        delta_hess_coeff_rhs = self._parameter_increment(coeff_hess_rhs, self._weights_hvp_increment())
         if first_order:
             with region("lambda increment solve"):
                 delta_lambda_rhs = self._solve_increment('L_delta_lambda')
