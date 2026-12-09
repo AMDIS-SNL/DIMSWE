@@ -1,0 +1,111 @@
+{
+  "spike": "spike_pyrol",
+  "environment": {
+    "python": "3.13.18",
+    "mpi_size": 1
+  },
+  "results": [
+    {
+      "item": "PyROL",
+      "check": "rol-python version",
+      "status": "INFO",
+      "detail": "PyROL version: 2026.11.09.dev1945"
+    },
+    {
+      "item": "PyROL 1",
+      "check": "checkVector on the vectorized numpy vector",
+      "status": "PASS",
+      "detail": "max consistency error 8.5e-16 over 13 checks"
+    },
+    {
+      "item": "PyROL 5.3",
+      "check": "lbfgs without bounds",
+      "status": "PASS",
+      "detail": "Quasi-Newton Method with Limited-Memory BFGS | iter=70 error=6.5e-08 nfev=87 njev=87 nhvp=0 | per-entry calls {'applyUnary': 0, 'applyBinary': 0, 'reduce': 0}"
+    },
+    {
+      "item": "PyROL 5.3",
+      "check": "lbfgs with bounds",
+      "status": "PASS",
+      "detail": "L-Secant-B Line-Search Method (Type B, Bound Constraints) | iter=69 error=1.1e-07 nfev=104 njev=104 nhvp=0 | per-entry calls {'applyUnary': 0, 'applyBinary': 0, 'reduce': 1} | bounds overrides {'project': 349, 'projectInterior': 0, 'pruneUpperActive': 523, 'pruneLowerActive': 523, 'isFeasible': 79}"
+    },
+    {
+      "item": "PyROL 5.3",
+      "check": "newton-krylov without bounds",
+      "status": "PASS",
+      "detail": "Newton-Krylov Method using Conjugate Gradients | iter=5 error=3.4e-08 nfev=20 njev=20 nhvp=68 | per-entry calls {'applyUnary': 0, 'applyBinary': 0, 'reduce': 0}"
+    },
+    {
+      "item": "PyROL 5.3",
+      "check": "newton-krylov with bounds",
+      "status": "FAIL",
+      "detail": "Line-Search Projected Newton (Type B, Bound Constraints) | iter=300 error=1.2e-08 nfev=3069 njev=3069 nhvp=665 | per-entry calls {'applyUnary': 0, 'applyBinary': 0, 'reduce': 1} | bounds overrides {'project': 3370, 'projectInterior': 0, 'pruneUpperActive': 3990, 'pruneLowerActive': 3990, 'isFeasible': 0}"
+    },
+    {
+      "item": "PyROL 5.3",
+      "check": "trust-region without bounds",
+      "status": "PASS",
+      "detail": "Truncated CG Trust-Region Solver | iter=5 error=3.5e-11 nfev=7 njev=7 nhvp=58 | per-entry calls {'applyUnary': 0, 'applyBinary': 0, 'reduce': 0}"
+    },
+    {
+      "item": "PyROL 5.3",
+      "check": "trust-region with bounds",
+      "status": "PASS",
+      "detail": "Lin-More Trust-Region Method (Type B, Bound Constraints) | iter=2 error=1.3e-12 nfev=3 njev=3 nhvp=24 | per-entry calls {'applyUnary': 0, 'applyBinary': 0, 'reduce': 1} | bounds overrides {'project': 12, 'projectInterior': 0, 'pruneUpperActive': 76, 'pruneLowerActive': 76, 'isFeasible': 0}"
+    },
+    {
+      "item": "PyROL 5.3",
+      "check": "cg without bounds",
+      "status": "PASS",
+      "detail": "Oren-Luenberger Nonlinear CG | iter=72 error=1.3e-07 nfev=227 njev=227 nhvp=0 | per-entry calls {'applyUnary': 0, 'applyBinary': 0, 'reduce': 0}"
+    },
+    {
+      "item": "PyROL 2",
+      "check": "Python Bounds overrides are called by Lin-More and L-Secant-B",
+      "status": "PASS",
+      "detail": "Lin-More Trust-Region Method (Type B, Bound Constraints): {'project': 12, 'pruneUpperActive': 76, 'pruneLowerActive': 76} ; L-Secant-B Line-Search Method (Type B, Bound Constraints): {'project': 349, 'pruneUpperActive': 523, 'pruneLowerActive': 523, 'isFeasible': 79}"
+    },
+    {
+      "item": "PyROL 2",
+      "check": "np.inf upper bounds",
+      "status": "PASS",
+      "detail": "inf upper bounds on 4 entries, error=1.3e-12"
+    },
+    {
+      "item": "PyROL 3",
+      "check": "ParameterList key paths take effect",
+      "status": "PASS",
+      "detail": "Iteration Limit=3 -> iter=3; Step Tolerance=1e3 -> iter=1 flag=EExitStatus.EXITSTATUS_STEPTOL; unused: WARNING: Parameter \"General\"    [unused] is unused / WARNING: Parameter \"Status Test\"    [unused] is unused / WARNING: Parameter \"Step\"    [unused] is unused"
+    },
+    {
+      "item": "PyROL 4",
+      "check": "solve() without a stream is silent",
+      "status": "PASS",
+      "detail": "printed lines: 0 (no status), 0 (with status)"
+    },
+    {
+      "item": "PyROL 5.4",
+      "check": "user StatusTest called every iteration from 0",
+      "status": "PASS",
+      "detail": "called with iterations [0, 1, 2, 3]...[68, 69] (70 calls), final iter=70"
+    },
+    {
+      "item": "PyROL 5",
+      "check": "AlgorithmState attributes",
+      "status": "PASS",
+      "detail": "solve returned 0; iter=70, value=-172.66766183797426, gnorm=3.577790816401203e-07, snorm=5.136067111393097e-15, nfval=157, ngrad=71, statusFlag=EExitStatus.EXITSTATUS_STEPTOL, flag=False, cnorm=1.7976931348623157e+308, iterateVec=available"
+    },
+    {
+      "item": "PyROL 6",
+      "check": "per-entry Python calls per algorithm",
+      "status": "PASS",
+      "detail": "lbfgs/U {'applyUnary': 0, 'applyBinary': 0, 'reduce': 0} ; lbfgs/B {'applyUnary': 0, 'applyBinary': 0, 'reduce': 1} ; newton-krylov/U {'applyUnary': 0, 'applyBinary': 0, 'reduce': 0} ; newton-krylov/B {'applyUnary': 0, 'applyBinary': 0, 'reduce': 1} ; trust-region/U {'applyUnary': 0, 'applyBinary': 0, 'reduce': 0} ; trust-region/B {'applyUnary': 0, 'applyBinary': 0, 'reduce': 1} ; cg/U {'applyUnary': 0, 'applyBinary': 0, 'reduce': 0}"
+    },
+    {
+      "item": "PyROL 1/4",
+      "check": "PETSc-backed vector, section 3.6 layout, Lin-More SPMD",
+      "status": "PASS",
+      "detail": "ranks=1 checkVector max error 4.8e-16; Lin-More error=5.2e-14 (iter,value) per rank [(2, -104.069379205041)]; lines printed per rank [6]"
+    }
+  ]
+}

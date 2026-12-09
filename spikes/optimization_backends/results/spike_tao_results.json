@@ -1,0 +1,153 @@
+{
+  "spike": "spike_tao",
+  "environment": {
+    "python": "3.13.18",
+    "mpi_size": 1
+  },
+  "results": [
+    {
+      "item": "TAO 1",
+      "check": "petsc4py version and plan types",
+      "status": "PASS",
+      "detail": "petsc4py 3.26.2, PETSc 3.26.2; missing types: none"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "lmvm without bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=32 error=3.3e-08 nfev=50 njev=50 nhvp=0"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "blmvm without bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=32 error=8.2e-08 nfev=41 njev=41 nhvp=0"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "blmvm with bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=38 error=8.0e-08 nfev=53 njev=53 nhvp=0"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "bqnls with bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=31 error=1.0e-07 nfev=41 njev=41 nhvp=0"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "bqnkls with bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=89 error=2.0e-07 nfev=145 njev=145 nhvp=0"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "bqnktr with bounds",
+      "status": "FAIL",
+      "detail": "reason=DIVERGED_MAXITS iterations=500 error=5.7e-06 nfev=939 njev=939 nhvp=0"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "cg without bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=25 error=2.7e-08 nfev=52 njev=52 nhvp=0"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "bncg with bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=19 error=2.0e-07 nfev=27 njev=27 nhvp=0"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "nls without bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=2 error=3.5e-08 nfev=8 njev=8 nhvp=44"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "ntr without bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=2 error=3.5e-08 nfev=8 njev=8 nhvp=44"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "ntl without bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=2 error=3.5e-08 nfev=8 njev=8 nhvp=44"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "bnls with bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=2 error=4.3e-11 nfev=3 njev=3 nhvp=37"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "bntr without bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=3 error=1.8e-12 nfev=10 njev=10 nhvp=42"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "bntr with bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=3 error=9.5e-11 nfev=10 njev=10 nhvp=44"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "bntl with bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=3 error=9.5e-11 nfev=10 njev=10 nhvp=44"
+    },
+    {
+      "item": "TAO 2/4.4",
+      "check": "tron with bounds",
+      "status": "PASS",
+      "detail": "reason=CONVERGED_GATOL iterations=3 error=8.1e-13 nfev=17 njev=17 nhvp=43"
+    },
+    {
+      "item": "TAO 4.3",
+      "check": "gtol far too tight: reason vs answer",
+      "status": "INFO",
+      "detail": "gatol=1e-12 (initial gnorm ~1e2): lmvm: reason=DIVERGED_LS_FAILURE error=1.4e-10 final gnorm=3.4e-09; blmvm: reason=DIVERGED_LS_FAILURE error=2.5e-10 final gnorm=2.0e-09"
+    },
+    {
+      "item": "TAO 3",
+      "check": "monitor called at iteration 0",
+      "status": "PASS",
+      "detail": "monitor saw iterations [0, 1, 2, 3]...[31, 32] (33 calls), final 32"
+    },
+    {
+      "item": "TAO 4",
+      "check": "step-tolerance option key",
+      "status": "PASS",
+      "detail": "tao_steptol -> CONVERGED_STEPTOL after 1 iterations; tao_step_tolerance -> CONVERGED_GATOL after 32 iterations; tao_ls_stepmin -> CONVERGED_GATOL after 32 iterations; step-tolerance key: tao_steptol"
+    },
+    {
+      "item": "TAO 5",
+      "check": "infinite bounds",
+      "status": "PASS",
+      "detail": "numpy.inf: error=1.6e-07 reason=CONVERGED_GATOL; PETSc.INFINITY: error=1.6e-07 reason=CONVERGED_GATOL; PETSc.INFINITY=4.494e+307"
+    },
+    {
+      "item": "TAO 6",
+      "check": "ConvergedReason names",
+      "status": "INFO",
+      "detail": "DIVERGED_USER=-8, DIVERGED_TR_REDUCTION=-7, DIVERGED_LS_FAILURE=-6, DIVERGED_MAXFCN=-5, DIVERGED_NAN=-4, DIVERGED_MAXITS=-2, CONTINUE_ITERATING=0, CONVERGED_ITERATING=0, ITERATING=0, CONVERGED_GATOL=3, CONVERGED_GRTOL=4, CONVERGED_GTTOL=5, CONVERGED_STEPTOL=6, CONVERGED_MINF=7, CONVERGED_USER=8"
+    },
+    {
+      "item": "TAO 4.2",
+      "check": "prefixed options override defaults and are removed",
+      "status": "PASS",
+      "detail": "tao_max_it=3 under the prefix -> 3 iterations; option left in the database: False"
+    },
+    {
+      "item": "TAO 3.6",
+      "check": "replicated-on-rank-0 layout, blmvm and bntr",
+      "status": "SKIP",
+      "detail": "mpi4py not available (run in an MPI-enabled environment)"
+    }
+  ]
+}

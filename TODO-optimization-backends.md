@@ -1,6 +1,8 @@
 # Plan: optimization backends for DIMSWE (SciPy, TAO, PyROL, optax)
 
-Status: plan only, no code written yet. Drafted 2026-12-09. This plan replaces
+Status: Phase 0 partly done (2026-12-09): the TAO, PyROL and optax spikes ran outside Firedrake;
+results and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md`, and the
+Firedrake/MPI checks are still to run (§9). No backend code yet. Drafted 2026-12-09. This plan replaces
 `plans/tao-backend-plan.md` and `plans/pyrol-backend-plan.md`. The optax backend is new here;
 there was no earlier plan for it.
 
@@ -214,10 +216,10 @@ A frozen dataclass of capabilities per backend.
 |---|---|---|---|---|
 | `backend` | `'scipy'` | `'tao'` | `'pyrol'` | `'optax'` |
 | `normalize` | `str.upper` | `str.lower` | `str.lower` | `str.lower` |
-| `known` | the 15 `minimize` methods | `lmvm, blmvm, bqnls, bqnkls, bqnktr, cg, bncg, nls, ntr, ntl, bnls, bntr, bntl` (+ `tron` if Phase 0 passes) | `lbfgs, newton-krylov, trust-region, cg` | `sgd, adam, adamw, rmsprop, lbfgs`, plus `shampoo`, `soap` when their packages import (§7.6) |
+| `known` | the 15 `minimize` methods | `lmvm, blmvm, bqnls, bqnkls, cg, bncg, nls, ntr, ntl, bnls, bntr, bntl, tron` (Phase 0: `bqnktr` dropped, `tron` works with a shell Hessian) | `lbfgs, newton-krylov, trust-region, cg` | `sgd, adam, adamw, rmsprop, lbfgs`, plus `shampoo`, `soap` when their packages import (§7.6) |
 | `hessp` | `NEWTON-CG, TRUST-NCG, TRUST-KRYLOV, TRUST-CONSTR` | `nls, ntr, ntl, bnls, bntr, bntl` (`tron`) | `newton-krylov, trust-region` | none |
 | `hessp_required` | `TRUST-NCG, TRUST-KRYLOV` | same as `hessp` | `newton-krylov` (`trust-region` falls back to a secant model) | none |
-| `bounded` | as `:664` | `blmvm, bqnls, bqnkls, bqnktr, bncg, bnls, bntr, bntl` (`tron`) | `lbfgs, newton-krylov, trust-region` | `sgd, adam, adamw, rmsprop, shampoo, soap` (by projection, §7.3) |
+| `bounded` | as `:664` | `blmvm, bqnls, bqnkls, bncg, bnls, bntr, bntl, tron` | `lbfgs, trust-region` (Phase 0: bounded `newton-krylov` doesn't converge) | `sgd, adam, adamw, rmsprop, shampoo, soap` (by projection, §7.3) |
 | `gradient_required` | as `:666` | all | all | all |
 | `strict_bounds` | `False` (legacy: warn and ignore) | `True` | `True` | `True` |
 | `distributed` | `False` | `True` | `True` | `False` |
@@ -370,15 +372,17 @@ review, open question 4).
 ### 4.3 Monitor, stopping and result
 - `tao.setMonitor(monitor)`: read `its, f, gnorm, cnorm, xdiff, reason = tao.getSolutionStatus()`,
   then call `reporter.report(its, from_vec(tao.getSolution()), f, gnorm)`.
-  - Phase 0: check that TAO calls the monitor at `its = 0`. If it doesn't, pre-report as SciPy
-    does.
+  - Phase 0 confirmed that TAO calls the monitor at `its = 0`, so no pre-report is needed.
 - **ftol:** not used. TAO stops on its own gradient and step tests only, so the monitor only
   reports and never sets a converged reason. A non-default `ftol` gets a rank-0 warning (§8).
-- **xtol:** TAO's own step tolerance (`steptol`, `TAO_CONVERGED_STEPTOL`), accepted for every type
-  and set through the options prefix. Check the option key in Phase 0.
+- **xtol:** TAO's own step tolerance, the option `tao_steptol` (Phase 0), set through the options
+  prefix; it stops with `CONVERGED_STEPTOL` and is accepted for every type.
 - **gtol:** `gatol` tests the 2-norm of the (projected) gradient (`gtol_norm = 'l2'`, §8).
 - **Result:** `OptimizeResult(x, fun, nit, success=reason>0, status=int(reason), message=<ConvergedReason name>)`,
-  plus `tao_type` and `tao_reason`, then `finish_result(..., backend='tao')`.
+  plus `tao_type`, `tao_reason` and the final gradient norm, then `finish_result(..., backend='tao')`.
+  Phase 0: with a `gatol` tighter than the line search can resolve, `lmvm`/`blmvm` reach the
+  minimizer but stop with `DIVERGED_LS_FAILURE` (SciPy does the same), so the final gradient norm
+  is what tells such a run apart from a real failure.
 - Destroy the Tao, the Vecs and the shell Mat at the end.
 
 ### 4.4 Methods
@@ -387,12 +391,12 @@ review, open question 4).
 |---|---|---|---|
 | `lmvm` | no | no | BFGS / L-BFGS-B without bounds |
 | `blmvm` | yes | no | L-BFGS-B (**default when bounded**) |
-| `bqnls`, `bqnkls`, `bqnktr` | yes | no (LMVM model) | — |
+| `bqnls`, `bqnkls` | yes | no (LMVM model) | — (`bqnktr` dropped: hit the iteration limit in Phase 0) |
 | `cg` / `bncg` | no / yes | no | CG |
 | `nls` | no | required | Newton-CG |
 | `ntr`, `ntl` | no | required | trust-ncg / trust-krylov |
 | `bnls`, `bntr`, `bntl` | yes | required | trust-constr (but bounds-native) |
-| `tron` | yes | required | — (only if Phase 0 shows it works with a shell Hessian) |
+| `tron` | yes | required | — (works with a shell Hessian, Phase 0) |
 
 Left out: derivative-free and least-squares types (`nm`, `pounders`, `brgn`), constrained types
 (`almm`, `ipm`, `pdipm`), `gpcg` and `owlqn`.
@@ -432,7 +436,7 @@ one parallel layout to test.
 | DIMSWE name | without bounds | with bounds | HVPs |
 |---|---|---|---|
 | `lbfgs` (default) | line search + LBFGS secant | L-Secant-B (or projected quasi-Newton) | no |
-| `newton-krylov` | line-search Newton-Krylov (CG) | TypeB Newton-Krylov | required |
+| `newton-krylov` | line-search Newton-Krylov (CG) | — (error; Phase 0: ROL's Line-Search Projected Newton hit the iteration limit, so use `trust-region`) | required |
 | `trust-region` | truncated CG | Lin-More | yes, or a secant model when `use_hessp: false` |
 | `cg` | nonlinear CG | — (error) | no |
 
@@ -447,7 +451,10 @@ How the existing options map:
 - anything else → `backend_options['parameters']` (a nested dict) or `parameter_file` (YAML),
   merged on top
 
-Check the key paths in Phase 0.
+Phase 0: the key paths take effect, and ROL picks Lin-More or L-Secant-B by itself when a bound
+constraint is present. The nested settings are built with `ParameterList.set` (assigning a dict
+raises). `ParameterList.unused` reports every top-level sublist as unused even after it was used,
+so it can't validate user keys: check them against DIMSWE's own list, or not at all.
 
 ### 5.4 Run, callback and result
 1. Build a `pyrol.Problem`, with `ReducedVecBounds` when bounded. Optionally run `problem.check`
@@ -515,7 +522,7 @@ z ← z0 (projected onto the bounds if bounded); state ← opt.init(tree(z))
 for k = 0 … maxiter:
     f, g = problem.fun(z), problem.jac(z)         # memoized; one forward + one adjoint
     reporter.report(k, z, f, ‖g‖)
-    stop if projected_gradient_norm ≤ gtol, or stalled(…, ftol, patience), or step norm ≤ xtol
+    stop if projected_gradient_norm ≤ gtol, or stalled(…, ftol, patience), or step norm ≤ xtol (k > 0)
     updates, state = opt.update(tree(g), state, tree(z), **extra)
     z ← apply_updates(z, updates); if bounded: z ← projection_box(z, lb, ub)
 ```
@@ -525,7 +532,9 @@ for k = 0 … maxiter:
   optax `lbfgs`.
 - **Stopping:** `gtol` on the (projected) gradient 2-norm. `ftol` through `stalled` with
   `patience` (default 20 for first-order methods, 1 for `lbfgs`, where it reduces to
-  `ftol_reached`), because Adam and SGD aren't monotone.
+  `ftol_reached`), because Adam and SGD aren't monotone. The `xtol` step test skips zero steps
+  at the start: SOAP's first update is exactly zero (Phase 0), so a step test there would stop the
+  run at once.
 - **Result:** first-order methods return the **best** iterate seen (lowest f), and the last iterate
   is recorded as `x_last`. `lbfgs` returns the last. The result gets `nit`, `success`, a
   stop-reason `message` and `optax_method`, then `finish_result(..., backend='optax',
@@ -597,7 +606,8 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
   same learning rate. `backend_options['partition']` overrides that as usual. A job with no trained
   network is rejected for `shampoo`/`soap`.
 - **Defaults and options.**
-  - SOAP's `weight_decay` defaults to **0** in DIMSWE (the package default is 0.01). A nonzero value
+  - SOAP's `weight_decay` defaults to **0** in DIMSWE (as in `soap-jax` 0.2.2; its README example
+    uses 0.01). A nonzero value
     is decoupled decay towards 0, with the same rule as `adamw`: it can't be combined with
     `optimizer.weight_decay` (§6).
   - Shampoo's preconditioner settings (block size, preconditioning steps, grafting, statistics
@@ -811,6 +821,13 @@ equally whatever its size, so the term depends on the mesh. As decided in review
 
 ## 9. Phase 0 spikes (in the project's Firedrake `main` environment)
 
+The spikes are in `spikes/optimization_backends/` (`bash run_spikes.sh mpi` runs them all), with
+the results in `RESULTS.md` there. Done outside Firedrake: TAO 1–6, PyROL 1–6 (serial), optax 1–6.
+Still to run in the Firedrake environment: Shared 1–2, and the 2-rank TAO and PyROL runs. Phase 0
+also found that `optax-shampoo` 0.0.6 doesn't run on current JAX (`jax.tree_map` is gone, and
+with that shimmed it fails in its matrix-root loop under float64), so §7.6 needs another Shampoo
+package. SOAP (`soap-jax` 0.2.2, commit `a7c92f1`) works in float64.
+
 **TAO**
 1. The petsc4py version, and that the listed types exist.
 2. A shell Hessian with `nls`, `ntr`, `bnls`, `bntr`, and whether BNK/TRON need
@@ -840,8 +857,11 @@ equally whatever its size, so the term depends on the mesh. As decided in review
    pytree.
 
 **Shared**
-1. R-space `dat.data` (coefficients) and vector-R `dat.global_data` (weights) are replicated on
-   every rank.
+1. R-space layout for coefficients and weights. On Firedrake `main` an R value is owned by one
+   rank, with ghost copies elsewhere, and `dat.data_ro` is empty on the other ranks (`jax_physics`
+   commit `d48ca99`); `dat.global_data` gives every rank the value. The spike checks that, which
+   rank owns it (§3.6 puts replicated entries on rank 0, so `ReducedVecMap` copies rather than
+   aliases if it isn't rank 0), and that writes take `data_wo` on every rank.
 2. The collective memo with a point that differs on one rank only.
 
 ## 10. Testing

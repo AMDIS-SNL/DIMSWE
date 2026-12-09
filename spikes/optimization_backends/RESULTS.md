@@ -1,0 +1,156 @@
+# Phase 0 results (TODO-optimization-backends.md, section 9)
+
+Status: run on 2026-12-09 in a workspace **without Firedrake or MPI**: serial PETSc/petsc4py
+3.26.2 built from PyPI, `rol-python` 2026.11.09.dev1945, JAX 0.12.1, optax 0.2.9, `soap-jax`
+0.2.2 (commit `a7c92f1`), `optax-shampoo` 0.0.6, Python 3.13. The raw output is in
+`results/*.json`. The checks that need Firedrake or several ranks are still to run (bottom of this
+file).
+
+The test problem throughout is a 20-variable diagonal quadratic with condition number 100 (and a
+bounded variant with about a third of the bounds active), standing in for `ReducedProblem`. It
+checks the APIs and the plumbing; it says little about performance on PDE-constrained problems.
+
+## Summary
+
+| area | outcome | plan change |
+|---|---|---|
+| TAO types and shell Hessian | all 14 types exist; every Newton type works with a Python shell Hessian; 13 of 14 converge | drop `bqnktr` |
+| TAO stopping | monitor from iteration 0; `tao_steptol` is the step tolerance; a too-tight `gatol` ends in `DIVERGED_LS_FAILURE` at the optimum | `xtol` → `tao_steptol`; report the final gradient norm with the reason |
+| TAO options | prefixed options override the defaults and are removed after the solve | none |
+| PyROL vector and bounds | vectorized vector passes `checkVector`; Python `Bounds` overrides are called; no per-entry fallbacks used; PETSc-backed vector works (serial) | none |
+| PyROL methods | `lbfgs`, `trust-region`, `cg` and unbounded `newton-krylov` work; **bounded `newton-krylov` does not converge** | bounded `newton-krylov` → not offered (raise) |
+| PyROL settings | key paths take effect; `ParameterList.unused` is no use for validation | validate keys ourselves |
+| optax | float64, projected Adam, `partition`, `projection_box`, schedules all work; `lbfgs` works through the `pure_callback` wrapper | none |
+| SOAP | runs in float64, about 500× lower loss than Adam on a Kronecker-structured problem; first step is zero; `weight_decay` defaults to 0 | fix the plan's default; `xtol` must ignore the zero first step |
+| Shampoo (`optax-shampoo`) | broken on current JAX, and not a small patch | replace the package (as already intended) |
+
+## TAO (`spike_tao.py`)
+
+- **Item 1.** petsc4py/PETSc 3.26.2 has every type in the plan's table, including `tron`.
+- **Item 2: the shell Hessian works.** `nls`, `ntr`, `ntl`, `bnls`, `bntr`, `bntl` and `tron` all
+  converge with `PETSc.Mat().createPython(...)` as the Hessian and no matrix-based preconditioner,
+  in 2–3 iterations and 37–44 HVPs. No `-tao_subset_type` was needed. `tron` can therefore stay
+  in the table.
+- **Quasi-Newton and CG types,** with `gatol` = 1e-8 × the initial gradient norm: `lmvm` (32
+  iterations), `blmvm` (32 unbounded / 38 bounded), `bqnls` (31), `bqnkls` (89), `cg` (25) and
+  `bncg` (19) converge. **`bqnktr` hits the 500-iteration limit** with an error of 5.7e-6, so it
+  should be dropped from the table.
+- **Item 3.** The monitor is called at iteration 0 and then once per iteration, so History rows
+  start at 0 with no pre-report.
+- **Item 4.** The step tolerance is the option `tao_steptol` (set through the solver's options
+  prefix): with a huge value TAO stops with `CONVERGED_STEPTOL` after one iteration.
+  `tao_step_tolerance` and `tao_ls_stepmin` have no such effect. Plan section 4.3 should name
+  `tao_steptol`.
+- **Item 5.** `numpy.inf` and `PETSc.INFINITY` (4.494e307) both work as "no bound" in
+  `setVariableBounds`, with identical results.
+- **Item 6.** ConvergedReason names: `CONVERGED_GATOL`=3, `GRTOL`=4, `GTTOL`=5, `STEPTOL`=6,
+  `MINF`=7, `USER`=8; `DIVERGED_MAXITS`=−2, `NAN`=−4, `MAXFCN`=−5, `LS_FAILURE`=−6,
+  `TR_REDUCTION`=−7, `USER`=−8.
+- **Section 4.2.** Options inserted under a unique prefix override DIMSWE's defaults
+  (`tao_max_it=3` gave exactly 3 iterations), and deleting them after `setFromOptions` leaves
+  nothing in the options database.
+- **Tight tolerances.** With `gatol` = 1e-12 (initial gradient norm about 1e2), `lmvm` and `blmvm`
+  reach the minimizer (error 1–3e-10, final gradient norm 2–3e-9) but stop with
+  `DIVERGED_LS_FAILURE`. SciPy does the same (`ABNORMAL_TERMINATION_IN_LNSRCH`). The result
+  should therefore carry the final gradient norm next to `success`/`reason`, so a run stopped at
+  the attainable precision can be told apart from a real failure. This is a reason to keep the
+  workflow's relative `gtol`.
+
+## PyROL (`spike_pyrol.py`)
+
+- **Item 1.** A vector class with vectorized numpy operations passes ROL's `checkVector` (13
+  consistency checks, worst error 8.5e-16). A PETSc-backed version (the plan's
+  `ReducedPetscVector`, section 5.1) on the section 3.6 layout also passes (4.8e-16) and solves a
+  bounded problem with Lin-More (error 5.2e-14). That run was serial; the SPMD run is still to do.
+- **Item 2: the Python `Bounds` overrides are called.** Lin-More called `project` 12 times and
+  `pruneUpperActive`/`pruneLowerActive` 76 times each. L-Secant-B called `project` 349 times, the
+  prune methods 523 times each and `isFeasible` 79 times. `projectInterior` was never called.
+  `np.inf` bounds work.
+- **Item 3.** `Status Test/Iteration Limit` and `Status Test/Step Tolerance` take effect (3
+  iterations; stop at iteration 1 with `EXITSTATUS_STEPTOL`). `ParameterList.unused` reports every
+  top-level sublist (`General`, `Status Test`, `Step`) as unused after a solve even though they
+  were used, so it **cannot validate keys**. The backend should check user keys against its own
+  list, or not at all. Settings are built with `ParameterList.set`; assigning a dict raises.
+- **Item 4.** `solve()` and `solve(status, True)` without a stream print nothing, so ranks other
+  than 0 can use them.
+- **Item 5.** `getAlgorithmState()` gives `iter`, `value`, `gnorm`, `snorm`, `nfval`, `ngrad`,
+  `statusFlag` (an `EExitStatus`) and `iterateVec`, enough for the `OptimizeResult`.
+- **Item 6.** No algorithm called `applyUnary` or `applyBinary`. Bounded runs call `reduce` once.
+  So the per-entry Python fallbacks are not a hot spot once `Bounds` is overridden.
+- **Section 5.4.** A user `StatusTest` is called at iteration 0 and then every iteration, so the
+  callback can produce History rows from 0.
+- **Section 5.3 method table:**
+
+| DIMSWE name | without bounds | with bounds |
+|---|---|---|
+| `lbfgs` | Quasi-Newton (L-BFGS), 70 iterations, 87 evaluations | L-Secant-B, 69 iterations, 104 evaluations |
+| `newton-krylov` | Newton-Krylov (CG), 5 iterations, 68 HVPs | Line-Search Projected Newton: **300 iterations (limit), 3,069 evaluations** |
+| `trust-region` | truncated CG, 5 iterations, 58 HVPs | Lin-More, 2 iterations, 24 HVPs |
+| `cg` | Oren-Luenberger nonlinear CG, 72 iterations | — |
+
+  ROL picks the bounded algorithm itself when a bound constraint is present: the same settings
+  give Lin-More or L-Secant-B. Bounded `newton-krylov` reaches the answer (error 1.2e-8) but
+  never meets the stopping test, at about 10 evaluations per iteration. **Plan change:** take
+  `newton-krylov` out of PyROL's `bounded` set, so a bounded problem with it raises, as for the
+  other unbounded methods. Bounded Newton users have `trust-region` (Lin-More).
+
+## optax (`spike_optax.py`)
+
+- **Item 1.** With `jax_enable_x64`, Adam's state and updates are float64.
+- **Item 2.** The plan's loop (section 7.3) with Adam and `projection_box` converges on the
+  unbounded and bounded problems (441 and 429 iterations, error about 3e-10), at one
+  forward/adjoint pair per iteration.
+- **Item 3: `lbfgs` works through the wrapper.** With the objective wrapped as a `jax.custom_vjp`
+  around `jax.pure_callback` (section 7.4), `optax.lbfgs` with its zoom line search converges
+  eagerly (100 iterations, error 1.4e-11) and inside `jax.jit` (104 iterations), at **1.09
+  forward/adjoint pairs per iteration**. SciPy L-BFGS-B uses 1.16 on the same problem. A plain
+  numpy `value_fn` fails with `TracerArrayConversionError`, so the wrapper is required, as the
+  plan said.
+- **Item 4.** `optax.partition` on a dict keyed `coeffs`, `weights:<block>`, `ic:<b>`, labelled by
+  kind, applies a separate learning rate to each (1e-4, 1e-2, 1.0 checked exactly).
+  (`optax.transforms.partition` and the older `multi_transform` also exist.)
+- **Item 5.** `projection_box` with ±inf bounds clips only the finite sides and makes no NaN.
+- **Section 7.2.** The schedule names the config would accept are all in `optax.schedules`.
+
+## Shampoo and SOAP (`spike_optax_precond.py`)
+
+- **SOAP** (`soap-jax` 0.2.2, commit `a7c92f1`, July 2026) imports, returns an optax
+  `GradientTransformationExtraArgs`, and keeps its state in float64. That commit includes a fix
+  for float64 parameters (`jax_enable_x64`), so pin at least this commit.
+- **SOAP's `weight_decay` defaults to 0.0** in this version, not 0.01 as plan section 7.6 says.
+  The plan's rule (default 0, reject with `optimizer.weight_decay`) is unchanged; only the remark
+  about the package default is wrong.
+- **SOAP on a Kronecker-structured problem.** On a two-layer-MLP-shaped pytree with loss
+  Σ ½‖A W B − T‖² (Hessian condition number about 8e5), optimized through a flat vector and
+  `ravel_pytree`'s `unravel` as section 7.6 plans, SOAP reaches 1.5e-4 of the initial loss in
+  1,000 iterations at its best learning rate, against 7.5e-2 for Adam at its best. That is the
+  kind of problem these methods target. The benefit on DIMSWE's losses is still the comparison
+  run of section 7.6.
+- **SOAP on a flat 1-D vector is Adam, one step late.** SOAP's first update is exactly zero (it
+  only initializes the preconditioner), and afterwards it follows Adam to 2e-8. This confirms the
+  plan's reason for unflattening the weights. It also means the optax loop's `xtol` step test
+  must not fire on a zero first step: skip the step test at iteration 0, or for the first
+  `precondition_frequency` steps.
+- **`optax-shampoo` 0.0.6 is broken on current JAX.** It calls `jax.tree_map`, which JAX 0.12 has
+  removed. With `jax.tree_map` and friends shimmed back, it fails inside its matrix inverse-root
+  `while_loop` with a bool/float64 carry mismatch under x64. Fixing that means porting the code,
+  not a one-line patch, which supports replacing the package.
+
+## Still to run (in the Firedrake `main` environment)
+
+| what | command | answers |
+|---|---|---|
+| R-space ownership, `global_data`, field owned sizes, R cofunction values, owner rank | `python spike_firedrake_shared.py` and `mpiexec -n 2 python spike_firedrake_shared.py` | Shared 1a–1e |
+| collective memo with a point that differs on one rank | same, on 2 ranks | Shared 2 |
+| section 3.6 layout with TAO (`blmvm`, `bntr`) on 2 ranks | `mpiexec -n 2 python spike_tao.py` | TAO 3.6 |
+| PETSc-backed ROL vector, Lin-More SPMD on 2 ranks | `mpiexec -n 2 python spike_pyrol.py` | PyROL 1/4 in parallel |
+| TAO and PyROL with Firedrake's own PETSc | `python spike_tao.py`, `python spike_pyrol.py` | confirms the above |
+
+`bash run_spikes.sh mpi` runs all of these.
+
+One point to watch, from the `jax_physics` branch (commit `d48ca99`): on Firedrake `main` an R
+value is owned by **one** rank, with ghost copies elsewhere, and `dat.data_ro` is empty on the
+other ranks. Section 3.6 puts replicated entries on rank 0. Shared 1e reports which rank owns
+them. If it isn't rank 0, `ReducedVecMap` must copy R values in and out (it already plans to,
+through `to_vec`/`from_vec`) rather than alias `dat.vec`. Writes must take `data_wo` on every
+rank, as `set_weights` does.
