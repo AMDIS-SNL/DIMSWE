@@ -85,6 +85,16 @@ The batch over the points is `jax.jit(jax.vmap(f))`, built once per function and
 ({py:class}`~dimswe.ml.kernels.PointwiseKernels`), so rebuilding forms does not recompile. Each rank
 evaluates only its own points.
 
+Firedrake evaluates an external operator on every assembly of a form that contains it, and a time
+step assembles many forms with the same operators, or with operators of the same features (the
+projections of $B_h$ and $B_S$, the adjoint and second-order forms with their higher derivatives,
+the three rates of the physics). Each point space therefore has a cache
+({py:mod}`dimswe.ml.operator_cache`): the features of one tuple of expressions are interpolated once
+for all operators that use them, and an operator is not evaluated again while none of the Functions,
+Constants or weights it reads has changed. Changes are detected with Firedrake's data versions,
+and the decision to recompute is taken collectively over the ranks. `DIMSWE_JAX_OPERATOR_CACHE=0`
+turns the cache off.
+
 (nn-linearization)=
 ### Symbolic linearization
 
@@ -114,8 +124,9 @@ expression. In a weight direction $\delta\theta$:
 - if it contains an `Argument`, the result is $J_\theta \cdot \delta\theta$, with $J_\theta$ the Jacobian
   operator. The weights never get `Argument` directions (see below), so DIMSWE never forms it.
 
-The derived operators are of the same class, so derivatives of any order are plain UFL again: `derivative`,
-`adjoint`, `action` and `replace` work unchanged, Jacobian matrices are ordinary sparse matrices (a feature
+Mixed partial derivatives are canonical: $\partial_0\partial_1 f$ and $\partial_1\partial_0 f$ are the same
+kernels, and so the same operator. The derived operators are of the same class, so derivatives of any order
+are plain UFL again: `derivative`, `adjoint`, `action` and `replace` work unchanged, Jacobian matrices are ordinary sparse matrices (a feature
 derivative is a pointwise scalar times a UFL expression), and only forward evaluations are ever assembled.
 No `Argument` ever enters an operator.
 
@@ -261,5 +272,5 @@ The tests check every piece against an analytic reference:
 
 Limitations: the H1 model (`advdens-cf-h1`) takes gradients of raw functional derivatives, not projected
 ones, so it cannot use the learned Hamiltonians. Optimizing initial-condition fields still needs a single
-rank, as for the analytic models. Performance work (caching operator values per state, controlling XLA
-threads against MPI ranks) is pending.
+rank, as for the analytic models. JAX's CPU threads are limited by binding the MPI ranks to cores, not by
+`OMP_NUM_THREADS` (see {doc}`../getting_started`).

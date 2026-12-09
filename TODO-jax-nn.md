@@ -869,6 +869,46 @@ Asked for:
 
 ## 10. Performance follow-ups (after correctness)
 
+**Status: first pass implemented; not yet profiled.**
+
+- *Operator cache* (`dimswe/ml/operator_cache.py`). Each point space has an `OperatorCache` with
+  two levels. Features are interpolated once per tuple of feature expressions, shared by every
+  operator of those features: the two `B` projections, all higher derivatives, and the three
+  rates. Operator values are cached per `(kernels, operands)`. Both are recomputed only when a
+  Function or Constant they read (or the mesh coordinates) has a new `dat.dat_version`. pyop3
+  increments it on every write access, kernel write and Vec context. The decision is collective
+  (an allreduce of "stale"). Recomputing interpolates, which can communicate. Real-space
+  Functions are written only on the owning rank (`set_weights`), so only that rank sees the new
+  version. `DIMSWE_JAX_OPERATOR_CACHE=0` disables the cache. Each level holds at most 4096
+  entries (LRU).
+- *Equal operators hash equal.* `operator_factory` shares one `operator_data` dict per
+  `(kernels, point space)`. Firedrake hashes external operators by `id(operator_data)`, so equal
+  operators used to hash differently. Now an operator that appears twice in a form is evaluated
+  once.
+- *Canonical mixed partials* (`PointwiseKernels.feature_derivative`). `∂0∂1 f` and `∂1∂0 f` are
+  one kernels object, so one operator. With 2 features this means 3 second derivatives instead
+  of 4, and 4 third derivatives instead of 8.
+- *Jitted VJP* (`PointwiseKernels.batched_vjp`). The weight-gradient pullback is jitted once per
+  `(k, in_axes)`. Before, `jax.vjp` re-linearized the batch on every call.
+- *Persistent cotangent assembly.* `ParameterGradient` assembles its cotangent 1-forms with
+  `PersistentAssembler`, not a plain `assemble` on every step. It also sorts its operators by
+  count, so all ranks evaluate them in the same order.
+- *Profiling.* New regions: "jax operator inputs" (feature interpolation, cache misses only),
+  "jax operator evaluation" (the JAX batch, misses only) and "jax operator vjp".
+  `workflows/profile_hvp.py` reports them per evaluation type ("learned operators", nested in
+  the work regions). "weights gradient increments" and "weights hessian increments" are now work
+  regions.
+- *Threads.* Measured with JAX 0.12.1: neither `OMP_NUM_THREADS` nor
+  `XLA_FLAGS=--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1` limits XLA's CPU
+  threads (1.6 CPU s per wall s on 2 cores either way). CPU affinity does (`taskset -c 0`: one
+  core). `getting_started.md` therefore recommends binding MPI ranks to cores.
+- Not done yet: profile `optimize_nn_hamiltonian.cfg` / `optimize_nn_physics.cfg` with
+  `workflows/profile_hvp.py`. If "jax operator evaluation" dominates, the next step is to
+  evaluate all partial derivatives of one base function in a single JAX call (one forward pass,
+  `jax.jacfwd`/`hessian` per point), with each operator reading its slice.
+
+Asked for:
+
 - Cache each operator's forward output per operand-state version. The same `G_θ` appears in
   several forms per stage.
 - `θ`-tangent memory: a weight direction `dθ` contracts with `J_θ` (`npoints × nout × nθ`). Since

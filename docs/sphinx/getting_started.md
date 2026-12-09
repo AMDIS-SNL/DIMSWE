@@ -26,6 +26,14 @@ optional `jax` extra (`pip install -e ".[jax]"`); the shell wrappers use another
 Without a learned block in the cfg, DIMSWE imports neither JAX nor `dimswe.ml`. How the learned
 components work is described in {doc}`theory/neural_operators`.
 
+JAX evaluates the networks on a CPU thread pool of its own, which `OMP_NUM_THREADS` does not limit.
+The often-quoted `XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"`
+did not limit it either with JAX 0.12: a jitted, vmapped two-layer network used 1.6 CPU seconds
+per wall second on a 2-core machine with and without it. What does limit it is the CPU affinity of
+the process: with `taskset -c 0` the same run used one core. So with several MPI ranks, bind each
+rank to its own cores (Open MPI `mpiexec --bind-to core`, checked with `--report-bindings`; MPICH
+`mpiexec -bind-to core`), so the ranks' JAX threads do not compete for the same cores.
+
 ## Running a model
 
 Every run is described by a YAML configuration file (cfg); every block and key is listed in

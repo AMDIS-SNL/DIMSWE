@@ -192,3 +192,35 @@ def test_weight_hessp_in_parallel(tmp_path):
         lambda: hessian_taylor_test(full_jac, full_hessp, x, direction, eps_list=eps_list))
     print(remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
+
+
+def test_operator_cache_follows_weights_in_parallel():
+    """Cached operator values follow weight changes on every rank.
+
+    set_weights writes a Real-space Function only on the rank that owns its value, so the other
+    ranks see no data-version change; the cache's collective decision must still recompute there.
+    """
+    import jax.numpy as jnp
+    from firedrake import (Function, FunctionSpace, SpatialCoordinate, TestFunction, UnitSquareMesh,
+                           VectorFunctionSpace, assemble, inner, sin)
+
+    from dimswe.ml.point_spaces import point_space
+    from dimswe.ml.pointwise_operator import pointwise_operator
+    from dimswe.ml.weights import set_weights
+    from dimswe.numpy_helpers import create_flattened_numpy_arr_from_mixed_function
+
+    mesh = UnitSquareMesh(4, 4)
+    V = FunctionSpace(mesh, "CG", 2)
+    x, y = SpatialCoordinate(mesh)
+    u = Function(V).interpolate(1.0 + 0.3 * sin(3 * x) * y)
+    theta = Function(VectorFunctionSpace(mesh, "R", 0, dim=2))
+    space = point_space(mesh, 6)
+    N = pointwise_operator(lambda z, th: th[0] * jnp.sin(z[0]) + th[1] * z[0]**2, space, n_features=1)(u, theta)
+    v = TestFunction(V)
+    F = inner(N, v) * space.measure
+    for values in ([0.5, -1.0], [0.5, -1.0], [2.0, 0.3], [-0.7, 1.1]):
+        set_weights(theta, np.array(values))
+        got = create_flattened_numpy_arr_from_mixed_function(assemble(F))
+        reference = create_flattened_numpy_arr_from_mixed_function(
+            assemble(inner(theta[0] * sin(u) + theta[1] * u**2, v) * space.measure))
+        assert_same_trajectory(got, reference)

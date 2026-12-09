@@ -81,6 +81,37 @@ def test_derived_kernels_are_cached(kernels):
     assert kernels.batched((None, 0)) is not kernels.batched((None, None))
 
 
+def test_mixed_partials_are_canonical(kernels, point):
+    """Mixed partials in any order are one kernels object, with the right values (2nd and 3rd order)."""
+    z, theta, scale = point
+    first = kernels.feature_derivative(0).feature_derivative(1)
+    assert first is kernels.feature_derivative(1).feature_derivative(0)
+    assert first.name == 'model_dz0_dz1'
+    third = kernels.feature_derivative(1).feature_derivative(0).feature_derivative(1)
+    assert third is kernels.feature_derivative(0).feature_derivative(1).feature_derivative(1)
+    expected = jax.jacfwd(jax.jacfwd(jax.jacfwd(model)))(z, theta, scale)[:, 0, 1, 1]
+    assert np.allclose(third.pointwise(z, theta, scale), expected)
+    # a JVP kernel starts its own chain of feature derivatives
+    jvp = kernels.vector_jvp(0)
+    assert jvp.feature_derivative(0).feature_derivative(1) is jvp.feature_derivative(1).feature_derivative(0)
+    with pytest.raises(ValueError, match="no feature"):
+        kernels.feature_derivative(2)
+
+
+def test_batched_vjp(kernels, point):
+    """The jitted batch VJP equals the gradient of the cotangent-weighted batch, and is cached."""
+    z, theta, scale = point
+    zs = jnp.stack([z, 2 * z, -z])
+    scales = jnp.stack([scale, 2 * scale, 3 * scale])
+    cotangent = jnp.arange(6.0).reshape(3, 2)
+    got = kernels.batched_vjp(0, (None, 0))(cotangent, zs, theta, scales)
+    expected = jax.grad(lambda th: jnp.sum(cotangent * jax.vmap(model, in_axes=(0, None, 0))(zs, th, scales)))(theta)
+    assert np.allclose(got, expected)
+    assert kernels.batched_vjp(0, (None, 0)) is kernels.batched_vjp(0, (None, 0))
+    with pytest.raises(ValueError, match="shared by all points"):
+        kernels.batched_vjp(1, (None, 0))
+
+
 def test_batched_shared_and_per_point_vectors(kernels, point):
     """Batches over points with shared weights (in_axes None) and per-point vectors (in_axes 0)."""
     z, theta, scale = point

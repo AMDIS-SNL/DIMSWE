@@ -81,6 +81,7 @@ built without them); see :doc:`../theory/neural_operators` for the design.
    dimswe.ml.point_spaces
    dimswe.ml.kernels
    dimswe.ml.pointwise_operator
+   dimswe.ml.operator_cache
    dimswe.ml.energies
    dimswe.ml.rates
 
