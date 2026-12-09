@@ -489,9 +489,10 @@ class Dynamics():
 
     # --- network weights and the parameter vector -----------------------------------------
     #
-    # The optimizer's parameter vector is [scalar coefficients, network weights]: the rank-local
-    # flattened coefficient Function followed by every weights Function in parameter-owner order
-    # (the same full vector on every rank). Scalar coefficients get UFL gradients; the weights
+    # The optimizer's parameter vector is [scalar coefficients, network weights]: the global
+    # values of the coefficient Function (numpy_helpers.create_global_numpy_arr_from_mixed_function;
+    # on Firedrake main each coefficient lives on one rank) followed by every weights Function in
+    # parameter-owner order. The whole vector is the same on every rank. Scalar coefficients get UFL gradients; the weights
     # get JAX vector-Jacobian products (TODO-jax-nn.md section 3).
 
     def has_network_weights(self):

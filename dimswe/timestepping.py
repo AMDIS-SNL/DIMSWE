@@ -12,7 +12,7 @@ from .parameters import overall_solver_parameters
 import itertools
 import numpy as np
 from firedrake import Constant, inner, grad, TestFunction, derivative, norm, assemble, Function, TestFunctions, split, TrialFunction, adjoint, action, replace
-from .numpy_helpers import set_mixed_function_from_flattened_array, create_flattened_numpy_arr_from_mixed_function, copy_function_values
+from .numpy_helpers import copy_function_values, global_array_from_flattened, set_mixed_function_from_global_array
 from .firedrake_compat import zero_function
 from ufl.algorithms import extract_coefficients, expand_derivatives
 from .profiling import region
@@ -95,10 +95,11 @@ def directional_derivative(form, pairs):
 
 
 def split_parameter_vector(model, values):
-    """Split a parameter vector into (rank-local coefficients, network weights) numpy arrays.
+    """Split a parameter vector into (coefficients, network weights) numpy arrays.
 
-    The parameter vector is the rank-local flattened coefficient Function followed by all
-    network weights (model.get_weights_size() entries, the same on every rank).
+    The parameter vector is the global coefficient values (create_global_numpy_arr_from_mixed_function
+    of the coefficient Function) followed by all network weights (model.get_weights_size()
+    entries); the whole vector is the same on every rank.
     """
     values = np.asarray(values, dtype=float).reshape(-1)
     nweights = model.get_weights_size()
@@ -231,13 +232,13 @@ class TimeStepper():
             self.coeff.assign(coeff_val)
 
     def set_numpy_coeff(self, coeff_val_arr):
-        """Assign model coefficients from a rank-local flattened numpy array."""
-        set_mixed_function_from_flattened_array(self.coeff, coeff_val_arr)
+        """Assign model coefficients from their global values (the same array on every rank)."""
+        set_mixed_function_from_global_array(self.coeff, coeff_val_arr)
 
     def set_numpy_parameters(self, values):
         """Set the scalar coefficients and the network weights from a parameter vector.
 
-        values is [rank-local flattened coefficients, network weights] (model.get_parameter_size).
+        values is [global coefficient values, network weights] (model.get_parameter_size).
         """
         coeff_part, weights_part = split_parameter_vector(self.model, values)
         if self.model.has_coeff():
@@ -248,7 +249,7 @@ class TimeStepper():
     def set_numpy_parameters_direction(self, values):
         """Set the parameter direction (tangent/HVP) from a parameter vector (None zeroes it).
 
-        values is [rank-local flattened coefficient direction, network-weight direction]; the
+        values is [global coefficient direction, network-weight direction]; the
         coefficient part goes to coeff_dir and the weight part to the model's weight-direction
         Functions (shared by all integrators, like the weights).
         """
@@ -270,12 +271,12 @@ class TimeStepper():
                 self.coeff_dir.assign(coeff_dir_val)
 
     def set_numpy_coeff_direction(self, coeff_dir_arr):
-        """Set the coefficient direction theta_dot from a flattened array (None zeroes it)."""
+        """Set the coefficient direction theta_dot from its global values (None zeroes it)."""
         if self.model.has_coeff():
             if coeff_dir_arr is None:
                 self.coeff_dir.assign(0)
             else:
-                set_mixed_function_from_flattened_array(self.coeff_dir, coeff_dir_arr)
+                set_mixed_function_from_global_array(self.coeff_dir, coeff_dir_arr)
 
 class AdditiveGeneralRK(TimeStepper):
     """General additive Runge-Kutta integrator with two separate Butcher tableaux.
@@ -945,8 +946,9 @@ class GeneralRK(TimeStepper):
         name is 'L_delta_grad' or 'L_delta_grad_dot' (the lambda increments are assembled by their
         AffineSolvers, see _solve_increment). A bare assemble() of these large forms repeats its per-call setup and
         cost 0.1-0.5 s per substep, so each form gets one PersistentAssembler that reuses its
-        assembler and output. The result is a new
-        array, as create_flattened_numpy_arr_from_mixed_function(assemble(form)) returned before.
+        assembler and output. These are dual coefficients, so the result is returned as the global
+        coefficient array, the same on every rank (global_array_from_flattened; collective): on
+        Firedrake main a coefficient's value lives on one rank.
         """
         assembler = self._increment_assemblers.get(name)
         if assembler is None:
@@ -957,7 +959,8 @@ class GeneralRK(TimeStepper):
         unknown = {'L_delta_grad': self.delta_grad, 'L_delta_grad_dot': self.delta_grad_dot}.get(name)
         if unknown is not None:
             zero_function(unknown)
-        return assembler.assemble_flat()
+        local = assembler.assemble_flat()  # creates assembler.tensor on the first call
+        return global_array_from_flattened(assembler.tensor, local)
 
     def _solve_increment(self, name):
         """Solve the increment equation of right-hand side name; return that right-hand side flattened.
@@ -1732,7 +1735,7 @@ class LieSplittingIntegrator():
     def set_numpy_parameters(self, values):
         """Set the coefficients on every sub-integrator and the network weights (once, on the model).
 
-        values is [rank-local flattened coefficients, network weights]. The weights Functions are
+        values is [global coefficient values, network weights]. The weights Functions are
         owned by the model's components and shared by all sub-integrators.
         """
         coeff_part, weights_part = split_parameter_vector(self.model, values)

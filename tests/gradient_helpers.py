@@ -19,7 +19,7 @@ import numpy as np
 
 from dimswe.logger import EmptyLogger
 from dimswe.models import get_model
-from dimswe.numpy_helpers import create_flattened_numpy_arr_from_mixed_function
+from dimswe.numpy_helpers import create_flattened_numpy_arr_from_mixed_function, create_global_numpy_arr_from_mixed_function
 from dimswe.optimize import (
     L2Objective,
     Lagrangian_ODEConstrainedOptimization,
@@ -127,8 +127,17 @@ def perturbed_initial_state(setup, ic_changes):
     return flat(x_new[0])
 
 
+def global_coeffs(coeff):
+    """Return the global coefficient values of a coefficient Function, the same on every rank.
+
+    This is the layout of the optimizer's parameter vector; in serial it equals flat(coeff), but on
+    Firedrake main in parallel a coefficient lives on one rank, so flat() is empty on the others.
+    """
+    return create_global_numpy_arr_from_mixed_function(coeff).copy()
+
+
 def perturbed_coeffs(setup, coeff_changes):
-    """Return the flattened coefficient vector for the cfg's coefficients with changed values.
+    """Return the global coefficient vector for the cfg's coefficients with changed values.
 
     coeff_changes maps forcing-term sections to {name: value}, for example
     {'hyperviscosity': {'c0': 0.05}}.
@@ -138,7 +147,7 @@ def perturbed_coeffs(setup, coeff_changes):
         parameters[section].update(changes)
     coeff_new, coeff_new_sub, _ = setup.model.get_coeff_var('coeff_perturbed')
     setup.model.set_coeffs(parameters, coeff_new_sub)
-    return flat(coeff_new)
+    return global_coeffs(coeff_new)
 
 
 def reduced_taylor_test(make_problem, direction, eps_list=None):

@@ -23,6 +23,7 @@ from firedrake import COMM_WORLD  # noqa: E402
 
 from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
 from dimswe.optimize import compute_states, create_states  # noqa: E402
+from tests.mpi_helpers import global_max_difference, max_op, shared_tmp, sum_op, write_cfg  # noqa: E402
 from tests.gradient_helpers import (  # noqa: E402
     assert_repeatable,
     assert_taylor_convergence,
@@ -49,23 +50,6 @@ def parallel_only():
         pytest.skip("run with mpiexec -n 2 pytest -m mpi")
 
 
-def shared_tmp(tmp_path):
-    """A directory every rank sees (rank 0's tmp_path), for cfg files."""
-    return type(tmp_path)(COMM_WORLD.bcast(str(tmp_path), root=0))
-
-
-def write_cfg(directory, base, name, change):
-    """Write base with change(parameters) applied, on rank 0, and return the path on every rank."""
-    path = directory / name
-    if COMM_WORLD.rank == 0:
-        with open(base) as handle:
-            parameters = yaml.safe_load(handle)
-        change(parameters)
-        path.write_text(yaml.safe_dump(parameters), encoding="utf-8")
-    COMM_WORLD.barrier()
-    return str(path)
-
-
 def final_states(cfgs, nsteps=2):
     """Run each cfg on one shared mesh; return the (initial, final) rank-local states of each run.
 
@@ -81,13 +65,6 @@ def final_states(cfgs, nsteps=2):
         compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
         states.append((flat(xns[0][0]), flat(xns[nsteps][0])))
     return states
-
-
-def global_max_difference(a, b):
-    """The global maximum difference of two rank-local arrays and the global maximum of |b|."""
-    difference = COMM_WORLD.allreduce(float(np.max(np.abs(a - b), initial=0.0)), op=max_op())
-    scale = COMM_WORLD.allreduce(float(np.max(np.abs(b), initial=0.0)), op=max_op())
-    return difference, scale
 
 
 def assert_same_trajectory(learned, analytic):
@@ -113,16 +90,6 @@ def assert_same_trajectory(learned, analytic):
         "sum of squares (learned, analytic)": norms, "max |x| (learned, analytic)": maxima}
 
 
-def max_op():
-    """MPI.MAX."""
-    from mpi4py import MPI
-    return MPI.MAX
-
-
-def sum_op():
-    """MPI.SUM."""
-    from mpi4py import MPI
-    return MPI.SUM
 
 
 def test_jax_analytic_energy_in_parallel(tmp_path, monkeypatch):

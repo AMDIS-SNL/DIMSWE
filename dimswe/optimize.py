@@ -8,7 +8,8 @@ handles scaling, free masks and bounds for use with ``scipy.optimize.minimize``.
 """
 from firedrake import assemble, inner, norm, LinearVariationalProblem, LinearVariationalSolver, Constant, derivative, split
 import numpy as np
-from .numpy_helpers import set_mixed_function_from_flattened_array, create_flattened_numpy_arr_from_mixed_function
+from .numpy_helpers import (set_mixed_function_from_flattened_array, create_flattened_numpy_arr_from_mixed_function,
+                            create_global_numpy_arr_from_mixed_function)
 import scipy as sp
 from .profiling import region, timed
 
@@ -1071,7 +1072,7 @@ class _ODEConstrainedOptimization():
                 try:
                     parts = []
                     if self.model.has_coeff():
-                        parts.append(np.ravel(create_flattened_numpy_arr_from_mixed_function(coeffs0)))
+                        parts.append(create_global_numpy_arr_from_mixed_function(coeffs0))
                     parts.append(self.model.get_numpy_weights())
                     coeffs = np.array(np.concatenate(parts), dtype=float, copy=True)
                 except (AttributeError, TypeError):
