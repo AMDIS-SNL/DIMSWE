@@ -28,7 +28,7 @@
 - For new CLI or pipeline paths, include at least one integration test under `tests/integration/`.
 
 ## Commit & Pull Request Guidelines
-- Do not commit pull or push.
+- You can create branches, push to them and open pull requests. You cannot push to main or merge pull requests.
 
 ## Configuration & Safety Notes
 - Avoid committing large generated artifacts, model checkpoints, or local caches.
