@@ -38,7 +38,7 @@
   - A learned internal or potential energy in the Hamiltonian (`tswe-nn`, `mtswe-nn`, CF and LP): energy is still conserved, since the brackets are unchanged
   - Learned condensation, evaporation and autoconversion rates (`neuralthreewayphysics`): water is still conserved, since the rates only move water between species
   - The networks are evaluated at the quadrature points through Firedrake's `JaxOperator`. Their weights are model coefficients with adjoint gradients and Hessian-vector products, so they are trained with the same optimization workflow (`workflows/README.md`, "Learned components")
-  - They need the optional `jax` extra (`pip install -e ".[jax]"`) and Firedrake and UFL from their `main` branches ([install notes](https://amdis-snl.github.io/DIMSWE/install_firedrake_main.html)); the analytic models need neither
+  - They need JAX and Firedrake and UFL from their `main` branches; in that environment install DIMSWE with `pip install --no-deps -e .` (plus `pip install matplotlib pyyaml`), since resolving its `firedrake` dependency can replace them by releases ([install notes](https://amdis-snl.github.io/DIMSWE/install_firedrake_main.html)); the analytic models need neither
 
 
 - Elliptic Hodge Laplacian problems `(d delta + delta d) u = f` for k-forms in 1D/2D/3D can be solved with `model.type: elliptic` (see `elliptic.cfg` and the [Hodge Laplacian notes](https://amdis-snl.github.io/DIMSWE/theory/hodge_laplacian.html))

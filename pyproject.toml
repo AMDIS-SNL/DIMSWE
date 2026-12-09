@@ -16,6 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 # Learned (neural-network) components, dimswe/ml (TODO-jax-nn.md); they also need Firedrake main.
+# In a Firedrake main environment install DIMSWE with `pip install --no-deps -e .` instead
+# (docs/sphinx/install_firedrake_main.md): resolving "firedrake" there can pull in the releases.
 jax = [
     "jax",
 ]

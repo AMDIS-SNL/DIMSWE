@@ -109,10 +109,17 @@ python -c "from firedrake.ml.jax import ml_operator; print('JaxOperator OK')"
 From the DIMSWE repository, with `~/venv-firedrake-main` active:
 
 ```bash
-pip install -e '.[jax]'   # also installs matplotlib, h5py, PyYAML, SciPy
+pip install --no-deps -e .
+pip install matplotlib pyyaml   # the only dependencies the Firedrake install does not bring
 python -c "from dimswe.ml.compat import check_learned_components_support; check_learned_components_support(); print('learned components supported')"
 pytest tests/unit/test_ml_*.py tests/unit/test_learned_components_compat.py -rfEs
 ```
+
+Install DIMSWE with `--no-deps` here. A plain `pip install -e '.[jax]'` resolves DIMSWE's
+`firedrake` dependency again, and pip can satisfy it with the Firedrake *release* from PyPI,
+which brings the released UFL, FIAT and their dependencies in place of `main` (and may replace the
+MPI build of h5py). SciPy, NumPy, h5py and JAX already come with step 7 (`[jax]`), so only
+matplotlib and PyYAML are added.
 
 The last command must not report skipped modules. A skip reason of "learned components
 unsupported here" means this environment is not the one with Firedrake `main`.
@@ -139,3 +146,8 @@ repeat steps 4–9. Mixing an updated Firedrake with an older PETSc build is not
 - **Later pip installs** (for example `pip install -e .` of another package) must not replace
   petsc4py or slepc4py by PyPI versions. If `pip` wants to, pass `--no-build-isolation` or
   `--no-deps`.
+- **The learned components are reported unsupported after installing DIMSWE** (the check in
+  step 9 fails, or `pip list` shows release versions of `fenics-ufl` or `firedrake`): DIMSWE was
+  installed with its dependencies, and pip replaced Firedrake `main` and UFL `main` by releases.
+  Repeat step 7, which reinstalls them from their git `main` branches, check with
+  `firedrake-check`, and install DIMSWE again as in step 9, with `--no-deps`.

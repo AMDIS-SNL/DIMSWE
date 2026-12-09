@@ -19,7 +19,7 @@ how a network enters a UFL form, how it is differentiated, and why the learned m
 properties of the analytic ones.
 
 ```{note}
-The learned components need JAX (the `jax` extra, `pip install -e ".[jax]"`) and Firedrake and UFL from
+The learned components need JAX (Firedrake's `jax` extra) and Firedrake and UFL from
 their `main` branches ({doc}`../install_firedrake_main`). {py:mod}`dimswe.ml.compat` checks this by
 feature before anything is built, and raises `IncompatibleFiredrakeError` with an explanation on other
 installs. The analytic models never import {py:mod}`dimswe.ml`, so they run without JAX and on Firedrake
