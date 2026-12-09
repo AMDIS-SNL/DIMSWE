@@ -373,7 +373,7 @@ class AdvDensModel(Model):
     """
 
     def get_max_wavespeed(self):
-        """The maximum of |v| + sqrt(S) of the initial condition at t0, sampled at DG nodes (all ranks).
+        """The maximum of ``|v| + sqrt(S)`` of the initial condition at t0, sampled at DG nodes (all ranks).
 
         run_model calls this before the model is initialized, so the wave speed is evaluated from
         the initial-condition expressions (as for the advection model), not from the state. The

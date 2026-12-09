@@ -1,10 +1,12 @@
-"""Maximum wave speeds of the shallow-water models, for ``timestepping.dt_type: cfl``.
+r"""Maximum wave speeds of the shallow-water models, for ``timestepping.dt_type: cfl``.
 
 ``run_model`` computes ``dt = cfl_const * spacing / max_wavespeed`` once, before the time loop. For
 the thermal shallow-water models (H1, CF and LP, dry and moist) this module provides the wave
 speed: the fastest characteristic speed of the thermal shallow-water (Ripa) system,
 
-    lambda_max = |v| + sqrt(S),
+.. math::
+
+    \lambda_{\max} = \lvert v\rvert + \sqrt{S},
 
 where ``S = h s`` is the depth-weighted buoyancy, so ``sqrt(S) = sqrt(s h)`` is the gravity-wave
 speed. It follows from the Hamiltonian ``H = h |v|^2 / 2 + h S / 2 + S b`` (dimswe.hamiltonians):
@@ -29,7 +31,7 @@ def _mpi_max():
 
 
 def thermal_shallow_water_speed(state, dim):
-    """The pointwise fastest characteristic speed |v| + sqrt(max(S, 0)) of thermal shallow water.
+    """The pointwise fastest characteristic speed ``|v| + sqrt(max(S, 0))`` of thermal shallow water.
 
     Args:
         state: dict of UFL expressions with the buoyancy density ``'S'`` and either the velocity
@@ -77,7 +79,7 @@ def max_nodal_value(expr, mesh, degree):
 
 
 def max_thermal_shallow_water_wavespeed(state, mesh, dim, order):
-    """The maximum of |v| + sqrt(S) over the mesh, sampled at the nodes of a DG space of the model's order.
+    """The maximum of ``|v| + sqrt(S)`` over the mesh, sampled at the nodes of a DG space of the model's order.
 
     Args:
         state: dict of UFL expressions (see thermal_shallow_water_speed), typically the initial
