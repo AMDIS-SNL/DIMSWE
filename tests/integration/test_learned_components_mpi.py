@@ -67,24 +67,53 @@ def write_cfg(directory, base, name, change):
 
 
 def final_state(cfg, nsteps=2):
-    """The rank-local values of the state after nsteps."""
+    """The rank-local values of the state after nsteps, with the initial state: (initial, final)."""
     setup = build_model(cfg)
     xns, xn_subs, tns = create_states(setup.model, nsteps)
     compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
-    return flat(xns[nsteps][0])
+    return flat(xns[0][0]), flat(xns[nsteps][0])
+
+
+def global_max_difference(a, b):
+    """The global maximum difference of two rank-local arrays and the global maximum of |b|."""
+    difference = COMM_WORLD.allreduce(float(np.max(np.abs(a - b), initial=0.0)), op=max_op())
+    scale = COMM_WORLD.allreduce(float(np.max(np.abs(b), initial=0.0)), op=max_op())
+    return difference, scale
 
 
 def assert_same_trajectory(learned, analytic):
-    """The global maximum difference is at round-off relative to the global maximum value."""
-    difference = COMM_WORLD.allreduce(float(np.max(np.abs(learned - analytic), initial=0.0)), op=max_op())
-    scale = COMM_WORLD.allreduce(float(np.max(np.abs(analytic), initial=0.0)), op=max_op())
-    assert scale > 0 and difference <= 1e-11 * scale, (difference, scale)
+    """The two runs agree to round-off, compared rank by rank and dof by dof.
+
+    learned and analytic are (initial, final) pairs from final_state. The initial states come from
+    the same analytic initial condition, so they agree exactly unless the two runs lay the dofs out
+    differently over the ranks (a different mesh partition or numbering); that is checked first,
+    since then the final states cannot be compared dof by dof. The failure message also has
+    layout-independent statistics of the final states (global sum of squares and maximum).
+    """
+    (initial_learned, final_learned), (initial_analytic, final_analytic) = learned, analytic
+    assert initial_learned.shape == initial_analytic.shape, "the two runs have different local sizes"
+    layout = global_max_difference(initial_learned, initial_analytic)
+    assert layout[0] <= 1e-12 * layout[1], ("the two runs start from different rank-local states: "
+                                             "the dof layout differs", layout)
+    difference, scale = global_max_difference(final_learned, final_analytic)
+    norms = [COMM_WORLD.allreduce(float(np.sum(values**2)), op=sum_op()) for values in (final_learned, final_analytic)]
+    maxima = [COMM_WORLD.allreduce(float(np.max(np.abs(values), initial=0.0)), op=max_op())
+              for values in (final_learned, final_analytic)]
+    assert scale > 0 and difference <= 1e-11 * scale, {
+        "difference": difference, "scale": scale,
+        "sum of squares (learned, analytic)": norms, "max |x| (learned, analytic)": maxima}
 
 
 def max_op():
     """MPI.MAX."""
     from mpi4py import MPI
     return MPI.MAX
+
+
+def sum_op():
+    """MPI.SUM."""
+    from mpi4py import MPI
+    return MPI.SUM
 
 
 def test_jax_analytic_energy_in_parallel(tmp_path, monkeypatch):
@@ -223,7 +252,8 @@ def test_operator_cache_follows_weights_in_parallel():
         got = create_flattened_numpy_arr_from_mixed_function(assemble(F))
         reference = create_flattened_numpy_arr_from_mixed_function(
             assemble(inner(theta[0] * sin(u) + theta[1] * u**2, v) * space.measure))
-        assert_same_trajectory(got, reference)
+        difference, scale = global_max_difference(got, reference)
+        assert scale > 0 and difference <= 1e-11 * scale, (values, difference, scale)
 
 
 def test_set_weights_keeps_halos_consistent_in_parallel():

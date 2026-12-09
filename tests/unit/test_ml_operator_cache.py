@@ -213,3 +213,22 @@ def test_cache_can_be_disabled(s, monkeypatch):
 def test_measure_matches_point_space(s):
     """The fixture's measure is the point space's (a guard for the tests above)."""
     assert s.dxq == dx(degree=QUAD_DEGREE, scheme="default")
+
+
+def test_check_mode_detects_a_stale_hit(s, monkeypatch):
+    """DIMSWE_JAX_OPERATOR_CACHE=check passes on correct hits and raises on a stale one.
+
+    A stale hit is forced by freezing the data versions, so a write goes unnoticed.
+    """
+    import dimswe.ml.operator_cache as operator_cache_module
+
+    monkeypatch.setenv(CACHE_ENV, "check")
+    F, F_ref = forms(s)
+    (N,) = extract_type(F, ExternalOperator)
+    N.evaluate()
+    N.evaluate()  # a correct hit: checked, no error
+    monkeypatch.setattr(operator_cache_module, "data_versions", lambda terminals: (0,))
+    N.evaluate()  # stores the values under the frozen version
+    write(s, "interpolate")
+    with pytest.raises(operator_cache_module.StaleCacheError, match="stale cache hit"):
+        N.evaluate()

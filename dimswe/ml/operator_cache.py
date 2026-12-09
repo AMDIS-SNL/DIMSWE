@@ -27,8 +27,12 @@ The decision to recompute is collective: a rank recomputes if the data changed o
 mesh communicator. Recomputing interpolates the features and reads the weights, which
 communicate, so all ranks must take the same branch, also if some write only bumped the version
 on some ranks. Every rank calls the caches in the same order, since operators are evaluated in
-assembly order (and ParameterGradient sorts them by count). Set ``DIMSWE_JAX_OPERATOR_CACHE=0`` to disable caching, so that every evaluation
-recomputes, for example to rule the cache out when debugging.
+assembly order (and ParameterGradient sorts them by count).
+
+Set ``DIMSWE_JAX_OPERATOR_CACHE=0`` to disable caching, so that every evaluation recomputes, for
+example to rule the cache out when debugging. ``DIMSWE_JAX_OPERATOR_CACHE=check`` keeps the
+cache but also recomputes on every hit, and raises StaleCacheError on every rank if the cached
+features or values differ from the recomputed ones, naming the operator.
 
 The cache also holds one ``operator_data`` dict per kernels object. Firedrake hashes an external
 operator by the identity of its operator_data, so sharing it makes equal operators hash equal,
@@ -57,6 +61,27 @@ MAX_ENTRIES = 4096
 
 # every live OperatorCache, for cache_statistics()
 _CACHES = weakref.WeakSet()
+
+
+class StaleCacheError(RuntimeError):
+    """A cache hit returned features or values that differ from a fresh evaluation (check mode)."""
+
+
+def checking_enabled():
+    """Return True if DIMSWE_JAX_OPERATOR_CACHE is check (read on every call)."""
+    return os.environ.get(CACHE_ENV, "1").strip().lower() == "check"
+
+
+def _check_hit(mesh, cached, fresh, what):
+    """Raise StaleCacheError on every rank if cached differs from fresh on any rank (collective)."""
+    cached, fresh = np.asarray(cached), np.asarray(fresh)
+    if cached.shape == fresh.shape:
+        scale = max(float(np.max(np.abs(fresh), initial=0.0)), 1e-300)
+        error = float(np.max(np.abs(cached - fresh), initial=0.0)) / scale
+    else:
+        error = float("inf")
+    if changed_on_any_rank(mesh, not error <= 1e-12):
+        raise StaleCacheError(f"stale cache hit for {what} (rank {mesh.comm.rank}: relative difference {error:.3e})")
 
 
 def caching_enabled():
@@ -138,7 +163,16 @@ class FeatureValues:
         version = data_versions(self.terminals) if self.terminals is not None else None
         stale = self._z is None or version is None or version != self._version
         if not changed_on_any_rank(self.mesh, stale):
+            if checking_enabled():
+                _check_hit(self.mesh, self._z, self._interpolate(), "the features " + repr(self.features))
             return self._z
+        z = self._interpolate()
+        self.evaluations += 1
+        self._z, self._version = z, version
+        return z
+
+    def _interpolate(self):
+        """Interpolate the features at the points; return z (read-only)."""
         with region("jax operator inputs"):
             columns = []
             for function, feature in zip(self.functions, self.features):
@@ -146,8 +180,6 @@ class FeatureValues:
                 columns.append(np.array(function.dat.data_ro).reshape(-1))
             z = np.stack(columns, axis=-1) if columns else np.zeros((self._n_points, 0))
         z.setflags(write=False)
-        self.evaluations += 1
-        self._z, self._version = z, version
         return z
 
 
@@ -226,6 +258,9 @@ class OperatorCache:
         stale = entry.values is None or version is None or version != entry.version
         if not changed_on_any_rank(self.point_space.mesh, stale):
             self.hits += 1
+            if checking_enabled():
+                _check_hit(self.point_space.mesh, entry.values, np.array(compute()),
+                           "the operator " + kernels.name)
             return entry.values
         self.misses += 1
         values = np.array(compute())
