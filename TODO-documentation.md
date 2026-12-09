@@ -106,9 +106,12 @@ docs/
    - Workflow spec files (`runs`, `fixed`, `parameters`, `optimizer`, …) are not repeated; the page links to the workflows guide.
    - Limitations found and documented, not fixed:
      - `model.type: advection` and `maxwell`, the `ce` Hamiltonian, and the `cgtransport` forcing do not work.
-       (Later fixed: `advection` is implemented, see TODO-advection-model.md.)
-     - Eleven 1D initial conditions fail with `NameError` (undefined `params`).
-     - `dt_type: cfl` fails (`Model.get_max_wavespeed` uses an undefined name).
+       (Later fixed: `advection` is implemented, see TODO-advection-model.md; `cgtransport` is removed, the H1
+       dynamics transport the CG tracers themselves.)
+     - Eleven 1D initial conditions fail with `NameError` (undefined `params`). (Later fixed: the factory is a
+       name -> class table; the Riemann problems still need the `ce` Hamiltonian.)
+     - `dt_type: cfl` fails (`Model.get_max_wavespeed` uses an undefined name). (Later fixed, and the
+       shallow-water models now use |v| + sqrt(S) and the node spacing, see `dimswe/wavespeeds.py`.)
      - `scale_center_meshfile_coords` has no effect.
      - Some cfg keys are read by no code: `metric_bracket`, `thermo`, `class`, `avf_solver`, `num_avf_quad`, `kgrk2_name`.
    - Keep the page in sync when cfg keys change. It is hand-written, not generated.
@@ -128,13 +131,13 @@ docs/
      - Not yet confirmed by a Sphinx build.
    - Bugs found while documenting (documented, not fixed). `docs/sphinx/known_bugs.md` is now the maintained, published list (it also covers the bugs found for the theory pages); remove entries there as they are fixed:
      - `initial_conditions.py`:
-       - eleven `get_advdens_initcond` branches use the undefined `params`;
-       - the unknown-name error path reads `parameters['initial-condition']` (missing "s"), here and in `get_maxwell_initcond`;
+       - eleven `get_advdens_initcond` branches use the undefined `params` (fixed);
+       - the unknown-name error path reads `parameters['initial-condition']` (missing "s"), here and in `get_maxwell_initcond` (fixed);
        - `IsolatedVortices.get_value` uses unset attributes;
        - `GeostrophicTurbulence`, `GravityWave` and `Galewsky` have no `get_value`.
      - `timestepping.py`: `KGRK2`, `KGRK3`, `SOMEDIRK` and `SOMEIMPLICITRK` assign the undefined `SOMETHING`.
      - `transport_operators.VVLieDerivative` returns the unassigned `expr`.
-     - `entropies.EmptyEntropy.compute_total_entropy` has no `self`.
+     - `entropies.EmptyEntropy.compute_total_entropy` has no `self`. (Fixed: it returns a zero entropy density.)
      - `models.Model.get_max_wavespeed` uses an undefined `name`, and the `advection` model type refers to an undefined class.
        (Both later fixed in TODO-advection-model.md step 2.)
      - `plotting/plot_maxwell.py` calls the unimported `get_initial_condition` and `get_dynamics`.

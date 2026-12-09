@@ -388,33 +388,8 @@ def CVLieDerivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, ord
 #     def linear_rhs(self, const_state, xvars, xhats):
 #         raise NotImplementedError
 #
-# class CGTransport(ForcingBase):
-#     def __init__(self, parameters, vars, spaces):
-#         self.vars = vars
-#         self.spaces = spaces
-# #THIS NEEDS TO BE MODIFIED- SHOULD REALLY JUST BE SOME SET OF TRACERS
-#         self.density_names = vars.cg_inactive_density_names
-#         self.name = 'cgtransport'
-#         self.use_split_form = parameters['spatial-discretization']['use_split_form']
-#
-#         if not spaces is None:
-#             self.dx = spaces.dx
-#
-#     def rhs(self, xvars, t, coeff, qvars, xhats):
-#         v = xvars['v']
-#         rhs_expr = 0
-#         for dens_name in self.density_names:
-#             denstest = xhats[dens_name]
-#             dens = xvars[dens_name]
-#             if self.use_split_form[dens_name]:
-#                 rhs_expr = rhs_expr + inner(denstest, 0.5 *( div(dens*v) + dot(grad(dens),v) + dens * div(v)))*self.dx
-#             else:
-#                 rhs_expr = rhs_expr + inner(denstest, div(dens*v))*self.dx
-#         return rhs_expr
-#
-# #THIS IS BROKEN!
-#     def linear_rhs(self, const_state, xvars, xhats):
-#         raise NotImplementedError
+# (The former CGTransport forcing term was removed: the CG tracers of the H1 model are transported
+# by AdvDensCF_H1_Dynamics._rhs with the mass flux F, like the active densities.)
 
 
 

@@ -76,6 +76,21 @@ class ThreeWayPhysics(ForcingBase):
                 self.qprecip_space = FunctionSpace(self.spaces.mesh, 'R', 0)
                 self.L_space = FunctionSpace(self.spaces.mesh, 'R', 0)
 
+    def set_timestep(self, dt):
+        """Use the time step dt as the relaxation times (tau_v = tau_r = dt) and the limiter step.
+
+        run_model calls this (through Model.set_timestep) with the time step that dt_type: cfl
+        computes after the model is built, so the physics uses the step that is actually taken
+        rather than the cfg's ``timestepping.dt``. The rhs forms are built later, by the time
+        stepper, so they see the new value.
+
+        Args:
+            dt: the time step (a positive float).
+        """
+        self.dt = dt
+        self.tau_v = dt
+        self.tau_r = dt
+
     def get_physics_measure(self, parameters):
         """Return the single quadrature measure used for all of the physics source terms.
 

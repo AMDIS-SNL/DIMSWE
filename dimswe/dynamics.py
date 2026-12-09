@@ -543,6 +543,10 @@ class AdvDensCF_H1_Dynamics(Dynamics):
     equation uses a vorticity-flux term assembled directly from the Hamiltonian
     functional derivatives (no Poisson bracket object), and each density is
     advected via a divergence form with an optional split-form stabilization.
+    The active densities (``h``, ``S``) and the passive CG tracers
+    (``model.tracer_names``) are all transported by the mass flux ``F``; only the
+    active densities enter the momentum equation. DG tracers are transported by
+    the ``dg1limiter`` forcing term.
 
     Auxiliary variables are collected from the ``forcing_terms`` list; the
     Hamiltonian's functional derivatives are computed on the fly in ``_rhs``
@@ -552,7 +556,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
     Args:
         parameters: configuration dict; reads ``mesh.dim`` and
-            ``spatial-discretization.use_split_form``.
+            ``spatial-discretization.use_split_form`` (one bool per active density and
+            CG tracer; a missing entry raises ``ValueError``).
         mesh: Firedrake ``Mesh`` object.
         spaces: Firedrake spaces object.
         vars: variable-set object providing the active density names, variable
@@ -573,9 +578,17 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
 
         self.density_names = self.variableset.active_density_names
+        # Passive CG tracers (model.tracer_names), transported by the model's own rhs; the DG
+        # tracers are transported by the dg1limiter forcing term instead.
+        self.cg_tracer_names = list(getattr(self.variableset, 'cg_inactive_density_names', []))
         self.dim = parameters['mesh']['dim']
         self.total_density_func = self.variableset.get_total_density_expr
         self.use_split_form = parameters['spatial-discretization']['use_split_form']
+        missing = [name for name in self.density_names + self.cg_tracer_names
+                   if name not in (self.use_split_form or {})]
+        if missing:
+            raise ValueError("spatial-discretization.use_split_form needs an entry (true or false) for "
+                             "every CG density of advdens-cf-h1; missing: " + str(missing))
 
         self.coeffspacelist = []
         self.coefflist = []
@@ -690,7 +703,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         """Assemble the core H1 curl-form model RHS (without forcing terms).
 
         Computes the vorticity/rotation flux term for the velocity equation and the
-        density advection terms.  For 1-D and 3-D meshes this raises
+        advection terms of the active densities and of the passive CG tracers (the
+        latter without a momentum term).  For 1-D and 3-D meshes this raises
         ``NotImplementedError``.  Uses ``hamiltonian.compute_raw_dfdx_expressions``
         to obtain ``F``, ``B_h``, and ``B_S`` without a separate auxiliary-variable
         solve.
@@ -722,18 +736,49 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         elif self.dim == 3:
             raise NotImplementedError
 
+        # Active densities (h, S): transported by the mass flux F, and coupled back into the
+        # momentum equation through their Bernoulli potentials B_a.
         for dens_name in self.density_names:
             denstest = xhats[dens_name]
             Bdens = dfdx_expressions['B_' + dens_name]
             dens = xvars[dens_name]
+            rhs_expr = rhs_expr + self._density_transport(dens_name, dens, denstest, total_dens, F)
             if self.use_split_form[dens_name]:
-                rhs_expr = rhs_expr + inner(denstest, 0.5 *( div(dens/total_dens*F) + dot(grad(dens/total_dens),F) + dens/total_dens * div(F)))*self.dx
                 rhs_expr = rhs_expr + inner(vtest, 0.5 *( dens/total_dens*grad(Bdens) + grad(Bdens*dens/total_dens)))*self.dx + 0.5 * inner(dens/total_dens, div(vtest*Bdens))*self.dx
             else:
-                rhs_expr = rhs_expr + inner(denstest, div(dens/total_dens*F))*self.dx
                 rhs_expr = rhs_expr + inner(vtest, dens/total_dens*grad(Bdens))*self.dx
 
+        # Passive CG tracers (model.tracer_names): transported by the same mass flux F as the
+        # active densities, but with no momentum term (they do not enter the Hamiltonian).
+        # Using F (not v) makes the tracer equation the discrete continuity equation times the
+        # mixing ratio a/h, so a tracer with a/h constant stays constant (consistency).
+        for dens_name in self.cg_tracer_names:
+            rhs_expr = rhs_expr + self._density_transport(dens_name, xvars[dens_name], xhats[dens_name], total_dens, F)
+
         return rhs_expr
+
+    def _density_transport(self, dens_name, dens, denstest, total_dens, F):
+        """Weak form of the transport of one CG density by the mass flux, div((a/h) F).
+
+        This is equation (h1-density) of docs/sphinx/theory/advdens_h1.md, in the plain form or,
+        when ``spatial-discretization.use_split_form[dens_name]`` is true, in the split form
+        0.5 * (div(chi F) + grad(chi) . F + chi div(F)) with chi = a/h. The two are identical in
+        the continuum; the split form averages the conservative and advective forms.
+
+        Args:
+            dens_name: the density's name (the key into ``use_split_form``).
+            dens: the density a (a UFL function).
+            denstest: its test function.
+            total_dens: the total density h.
+            F: the mass flux dH/dv = h v.
+
+        Returns:
+            The UFL form <denstest, div(a/h F)> (or its split version).
+        """
+        chi = dens/total_dens
+        if self.use_split_form[dens_name]:
+            return inner(denstest, 0.5 *( div(chi*F) + dot(grad(chi),F) + chi * div(F)))*self.dx
+        return inner(denstest, div(chi*F))*self.dx
 
     def rhs(self, xvars, t, coeff, xhats, terms='all'):
         """Assemble the full H1 dynamics RHS, including all selected forcing terms.
@@ -874,15 +919,9 @@ class MetriplecticDynamics(Dynamics):
             self.fullspace = MixedFunctionSpace(self.fullspacelist)
             self.fullsize = self.fullspace.dim()
 
-#THIS IS A HORRIBLE HACK FOR MAXWELL
-    def get_max_wavespeed(self):
-        """Return the speed of light as a placeholder maximum wave speed.
-
-        Returns:
-            ``scipy.constants.c`` (the speed of light in m/s); this is a temporary
-            stand-in and is not meaningful for shallow-water models.
-        """
-        return sp.constants.c
+    # The maximum wave speed of dt_type: cfl is model specific and is provided by the model
+    # (dimswe.models.AdvDensModel for the shallow-water Hamiltonians), not by these generic
+    # dynamics; the former placeholder here returned the speed of light.
 
     def initialize(self, x, varexpr):
         """Initialize the variable set, the Hamiltonian, all brackets, and all forcing terms.
