@@ -183,7 +183,7 @@ diameter otherwise. The models choose the spacing and the speed:
 | `advdens-cf-h1`, `metriplectic` (`tswe`, `mtswe`) | node spacing: cell spacing / `order` (as for `hyperviscosity`) | $\max(\lvert v\rvert + \sqrt{S})$, the fastest characteristic speed of thermal shallow water |
 
 For the shallow-water models, $S = hs$ is the depth-weighted buoyancy, so $\sqrt{S} = \sqrt{s h}$ is the
-gravity-wave speed (see {py:mod}`dimswe.wavespeeds`). The speeds are sampled at the nodes of
+gravity-wave speed (see {py:mod}`dimswe.wavespeeds`). The speeds are sampled at the equispaced nodes (including the vertices) of
 a DG space of the model's order and reduced over all MPI ranks. The computed `dt` also replaces `dt` as the
 relaxation time of `threewayphysics`. For example, the double vortex of `mtswe-h1.cfg` (50 × 50 cells of
 100 km, order 3, $\max\lvert v\rvert \approx 19$ m/s, $\max\sqrt{S} \approx 87$ m/s, together

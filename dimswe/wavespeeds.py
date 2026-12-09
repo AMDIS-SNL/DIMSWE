@@ -11,9 +11,9 @@ speed: the fastest characteristic speed of the thermal shallow-water (Ripa) syst
 where ``S = h s`` is the depth-weighted buoyancy, so ``sqrt(S) = sqrt(s h)`` is the gravity-wave
 speed. It follows from the Hamiltonian ``H = h |v|^2 / 2 + h S / 2 + S b`` (dimswe.hamiltonians):
 linearizing about a uniform state ``(h0, s0)`` gives ``d^2 h' / dt^2 = s0 h0 lap(h')``. The moist
-models use the same Hamiltonian, so the same speed. The speed is sampled at the nodes of a DG space
-on the mesh (a lower bound of the true maximum, as for the advection model) and reduced over all
-MPI ranks.
+models use the same Hamiltonian, so the same speed. The speed is sampled at the equispaced nodes
+of a DG space on the mesh, which include the cell vertices (a lower bound of the true maximum), and
+reduced over all MPI ranks.
 
 The length scale is the node spacing ``delta = cell spacing / order`` of the order-r spaces (the
 same delta as the hyperviscosity, dimswe.dissipation), so ``cfl_const`` is the CFL number of the
@@ -62,7 +62,10 @@ def thermal_shallow_water_speed(state, dim):
 
 
 def max_nodal_value(expr, mesh, degree):
-    """max of a scalar UFL expression over the nodes of a DG space of the given degree (all ranks).
+    """max of a scalar UFL expression over the equispaced nodes of a DG space of the given degree (all ranks).
+
+    The equispaced nodes include the cell vertices, so a maximum on a vertex (for example a linear
+    profile on a box) is sampled exactly.
 
     Args:
         expr: scalar UFL expression on ``mesh``.
@@ -72,7 +75,9 @@ def max_nodal_value(expr, mesh, degree):
     Returns:
         The maximum nodal value as a float (-inf on a rank without nodes, before the reduction).
     """
-    sample = Function(FunctionSpace(mesh, 'DG', degree)).interpolate(expr)
+    # Equispaced nodes include the cell vertices and facets, where maxima often lie (the default
+    # DG variant on tensor-product cells uses interior Gauss-Legendre points only).
+    sample = Function(FunctionSpace(mesh, 'DG', degree, variant='equispaced')).interpolate(expr)
     values = np.asarray(sample.dat.data_ro).reshape(-1)
     local = float(values.max()) if values.size else -np.inf
     return mesh.comm.allreduce(local, op=_mpi_max())
