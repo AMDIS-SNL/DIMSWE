@@ -66,12 +66,21 @@ def write_cfg(directory, base, name, change):
     return str(path)
 
 
-def final_state(cfg, nsteps=2):
-    """The rank-local values of the state after nsteps, with the initial state: (initial, final)."""
-    setup = build_model(cfg)
-    xns, xn_subs, tns = create_states(setup.model, nsteps)
-    compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
-    return flat(xns[0][0]), flat(xns[nsteps][0])
+def final_states(cfgs, nsteps=2):
+    """Run each cfg on one shared mesh; return the (initial, final) rank-local states of each run.
+
+    The runs share the mesh of the first one. Meshes built separately from the same cfg are not
+    always distributed over the ranks in the same way (it depends on what the process built
+    before), and then rank-local arrays of the two runs hold different dofs.
+    """
+    states, mesh = [], None
+    for cfg in cfgs:
+        setup = build_model(cfg, mesh=mesh)
+        mesh = setup.model.mesh if mesh is None else mesh
+        xns, xn_subs, tns = create_states(setup.model, nsteps)
+        compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
+        states.append((flat(xns[0][0]), flat(xns[nsteps][0])))
+    return states
 
 
 def global_max_difference(a, b):
@@ -84,7 +93,7 @@ def global_max_difference(a, b):
 def assert_same_trajectory(learned, analytic):
     """The two runs agree to round-off, compared rank by rank and dof by dof.
 
-    learned and analytic are (initial, final) pairs from final_state. The initial states come from
+    learned and analytic are (initial, final) pairs from final_states. The initial states come from
     the same analytic initial condition, so they agree exactly unless the two runs lay the dofs out
     differently over the ranks (a different mesh partition or numbering); that is checked first,
     since then the final states cannot be compared dof by dof. The failure message also has
@@ -132,8 +141,8 @@ def test_jax_analytic_energy_in_parallel(tmp_path, monkeypatch):
         """tswe."""
         parameters['model']['hamiltonian'] = 'tswe'
 
-    assert_same_trajectory(final_state(write_cfg(directory, 'tests/mtswe-cf.cfg', 'learned.cfg', learned)),
-                           final_state(write_cfg(directory, 'tests/mtswe-cf.cfg', 'analytic.cfg', analytic)))
+    assert_same_trajectory(*final_states([write_cfg(directory, 'tests/mtswe-cf.cfg', 'learned.cfg', learned),
+                                          write_cfg(directory, 'tests/mtswe-cf.cfg', 'analytic.cfg', analytic)]))
 
 
 def test_jax_analytic_rates_in_parallel(tmp_path, monkeypatch):
@@ -165,8 +174,8 @@ def test_jax_analytic_rates_in_parallel(tmp_path, monkeypatch):
         parameters['neuralthreewayphysics'] = {'mode': 'rates', 'hidden': [4], 'L': L, 'gamma_r': gamma_r,
                                                'qprecip': qprecip, 'treat_as_coeffs': False}
 
-    assert_same_trajectory(final_state(write_cfg(directory, 'tests/mtswe-cf-physics.cfg', 'learned.cfg', learned)),
-                           final_state('tests/mtswe-cf-physics.cfg'))
+    assert_same_trajectory(*final_states([write_cfg(directory, 'tests/mtswe-cf-physics.cfg', 'learned.cfg', learned),
+                                          'tests/mtswe-cf-physics.cfg']))
 
 
 def test_weight_gradient_in_parallel(tmp_path):

@@ -47,15 +47,19 @@ def flat(function):
     return create_flattened_numpy_arr_from_mixed_function(function).copy()
 
 
-def build_model(cfg=DEFAULT_CFG):
+def build_model(cfg=DEFAULT_CFG, mesh=None):
     """Build a model and timestepper from a cfg file and initialize the state and coefficients.
+
+    mesh: optional mesh to build the model on instead of a new one (get_model's mesh). Runs that
+    are compared rank by rank in parallel must share one: two meshes built from the same cfg
+    need not be distributed over the ranks in the same way.
 
     Returns a namespace with parameters, logger, model, timestepper, dt, the coefficient Function
     (coeff, coeff_sub), and the initial state and time (x0, x0_sub, t0).
     """
     parameters = get_parameters(cfg)
     logger = EmptyLogger()
-    model = get_model(parameters, logger, has_dynamics_statistics=False)
+    model = get_model(parameters, logger, has_dynamics_statistics=False, mesh=mesh)
     coeff, coeff_sub, _ = model.get_coeff_var('coeff')
     timestepper = get_timestepper(parameters, model, logger, SOLVER_PARAMETERS)
     x0, x0_sub, _ = model.get_full_var('x0', split_x_and_aux=True)
