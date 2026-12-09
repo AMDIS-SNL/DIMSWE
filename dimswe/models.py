@@ -55,11 +55,6 @@ def get_forcing_terms(parameters, vars, spaces, initcond):
             forcing_terms.append(ThreeWayPhysics(parameters, vars, spaces, initcond))
         elif forcing_term == 'dg1limiter':
             forcing_terms.append(DG1LimiterTransport(parameters, vars, spaces))
-        elif forcing_term == 'cgtransport':
-            # Removed: the CG tracers are transported by the model itself (AdvDensCF_H1_Dynamics).
-            raise ValueError("forcing term cgtransport has been removed: the advdens-cf-h1 dynamics "
-                             "transport the CG tracers of model.tracer_names in the 'model' term; "
-                             "remove cgtransport from model.forcing_terms")
         else:
             raise ValueError("forcing term " + forcing_term + " is unknown")
     return forcing_terms

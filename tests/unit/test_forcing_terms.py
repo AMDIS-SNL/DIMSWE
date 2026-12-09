@@ -1,8 +1,8 @@
 """Unit tests of the forcing-term factory dimswe.models.get_forcing_terms.
 
-The cgtransport forcing term referred to a commented-out class (NameError). It is removed: the
-H1 dynamics transport the CG tracers themselves, and selecting it raises a ValueError that says
-so. The factory needs no Firedrake objects to reject names, so none are built.
+The cgtransport forcing term referred to a commented-out class (NameError). It is removed (the
+H1 dynamics transport the CG tracers themselves), so it is now an unknown name like any other.
+The factory needs no Firedrake objects to reject names, so none are built.
 """
 import pytest
 
@@ -20,8 +20,8 @@ def test_no_forcing_terms():
 
 
 def test_cgtransport_is_removed():
-    """cgtransport raises ValueError explaining that the model transports the CG tracers."""
-    with pytest.raises(ValueError, match='cgtransport has been removed'):
+    """cgtransport is no longer a forcing term: it is rejected like any unknown name."""
+    with pytest.raises(ValueError, match='forcing term cgtransport is unknown'):
         get_forcing_terms(forcing_parameters(['cgtransport']), None, None, None)
 
 
