@@ -146,6 +146,12 @@ repeat steps 4–9. Mixing an updated Firedrake with an older PETSc build is not
 - **Later pip installs** (for example `pip install -e .` of another package) must not replace
   petsc4py or slepc4py by PyPI versions. If `pip` wants to, pass `--no-build-isolation` or
   `--no-deps`.
+- **`InvalidEnvironmentException: PETSC_DIR and/or PETSC_ARCH are set but do not match`** when
+  running: the shell still has the build variables of step 4, and the Python that runs belongs to
+  another environment (its petsc4py was built against another PETSc). They are needed only to
+  build, so `unset PETSC_DIR PETSC_ARCH SLEPC_DIR HDF5_MPI` (or use a new shell). If the traceback
+  shows `venv-firedrake/` instead of `venv-firedrake-main/`, a shell wrapper activated the release
+  environment: `export DIMSWE_VENV=~/venv-firedrake-main` first.
 - **The learned components are reported unsupported after installing DIMSWE** (the check in
   step 9 fails, or `pip list` shows release versions of `fenics-ufl` or `firedrake`): DIMSWE was
   installed with its dependencies, and pip replaced Firedrake `main` and UFL `main` by releases.
