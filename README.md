@@ -61,6 +61,6 @@
   every distinct form. Later runs reuse the cache.
 - CI (`.github/workflows/auto-test.yml`) runs four jobs at the same time: `unit`, `integration` (both
   `not slow and not mpi`), `slow` (the 3D and other `slow`-marked tests) and `mpi` (`mpiexec -n 2 pytest -m mpi`).
-- The `mpi` tests (`tests/integration/test_parallel_features.py`, `test_learned_components_mpi.py` and an elliptic smoke test) check what only goes wrong in parallel: coefficient and network-weight gradients and Hessian-vector products (Taylor tests, and the same values on every rank), the global coefficient arrays of the optimizer, and loading the truth runs of one batch together. Shared helpers are in `tests/mpi_helpers.py`. In parallel, compare rank-local arrays of two runs only if they share one mesh.
   The first three use `pytest -n auto --dist loadfile`, and every job keeps Firedrake's compiled-kernel cache between
   runs with `actions/cache`.
+- The `mpi` tests (`tests/integration/test_parallel_features.py`, `test_learned_components_mpi.py` and an elliptic smoke test) check what only goes wrong in parallel: coefficient and network-weight gradients and Hessian-vector products (Taylor tests, and the same values on every rank), the global coefficient arrays of the optimizer, and loading the truth runs of one batch together. Shared helpers are in `tests/mpi_helpers.py`. In parallel, compare rank-local arrays of two runs only if they share one mesh.
