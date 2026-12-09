@@ -224,3 +224,25 @@ def test_operator_cache_follows_weights_in_parallel():
         reference = create_flattened_numpy_arr_from_mixed_function(
             assemble(inner(theta[0] * sin(u) + theta[1] * u**2, v) * space.measure))
         assert_same_trajectory(got, reference)
+
+
+def test_set_weights_keeps_halos_consistent_in_parallel():
+    """set_weights, then reads of the weights in numpy and in a kernel, agree on every rank.
+
+    Regression test: set_weights used to return early on ranks that own no Real-space value. Only
+    the owning rank then marked its ghost copies stale, so only it updated them on the next read
+    (a PETSc SF broadcast, set up collectively on first use): the run hung, or the other ranks kept
+    stale weights in kernels.
+    """
+    from firedrake import Function, UnitSquareMesh, VectorFunctionSpace, assemble, dx
+
+    from dimswe.ml.weights import get_weights, set_weights
+
+    mesh = UnitSquareMesh(4, 4)
+    theta = Function(VectorFunctionSpace(mesh, "R", 0, dim=3))
+    for values in ([0.5, -1.0, 2.0], [3.0, 0.25, -0.75], [3.0, 0.25, -0.75]):
+        set_weights(theta, np.array(values))
+        assert np.array_equal(get_weights(theta), values)
+        # a kernel reads the ghost copy on the ranks that do not own the value
+        for k, value in enumerate(values):
+            assert np.isclose(assemble(theta[k] * dx(domain=mesh)), value)

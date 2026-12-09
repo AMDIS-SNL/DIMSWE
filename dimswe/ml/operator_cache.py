@@ -24,11 +24,10 @@ expression whose terminals cannot all be versioned, or which contains an externa
 never cached.
 
 The decision to recompute is collective: a rank recomputes if the data changed on any rank of the
-mesh communicator. Recomputing interpolates the features, which can communicate, so all ranks
-must take the same branch. It also covers data that is written on one rank only: a Real-space
-Function (the network weights, R-space coefficients) is written only where its value is owned,
-so only the owning rank sees its version change. Every rank calls the caches in the same order,
-since operators are evaluated in assembly order (and ParameterGradient sorts them by count). Set ``DIMSWE_JAX_OPERATOR_CACHE=0`` to disable caching, so that every evaluation
+mesh communicator. Recomputing interpolates the features and reads the weights, which
+communicate, so all ranks must take the same branch, also if some write only bumped the version
+on some ranks. Every rank calls the caches in the same order, since operators are evaluated in
+assembly order (and ParameterGradient sorts them by count). Set ``DIMSWE_JAX_OPERATOR_CACHE=0`` to disable caching, so that every evaluation
 recomputes, for example to rule the cache out when debugging.
 
 The cache also holds one ``operator_data`` dict per kernels object. Firedrake hashes an external
