@@ -208,3 +208,22 @@ def test_mesh_size():
     domain = make_domain(Lx=1.0, Ly=1.0)
     mesh, _ = get_mesh_and_spaces(make_parameters('rectangle', nx=4, ny=4), domain)
     assert abs(mesh_size(mesh) - (2 * 0.25**2) ** 0.5) < 1e-10
+
+
+def test_reuse_meshes_shares_one_mesh_per_configuration():
+    """Inside reuse_meshes(), equal mesh inputs give the same mesh; other inputs and no context do not."""
+    from dimswe.meshes import reuse_meshes
+
+    parameters, domain = make_parameters('rectangle-periodic'), make_domain()
+    outside = get_mesh_and_spaces(parameters, domain)[0]
+    assert get_mesh_and_spaces(parameters, domain)[0] is not outside
+    with reuse_meshes():
+        first = get_mesh_and_spaces(parameters, domain)[0]
+        assert get_mesh_and_spaces(make_parameters('rectangle-periodic'), make_domain())[0] is first
+        with reuse_meshes():  # nested contexts share the registry
+            assert get_mesh_and_spaces(parameters, domain)[0] is first
+        assert get_mesh_and_spaces(make_parameters('rectangle-periodic', nx=5), domain)[0] is not first
+        assert get_mesh_and_spaces(parameters, make_domain(Lx=4.0))[0] is not first
+        # an explicitly given mesh still wins
+        assert get_mesh_and_spaces(parameters, domain, mesh=outside)[0] is outside
+    assert get_mesh_and_spaces(parameters, domain)[0] is not first

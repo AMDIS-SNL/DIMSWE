@@ -252,6 +252,7 @@ Things to keep in mind for truth runs:
 - Run the truth with `treat_as_coeffs: false`. The optimizer turns on `treat_as_coeffs` for the sections it optimizes; both settings give the same equations.
 - Use **short runs saved often**. The losses compare against saved outputs, so every observation step must be a multiple of `output.output_freq`. Each optimizer iteration integrates the training window forward and backward and holds every state of the window in memory.
 - Optimization and validation reuse the truth run's discretization, mesh and time step. Truth and optimization at different resolutions are not supported.
+- In parallel, truth runs that are optimized jointly (or loaded together, as `profile_hvp.py` does) must share one mesh layout. `run_batch.py` builds one mesh per distinct mesh configuration and reuses it for every run of the batch (`dimswe.meshes.reuse_meshes`), because two meshes built separately in one process need not be distributed over the ranks in the same way (the partitioner keeps a random state across calls). So produce such truth runs in one `run_batch.py` call, with the rank count used later. Truth runs written before this change, or by separate processes, can fail with "Truth runs do not share the same mesh layout"; rerun them together (delete their run directories, or run without `--skip-existing`).
 
 **Existing runs as truth.** Any run directory containing `run.cfg` and `sim.h5` (for example one written by `run_batch.py`) can be used as truth, either through a manifest or by listing it in the optimization spec:
 
