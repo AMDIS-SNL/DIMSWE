@@ -50,6 +50,7 @@ theory/time_stepping
 theory/optimization
 theory/hodge_laplacian
 theory/hessian_vector_products
+theory/neural_operators
 ```
 
 ```{toctree}

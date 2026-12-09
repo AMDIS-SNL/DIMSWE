@@ -20,7 +20,11 @@ the result is in `docs/_build/html`.
 
 The learned (JAX neural-network) components need Firedrake `main` instead of a release; the
 analytic models run on both. {doc}`install_firedrake_main` installs a non-editable Firedrake
-`main` with SLEPc, JAX and VTK in a second environment, `~/venv-firedrake-main`.
+`main` with SLEPc, JAX and VTK in a second environment, `~/venv-firedrake-main`. JAX is the
+optional `jax` extra (`pip install -e ".[jax]"`); the shell wrappers use another environment when
+`DIMSWE_VENV` names it (for example `DIMSWE_VENV=~/venv-firedrake-main bash run_model.sh ...`).
+Without a learned block in the cfg, DIMSWE imports neither JAX nor `dimswe.ml`. How the learned
+components work is described in {doc}`theory/neural_operators`.
 
 ## Running a model
 

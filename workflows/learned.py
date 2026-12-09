@@ -254,7 +254,7 @@ def save_weights(layout: list[dict[str, Any]], weights: Any, paths: dict[str, st
 
 
 def add_weight_decay(problem: Any, weight_mask: Any, theta0: Any, decay: float) -> None:
-    """Add (decay/2) ||theta - theta0||^2 over the masked entries to a ReducedProblem's objective.
+    """Add ``(decay/2) ||theta - theta0||^2`` over the masked entries to a ReducedProblem's objective.
 
     The full-space objective and gradient (and the HVP, when there is one) are wrapped, so the
     scaling, the free mask and the memoization of the ReducedProblem apply to the penalty too.

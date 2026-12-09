@@ -57,7 +57,7 @@ def operator_factory(kernels, point_space):
     """Return a constructor of PointwiseJaxOperator for these kernels on this point space.
 
     Mirrors Firedrake's ml_operator (a two-stage functools.partial): call the result with the
-    operands (*features, *vectors) to get the operator.
+    operands ``(*features, *vectors)`` to get the operator.
     """
     operator_data = {
         'kernels': kernels,
@@ -75,14 +75,14 @@ def pointwise_operator(pointwise, point_space, n_features, out_shape=(), name="p
     """Return a constructor of the operator of a pointwise JAX function.
 
     Args:
-        pointwise: f(z, *vectors) of one point; z has shape (n_features,).
+        pointwise: ``f(z, *vectors)`` of one point; z has shape (n_features,).
         point_space: the PointSpace to evaluate on (dimswe.ml.point_spaces).
         n_features: number of scalar feature operands.
         out_shape: value shape of f.
         name: label for logs and errors.
 
     Returns:
-        callable taking the operands (*features, *vectors) and returning a PointwiseJaxOperator.
+        callable taking the operands ``(*features, *vectors)`` and returning a PointwiseJaxOperator.
     """
     return operator_factory(PointwiseKernels(pointwise, n_features, out_shape, name), point_space)
 
@@ -100,7 +100,7 @@ def network_operator(network, point_space, name=None):
         name: label; defaults to the network type.
 
     Returns:
-        callable taking (*features, weights), with network.n_inputs scalar features and a weights
+        callable taking ``(*features, weights)``, with network.n_inputs scalar features and a weights
         Function of shape (network.n_params,), and returning a PointwiseJaxOperator.
     """
     key = (network, id(point_space))
@@ -125,7 +125,7 @@ def network_operator(network, point_space, name=None):
 class PointwiseJaxOperator(JaxOperator):
     """A JAX function of one point, evaluated at every quadrature point, with UFL derivatives.
 
-    See the module docstring. Operands are (*features, *vectors): kernels.n_features scalar UFL
+    See the module docstring. Operands are ``(*features, *vectors)``: kernels.n_features scalar UFL
     expressions, then rank-1 operands (weights Functions on vector Real spaces, tangent
     directions, or vector-valued expressions).
     """
@@ -211,7 +211,7 @@ class PointwiseJaxOperator(JaxOperator):
         return z, vectors, tuple(in_axes)
 
     def evaluate(self):
-        """Return the values at this rank's quadrature points, shape (npoints, *out_shape)."""
+        """Return the values at this rank's quadrature points, shape ``(npoints, *out_shape)``."""
         z, vectors, in_axes = self.point_inputs()
         values = self.kernels.batched(in_axes)(jnp.asarray(z), *[jnp.asarray(v) for v in vectors])
         return np.asarray(values)

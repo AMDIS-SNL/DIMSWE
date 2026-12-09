@@ -198,8 +198,8 @@ else is built.
 
 ## 2. Common infrastructure: `dimswe/ml/` subpackage
 
-**Status: implemented (2026-12-03), not yet run on Firedrake `main`.** The pure-JAX parts
-(`kernels`, `networks`) and the gate were run in the agent environment.
+**Status: implemented (2026-12-03); the tests pass on Firedrake `main`.** The pure-JAX parts
+(`kernels`, `networks`) and the gate were first run in the agent environment.
 
 New, optional subpackage. The analytic models never import it.
 
@@ -280,7 +280,7 @@ Two kinds of trainable parameters:
   - `save_params` / `load_params` keep the weights in `.npz` files (section 2). `result.yaml`
     records only the file path, not the weights.
 
-**Status: first-order plumbing implemented.**
+**Status: first-order plumbing implemented; second order in section 8.**
 
 - *Owners.* `Dynamics._collect_parameters(owners)` gathers the Hamiltonian, then the forcing
   terms (and the entropy for metriplectic dynamics). It builds `coefflist` (duplicate names
@@ -540,7 +540,7 @@ It reuses `qsat`, the topography, `get_physics_measure`, `tau_v`, `tau_r` and `d
   `workflows/examples/optimize_nn_physics.cfg`, plus truth/model cfgs at the repository root
   (`tswe-nn.cfg`, `mtswe-cf-nnphysics.cfg`) and small test copies under `tests/`.
 
-**Status: implemented, first-order only.**
+**Status: implemented. First-order only when written; section 8 removed that restriction.**
 
 - *Spec.* `workflows/learned.py` (pure Python, plus lazy model-side helpers):
   - `model_changes` (`overrides` and whole `blocks`) turn the truth cfg into the trained model.
@@ -840,6 +840,25 @@ third order the HVP of a learned Hamiltonian needs (`e'''`, `test_higher_derivat
 
 ## 9. Documentation
 
+**Status: done.**
+
+- `docs/sphinx/theory/neural_operators.md` (in the Theory toctree, linked from the metriplectic
+  learned sections, `getting_started.md` and the API index): structure first, point spaces,
+  evaluation, symbolic linearization, weight gradients and HVPs, why energy and water are
+  conserved, the architectures, training and verification, limitations.
+- `docs/hessian_vector_products.md` section 29: network weights in the gradient and HVP sweeps.
+- API autosummary: a "Learned components" group with the nine `dimswe.ml` modules, and
+  `workflows.learned`, `workflows.pretrain_nn`, `workflows.make_teacher_weights`. `conf.py`
+  mocks `jax` when it is not installed, and disables the feature gate for the docs build only
+  (`_disable_learned_components_gate`: the gate's checks are meaningless under mocks, and
+  `dimswe.ml.pointwise_operator` runs it at import). The docs CI job installs `jax` for the
+  real-import build. Docstrings with `*args`-like or `||x||` text are now in literals (reST
+  emphasis and substitution errors under `-W`).
+- `README.md`: a learned-components bullet group with the `jax` extra and Firedrake `main`;
+  `getting_started.md`: the `jax` extra and `DIMSWE_VENV`.
+
+Asked for:
+
 - `docs/sphinx/theory/neural_operators.md`: the pointwise-operator design (symbolic
   linearization, point spaces), why energy and water conservation are kept, and the
   architectures.
@@ -880,8 +899,8 @@ third order the HVP of a learned Hamiltonian needs (`e'''`, `test_higher_derivat
 
 ## Open questions
 
-- Whether the spike (section 1) passes on Firedrake `main`. If item 1 fails there, use the
-  fallback in section 1 (explicit higher-derivative assembly methods).
+- ~~Whether the spike (section 1) passes on Firedrake `main`.~~ Resolved: it passes, and the
+  learned-component tests pass on `main`, so the section 1 fallback is not needed.
 - When a Firedrake release includes UFL's expression-level chain rule, the gate passes there by
   feature, with no code changes. Then switch CI to run the learned-component tests on the release
   image.

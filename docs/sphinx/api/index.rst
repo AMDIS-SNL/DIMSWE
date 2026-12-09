@@ -61,6 +61,29 @@ outside the geometric-mechanics framework.
    dimswe.neural_physics
    dimswe.positivity
 
+Learned components
+------------------
+
+The JAX building blocks of the learned Hamiltonians and learned physics: the feature gate, the
+networks and their weight files, the pointwise operators evaluated at quadrature points, and the
+energy and rate networks. These modules need JAX and Firedrake/UFL main at run time (the docs are
+built without them); see :doc:`../theory/neural_operators` for the design.
+
+.. autosummary::
+   :toctree: generated
+   :template: autosummary/module.rst
+   :nosignatures:
+
+   dimswe.ml.compat
+   dimswe.ml.jax_setup
+   dimswe.ml.networks
+   dimswe.ml.weights
+   dimswe.ml.point_spaces
+   dimswe.ml.kernels
+   dimswe.ml.pointwise_operator
+   dimswe.ml.energies
+   dimswe.ml.rates
+
 Time stepping
 -------------
 
@@ -163,6 +186,9 @@ together.
    workflows.optimize_params
    workflows.steady_state
    workflows.validate
+   workflows.learned
+   workflows.pretrain_nn
+   workflows.make_teacher_weights
    workflows.plot_validation
    workflows.compare_optimizers
    workflows.profile_hvp

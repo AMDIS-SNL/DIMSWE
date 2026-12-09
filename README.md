@@ -34,6 +34,12 @@
 - Hessian-vector products are available for coefficients, initial states, both together, and analytic initial-condition parameters, with the explicit RK and LieSplit time steppers. The full Hessian matrix is never formed, so methods that need it (dogleg, trust-exact) are not supported
 - See `docs/hessian_vector_products.md` for the derivation and design, and `workflows/README.md` for how to choose a method in the optimization workflow and compare methods
 
+- Learned (JAX neural-network) components can replace parts of the thermal shallow water models (see the [neural operator notes](https://amdis-snl.github.io/DIMSWE/theory/neural_operators.html)):
+  - A learned internal or potential energy in the Hamiltonian (`tswe-nn`, `mtswe-nn`, CF and LP): energy is still conserved, since the brackets are unchanged
+  - Learned condensation, evaporation and autoconversion rates (`neuralthreewayphysics`): water is still conserved, since the rates only move water between species
+  - The networks are evaluated at the quadrature points through Firedrake's `JaxOperator`. Their weights are model coefficients with adjoint gradients and Hessian-vector products, so they are trained with the same optimization workflow (`workflows/README.md`, "Learned components")
+  - They need the optional `jax` extra (`pip install -e ".[jax]"`) and Firedrake and UFL from their `main` branches ([install notes](https://amdis-snl.github.io/DIMSWE/install_firedrake_main.html)); the analytic models need neither
+
 
 - Elliptic Hodge Laplacian problems `(d delta + delta d) u = f` for k-forms in 1D/2D/3D can be solved with `model.type: elliptic` (see `elliptic.cfg` and the [Hodge Laplacian notes](https://amdis-snl.github.io/DIMSWE/theory/hodge_laplacian.html))
   - Mixed FEEC formulation with essential, natural, periodic or mixed per-face boundary conditions and harmonic forms (Lagrange multipliers or a PETSc nullspace)

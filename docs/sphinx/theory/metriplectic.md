@@ -214,7 +214,8 @@ only, so $F = h v$ (CF) and $u = m/h$ (LP) stay analytic. The learned terms of $
 with the same measure $\mathrm{d}x_P$ as the energy, so the projected $B$ is the exact discrete variational
 derivative of the discrete $H$, and the Poisson bracket conserves the learned energy as it does the analytic
 one. These Hamiltonians need projected functional derivatives, so they are available for `metriplectic`
-models only, not for `advdens-cf-h1`.
+models only, not for `advdens-cf-h1`. How the network enters the forms and is differentiated is described in
+{doc}`neural_operators`.
 
 (metri-discrete)=
 ## Discrete formulation
@@ -371,6 +372,7 @@ the analytic physics); with `mode: rates`, they are $r_0\,\mathrm{softplus}(N_k)
 $C \le \max(0, q_v/\Delta t)$, $E \le q_c/\Delta t$ and $A \le \max(0, q_c/\Delta t - E)$ keep $q_v, q_c \ge 0$
 over one Euler step, and the sources $S_v = E - C$, $S_c = C - E - A$, $S_r = A$, $S_b = E - C$ are one
 integrand on one quadrature rule, so total water is conserved discretely.
+See {doc}`neural_operators` for the rate networks and how they are differentiated.
 
 ## Time integration
 

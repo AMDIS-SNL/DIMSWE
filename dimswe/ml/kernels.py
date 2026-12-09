@@ -22,7 +22,7 @@ class PointwiseKernels:
     function objects and JAX does not recompile.
 
     Attributes:
-        pointwise: f(z, *vectors) of one point, z of shape (n_features,), returning out_shape.
+        pointwise: ``f(z, *vectors)`` of one point, z of shape (n_features,), returning out_shape.
         n_features: number of scalar feature operands.
         out_shape: value shape of f.
         name: label, extended by derivations (for logs and errors).
