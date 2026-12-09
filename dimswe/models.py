@@ -35,8 +35,8 @@ def get_forcing_terms(parameters, vars, spaces, initcond):
     """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
 
     Supported names are ``'hyperviscosity'``, ``'threewayphysics'`` and ``'dg1limiter'``.
-    The ``'cgtransport'`` branch refers to a class that is commented out in
-    transport_operators.py, so selecting it raises ``NameError`` at runtime.
+    (The former ``'cgtransport'`` term is gone: the H1 dynamics transport the CG tracers of
+    ``model.tracer_names`` themselves, and the CF/LP brackets transport all tracers.)
 
     Args:
         parameters: nested config dict.
@@ -56,9 +56,10 @@ def get_forcing_terms(parameters, vars, spaces, initcond):
         elif forcing_term == 'dg1limiter':
             forcing_terms.append(DG1LimiterTransport(parameters, vars, spaces))
         elif forcing_term == 'cgtransport':
-            # FLAG: CGTransport is commented out in transport_operators.py and not imported here,
-            # so this branch raises NameError (pre-existing; left unchanged).
-            forcing_terms.append(CGTransport(parameters, vars, spaces))
+            # Removed: the CG tracers are transported by the model itself (AdvDensCF_H1_Dynamics).
+            raise ValueError("forcing term cgtransport has been removed: the advdens-cf-h1 dynamics "
+                             "transport the CG tracers of model.tracer_names in the 'model' term; "
+                             "remove cgtransport from model.forcing_terms")
         else:
             raise ValueError("forcing term " + forcing_term + " is unknown")
     return forcing_terms
@@ -74,8 +75,43 @@ class Model():
     """
 
     def get_max_wavespeed(self):
-        """Return the maximum wavespeed estimate from the dynamics object (used by dt_type: cfl)."""
+        """Return the maximum wavespeed estimate from the dynamics object (used by dt_type: cfl).
+
+        Raises:
+            NotImplementedError: the model's dynamics provide no wave speed, so dt_type: cfl is
+                not available for it.
+        """
+        if not hasattr(self.dynamics, 'get_max_wavespeed'):
+            raise NotImplementedError("dt_type: cfl is not available for " + type(self).__name__
+                                      + " (no maximum wave speed); use dt_type: direct")
         return self.dynamics.get_max_wavespeed()
+
+    def set_timestep(self, dt):
+        """Pass the time step to the forcing terms that depend on it (for example ThreeWayPhysics).
+
+        run_model calls this after dt_type: cfl has computed the step, before the time stepper
+        builds any rhs form; forcing terms without a ``set_timestep`` method are left unchanged.
+
+        Args:
+            dt: the time step (a positive float).
+        """
+        for term in getattr(self.dynamics, 'forcing_terms', []):
+            if hasattr(term, 'set_timestep'):
+                term.set_timestep(dt)
+
+    def get_cfl_spacing(self, cell_spacing):
+        """The length scale of dt_type: cfl, from the smallest cell spacing of the mesh.
+
+        The default is the cell spacing itself (the convention of the advection model);
+        high-order models may use a node spacing instead (see AdvDensModel).
+
+        Args:
+            cell_spacing: the smallest cell spacing (run_model.minimum_cell_spacing).
+
+        Returns:
+            The spacing in dt = cfl_const * spacing / max_wavespeed.
+        """
+        return cell_spacing
 
     def get_x_var(self, name):
         """Allocate and return a new state (x) variable Function and its sub/split views."""
@@ -332,7 +368,47 @@ class Model():
         """Return characteristic scaling factors for the optimizable coefficients."""
         return self.dynamics.get_coeff_scaling_factors()
 
-class AdvDensH1Model(Model):
+class AdvDensModel(Model):
+    """Shared base of the thermal shallow-water models (H1, CF and LP; dry and moist).
+
+    Provides the time-step scale of ``timestepping.dt_type: cfl``: the fastest characteristic
+    speed ``|v| + sqrt(S)`` of the initial condition (dimswe.wavespeeds) and the node spacing
+    ``cell spacing / order`` of the order-r spaces. Subclasses set ``initcond``, ``mesh`` and
+    ``spaces``.
+    """
+
+    def get_max_wavespeed(self):
+        """The maximum of |v| + sqrt(S) of the initial condition at t0, sampled at DG nodes (all ranks).
+
+        run_model calls this before the model is initialized, so the wave speed is evaluated from
+        the initial-condition expressions (as for the advection model), not from the state. The
+        time step is fixed for the whole run, so cfl_const should leave room for faster flow later.
+
+        Returns:
+            The maximum wave speed (a float).
+
+        Raises:
+            ValueError: the initial condition has no thermal shallow-water fields (the
+                compressible-Euler Riemann problems), or the speed is not positive.
+        """
+        from .wavespeeds import max_thermal_shallow_water_wavespeed
+        state = self.initcond.get_value(self.mesh, Constant(self.initcond.get_t0()))
+        return max_thermal_shallow_water_wavespeed(state, self.mesh, self.spaces.dim, self.spaces.order)
+
+    def get_cfl_spacing(self, cell_spacing):
+        """The node spacing cell_spacing / spatial-discretization.order (the hyperviscosity's delta).
+
+        Args:
+            cell_spacing: the smallest cell spacing (run_model.minimum_cell_spacing).
+
+        Returns:
+            The spacing in dt = cfl_const * spacing / max_wavespeed.
+        """
+        from .wavespeeds import node_spacing
+        return node_spacing(cell_spacing, self.spaces.order)
+
+
+class AdvDensH1Model(AdvDensModel):
     """H1 curl-form advected-density model (``model.type: advdens-cf-h1``).
 
     Builds a model with a CG velocity and CG/DG density fields using
@@ -373,7 +449,7 @@ class AdvDensH1Model(Model):
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond)
         self.dynamics = AdvDensCF_H1_Dynamics(parameters, self.mesh, self.spaces, vars, hamiltonian, forcing_terms, logger)
 
-class MetriplecticModel(Model):
+class MetriplecticModel(AdvDensModel):
     """Metriplectic advected-density model (``model.type: metriplectic``).
 
     Builds a model with a Poisson bracket (CF or LP, chosen by ``model.poisson_bracket``)

@@ -63,6 +63,7 @@ outside the geometric-mechanics framework.
    dimswe.advection_initial_conditions
    dimswe.physics
    dimswe.positivity
+   dimswe.wavespeeds
 
 Time stepping
 -------------

@@ -146,10 +146,10 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `method` | string | *required* | `RK4`, `Euler`, `SSPRK3`, `SSPRK43` (explicit Runge–Kutta), or `LieSplit` (composition, configured by the three lists below). |
-| `dt_type` | string | *required* | `direct`: use `dt`. `cfl` computes `dt = cfl_const * min spacing / max wave speed`; only meaningful for `advection` (see {ref}`cfg-limitations`). |
+| `dt_type` | string | *required* | `direct`: use `dt`. `cfl` computes `dt = cfl_const * spacing / max wave speed` once, from the initial condition (see {ref}`cfg-cfl`). |
 | `dt` | float | *required* | Time step (also used by `threewayphysics` as its relaxation time). |
 | `num_steps` | int | *required* | Number of time steps. |
-| `cfl_const` | float | *required* (`cfl`) | CFL number. |
+| `cfl_const` | float | *required* (`cfl`) | CFL number (of the cells for `advection`, of the nodes for the shallow-water models; see {ref}`cfg-cfl`). |
 | `timestepper_list` | list of strings | *required* (`LieSplit`) | One Runge–Kutta method per split stage. |
 | `termlist` | list | *required* (`LieSplit`) | The terms each stage advances: `model` (the Hamiltonian dynamics) or forcing-term names, one name or a list per stage. |
 | `subcycle_list` | list of ints | *required* (`LieSplit`) | Substeps per stage within one step. |
@@ -168,6 +168,28 @@ timestepping:
  timestepper_list: [RK4, Euler, SSPRK43]
  subcycle_list: [2, 1, 2]
 ```
+
+(cfg-cfl)=
+### CFL time step
+
+With `dt_type: cfl`, `run_model.py` sets `dt = cfl_const * spacing / max wave speed` once, before the
+time loop, from the initial condition at $t_0$ (the step is fixed for the whole run, so leave room for
+faster flow later). The cell spacing is the uniform spacing of a periodic box mesh, or the smallest cell
+diameter otherwise. The models choose the spacing and the speed:
+
+| Model | Spacing | Maximum wave speed |
+| --- | --- | --- |
+| `advection` | cell spacing | $\max\lvert u\rvert$ of the prescribed velocity (sampled over its period) |
+| `advdens-cf-h1`, `metriplectic` (`tswe`, `mtswe`) | node spacing: cell spacing / `order` (as for `hyperviscosity`) | $\max(\lvert v\rvert + \sqrt{S})$, the fastest characteristic speed of thermal shallow water |
+
+For the shallow-water models, $S = hs$ is the depth-weighted buoyancy, so $\sqrt{S} = \sqrt{s h}$ is the
+gravity-wave speed (see {py:mod}`dimswe.wavespeeds`). The speeds are sampled at the nodes of
+a DG space of the model's order and reduced over all MPI ranks. The computed `dt` also replaces `dt` as the
+relaxation time of `threewayphysics`. For example, the double vortex of `mtswe-h1.cfg` (50 × 50 cells of
+100 km, order 3, $\max\lvert v\rvert \approx 19$ m/s, $\max\sqrt{S} \approx 87$ m/s, together
+$\approx 103$ m/s) with `cfl_const: 0.5` gets `dt` ≈ 160 s. (Its `dt: 400` with two RK4 substeps for the
+dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the step of the whole
+`LieSplit` composition, so with `subcycle_list` the substeps are smaller than `dt`.
 
 (cfg-output)=
 ## `output`
@@ -355,12 +377,10 @@ problems, including ones not tied to a cfg key, is in {doc}`../known_bugs`.
 - **Model types.** `model.type: maxwell` is not available: `maxwell.cfg` is not accepted by `get_model`.
   The `ce` Hamiltonian is not implemented by the CF and LP brackets. `model.type: advection` supports
   natural faces only, and no vector-valued forms (see {ref}`adv-output` and its limitations).
-- **Forcing.** The forcing term `cgtransport` refers to a class that is commented out.
-- **Initial conditions.** `ModifiedSod`, `ToroTest3`, `ToroTest4`, `StationaryContact`, `SlowShock`,
-  `PeakProblem`, `LeBlanc`, `StreamCollision`, `RCVCR`, `VaccumExpansionLeft` and `VaccumExpansionRight`
-  are listed in `get_advdens_initcond` but fail with a `NameError`.
-- **Time step.** `timestepping.dt_type: cfl` is only meaningful for `model.type: advection`: the shallow-water
-  dynamics return a placeholder wave speed (the speed of light). Use `dt_type: direct` for them.
+- **Initial conditions.** The 1D Riemann problems (`RP1`–`RP3`, `ModifiedSod`, `ToroTest3`, `ToroTest4`,
+  `StationaryContact`, `SlowShock`, `PeakProblem`, `LeBlanc`, `StreamCollision`, `RCVCR`,
+  `VaccumExpansionLeft`, `VaccumExpansionRight`) are compressible-Euler states and need the `ce`
+  Hamiltonian. `isolatedvortices`, `geostrophicturbulence`, `gravitywave` and `galewsky` are incomplete.
 - **Ignored keys.** `mesh.scale_center_meshfile_coords` has no effect yet. Some example cfgs contain keys
   that no code reads: `model.metric_bracket`, `model.thermo`, `model.class`, `timestepping.avf_solver`,
   `timestepping.num_avf_quad`, `timestepping.kgrk2_name`.

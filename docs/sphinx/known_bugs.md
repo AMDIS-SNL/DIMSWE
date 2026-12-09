@@ -4,34 +4,19 @@
 % entry was checked against the code. Remove an entry when it is fixed, and update the docstrings and
 % pages that mention it (they are listed under "Mentioned in").
 
-This page lists the problems found in the code while writing this documentation. Every entry was checked
-against the source, but none of them has been fixed yet. They are grouped by how they affect a user:
-results that are silently wrong, options that fail when used, and functionality that is not implemented.
-
-## Silently wrong results
-
-These run without an error but do not compute what the cfg asks for.
-
-| Problem | Where | Effect |
-| --- | --- | --- |
-| `timestepping.dt_type: cfl` with the shallow-water models | `get_max_wavespeed` of {py:class}`~dimswe.dynamics.MetriplecticDynamics` returns the speed of light (a placeholder); {py:class}`~dimswe.dynamics.AdvDensCF_H1_Dynamics` has none (`AttributeError`) | A far too small time step (CF/LP). It works for `model.type: advection` (the maximum speed of the velocity). |
-| CG tracers of the H1 model are never transported. | {py:class}`~dimswe.dynamics.AdvDensCF_H1_Dynamics` | Tracers in `model.tracer_names` keep their initial values. Use `model.dg_tracer_names` instead. |
-
-Mentioned in: {doc}`theory/metriplectic`, {doc}`theory/advdens_h1`.
+This page lists the known problems in the code that are not fixed yet. Every entry was checked against
+the source. They are grouped by how they affect a user: options that fail when used, and functionality that
+is not implemented. No option is currently known to give silently wrong results.
 
 ## Options that fail when used
 
 | Option or call | Where | Error |
 | --- | --- | --- |
 | `model.type: maxwell` (`maxwell.cfg`) | not accepted by {py:func}`~dimswe.models.get_model` | `ValueError` |
-| `model.hamiltonian: ce` | accepted by `MetriplecticModel.create_initcond`, but not by the CF and LP branches | `ValueError` |
-| `model.forcing_terms: [cgtransport]` | {py:func}`~dimswe.models.get_forcing_terms` refers to a class that is commented out | `NameError` |
-| `initial-conditions.name`: `ModifiedSod`, `ToroTest3`, `ToroTest4`, `StationaryContact`, `SlowShock`, `PeakProblem`, `LeBlanc`, `StreamCollision`, `RCVCR`, `VaccumExpansionLeft`, `VaccumExpansionRight` | {py:func}`~dimswe.initial_conditions.get_advdens_initcond` passes the undefined name `params` | `NameError` |
-| an unknown `initial-conditions.name` | the error message of `get_advdens_initcond` and `get_maxwell_initcond` reads `parameters['initial-condition']` (missing "s") | `KeyError` instead of the intended `ValueError` |
+| `model.hamiltonian: ce` | accepted by `MetriplecticModel.create_initcond`, but not by the CF and LP branches. The 1D compressible-Euler Riemann problems (`RP1`–`RP3`, `ModifiedSod`, `ToroTest3`, …) are constructed, but set `rho` rather than `h`, so they need this Hamiltonian. | `ValueError` |
 | `initial-conditions.name: isolatedvortices` | {py:meth}`~dimswe.initial_conditions.IsolatedVortices.get_value` uses attributes the constructor never sets (`H0`, `a`, `f`, `u0`, `g`, `c`, `zeta`, `q0`) | `AttributeError` |
 | `initial-conditions.name`: `geostrophicturbulence`, `gravitywave`, `galewsky` | the classes have no `get_value` (`Galewsky` also sets no domain size) | `AttributeError` |
 | `plot_maxwell` | {py:func}`~dimswe.plotting.plot_maxwell.plot_maxwell` calls `get_initial_condition` and `get_dynamics`, which are not imported | `NameError` |
-| `EmptyEntropy().compute_total_entropy()` | {py:meth}`~dimswe.entropies.EmptyEntropy.compute_total_entropy` is defined without `self` | `TypeError` |
 | `KGRK2`, `KGRK3`, `SOMEDIRK`, `SOMEIMPLICITRK` | {py:mod}`dimswe.timestepping`: the Butcher tableaux are the undefined name `SOMETHING` (not selectable from a cfg) | `NameError` |
 
 Mentioned in: {ref}`cfg-limitations` and the docstrings of the objects listed.

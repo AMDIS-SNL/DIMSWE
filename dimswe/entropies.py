@@ -14,9 +14,9 @@ from .operators import FunctionalBase
 class EmptyEntropy(FunctionalBase):
     """Placeholder entropy functional that contributes nothing to the dynamics.
 
-    ``compute_total_entropy`` is a stub (missing ``self`` parameter, so it cannot
-    be called on an instance).  ``compute_dfdx_expressions`` and
-    ``get_aux_vars_list`` inherit the no-op defaults from ``FunctionalBase``.
+    The entropy is identically zero: ``compute_total_entropy`` returns a zero entropy
+    density, and ``compute_dfdx_expressions`` and ``get_aux_vars_list`` inherit the
+    no-op defaults from ``FunctionalBase`` (no derivatives, no auxiliary variables).
     """
 
     # def __init__(self, spaces, vars):
@@ -26,6 +26,17 @@ class EmptyEntropy(FunctionalBase):
     def __init__(self):
         pass
 
-    def compute_total_entropy():
-        """Stub: does not return a total entropy value (not yet implemented)."""
-        pass
+    def compute_total_entropy(self, state=None):
+        """Return the pointwise entropy density of the empty entropy, which is zero.
+
+        Mirrors ``compute_total_energy(state)`` of the Hamiltonians, whose result the
+        statistics integrate over the domain.
+
+        Args:
+            state: dict of state UFL functions (unused; the empty entropy depends on nothing).
+
+        Returns:
+            ``0.0``. It is a plain number, not a UFL expression with a domain, so callers that
+            integrate it must handle the zero (or simply record a total entropy of 0).
+        """
+        return 0.0

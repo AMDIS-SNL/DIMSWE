@@ -24,18 +24,16 @@ thermal shallow water Hamiltonian ({py:class}`~dimswe.hamiltonians.ThermalShallo
 | --- | --- | --- |
 | $v$ | vector $\mathrm{CG}_r$ | velocity |
 | $h$, $S$ | $\mathrm{CG}_r$ | active densities: depth and depth-weighted buoyancy |
-| `model.tracer_names` | $\mathrm{CG}_r$ | CG tracers (see the warning below) |
+| `model.tracer_names` | $\mathrm{CG}_r$ | CG tracers, transported by the dynamics like $S$ (no momentum term) |
 | $Q_v$, $Q_c$, $Q_r$ (moist), `model.dg_tracer_names` | spectral $\mathrm{DG}_1$ | DG tracers, transported by the `dg1limiter` term |
 
 The DG tracers always use degree 1, independent of `spatial-discretization.order`. With
 `spatial-discretization.lump_mass: true` (family `Q`), the integrals use Gauss–Lobatto–Legendre quadrature
 at the CG nodes, so the CG mass matrices are diagonal, as in a spectral element method.
 
-```{warning}
-The CG tracers listed in `model.tracer_names` are allocated and initialized but never evolve: the
-dynamics transport only the active densities $h$ and $S$, and `dg1limiter` only the DG tracers. Use
-`model.dg_tracer_names` for tracers that should be transported.
-```
+The CG tracers of `model.tracer_names` are transported by the dynamics themselves (the `model` term,
+{eq}`h1-density`), while the DG tracers are transported by the `dg1limiter` forcing term. Each CG
+tracer needs an entry in `spatial-discretization.use_split_form`.
 
 (h1-equations)=
 ## Equations
@@ -57,12 +55,18 @@ $F^\perp = k\times F$, $\zeta = \curltwo v$ and Coriolis parameter $f$:
 ```{math}
 :label: h1-density
 
-\ip{\hat a}{\partial_t a} = -\ip{\hat a}{\div\!\left(\frac{a}{h}\,F\right)}, \qquad a \in \{h, S\}.
+\ip{\hat a}{\partial_t a} = -\ip{\hat a}{\div\!\left(\frac{a}{h}\,F\right)}, \qquad a \in \{h, S\} \cup \texttt{tracer\_names}.
 ```
 
 Since every field is continuous, all derivatives are taken directly, with no integration by parts and no
 facet terms. For $a = h$, $a/h = 1$ and {eq}`h1-density` is the continuity equation $\partial_t h + \div F = 0$,
 and the pressure term of {eq}`h1-momentum` is $\nabla B_h$.
+
+The passive CG tracers ($a$ in `model.tracer_names`) obey the same equation {eq}`h1-density` but are not in
+the Hamiltonian, so they have no term in {eq}`h1-momentum`. Transporting them with the mass flux $F$ (rather
+than with $v$) makes their equation the continuity equation times the mixing ratio $a/h$: if $a = c\,h$ with
+a constant $c$, both the plain and the split form reduce to $c\,\ip{\hat a}{\div F}$, so the `model` term keeps
+$a = c\,h$ exactly. (The `hyperviscosity` term acts on $v$, $h$ and $S$ only, so its stage does not.)
 
 (h1-split)=
 ### Split form
