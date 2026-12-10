@@ -255,8 +255,11 @@ def test_ridge_has_a_single_crest():
 
 
 def test_galewsky_channel_has_one_balanced_jet():
-    """With y bounded (a channel) there is one eastward jet at mid-channel, exactly balanced, mean depth H0."""
-    ic = make_ic('galewsky', perturbation_height=0.0)
+    """With y bounded (a channel) there is one eastward jet at mid-channel, exactly balanced, mean depth H0.
+
+    Both bumps are switched off: they are unbalanced by design (the case's variant in NEW_CASES has a
+    2% buoyancy bump, which alone gives a 6% residual)."""
+    ic = make_ic('galewsky', perturbation_height=0.0, perturbation_buoyancy=0.0)
     mesh = RectangleMesh(16, 8, ic.Lx, ic.Ly, quadrilateral=True)
     mesh.periodic_directions = ('x',)
     mesh.domain_bounds = ((0.0, ic.Lx), (0.0, ic.Ly))

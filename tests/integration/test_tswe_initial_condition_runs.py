@@ -38,9 +38,12 @@ EXAMPLES = {'tswe-isolatedvortices.cfg': (8, 8), 'tswe-galewsky.cfg': (8, 4), 't
 KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tswe'),
          'h1': ('tests/tswe_small.cfg', None), 'cf-physics': ('tests/mtswe-cf-physics.cfg', None)}
 NEW_CASES = ['isolatedvortices', 'galewsky', 'gravitywave', 'geostrophicturbulence', 'vortexovertopography']
-#: relative energy change allowed over a few RK4 steps (the semi-discrete energy is exact; check E
-#: measured at most 1.3e-10 over 20 steps)
-ENERGY_RTOL = 1e-6
+#: relative energy change allowed over 3 RK4 steps. The semi-discrete energy is exact, but RK4 damps a
+#: mode of frequency ω by |R(iωdt)|² ≈ 1 - (ωdt)⁶/72 per step. On the 50 x 50 example meshes check E
+#: measured at most 1.3e-10 over 20 steps; on these 8 x 8 test meshes the waves are barely resolved, and
+#: at Courant 0.5 the first CI run measured 1.3e-6 to 4.4e-6 (galewsky, gravitywave). A non-conservative
+#: term (hyperviscosity, a wrong flux) changes the energy by far more.
+ENERGY_RTOL = 2e-5
 
 
 def with_run_sections(parameters, tmp_path, num_steps):
@@ -48,12 +51,13 @@ def with_run_sections(parameters, tmp_path, num_steps):
 
     Args:
         parameters: cfg dict, modified in place.
-        tmp_path: directory for the output files.
+        tmp_path: directory for the output files (created if missing).
         num_steps: number of time steps.
 
     Returns:
         parameters.
     """
+    tmp_path.mkdir(parents=True, exist_ok=True)  # callers pass sub-directories (tmp_path / 'coarse')
     reference = get_parameters('tests/mtswe-cf.cfg')
     for section in ('output', 'plot'):
         parameters.setdefault(section, copy.deepcopy(reference[section]))
