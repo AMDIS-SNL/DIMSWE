@@ -15,6 +15,7 @@ import itertools
 import numpy as np
 from firedrake import Constant, inner, grad, TestFunction, derivative, norm, assemble, Function, TestFunctions, split, TrialFunction, adjoint, action, replace
 from .numpy_helpers import set_mixed_function_from_flattened_array, create_flattened_numpy_arr_from_mixed_function, copy_function_values
+from .firedrake_compat import zero_function
 from ufl.algorithms import extract_coefficients, expand_derivatives
 from .profiling import region
 from .assembly import AffineSolver, PersistentAssembler, is_direct_solver, petsc_solver_parameters, shared_mass_solver
@@ -918,7 +919,7 @@ class GeneralRK(TimeStepper):
         # (the unknowns are never solved for, so this only guards that invariant)
         unknown = {'L_delta_grad': self.delta_grad, 'L_delta_grad_dot': self.delta_grad_dot}.get(name)
         if unknown is not None:
-            unknown.dat.zero()
+            zero_function(unknown)
         return assembler.assemble_flat()
 
     def _solve_increment(self, name):

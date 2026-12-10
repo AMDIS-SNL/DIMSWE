@@ -24,18 +24,32 @@ env:
   # Firedrake warns (and slows down) when OMP_NUM_THREADS is unset or > 1.
   OMP_NUM_THREADS: "1"
   # Firedrake/PyOP2 compiled-kernel caches, kept between runs with actions/cache below.
+  # (Firedrake main uses pyop3, whose cache variable is PYOP3_CACHE_DIR: set per run below.)
   PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
   FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+
+# Every job runs against two Firedrake versions (matrix.firedrake; container.image cannot read
+# env, so the images are spelled out in the jobs):
+# - release: firedrakeproject/firedrake:latest, the latest release;
+# - main: firedrakeproject/firedrake-vanilla-default:dev-main, Firedrake's developer image, which
+#   Firedrake rebuilds on every push to its main branch: PETSc main with SLEPc, petsc4py and
+#   slepc4py from source, Firedrake main and UFL/FIAT/pyadjoint main, checked with
+#   firedrake-check (firedrake docker/Dockerfile.vanilla with BRANCH=main). Using it means CI
+#   never builds PETSc or Firedrake itself.
 
 jobs:
   tests:
     # The suite is split into independent groups that run on separate runners at the same time,
     # and each group runs its tests in parallel with pytest-xdist (-n auto: one worker per core).
-    name: tests (${{ matrix.group }})
+    # Every group runs against the Firedrake release and against Firedrake main. The release jobs
+    # keep their original names ("tests (unit)", ...), so required status checks still match.
+    name: ${{ matrix.firedrake == 'main' && format('tests main ({0})', matrix.group) || format('tests ({0})', matrix.group) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        firedrake: [release, main]
+        group: [unit, integration, slow]
         include:
           - group: unit
             paths: tests/unit
@@ -48,7 +62,7 @@ jobs:
             markers: "slow and not mpi"
 
     container:
-      image: firedrakeproject/firedrake:latest
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
       options: --user root
 
     steps:
@@ -60,30 +74,51 @@ jobs:
       with:
         path: .cache
         # A new entry per run (the cache only grows); restore the newest one for this group.
-        key: firedrake-kernels-${{ matrix.group }}-${{ github.run_id }}
+        # Release and main compile different kernels, so they keep separate caches (the release
+        # keys are unchanged, so its existing caches are still restored).
+        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-${{ github.run_id }}
         restore-keys: |
-          firedrake-kernels-${{ matrix.group }}-
+          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-
 
     - name: Install test dependencies
       run: |
+        # The main image already has pytest, pytest-xdist, matplotlib and vtk (Firedrake's [docker] extra).
         pip install pytest pytest-xdist pyyaml
+
+    - name: Report Firedrake versions (main)
+      if: matrix.firedrake == 'main'
+      env:
+        PYTHONPATH: ${{ github.workspace }}
+      run: |
+        # The developer image follows Firedrake main, so record what this run tested against.
+        git -C /opt/firedrake log -1 --format='Firedrake main %H (%cd)' || true
+        pip list 2>/dev/null | grep -iE '^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|vtk) ' || true
 
     - name: Run pytest (${{ matrix.group }})
       env:
         PYTHONPATH: ${{ github.workspace }}
       run: |
         mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        if [ "${{ matrix.firedrake }}" = main ]; then
+          # pyop3 reads PYOP3_CACHE_DIR (it renames PYOP2_CACHE_DIR, with a deprecation warning)
+          export PYOP3_CACHE_DIR="$PYOP2_CACHE_DIR"
+          unset PYOP2_CACHE_DIR
+        fi
         # --dist loadfile keeps each file's tests on one worker, so module-level setup and the
         # per-mesh caches are reused; -rfEs summarizes failures, errors and skips at the end.
         pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" -n auto --dist loadfile -rfEs
 
   mpi:
     # The parallel smoke tests (marked mpi) need several MPI ranks, which pytest-xdist cannot
-    # provide, so they run in their own job under mpiexec.
-    name: tests (mpi)
+    # provide, so they run in their own job under mpiexec, against the release and main.
+    name: ${{ matrix.firedrake == 'main' && 'tests main (mpi)' || 'tests (mpi)' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        firedrake: [release, main]
     container:
-      image: firedrakeproject/firedrake:latest
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
       options: --user root
 
     steps:
@@ -94,19 +129,32 @@ jobs:
       uses: actions/cache@v4
       with:
         path: .cache
-        key: firedrake-kernels-mpi-${{ github.run_id }}
+        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ github.run_id }}
         restore-keys: |
-          firedrake-kernels-mpi-
+          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-
 
     - name: Install test dependencies
       run: |
         pip install pytest pyyaml
+
+    - name: Report Firedrake versions (main)
+      if: matrix.firedrake == 'main'
+      env:
+        PYTHONPATH: ${{ github.workspace }}
+      run: |
+        # The developer image follows Firedrake main, so record what this run tested against.
+        git -C /opt/firedrake log -1 --format='Firedrake main %H (%cd)' || true
+        pip list 2>/dev/null | grep -iE '^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|vtk) ' || true
 
     - name: Run MPI smoke tests
       env:
         PYTHONPATH: ${{ github.workspace }}
       run: |
         mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        if [ "${{ matrix.firedrake }}" = main ]; then
+          export PYOP3_CACHE_DIR="$PYOP2_CACHE_DIR"
+          unset PYOP2_CACHE_DIR
+        fi
         # OpenMPI refuses to run as root (the container user) without override flags; MPICH, which
         # the Firedrake images usually ship, neither needs nor accepts them.
         if mpiexec --version 2>&1 | grep -qi "open mpi"; then
