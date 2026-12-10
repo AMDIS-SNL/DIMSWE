@@ -19,8 +19,9 @@ return the corresponding IC object.
 - ``DensityWave``: geostrophic density wave on a doubly periodic box.
 - ``DoubleVortex``: two Gaussian vortices with Coriolis forcing and optional moist fields.
 - ``TC2``/``TC5``: Williamson/Galewsky-style test cases on a flat-Earth beta-plane.
-- ``IsolatedVortices``, ``GeostrophicTurbulence``, ``GravityWave``, ``Galewsky``:
-  additional 2D test cases (some currently incomplete).
+- ``IsolatedVortices``, ``GeostrophicTurbulence``, ``GravityWave``, ``Galewsky``,
+  ``VortexOverTopography``: 2D thermal shallow-water test cases, defined in
+  ``tswe_initial_conditions`` (on ``ThermalShallowWaterIC``) and re-exported here.
 
 **Moisture.** Every thermal shallow-water IC (``gaussian``, ``densitywave``, ``doublevortex``,
 ``TC2``, ``TC5``) sets ``Qv = (1 - subsaturation) h qsat``, ``Qc = Qr = 0`` for the moist models.
@@ -28,12 +29,11 @@ return the corresponding IC object.
 ``initial-conditions.q0`` (default: the case's own value) are read by
 ``tswe_ic_helpers.read_moisture_parameters``; ``PARAMETER_BOUNDS`` gives their default bounds for
 the ``ic-params`` optimization target. ``tswe_initial_conditions.ThermalShallowWaterIC`` is the base
-class for new 2D TSWE cases.
+class of the newer 2D TSWE cases, which also read these keys.
 """
 from firedrake import as_vector, Constant, SpatialCoordinate, exp, pi, sin, cos, sqrt
 import ufl
 from .differential_forms import constant_form_proxy
-from .physics import qsat
 from .tswe_ic_helpers import MOISTURE_PARAMETER_BOUNDS, moist_fields, read_moisture_parameters
 import scipy as sp
 
@@ -69,8 +69,9 @@ def get_advdens_initcond(parameters):
 
     - ``'gaussian'`` (1D), ``'doublevortex'``, ``'TC2'``, ``'TC5'``, ``'densitywave'`` (2D):
       thermal shallow-water fields.
-    - ``'galewsky'``, ``'isolatedvortices'``, ``'geostrophicturbulence'``, ``'gravitywave'``:
-      constructed, but their ``get_value`` is incomplete (see docs/sphinx/known_bugs.md).
+    - ``'isolatedvortices'``, ``'galewsky'``, ``'gravitywave'``, ``'geostrophicturbulence'``,
+      ``'vortexovertopography'`` (2D): thermal shallow-water test cases of
+      ``tswe_initial_conditions``; see their class docstrings for their keys.
     - ``'RP1'``, ``'RP2'``, ``'RP3'``, ``'ModifiedSod'``, ``'ToroTest3'``, ``'ToroTest4'``,
       ``'StationaryContact'``, ``'SlowShock'``, ``'PeakProblem'``, ``'LeBlanc'``,
       ``'StreamCollision'``, ``'RCVCR'``, ``'VaccumExpansionLeft'``, ``'VaccumExpansionRight'``:
@@ -1130,128 +1131,12 @@ class TC5(TC2):
         return initcond
 
 
-class IsolatedVortices(IC2D):
-    """Placeholder for an isolated-vortex initial condition on a 5000 km domain.
-
-    The constructor sets up the domain geometry but does not define the vortex
-    parameters needed by ``get_value`` (``self.H0``, ``self.a``, ``self.f``,
-    ``self.u0``, ``self.g``, ``self.c``, ``self.zeta``, ``self.q0``).  Calling
-    ``get_value`` will raise ``AttributeError``.
-
-    Args:
-        params: the full cfg dict.
-    """
-    def __init__(self, params):
-        """Set domain geometry for the isolated-vortex IC.
-
-        Args:
-            params: the full cfg dict.
-        """
-        IC2D.__init__(self, params)
-
-        self.Lx = 5000. * 1000.
-        self.Ly = 5000. * 1000.
-        self.xc = 0.5 * self.Lx
-        self.yc = 0.5 * self.Ly
-
-        self.t0 = 0.
-
-    def get_value(self, mesh, t):
-        """Return the isolated-vortex fields on the mesh.
-
-        Note: this method references several attributes (``self.H0``, ``self.a``,
-        ``self.f``, ``self.u0``, ``self.g``, ``self.c``, ``self.zeta``, ``self.q0``)
-        that are not set in ``__init__`` and will raise ``AttributeError`` when called.
-
-        Args:
-            mesh: Firedrake mesh.
-            t: current time.
-
-        Returns:
-            Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, ``'coriolis'``,
-            ``'bottom_topography'``, ``'Qv'``, ``'Qr'``, ``'Qc'``, plus any tracers.
-        """
-        xs = SpatialCoordinate(mesh)
-        initcond = {}
-        initcond['bottom_topography'] = 0.0
-        initcond['h'] = self.H0 - self.a * self.f * self.u0 / self.g * sin(xs[1]/self.a) - initcond['bottom_topography']
-        u = self.u0 * cos(xs[1] / self.a)
-        v = 0.0
-        initcond['v'] = as_vector([u,v])
-        initcond['m'] = initcond['h'] * initcond['v']
-        s = self.g * (1. + self.c * self.H0 * self.H0 / (initcond['h'] * initcond['h']))
-        initcond['S'] = initcond['h'] * s
-        initcond['coriolis'] = self.f
-        initcond['Qv'] = initcond['h'] * (1. - self.zeta) * qsat(initcond['h'], s, initcond['bottom_topography'], self.q0, self.H0, self.g)
-        initcond['Qr'] = 0.0
-        initcond['Qc'] = 0.0
-        self.set_tracers(xs, t, initcond)
-        return initcond
-
-
-class GeostrophicTurbulence(IC2D):
-    """Placeholder for a geostrophic-turbulence initial condition on a 5000 km domain.
-
-    Only domain geometry is set; ``get_value`` is not defined.
-
-    Args:
-        params: the full cfg dict.
-    """
-    def __init__(self, params):
-        """Set domain geometry for the geostrophic-turbulence IC.
-
-        Args:
-            params: the full cfg dict.
-        """
-        IC2D.__init__(self, params)
-
-        self.Lx = 5000. * 1000.
-        self.Ly = 5000. * 1000.
-        self.xc = 0.5 * self.Lx
-        self.yc = 0.5 * self.Ly
-
-        self.t0 = 0.
-
-class GravityWave(IC2D):
-    """Placeholder for a gravity-wave initial condition on a 5000 km domain.
-
-    Only domain geometry is set; ``get_value`` is not defined.
-
-    Args:
-        params: the full cfg dict.
-    """
-    def __init__(self, params):
-        """Set domain geometry for the gravity-wave IC.
-
-        Args:
-            params: the full cfg dict.
-        """
-        IC2D.__init__(self, params)
-
-        self.Lx = 5000. * 1000.
-        self.Ly = 5000. * 1000.
-        self.xc = 0.5 * self.Lx
-        self.yc = 0.5 * self.Ly
-
-        self.t0 = 0.
-
-#EVENTUALLY ADD AND FIX THIS
-class Galewsky(IC2D):
-    """Placeholder for the Galewsky barotropic instability initial condition.
-
-    Only domain geometry and base-class initialisation are performed;
-    ``get_value`` is not yet implemented.
-
-    Args:
-        params: the full cfg dict.
-    """
-    def __init__(self, params):
-        """Set up the Galewsky IC (domain geometry only; incomplete).
-
-        Args:
-            params: the full cfg dict.
-        """
-        IC2D.__init__(self, params)
+# The 2D thermal shallow-water cases built on ThermalShallowWaterIC live in tswe_initial_conditions,
+# which imports IC2D from this module. Importing them here, after every class above is defined, is
+# safe: the package imports this module first (dimswe/__init__.py), so IC2D already exists when
+# tswe_initial_conditions asks for it.
+from .tswe_initial_conditions import (  # noqa: E402
+    Galewsky, GeostrophicTurbulence, GravityWave, IsolatedVortices, VortexOverTopography)
 
 
 # Name -> class tables of the factories above (defined here, after every class). Every class takes
@@ -1264,11 +1149,12 @@ ADVDENS_INITCONDS = {
     'TC2': TC2,
     'TC5': TC5,
     'densitywave': DensityWave,
-    # 2D test cases whose get_value is still incomplete (future work)
+    # 2D thermal shallow-water cases of tswe_initial_conditions (ThermalShallowWaterIC)
     'galewsky': Galewsky,
     'isolatedvortices': IsolatedVortices,
     'geostrophicturbulence': GeostrophicTurbulence,
     'gravitywave': GravityWave,
+    'vortexovertopography': VortexOverTopography,
     # 1D compressible-Euler Riemann problems (need the ce Hamiltonian)
     'RP1': RiemannProblem1,
     'RP2': RiemannProblem2,

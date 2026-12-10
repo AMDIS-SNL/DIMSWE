@@ -14,12 +14,34 @@ the initial state with respect to it (the ``ic-params`` optimization target). Ra
 
 Every TSWE initial condition exposes ``g``, ``H0`` and ``q0``, which ``ThreeWayPhysics`` and the moist
 diagnostics read, even when it is run with a dry model.
+
+The cases (plan §3):
+
+- ``IsolatedVortices`` (``isolatedvortices``): one or two well-separated vortices in gradient-wind
+  balance, with a depth/buoyancy split λ and an optional azimuthal mode to seed instability.
+- ``Galewsky`` (``galewsky``): a planar analogue of Galewsky et al. (2004): balanced Bickley jets
+  (two opposite jets on a doubly periodic box, one in a walled channel) and a depth and/or buoyancy
+  bump.
+- ``GravityWave`` (``gravitywave``): a depth and/or buoyancy pulse released from rest, or a
+  small-amplitude inertia-gravity plane wave (an exact solution of the linearized equations).
+- ``GeostrophicTurbulence`` (``geostrophicturbulence``): a seeded random field in thermo-geostrophic
+  balance.
+- ``VortexOverTopography`` (``vortexovertopography``): a vortex next to a seamount or ridge, over a lake
+  at rest.
 """
+import math
 from collections import namedtuple
 
+import numpy as np
+import ufl
+from firedrake import SpatialCoordinate
+
 from .initial_conditions import IC2D
-from .tswe_ic_helpers import (MOISTURE_PARAMETER_BOUNDS, is_number, moist_fields, read_ic_parameters,
-                              read_moisture_parameters)
+from .tswe_ic_helpers import (MOISTURE_PARAMETER_BOUNDS, balanced_sum, check_vortex_positive,
+                              gaussian_mean, is_number, lambda_split, log_cosh, moist_fields,
+                              periodic_distance2, periodic_offset, periodic_offset2, read_ic_parameters,
+                              read_moisture_parameters, thermogeostrophic_velocity, vortex_phi,
+                              vortex_phi_mean, vortex_velocity, warn_rank0)
 
 #: Bounds of the domain and which directions are periodic, as seen by ``get_value``.
 Frame = namedtuple('Frame', ['x0', 'x1', 'y0', 'y1', 'periodic'])
@@ -176,3 +198,571 @@ class ThermalShallowWaterIC(IC2D):
         initcond.update(moist_fields(h, s, B, self.subsaturation, self.q0, self.H0, self.g))
         self.set_tracers(xs, t, initcond)
         return initcond
+
+
+# ===================================================================== shared checks
+def _check_choice(name, value, choices):
+    """Raise ``ValueError`` unless ``value`` is one of ``choices``.
+
+    Args:
+        name: the cfg key, for the message.
+        value: its value.
+        choices: the valid values.
+    """
+    if value not in choices:
+        raise ValueError('initial-conditions.%s must be one of %s, got %r'
+                         % (name, ', '.join(repr(c) for c in choices), value))
+
+
+def _check_positive(owner, *names):
+    """Raise ``ValueError`` for any named attribute that is a number and not positive.
+
+    Args:
+        owner: the IC instance.
+        names: attribute (cfg key) names.
+    """
+    for name in names:
+        value = getattr(owner, name)
+        if is_number(value) and not value > 0:
+            raise ValueError('initial-conditions.%s must be positive, got %r' % (name, value))
+
+
+def _check_buoyancy_amplitude(name, value):
+    """Warn when a relative buoyancy anomaly exceeds 5% (qsat ∝ exp(20 (1 - s/g)), plan §2.4).
+
+    Args:
+        name: the cfg key.
+        value: the relative amplitude.
+    """
+    if is_number(value) and abs(value) > 0.05:
+        warn_rank0('initial-conditions.%s = %g: a buoyancy anomaly above 5%% of g changes the '
+                   'saturation humidity by more than e^1 (qsat ∝ exp(20 (1 - s/g)))' % (name, value))
+
+
+# ===================================================================== isolatedvortices
+class IsolatedVortices(ThermalShallowWaterIC):
+    """One or two well-separated vortices in gradient-wind balance (plan §3.1).
+
+    After Gouzien et al. (2017) and Kurganov, Liu & Zeitlin (2021). Each vortex has the azimuthal
+    speed ``V(r) = V0 (r/R) exp((1 - r²/R²)/2)`` with ``V0 = sign Ro f0 R``. Its anomaly is split
+    between depth and buoyancy by ``lambda`` (1 = depth only, 0 = buoyancy only); the closed form of
+    ``tswe_ic_helpers.gradient_wind_vortex`` makes it exactly balanced in the plane. On the
+    periodic box the sine-mapped coordinates leave an imbalance of order ``Ro (2πr/L)²`` (about 3.5%
+    of ``f|u|`` within ``2R`` at the defaults). A buoyancy anomaly opposite in sign to the vorticity
+    (``lambda < 1`` for a cyclone) drives the thermal instability; ``mode_amplitude`` seeds it with an
+    azimuthal mode ``mode_n`` on each vortex's depth anomaly (unbalanced).
+
+    The far-field depth is set so the domain-mean depth is ``H0``.
+
+    Keys (``initial-conditions``; positions and the radius as fractions of the domain):
+
+    ==================  =========  ==========================================================
+    ``n_vortices``      2          1 (at the centre + offset) or 2 (at the centre ∓ offset)
+    ``ox``, ``oy``      0.25, 0.0  offsets, as for ``doublevortex``
+    ``signs``           [1, -1]    +1 cyclone (counter-clockwise), -1 anticyclone, per vortex
+    ``Ro``              0.3        Rossby number ``V0 / (f0 R)``
+    ``radius``          0.1        ``R / Lx``
+    ``lambda``          0.9        depth/buoyancy split
+    ``mode_n``          3          azimuthal wavenumber of the perturbation
+    ``mode_amplitude``  0.0        relative amplitude of the perturbation of the depth anomaly
+    ==================  =========  ==========================================================
+
+    Args:
+        params: the full cfg dict.
+    """
+    DEFAULTS = {'n_vortices': 2, 'ox': 0.25, 'oy': 0.0, 'signs': [1, -1], 'Ro': 0.3, 'radius': 0.1,
+                'lambda': 0.9, 'mode_n': 3, 'mode_amplitude': 0.0}
+
+    def validate(self):
+        """Check the vortex count, signs, sizes, and that each vortex has positive depth and buoyancy."""
+        _check_choice('n_vortices', self.n_vortices, (1, 2))
+        signs = list(self.signs)
+        if len(signs) < self.n_vortices or any(sg not in (1, -1) for sg in signs[:self.n_vortices]):
+            raise ValueError('initial-conditions.signs must give +1 or -1 for each of the %d vortices, '
+                             'got %r' % (self.n_vortices, self.signs))
+        _check_positive(self, 'radius')
+        for name in ('Ro', 'lambda'):
+            value = getattr(self, name)
+            if is_number(value) and value < 0:
+                raise ValueError('initial-conditions.%s must be non-negative, got %r' % (name, value))
+        if not (isinstance(self.mode_n, int) and self.mode_n >= 0):
+            raise ValueError('initial-conditions.mode_n must be a non-negative integer, got %r'
+                             % (self.mode_n,))
+        for k, sg in enumerate(signs[:self.n_vortices]):
+            R = self.radius * self.Lx
+            check_vortex_positive(R, sg * self.Ro * self.f0 * R, self.f0, getattr(self, 'lambda'),
+                                  self.H0, self.g, name='isolatedvortices vortex %d' % (k + 1))
+
+    def centres(self, frame):
+        """Return the vortex centres: centre + offset for one vortex, centre ∓ offset for two.
+
+        Args:
+            frame: from ``frame``.
+
+        Returns:
+            list of (x, y).
+        """
+        if self.n_vortices == 1:
+            return [self.point(frame, 0.5 + self.ox, 0.5 + self.oy)]
+        return [self.point(frame, 0.5 - self.ox, 0.5 - self.oy), self.point(frame, 0.5 + self.ox, 0.5 + self.oy)]
+
+    def get_value(self, mesh, t):
+        """Return the initial fields (see the class docstring).
+
+        Args:
+            mesh: Firedrake mesh.
+            t: time (unused: the state is steady up to the periodic-mapping error).
+
+        Returns:
+            dict of UFL expressions, as ``ThermalShallowWaterIC.finish``.
+        """
+        xs = SpatialCoordinate(mesh)
+        fr = self.frame(mesh)
+        lengths = (self.Lx, self.Ly)
+        fr_bounds = ((fr.x0, fr.x1), (fr.y0, fr.y1))
+        lam = getattr(self, 'lambda')
+        R = self.radius * self.Lx
+        s_inf = self.g
+        phis, mode_terms, velocities, phi_mean = [], [], [], 0.
+        for sg, c in zip(list(self.signs)[:self.n_vortices], self.centres(fr)):
+            V0 = sg * self.Ro * self.f0 * R
+            d = (periodic_offset(xs[0], c[0], self.Lx, fr.periodic[0]),
+                 periodic_offset(xs[1], c[1], self.Ly, fr.periodic[1]))
+            r2 = periodic_distance2(xs, c, lengths, fr.periodic)
+            phi = vortex_phi(r2, R, V0, self.f0)
+            phis.append(phi)
+            velocities.append(vortex_velocity(d, r2, R, V0))
+            phi_mean = phi_mean + vortex_phi_mean(R, V0, self.f0, c, fr_bounds, fr.periodic)
+            if not (is_number(self.mode_amplitude) and self.mode_amplitude == 0):
+                mode_terms.append(phi * ufl.cos(self.mode_n * ufl.atan2(d[1], d[0])))
+        H_inf = self.H0 + lam * phi_mean / s_inf
+        h, s = lambda_split(balanced_sum(phis), lam, H_inf, s_inf)
+        if mode_terms:
+            h = h - self.mode_amplitude * lam * balanced_sum(mode_terms) / s_inf
+        return self.finish(xs, t, h, balanced_sum(velocities), s)
+
+
+# ===================================================================== galewsky
+#: Earth radius and rotation used for the planar Galewsky defaults.
+_A_EARTH = 6.37122e6
+_OMEGA = 7.292e-5
+
+
+class Galewsky(ThermalShallowWaterIC):
+    """A planar analogue of the Galewsky et al. (2004) barotropic-instability test (plan §3.2).
+
+    Balanced Bickley jets ``u = σ u0 / cosh²((y - y_j)/Lj)`` with the closed-form depth
+    ``h_bal = H0 - (f0 u0 Lj/g) (Σ σ_j tanh((y - y_j)/Lj) - M)``, where ``M`` makes the mean depth
+    exactly ``H0``. On a doubly periodic box there are two opposite jets, at ``Ly/4`` (eastward) and
+    ``3Ly/4``, so the depth is periodic; when ``y`` is bounded (``mesh.periodic_directions: [x]``)
+    there is one eastward jet at mid-channel. The buoyancy is ``s = g (1 + c H0²/h_bal²)`` (the TC2
+    construction), which keeps the jet in exact geostrophic balance; ``c = 0`` gives a uniform
+    ``s = g``. A Gaussian bump on the (first) jet perturbs the depth by ``perturbation_height`` and
+    the buoyancy by the relative ``perturbation_buoyancy`` (the thermal variant of Ricardo et al.
+    2024); the velocity is not adjusted to it, as in Galewsky.
+
+    The defaults follow Galewsky's sphere values at 45°: ``Lx`` is the 45° latitude circle, ``Ly =
+    Lx/2``, ``f0`` is ``f`` at 45°, and the jet width and bump widths match Galewsky's jet and
+    α = 1/3, β = 1/15. The gravity-wave speed is about 313 m/s, so the time step must be about four
+    times shorter than the double vortex's at the same cell size.
+
+    Keys (``initial-conditions``; lengths in metres):
+
+    =========================  ===============  ===========================================
+    ``Lx``, ``Ly``             28 306 km, Lx/2  domain (``Ly: null`` = ``Lx/2``)
+    ``H0``, ``f0``             1e4, 1.0312e-4   mean depth and Coriolis parameter
+    ``u0``                     80               jet maximum (m/s)
+    ``jet_width``              657e3            Bickley width ``Lj``
+    ``c``                      0.05             buoyancy amplitude of the TC2 construction
+    ``perturbation_height``    120              depth bump (m)
+    ``perturbation_buoyancy``  0.0              relative buoyancy bump
+    ``perturbation_x``         0.5              bump centre, fraction of ``Lx``
+    ``perturbation_width_x``   1502e3           bump half-widths ``exp(-(dx/wx)² - (dy/wy)²)``
+    ``perturbation_width_y``   425e3
+    =========================  ===============  ===========================================
+
+    Args:
+        params: the full cfg dict.
+    """
+    DEFAULTS = {'Lx': 2. * math.pi * _A_EARTH * math.cos(math.pi / 4.), 'Ly': None, 'H0': 1.0e4,
+                'f0': 2. * _OMEGA * math.sin(math.pi / 4.), 'u0': 80., 'jet_width': 657.0e3, 'c': 0.05,
+                'perturbation_height': 120., 'perturbation_buoyancy': 0.0, 'perturbation_x': 0.5,
+                'perturbation_width_x': 1502.0e3, 'perturbation_width_y': 425.0e3}
+
+    def set_domain(self):
+        """Default ``Ly`` to ``Lx/2``, then set the domain as the base class does."""
+        if self.Ly is None and is_number(self.Lx):
+            self.Ly = 0.5 * self.Lx
+        ThermalShallowWaterIC.set_domain(self)
+
+    def validate(self):
+        """Check the widths and the depth, and warn about a weak two-jet periodicity or a large bump."""
+        _check_positive(self, 'H0', 'jet_width', 'perturbation_width_x', 'perturbation_width_y')
+        if is_number(self.jet_width) and self.Ly / self.jet_width < 10.:
+            warn_rank0('galewsky: Ly/jet_width = %.1f; with two jets on a periodic box the depth is '
+                       'periodic only to about exp(-Ly/(2 jet_width)) = %.1e of the jet depth drop'
+                       % (self.Ly / self.jet_width, math.exp(-self.Ly / (2. * self.jet_width))))
+        _check_buoyancy_amplitude('perturbation_buoyancy', self.perturbation_buoyancy)
+
+    def jets(self, frame):
+        """Return the jets as (y_j, σ_j) and the mean ``M`` of ``Σ σ_j tanh((y - y_j)/Lj)``.
+
+        Args:
+            frame: from ``frame``.
+
+        Returns:
+            (list of (y_j, sigma_j), M).
+        """
+        Lj, Ly = self.jet_width, self.Ly
+        if frame.periodic[1]:
+            jets = [(frame.y0 + 0.25 * Ly, 1.), (frame.y0 + 0.75 * Ly, -1.)]
+            # mean of tanh((y - Ly/4)/Lj) - tanh((y - 3Ly/4)/Lj) over a period; 1 only asymptotically
+            mean = 2. * Lj / Ly * (log_cosh(0.75 * Ly / Lj) - log_cosh(0.25 * Ly / Lj))
+        else:
+            jets = [(frame.y0 + 0.5 * Ly, 1.)]
+            yj = 0.5 * Ly
+            mean = Lj / Ly * (log_cosh((Ly - yj) / Lj) - log_cosh(yj / Lj))
+        return jets, mean
+
+    def get_value(self, mesh, t):
+        """Return the initial fields (see the class docstring).
+
+        Args:
+            mesh: Firedrake mesh.
+            t: time (unused).
+
+        Returns:
+            dict of UFL expressions, as ``ThermalShallowWaterIC.finish``.
+        """
+        xs = SpatialCoordinate(mesh)
+        fr = self.frame(mesh)
+        Lj = self.jet_width
+        jets, mean = self.jets(fr)
+        bracket = balanced_sum([sigma * ufl.tanh((xs[1] - yj) / Lj) for yj, sigma in jets])
+        h_bal = self.H0 - self.f0 * self.u0 * Lj / self.g * (bracket - mean)
+        s_bal = self.g * (1. + self.c * self.H0 * self.H0 / (h_bal * h_bal))
+        u = balanced_sum([sigma * self.u0 / ufl.cosh((xs[1] - yj) / Lj) ** 2 for yj, sigma in jets])
+        y1 = jets[0][0]
+        xp = fr.x0 + self.perturbation_x * self.Lx
+        bump = ufl.exp(-periodic_offset2(xs[0], xp, self.Lx, fr.periodic[0]) / self.perturbation_width_x ** 2
+                       - (xs[1] - y1) ** 2 / self.perturbation_width_y ** 2)
+        h = h_bal + self.perturbation_height * bump
+        s = s_bal * (1. + self.perturbation_buoyancy * bump)
+        return self.finish(xs, t, h, ufl.as_vector([u, 0.]), s)
+
+
+# ===================================================================== gravitywave
+class GravityWave(ThermalShallowWaterIC):
+    """Gravity waves from rest, or an exact linear inertia-gravity plane wave (plan §3.3).
+
+    ``mode: pulse`` (default): ``h = H0 (1 + A_h G)``, ``s = g (1 + A_b G)``, ``u = 0``, with
+    ``G = exp(-½ ((dx/(aσ))² + (dy/σ)²))`` at the domain centre: geostrophic adjustment radiating
+    inertia-gravity waves (pure gravity waves with ``f0: 0``).
+
+    ``mode: plane-wave``: with uniform ``s = g``, ``θ = k·x - ωt``, ``c² = g H0`` and
+    ``ω² = f0² + c²|k|²``, ``h = H0 + A cos θ`` and
+    ``u = (ωA/(|k|H0)) cos θ k̂ + (f0 A/(|k|H0)) sin θ k̂⊥``, an exact solution of the equations
+    linearized about rest, so ``get_value(mesh, t)`` depends on ``t``. ``k = 2π (n_x/Lx, n_y/Ly)``
+    with the integer ``wave_numbers``; ``A = amplitude H0``. Against a nonlinear run the error has an
+    ``O(A²)`` floor.
+
+    Keys (``initial-conditions``):
+
+    ======================  ========  ===============================================
+    ``mode``                pulse     ``pulse`` or ``plane-wave``
+    ``height_amplitude``    0.1       ``A_h``, relative to ``H0`` (pulse)
+    ``buoyancy_amplitude``  0.0       ``A_b``, relative to ``g`` (pulse; ≤ 0.05 advised)
+    ``width``, ``aspect``   0.05, 1   ``σ / Lx`` and the x/y aspect ratio ``a`` (pulse)
+    ``wave_numbers``        [1, 0]    integer ``(n_x, n_y)`` (plane wave)
+    ``amplitude``           1e-3      ``A / H0`` (plane wave)
+    ``f0``                  6.147e-5  Coriolis parameter (0 allowed)
+    ======================  ========  ===============================================
+
+    Args:
+        params: the full cfg dict.
+    """
+    DEFAULTS = {'mode': 'pulse', 'height_amplitude': 0.1, 'buoyancy_amplitude': 0.0, 'width': 0.05,
+                'aspect': 1.0, 'wave_numbers': [1, 0], 'amplitude': 1.0e-3, 'f0': 6.147e-5}
+
+    def validate(self):
+        """Check the mode, the pulse sizes and the wave numbers."""
+        _check_choice('mode', self.mode, ('pulse', 'plane-wave'))
+        _check_positive(self, 'width', 'aspect')
+        _check_buoyancy_amplitude('buoyancy_amplitude', self.buoyancy_amplitude)
+        n = list(self.wave_numbers)
+        if len(n) != 2 or not all(isinstance(k, int) for k in n) or n == [0, 0]:
+            raise ValueError('initial-conditions.wave_numbers must be two integers, not both 0, got %r'
+                             % (self.wave_numbers,))
+
+    def get_value(self, mesh, t):
+        """Return the initial fields at time ``t`` (see the class docstring).
+
+        Args:
+            mesh: Firedrake mesh.
+            t: time (used by the plane wave).
+
+        Returns:
+            dict of UFL expressions, as ``ThermalShallowWaterIC.finish``.
+        """
+        xs = SpatialCoordinate(mesh)
+        fr = self.frame(mesh)
+        if self.mode == 'pulse':
+            c = self.point(fr, 0.5, 0.5)
+            sigma = self.width * self.Lx
+            G = ufl.exp(-0.5 * (periodic_offset2(xs[0], c[0], self.Lx, fr.periodic[0]) / (self.aspect * sigma) ** 2
+                                + periodic_offset2(xs[1], c[1], self.Ly, fr.periodic[1]) / sigma ** 2))
+            h = self.H0 * (1. + self.height_amplitude * G)
+            s = self.g * (1. + self.buoyancy_amplitude * G)
+            return self.finish(xs, t, h, ufl.as_vector([0., 0.]), s)
+        kx = 2. * math.pi * self.wave_numbers[0] / self.Lx
+        ky = 2. * math.pi * self.wave_numbers[1] / self.Ly
+        kk = math.hypot(kx, ky)
+        omega2 = self.f0 * self.f0 + self.g * self.H0 * kk * kk
+        omega = math.sqrt(omega2) if is_number(omega2) else ufl.sqrt(omega2)
+        A = self.amplitude * self.H0
+        theta = kx * (xs[0] - fr.x0) + ky * (xs[1] - fr.y0) - omega * t
+        along = omega * A / (kk * self.H0) * ufl.cos(theta)
+        across = self.f0 * A / (kk * self.H0) * ufl.sin(theta)
+        khat = (kx / kk, ky / kk)
+        u = ufl.as_vector([along * khat[0] - across * khat[1], along * khat[1] + across * khat[0]])
+        return self.finish(xs, t, self.H0 + A * ufl.cos(theta), u, self.g)
+
+
+# ===================================================================== geostrophicturbulence
+class GeostrophicTurbulence(ThermalShallowWaterIC):
+    """A seeded random field in thermo-geostrophic balance, to decay into turbulence (plan §3.4).
+
+    The depth is ``h = H0 + η``, ``η = Σ_n a_n cos(2π(n_x x/Lx + n_y y/Ly) + φ_n)`` over integer
+    wave vectors in the shell ``k_min ≤ |n| ≤ k_max`` (one of each ``±n``; at most ``max_modes``,
+    drawn at random from the shell above that). The phases come from
+    ``numpy.random.default_rng(seed)``, so the field is the same on every rank. Each mode's
+    geostrophic speed is proportional to ``exp(-(|n| - k0)²/2)``, and the amplitudes are scaled so
+    the RMS geostrophic speed of the depth field is ``U_rms``. The mean depth is exactly ``H0``.
+
+    The buoyancy is ``uniform`` (``s = g``), ``balanced`` (``s = g (1 + c H0²/h²)``, the TC2
+    construction, so the velocity is that of ``η`` alone), or ``random``: ``s = g (1 + ε η_b)`` with an
+    independent field ``η_b`` (seed + 1) normalized so ``|η_b| ≤ 1``. In every case the velocity is
+    ``thermogeostrophic_velocity(h, s)``, exactly balanced. Needs a doubly periodic mesh.
+
+    Keys (``initial-conditions``):
+
+    ============================  =========  ======================================
+    ``seed``                      0          RNG seed
+    ``U_rms``                     5.0        RMS geostrophic speed of ``η`` (m/s)
+    ``k_min``, ``k0``, ``k_max``  2, 3, 6    shell and peak, in domain wavenumbers
+    ``max_modes``                 64         cap on the number of modes
+    ``buoyancy``                  balanced   ``uniform``, ``balanced`` or ``random``
+    ``c``                         0.05       for ``balanced``
+    ``buoyancy_amplitude``        0.02       ``ε`` for ``random``
+    ============================  =========  ======================================
+
+    Args:
+        params: the full cfg dict.
+    """
+    DEFAULTS = {'seed': 0, 'U_rms': 5.0, 'k_min': 2, 'k0': 3, 'k_max': 6, 'max_modes': 64,
+                'buoyancy': 'balanced', 'c': 0.05, 'buoyancy_amplitude': 0.02}
+
+    def validate(self):
+        """Check the integer settings, the buoyancy mode, and that the shell has modes."""
+        for name in ('seed', 'k_min', 'k0', 'k_max', 'max_modes'):
+            if not isinstance(getattr(self, name), int):
+                raise ValueError('initial-conditions.%s must be an integer, got %r' % (name, getattr(self, name)))
+        if not 1 <= self.k_min <= self.k_max or self.max_modes < 1:
+            raise ValueError('geostrophicturbulence needs 1 <= k_min <= k_max and max_modes >= 1')
+        _check_choice('buoyancy', self.buoyancy, ('uniform', 'balanced', 'random'))
+        if self.buoyancy == 'random':
+            _check_buoyancy_amplitude('buoyancy_amplitude', self.buoyancy_amplitude)
+        if is_number(self.U_rms) and self.U_rms < 0:
+            raise ValueError('initial-conditions.U_rms must be non-negative, got %r' % (self.U_rms,))
+        self.modes()
+
+    def modes(self):
+        """Return the integer wave vectors used, and the RNG after drawing them.
+
+        Returns:
+            (list of (n_x, n_y), numpy Generator).
+
+        Raises:
+            ValueError: the shell has no wave vectors.
+        """
+        shell = [(i, j) for i in range(-self.k_max, self.k_max + 1) for j in range(-self.k_max, self.k_max + 1)
+                 if self.k_min ** 2 <= i * i + j * j <= self.k_max ** 2 and (i > 0 or (i == 0 and j > 0))]
+        if not shell:
+            raise ValueError('geostrophicturbulence: no integer wave vectors with %d <= |n| <= %d'
+                             % (self.k_min, self.k_max))
+        rng = np.random.default_rng(self.seed)
+        if len(shell) > self.max_modes:
+            keep = np.sort(rng.choice(len(shell), size=self.max_modes, replace=False))
+            shell = [shell[k] for k in keep]
+        return shell, rng
+
+    def field(self, xs, frame, modes, weights, phases):
+        """Return ``Σ w_n cos(2π(n_x (x - x0)/Lx + n_y (y - y0)/Ly) + φ_n)``, summed pairwise.
+
+        Args:
+            xs: ``SpatialCoordinate``.
+            frame: from ``frame``.
+            modes: integer wave vectors.
+            weights: amplitudes (numbers or UFL values).
+            phases: phases.
+
+        Returns:
+            UFL expression.
+        """
+        X, Y = (xs[0] - frame.x0) / self.Lx, (xs[1] - frame.y0) / self.Ly
+        return balanced_sum([w * ufl.cos(2. * math.pi * (int(n[0]) * X + int(n[1]) * Y) + float(p))
+                             for n, w, p in zip(modes, weights, phases)])
+
+    def get_value(self, mesh, t):
+        """Return the initial fields (see the class docstring).
+
+        Args:
+            mesh: Firedrake mesh (doubly periodic).
+            t: time (unused).
+
+        Returns:
+            dict of UFL expressions, as ``ThermalShallowWaterIC.finish``.
+
+        Raises:
+            ValueError: the mesh is not periodic in both directions.
+        """
+        xs = SpatialCoordinate(mesh)
+        fr = self.frame(mesh)
+        if not all(fr.periodic):
+            raise ValueError('geostrophicturbulence needs a mesh that is periodic in x and y')
+        modes, rng = self.modes()
+        phases = rng.uniform(0., 2. * math.pi, len(modes))
+        knorm = np.array([2. * math.pi * math.hypot(n[0] / self.Lx, n[1] / self.Ly) for n in modes])
+        nnorm = np.array([math.hypot(n[0], n[1]) for n in modes])
+        # per-mode geostrophic speed (g/f0) a_n |k_n| ∝ exp(-(|n| - k0)²/2)
+        shape = np.exp(-0.5 * (nnorm - self.k0) ** 2) / knorm
+        rms_unit = (self.g / self.f0) * math.sqrt(0.5 * float(np.sum((shape * knorm) ** 2)))
+        scale = self.U_rms / rms_unit
+        h = self.H0 + scale * self.field(xs, fr, modes, [float(a) for a in shape], phases)
+        if self.buoyancy == 'uniform':
+            s = self.g
+        elif self.buoyancy == 'balanced':
+            s = self.g * (1. + self.c * self.H0 * self.H0 / (h * h))
+        else:
+            rng_b = np.random.default_rng(self.seed + 1)
+            weights = np.exp(-0.5 * (nnorm - self.k0) ** 2)
+            eta_b = self.field(xs, fr, modes, [float(w) for w in weights / np.sum(weights)],
+                               rng_b.uniform(0., 2. * math.pi, len(modes)))
+            s = self.g * (1. + self.buoyancy_amplitude * eta_b)
+        return self.finish(xs, t, h, thermogeostrophic_velocity(h, s, 0., self.f0), s)
+
+
+# ===================================================================== vortexovertopography
+class VortexOverTopography(ThermalShallowWaterIC):
+    """A gradient-wind vortex next to a seamount or ridge, over a lake at rest (plan §3.5).
+
+    The topography is a Gaussian ``seamount`` ``B = B0 exp(-r_B²/(2σ²))`` or a Gaussian ``ridge``
+    ``B = B0 exp(-u²/w²)`` along the diagonal through the topography centre, with ``u`` the periodic
+    ``y - x`` offset from it (needs ``Lx = Ly``); ``B0 = topography_height H0``. The background is a
+    lake at rest, ``h = H∞ - B`` with uniform buoyancy, which is exactly steady. The vortex of
+    ``isolatedvortices`` sits at offset ``(ox, oy)`` from the topography centre. With ``lambda = 1``
+    (default) its balance is exact at any offset in the plane, because ``h + B`` and the uniform ``s``
+    do not involve ``B``; with ``lambda < 1`` only where it does not overlap the topography.
+    ``balance: geostrophic`` instead takes the velocity from ``thermogeostrophic_velocity`` (exact
+    geostrophic balance for any overlap, without the curvature term). ``H∞`` keeps the mean depth
+    ``H0``. On an f-plane the vortex then moves under the topographic β of the flank.
+
+    Keys (``initial-conditions``; positions, offsets and sizes as fractions of the domain):
+
+    ================================  =============  =====================================
+    ``topography``                    seamount       ``seamount`` or ``ridge``
+    ``topography_height``             0.1            ``B0 / H0``
+    ``topography_width``              0.05           ``σ / Lx`` (seamount) or ``w / Lx`` (ridge)
+    ``topography_x``, ``topography_y``  0.5, 0.5     topography centre
+    ``ox``, ``oy``                    0.1, 0.0       vortex offset from the topography centre
+    ``Ro``, ``radius``                0.3, 0.05      vortex Rossby number and ``R / Lx``
+    ``lambda``, ``sign``              1.0, 1         depth/buoyancy split; +1 cyclone, -1 anticyclone
+    ``balance``                       gradient-wind  ``gradient-wind`` or ``geostrophic``
+    ================================  =============  =====================================
+
+    Args:
+        params: the full cfg dict.
+    """
+    DEFAULTS = {'topography': 'seamount', 'topography_height': 0.1, 'topography_width': 0.05,
+                'topography_x': 0.5, 'topography_y': 0.5, 'ox': 0.1, 'oy': 0.0, 'Ro': 0.3, 'radius': 0.05,
+                'lambda': 1.0, 'sign': 1, 'balance': 'gradient-wind'}
+
+    def validate(self):
+        """Check the choices, sizes, the square domain of a ridge, and the vortex's positivity."""
+        _check_choice('topography', self.topography, ('seamount', 'ridge'))
+        _check_choice('balance', self.balance, ('gradient-wind', 'geostrophic'))
+        _check_choice('sign', self.sign, (1, -1))
+        _check_positive(self, 'topography_width', 'radius')
+        if self.topography == 'ridge' and self.Lx != self.Ly:
+            raise ValueError('vortexovertopography: the diagonal ridge is periodic only on a square '
+                             'domain (Lx = Ly)')
+        if is_number(self.topography_height) and not 0 <= self.topography_height < 1:
+            raise ValueError('initial-conditions.topography_height must be in [0, 1) (B0/H0), got %r'
+                             % (self.topography_height,))
+        R = self.radius * self.Lx
+        check_vortex_positive(R, self.sign * self.Ro * self.f0 * R, self.f0, getattr(self, 'lambda'),
+                              self.H0 * (1. - self.topography_height) if is_number(self.topography_height)
+                              else self.H0, self.g, name='vortexovertopography')
+
+    def topography_field(self, xs, frame):
+        """Return ``B`` and its exact domain mean ``⟨B⟩`` (``gaussian_mean``; the ridge's along the
+        periodic diagonal coordinate).
+
+        Args:
+            xs: ``SpatialCoordinate``.
+            frame: from ``frame``.
+
+        Returns:
+            (B, mean of B).
+        """
+        B0 = self.topography_height * self.H0
+        width = self.topography_width * self.Lx
+        tc = self.point(frame, self.topography_x, self.topography_y)
+        if self.topography == 'seamount':
+            r2 = periodic_distance2(xs, tc, (self.Lx, self.Ly), frame.periodic)
+            bounds = ((frame.x0, frame.x1), (frame.y0, frame.y1))
+            return (B0 * ufl.exp(-r2 / (2. * width * width)),
+                    B0 * gaussian_mean(1. / (2. * width * width), tc, bounds, frame.periodic))
+        # ridge along y - x = const through tc; u is the y - x offset from it (perpendicular distance
+        # u/√2). Its square must be the π form: the square of the signed 2π offset has period L/2 and
+        # would put a second ridge half-way across the domain.
+        u2 = periodic_offset2((xs[1] - tc[1]) - (xs[0] - tc[0]), 0., self.Lx, all(frame.periodic))
+        if all(frame.periodic) and is_number(width):
+            # u is uniform over a period on the square torus: the mean of exp(-u2/w²) is
+            # i0e(β/2), β = (L/π)²/w² (see gaussian_mean)
+            from scipy.special import i0e
+            mean = float(i0e(0.5 * (self.Lx / math.pi) ** 2 / (width * width)))
+        else:
+            mean = math.sqrt(math.pi) * width / self.Lx
+        return B0 * ufl.exp(-u2 / (width * width)), B0 * mean
+
+    def get_value(self, mesh, t):
+        """Return the initial fields (see the class docstring).
+
+        Args:
+            mesh: Firedrake mesh.
+            t: time (unused).
+
+        Returns:
+            dict of UFL expressions, as ``ThermalShallowWaterIC.finish``.
+        """
+        xs = SpatialCoordinate(mesh)
+        fr = self.frame(mesh)
+        lam = getattr(self, 'lambda')
+        B, B_mean = self.topography_field(xs, fr)
+        R = self.radius * self.Lx
+        V0 = self.sign * self.Ro * self.f0 * R
+        vc = self.point(fr, self.topography_x + self.ox, self.topography_y + self.oy)
+        d = (periodic_offset(xs[0], vc[0], self.Lx, fr.periodic[0]),
+             periodic_offset(xs[1], vc[1], self.Ly, fr.periodic[1]))
+        r2 = periodic_distance2(xs, vc, (self.Lx, self.Ly), fr.periodic)
+        s_inf = self.g
+        phi_mean = vortex_phi_mean(R, V0, self.f0, vc, ((fr.x0, fr.x1), (fr.y0, fr.y1)), fr.periodic)
+        H_inf = self.H0 + B_mean + lam * phi_mean / s_inf
+        surface, s = lambda_split(vortex_phi(r2, R, V0, self.f0), lam, H_inf, s_inf)
+        h = surface - B
+        if self.balance == 'gradient-wind':
+            u = vortex_velocity(d, r2, R, V0)
+        else:
+            u = thermogeostrophic_velocity(h, s, B, self.f0)
+        return self.finish(xs, t, h, u, s, B=B)

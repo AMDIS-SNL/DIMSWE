@@ -84,7 +84,7 @@ def read_ic_parameters(parameters, defaults):
     return values
 
 
-def _warn_rank0(message):
+def warn_rank0(message):
     """Issue a warning on MPI rank 0 only (everywhere when mpi4py is unavailable).
 
     Args:
@@ -118,7 +118,7 @@ def check_subsaturation(zeta):
         raise ValueError('initial-conditions.subsaturation must be in [0, 1) (0 = saturated), got '
                          + repr(zeta))
     if zeta > SUBSATURATION_WARN_ABOVE:
-        _warn_rank0('initial-conditions.subsaturation = %g is more than slightly subsaturated '
+        warn_rank0('initial-conditions.subsaturation = %g is more than slightly subsaturated '
                     '(initial relative humidity %.0f%%)' % (zeta, 100.0 * (1.0 - zeta)))
 
 
@@ -327,6 +327,67 @@ def vortex_phi(r2, R, V0, f):
     return f * V0 * R * e + V0 * V0 / 2. * e * e
 
 
+def gaussian_mean(c, centre, bounds, periodic):
+    """Domain mean of ``exp(-c r̃²)``, with ``r̃²`` the distance of ``periodic_distance2``.
+
+    Exact on the domain, not just on the infinite plane: the squared distance separates by direction,
+    and per direction
+
+    - periodic: ``∫_0^L exp(-c (L/π)² sin²(π x/L)) dx = L i0e(β/2)``, ``β = c (L/π)²``, because
+      ``∫_0^π e^{-β sin²θ} dθ = π e^{-β/2} I0(β/2)``;
+    - bounded: ``∫_{x0}^{x1} exp(-c (x - xc)²) dx`` with ``erf``.
+
+    With a symbolic ``c`` (an ``ic-params`` value) it falls back to the infinite-plane value
+    ``π/(c Lx Ly)``, which is exact up to the Gaussian's tails at the domain edge.
+
+    Args:
+        c: the Gaussian's rate (number or UFL value).
+        centre: (xc, yc).
+        bounds: ((x0, x1), (y0, y1)).
+        periodic: (x periodic, y periodic).
+
+    Returns:
+        number (or UFL value for a symbolic ``c``).
+    """
+    lengths = [b[1] - b[0] for b in bounds]
+    if not is_number(c):
+        return math.pi / (c * lengths[0] * lengths[1])
+    from scipy.special import i0e  # scipy is a DIMSWE dependency
+    mean = 1.0
+    for (x0, x1), xc, per in zip(bounds, centre, periodic):
+        length = x1 - x0
+        if per:
+            beta = c * (length / math.pi) ** 2
+            mean *= float(i0e(beta / 2.))
+        else:
+            rc = math.sqrt(c)
+            mean *= math.sqrt(math.pi) / (2. * rc) * (math.erf(rc * (x1 - xc)) - math.erf(rc * (x0 - xc))) / length
+    return mean
+
+
+def vortex_phi_mean(R, V0, f, centre, bounds, periodic):
+    """Domain mean of the gradient-wind vortex's ``Φ`` (see ``vortex_phi``), via ``gaussian_mean``.
+
+    ``Φ = f V0 R e^{1/2} e^{-r̃²/(2R²)} + (V0²/2) e e^{-r̃²/R²}``; this is exact on the periodic box,
+    where ``vortex_phi_integral / (Lx Ly)`` (the infinite plane) is off by about 5e-5 of ``H0`` at
+    the ``isolatedvortices`` defaults (Phase 2 finding).
+
+    Args:
+        R, V0, f: as for ``vortex_phi``.
+        centre: vortex centre.
+        bounds: ((x0, x1), (y0, y1)).
+        periodic: (x periodic, y periodic).
+
+    Returns:
+        number or UFL value.
+    """
+    if not is_number(R):
+        lx, ly = (b[1] - b[0] for b in bounds)
+        return vortex_phi_integral(R, V0, f) / (lx * ly)
+    return (f * V0 * R * math.exp(0.5) * gaussian_mean(1. / (2. * R * R), centre, bounds, periodic)
+            + V0 * V0 / 2. * math.e * gaussian_mean(1. / (R * R), centre, bounds, periodic))
+
+
 def vortex_phi_integral(R, V0, f):
     """``∫ Φ dA`` over the plane: ``2π R² e^{1/2} f V0 R + π R² e V0²/2``.
 
@@ -370,12 +431,65 @@ def gradient_wind_vortex(offsets, r2, R, V0, f, lam, H_inf, s_inf):
         dict with keys ``'h'``, ``'s'``, ``'u'`` (UFL 2-vector) and ``'Phi'``.
     """
     phi = vortex_phi(r2, R, V0, f)
+    h, s = lambda_split(phi, lam, H_inf, s_inf)
+    return {'h': h, 's': s, 'u': vortex_velocity(offsets, r2, R, V0), 'Phi': phi}
+
+
+def lambda_split(phi, lam, H_inf, s_inf):
+    """Depth and buoyancy of a gradient-wind vortex from its ``Φ``, split by ``λ``.
+
+    ``h = H∞ - λΦ/s∞``, ``P = s∞H∞²/2 - H∞Φ + λΦ²/(2s∞)``, ``s = 2P/h²``; see
+    ``gradient_wind_vortex``. For several well-separated vortices, pass the sum of their ``Φ``: the
+    cross terms ``Φ_i Φ_j`` are exponentially small where the vortices don't overlap.
+
+    Args:
+        phi: ``Φ`` (UFL expression).
+        lam: depth/buoyancy split λ.
+        H_inf: far-field depth.
+        s_inf: far-field buoyancy.
+
+    Returns:
+        (h, s).
+    """
     h = H_inf - lam * phi / s_inf
     P = s_inf * H_inf * H_inf / 2. - H_inf * phi + lam * phi * phi / (2. * s_inf)
-    s = 2. * P / (h * h)
+    return h, 2. * P / (h * h)
+
+
+def vortex_velocity(offsets, r2, R, V0):
+    """Azimuthal velocity ``V(r)`` of the gradient-wind vortex, as ``(V/r) k×d``.
+
+    ``V/r = (V0/R) e^{(1-ρ²)/2}`` is smooth, so nothing is divided by ``r`` (Phase 0 finding).
+
+    Args:
+        offsets: (dx, dy) signed offsets from the centre.
+        r2: squared distance from the centre.
+        R: radius of maximum wind.
+        V0: maximum azimuthal speed (positive = counter-clockwise).
+
+    Returns:
+        UFL 2-vector.
+    """
     v_over_r = V0 / R * ufl.exp((1. - r2 / (R * R)) / 2.)
-    u = v_over_r * ufl.perp(ufl.as_vector([offsets[0], offsets[1]]))
-    return {'h': h, 's': s, 'u': u, 'Phi': phi}
+    return v_over_r * ufl.perp(ufl.as_vector([offsets[0], offsets[1]]))
+
+
+def log_cosh(a):
+    """``ln(cosh(a))``: overflow-safe for numbers, ``ufl.ln(ufl.cosh(a))`` for UFL values.
+
+    For numbers, ``ln cosh a = |a| + log1p(e^{-2|a|}) - ln 2``, which does not overflow for the
+    large ``Ly/Lj`` ratios of the Galewsky jet.
+
+    Args:
+        a: number or UFL expression.
+
+    Returns:
+        number or UFL expression.
+    """
+    if is_number(a):
+        a = abs(a)
+        return a + math.log1p(math.exp(-2. * a)) - math.log(2.)
+    return ufl.ln(ufl.cosh(a))
 
 
 def check_vortex_positive(R, V0, f, lam, H_inf, s_inf, name='vortex'):

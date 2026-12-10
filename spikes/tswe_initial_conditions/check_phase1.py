@@ -16,21 +16,19 @@ can be built on a ``ufl.Mesh`` and compared structurally. Checks:
 
 Run from the repository root:  python -I spikes/tswe_initial_conditions/check_phase1.py [ref]
 """
-import importlib.util
 import math
 import os
 import subprocess
 import sys
 import tempfile
-import types
 import warnings
 
 import ufl
-from ufl.finiteelement import AbstractFiniteElement
-from ufl.pullback import identity_pullback
-from ufl.sobolevspace import H1, L2
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves the script dir off the path
+from ufl_harness import (MESH1, MESH2, ROOT, Element, cfg, import_module, load, load_package,  # noqa: E402
+                         stub_package_modules)
+
 REF = sys.argv[1] if len(sys.argv) > 1 else 'main'
 RESULTS = []
 
@@ -41,81 +39,9 @@ def report(name, ok, note=''):
     print(('PASS' if ok else 'FAIL') + '  ' + name + ('   ' + note if note else ''))
 
 
-class Element(AbstractFiniteElement):
-    """Minimal concrete UFL element (scalar or vector Lagrange, or R)."""
-
-    def __init__(self, cell, degree, shape=(), real=False):
-        self._cell, self._degree, self._shape, self._real = cell, degree, shape, real
-
-    def __repr__(self):
-        return 'Element(%r, %r, %r, %r)' % (self._cell, self._degree, self._shape, self._real)
-
-    __str__ = __repr__
-
-    def __eq__(self, other):
-        return repr(self) == repr(other)
-
-    def __hash__(self):
-        return hash(repr(self))
-
-    sobolev_space = property(lambda self: L2 if self._real else H1)
-    pullback = property(lambda self: identity_pullback)
-    embedded_superdegree = property(lambda self: self._degree)
-    embedded_subdegree = property(lambda self: self._degree)
-    cell = property(lambda self: self._cell)
-    reference_value_shape = property(lambda self: self._shape)
-    sub_elements = property(lambda self: [])
-
-
-def make_fake_firedrake():
-    """A ``firedrake`` stand-in: UFL operators plus inert placeholders for everything else."""
-    fd = types.ModuleType('firedrake')
-    for name in ('as_vector', 'exp', 'sin', 'cos', 'sqrt', 'SpatialCoordinate', 'CellNormal', 'cross', 'curl',
-                 'div', 'dot', 'grad', 'inv', 'inner', 'conditional', 'ln', 'tanh', 'cosh', 'atan2', 'perp'):
-        setattr(fd, name, getattr(ufl, name))
-    fd.pi = math.pi
-    fd.Constant = lambda v, *a, **k: ufl.as_ufl(v)
-
-    class _Placeholder:
-        def __init__(self, *a, **k):
-            pass
-
-    def __getattr__(name):
-        return _Placeholder
-    fd.__getattr__ = __getattr__
-    return fd
-
-
-def load_package(pkg_name, pkg_dir):
-    """Import ``pkg_name`` from ``pkg_dir`` without running its __init__ (which imports Firedrake)."""
-    pkg = types.ModuleType(pkg_name)
-    pkg.__path__ = [pkg_dir]
-    sys.modules[pkg_name] = pkg
-    return pkg
-
-
-def import_module(pkg_name, module):
-    """Import ``pkg_name.module`` from the package registered by ``load_package``."""
-    return importlib.import_module(pkg_name + '.' + module)
-
-
-sys.modules['firedrake'] = make_fake_firedrake()
-# operators.py (imported by physics.py) pulls in much of the package; replace it with a stub
-# and differential_forms (whose meshes import needs FInAT) is only used for tracers, which these
-# cfgs don't set
-for pkg_name in ('dimswe', 'dimswe_ref'):
-    stub = types.ModuleType(pkg_name + '.operators')
-    stub.ForcingBase = object
-    sys.modules[pkg_name + '.operators'] = stub
-    stub = types.ModuleType(pkg_name + '.differential_forms')
-    stub.constant_form_proxy = None
-    sys.modules[pkg_name + '.differential_forms'] = stub
-
 # this branch
-load_package('dimswe', os.path.join(ROOT, 'dimswe'))
-ic_new = import_module('dimswe', 'initial_conditions')
-helpers = import_module('dimswe', 'tswe_ic_helpers')
-tswe = import_module('dimswe', 'tswe_initial_conditions')
+ic_new, helpers, tswe = load()
+stub_package_modules('dimswe_ref')
 
 # the reference: initial_conditions.py (and its local imports) from REF in a temporary package
 ref_dir = tempfile.mkdtemp(prefix='dimswe_ref_')
@@ -127,15 +53,7 @@ for module in ('initial_conditions', 'physics', 'differential_forms', 'meshes', 
 load_package('dimswe_ref', ref_dir)
 ic_ref = import_module('dimswe_ref', 'initial_conditions')
 
-mesh2 = ufl.Mesh(Element(ufl.quadrilateral, 1, (2,)))
-mesh1 = ufl.Mesh(Element(ufl.interval, 1, (1,)))
-
-
-def cfg(name, **ic):
-    """A minimal cfg dict for an IC."""
-    section = {'name': name, 'ox': 0.1, 'oy': 0.1}
-    section.update(ic)
-    return {'initial-conditions': section, 'model': {'tracer_names': [], 'dg_tracer_names': []}}
+mesh2, mesh1 = MESH2, MESH1
 
 
 def build(module, cls, mesh, **ic):
