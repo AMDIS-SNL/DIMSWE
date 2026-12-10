@@ -5,7 +5,7 @@ Firedrake shared, TAO and PyROL spikes ran in the Firedrake `main` environment o
 Results and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md` (§9).
 Phase 1 waits for `jax_physics` to merge. Shampoo now comes from Google Research's
 `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). No backend code yet. Drafted 2026-12-09. This plan replaces
-`plans/tao-backend-plan.md` and `plans/pyrol-backend-plan.md`. The optax backend is new here;
+[`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
 there was no earlier plan for it.
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `dfbe6e3` with the JAX NN work on `jax_physics` @
