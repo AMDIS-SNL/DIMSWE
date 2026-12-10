@@ -148,6 +148,24 @@ ok = worst < 1e-30
 RESULTS.append(('§3.5 vortex centred on a seamount, lambda = 1: steady residual', ok))
 print(('PASS' if ok else 'FAIL') + '  §3.5 vortex centred on a seamount, lambda = 1: steady residual   max = %.1e' % worst)
 
+# Off-centre seamount, lambda = 1: h + B = H_inf - Phi/s_inf, so G = -grad Phi whatever B is (check C finding)
+xb, yb = sp.symbols('x_b y_b', real=True)
+Bo = B0 * sp.exp(-((x - xb)**2 + (y - yb)**2) / (2 * sB**2))
+h_off = (Hinf - Phi / s_inf).subs(sub) - Bo
+mom_off = adv + f * perp(vel) + force(h_off, s_inf, Bo)
+mom_off_fn = sp.lambdify((x, y, xc, yc, xb, yb, f, R, V0, B0, sB, Hinf, s_inf), list(mom_off), 'mpmath')
+worst = 0.0
+for _ in range(40):
+    args = [random.uniform(-3, 3), random.uniform(-3, 3), random.uniform(-1, 1), random.uniform(-1, 1),
+            random.uniform(-2, 2), random.uniform(-2, 2), random.uniform(0.5, 2), random.uniform(0.5, 2),
+            random.choice([-1, 1]) * random.uniform(0.1, 1), random.uniform(0.1, 1), random.uniform(0.5, 2),
+            random.uniform(5, 10), random.uniform(5, 10)]
+    vals = mom_off_fn(*[mpmath.mpf(a_) for a_ in args])
+    worst = max(worst, float(max(abs(v_) for v_ in vals)))
+ok = worst < 1e-30
+RESULTS.append(('§3.5 vortex at ANY offset from a seamount, lambda = 1: steady residual', ok))
+print(('PASS' if ok else 'FAIL') + '  §3.5 vortex at ANY offset from a seamount, lambda = 1: steady residual   max = %.1e' % worst)
+
 # ---------------------------------------------------------------- §3.2 Bickley jet
 Lj, yj = sp.symbols('L_j y_j', positive=True)
 sigma = sp.symbols('sigma', real=True)
