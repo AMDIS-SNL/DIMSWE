@@ -139,6 +139,38 @@ def test_smooth_switch_is_differentiable_at_stagnation():
         assert assemble((slope - expected) ** 2 * dS) < 1e-20 * jump_sq / 0.05 ** 2
 
 
+@pytest.mark.parametrize('speed_value', [0.3, 5.0, 10.0, 80.0])
+def test_tanh_switch_derivative_is_finite_at_large_speeds(speed_value):
+    """The tanh switch's UFL derivative is finite and correct for any v . n (default width 1e-2).
+
+    UFL differentiates tanh(x) as (2 cosh x / (cosh 2x + 1))**2, which is NaN for |x| > 710 (v . n >
+    7.1 at delta = 1e-2): every adjoint of the double vortex was NaN. The switch clamps x to +-30
+    (dg_forms.TANH_CLAMP), where tanh is exactly +-1 in double precision, so the values are unchanged.
+    """
+    from firedrake import derivative, tanh
+    from ufl.algorithms import expand_derivatives
+    from dimswe.dg_forms import TANH_CLAMP
+    mesh, spaces = periodic_mesh_and_spaces(1, simplicial=False)
+    n = FacetNormal(mesh)
+    R = FunctionSpace(mesh, 'R', 0)
+    speed = Function(R).assign(speed_value)
+    direction = Function(R).assign(1.0)
+    a = random_dg_field(spaces, True, numpy.random.default_rng(4))
+    switch = UpwindSwitch(1.0, 'tanh', 1e-2)
+    trace = upwind_trace(a, speed, n, switch)
+    # the values are those of the unclamped tanh
+    x = speed * n('+')[0] / 1e-2
+    unclamped = 0.5 * ((1.0 + tanh(x)) * a('+') + (1.0 - tanh(x)) * a('-'))
+    size = assemble((a('+') ** 2 + a('-') ** 2) * dS)
+    assert assemble((trace - unclamped) ** 2 * dS) <= 1e-28 * size
+    # the derivative is finite; it is (a+ - a-)/2 n+ sech²(x)/delta, which is below round-off here
+    # except for the slowest speed (x = 30 is the clamp, sech²(30) ~ 3.5e-26)
+    slope = assemble(expand_derivatives(derivative(trace, speed, direction)) ** 2 * dS)
+    assert numpy.isfinite(slope)
+    if speed_value / 1e-2 > TANH_CLAMP:
+        assert slope == 0.0
+
+
 def test_exterior_upwind_trace_with_switch():
     """On exterior facets the smooth switch gives ((1 + alpha) a + (1 - alpha) a_ext) / 2 with alpha = tanh(v . n / delta)."""
     from firedrake import UnitSquareMesh, ds, tanh
