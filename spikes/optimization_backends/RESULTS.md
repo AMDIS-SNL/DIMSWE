@@ -20,7 +20,7 @@ checks the APIs and the plumbing; it says little about performance on PDE-constr
 | TAO types and shell Hessian | all 14 types exist; every Newton type works with a Python shell Hessian; 13 of 14 converge | drop `bqnktr` |
 | TAO stopping | monitor from iteration 0; `tao_steptol` is the step tolerance; a too-tight `gatol` ends in `DIVERGED_LS_FAILURE` at the optimum | `xtol` → `tao_steptol`; report the final gradient norm with the reason |
 | TAO options | prefixed options override the defaults and are removed after the solve | none |
-| PyROL vector and bounds | vectorized vector passes `checkVector`; Python `Bounds` overrides are called; no per-entry fallbacks used; PETSc-backed vector works (serial) | none |
+| PyROL vector and bounds | vectorized vector passes `checkVector`; Python `Bounds` overrides are called; no per-entry fallbacks used; PETSc-backed vector works (serial and 2 ranks) | none |
 | PyROL methods | `lbfgs`, `trust-region`, `cg` and unbounded `newton-krylov` work; **bounded `newton-krylov` doesn't converge here, and in the Firedrake environment costs 200× Lin-More's evaluations** | bounded `newton-krylov` → not offered (raise) |
 | PyROL across environments | same wheel version, same problem, but different iteration paths in the Firedrake environment; each environment reproduces itself | tests must not assert PyROL iteration counts |
 | PyROL settings | key paths take effect; `ParameterList.unused` is no use for validation | validate keys ourselves |
