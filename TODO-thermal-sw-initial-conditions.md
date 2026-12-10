@@ -1,0 +1,530 @@
+# Plan: the missing thermal shallow-water initial conditions, and adjustable saturation
+
+Status: plan only, no code written yet. Drafted 2026-12-09; all open questions resolved in review the
+same day (§8).
+
+**Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
+`jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
+`dimswe/initial_conditions.py`, `physics.py`'s `qsat` or the moist diagnostics in a conflicting
+way, so this work can land independently of both.
+
+**What was asked**
+- Implement the four stub thermal shallow-water (TSWE) initial conditions: `isolatedvortices`,
+  `galewsky`, `gravitywave`, `geostrophicturbulence`.
+- Add a new one: a vortex over topography.
+- For every initial condition, make the initial saturation adjustable, from saturated to slightly
+  subsaturated.
+
+**Decisions** (from review, §8)
+- The saturation key is `subsaturation` (ζ). It accepts `[0, 1)` and warns above 0.1.
+- `densitywave` and the 1D `gaussian` get moisture too.
+- `galewsky` uses a Bickley jet. The doubly periodic box with two jets is the default, and a walled
+  channel is supported.
+- `geostrophicturbulence` is a UFL Fourier sum.
+- The new case is called `vortexovertopography`, with a seamount by default and a ridge as an option.
+- `gravitywave` has both the localized pulse and the linear plane wave with an exact solution.
+- The `ic-params` target gets bounds support (§4a), so ζ can be kept in `[0, 1]` while it is optimized.
+- The β-plane is a follow-up (§9).
+
+---
+
+## 0. Summary
+
+```
+dimswe/tswe_initial_conditions.py   new: shared TSWE helpers (§2) and the five new IC classes (§3)
+dimswe/initial_conditions.py        existing TSWE classes moved onto the shared moisture helper (§2.4);
+                                    the four stubs removed; ADVDENS_INITCONDS points at the new classes
+dimswe/optimize.py                  ParametricInitialCondition.default_bounds() (§4a)
+workflows/optimize_params.py        bounds for the ic-params target (§4a)
+```
+
+- **Today's moisture.** `DoubleVortex` and `TC2` set `Qv = h (1 - zeta) qsat(h, s, B, q0, H0, g)` with
+  `zeta = 0.0` hard-coded (`initial_conditions.py:927, 973, 1008, 1041`); the comment
+  `#10^-3, 0.02` shows the intended range. `TC5` inherits from `TC2`. `DensityWave` and the 1D `Gaussian` set no
+  moisture at all, so they cannot run with `hamiltonian: mtswe`. `q0` is fixed per class (0.002
+  double vortex, 0.007 TC2/TC5).
+- **The saturation knob.** One new key, `initial-conditions.subsaturation` (ζ, default 0 =
+  saturated), used by every TSWE initial condition through one helper. `Qc = Qr = 0`. Since it is a
+  plain numeric key read into UFL, it is also sweepable with `generate_cfgs` and optimizable with
+  the `ic-params` target (§2.4). That target gets bounds support, with ζ bounded to `[0, 1]` by
+  default (§4a).
+- **The stubs.** `IsolatedVortices.get_value` is a copy of TC2's body with attributes that are never set
+  (`AttributeError`). `GeostrophicTurbulence`, `GravityWave` and `Galewsky` have no `get_value`, and
+  `Galewsky` sets no domain (`known_bugs.md:17-18`). They are replaced, not patched.
+- **One idea carries most of the balance work.** The TSWE pressure force is
+  `-G`, with `G = s ∇(h + B) + (h/2) ∇s` (from `H = h|v|²/2 + hS/2 + S B`, `S = h s`). So
+  `u = (1/f) k × G` is in exact thermo-geostrophic balance for any `h`, `s` and `B`. UFL can take `grad` of
+  the analytic IC expressions, so one helper gives balanced velocities for every case. The radial
+  vortices get exact gradient-wind (cyclogeostrophic) balance in closed form instead (§2.3).
+- **All new ICs are pure UFL expressions**, like the existing ones. They keep working with
+  `ParametricInitialCondition` (IC-parameter optimization), natural boundary data, the CFL wave
+  speed (`AdvDensModel.get_max_wavespeed`, `models.py:375`) and MPI, with no special cases.
+- **Effort:** about 7.5–9 days (§7). The β-plane follow-up (§9) adds about 1.5 days.
+
+## 1. How initial conditions are consumed (constraints on the design)
+
+| consumer | what it needs from the IC | where |
+|---|---|---|
+| `Model.initialize` | `get_t0()`, `get_value(mesh, t)` → dict of UFL expressions; `set_params(new_params)` when re-initialized with new IC parameters | `models.py:278-296` |
+| variable set | one expression per state variable (`h`, `v` or `m`, `S`, `Qv`, `Qc`, `Qr`, tracers), or `0` to skip; each is **projected** | `variables.py:50-59` |
+| dynamics | `coriolis`, `bottom_topography` (interpolated once) | `dynamics.py:643-659` |
+| Hamiltonian | `bottom_topography` (defaults to 0) | `hamiltonians.py:249-259` |
+| `ThreeWayPhysics` | attributes `initcond.g`, `.q0`, `.H0` | `physics.py:51-53` |
+| moist diagnostics (`rh`, `qsat`) | the same three attributes | `diagnostics.py:192-208` |
+| mesh builder | `Lx`, `Ly`, `xc`, `yc` (periodic meshes start at the origin; bounded rectangles are centred on `(xc, yc)`) | `meshes.py:201-226` |
+| `ParametricInitialCondition` | numeric keys of `initial-conditions` replaced by R-space Functions and the IC rebuilt from them, so expressions must accept a UFL value wherever a cfg number is read | `optimize.py:373-` |
+| natural boundary faces | `get_value(mesh, t)` at any `t` | `metriplectic_bcs.py:186-297` |
+
+Consequences:
+- Every numeric cfg key must be read into UFL without Python-side branching on its value
+  (`if zeta > ...`). Range validation runs only when the value is a Python number.
+- Every TSWE IC must expose `g`, `H0` and `q0` attributes, even when run dry.
+- Periodic meshes have a discontinuous `SpatialCoordinate` at the seam, so localized features use the
+  scaled-sine periodic coordinates that `DoubleVortex` already uses (`initial_conditions.py:954-961`).
+
+## 2. Shared pieces (`dimswe/tswe_initial_conditions.py`, Phase 1)
+
+### 2.1 `ThermalShallowWaterIC(IC2D)` base class
+The contract every 2D TSWE initial condition follows:
+- **Parameters.** A class-level `DEFAULTS` dict. `read_parameters(cfg)` merges
+  `cfg['initial-conditions']` over it, stores each value as an attribute, and keeps UFL values (R
+  Functions from `ParametricInitialCondition`) untouched. A generic `set_params` re-reads them,
+  replacing the hand-written `DoubleVortex.set_params` pattern. Unknown keys are left alone: tracers and the
+  existing keys share the section.
+- **Domain.** `Lx`, `Ly`, `xc`, `yc`, `t0 = 0`.
+- **Physics constants.** `g`, `H0`, `q0`, `f0`.
+- **`finish(xs, t, h, v, s, B, f)`** fills the common keys: `m = h v`, `S = h s`, `coriolis`,
+  `bottom_topography`, the moisture (§2.4) and the tracers (`set_tracers`). Each case's
+  `get_value` then only builds `h`, `v`, `s`, `B` and `f`.
+- **`frame(mesh)`** returns the domain bounds from `mesh.domain_bounds`, falling back to
+  `[0, L]` on periodic meshes. Case positions are fractions of the domain, so they are right on
+  both periodic and bounded meshes.
+
+### 2.2 Periodic coordinates
+- `periodic_offset(x, c, L)` = `(L/π) sin(π(x - c)/L)`: equal to `x - c` near `c`, smooth and periodic.
+  This factors out the `xprime` terms of `DoubleVortex`.
+- `periodic_radius(xs, center, (Lx, Ly))` = `sqrt(dx'² + dy'²)`. It is used only for features much
+  smaller than the domain (vortices, seamounts, pulses), where the distortion is negligible.
+- On a non-periodic direction the helpers return the plain offset.
+
+### 2.3 Balance helpers
+- **Thermo-geostrophic velocity:**
+  `thermogeostrophic_velocity(h, s, B, f) = ufl.perp(s grad(h + B) + (h/2) grad(s)) / f`.
+  It is exact geostrophic balance for any analytic `h`, `s`, `B`, with constant or variable `f`.
+  Checks: it reproduces TC2's `u = u0 cos(y/a)` exactly, and gives `u = 0` for a lake at rest (`h + B` and `s`
+  constant).
+- **Gradient-wind vortex (closed form).** For a radial vortex with azimuthal speed
+  `V(r) = V0 (r/R) exp((1 - r²/R²)/2)` (peak `V0` at `r = R`; Rossby number `Ro = V0/(f0 R)`), the radial balance
+  `V²/r + f V = (1/h) dP/dr`, with `P = s h²/2`, integrates in closed form.
+  - `Φ(r) = ∫_r^∞ (f V + V²/r') dr' = f V0 R e^{(1-ρ²)/2} + (V0²/2) e^{1-ρ²}`, where `ρ = r/R`.
+  - A mixing parameter `λ` splits the anomaly between depth and buoyancy, as in Gouzien et al. and
+    Kurganov–Liu–Zeitlin:
+    - `h = H∞ - λ Φ / s∞`
+    - `P = s∞ H∞²/2 - H∞ Φ + λ Φ² / (2 s∞)`
+    - `s = 2P / h²`
+  - `λ = 1` is the ordinary (depth) vortex with uniform `s`, `λ = 0` the purely thermal vortex
+    with flat `h`, and anything in between is mixed. Every case is exact.
+  - `H∞` is set so the domain-mean depth is `H0`; `∫Φ dA` is a Gaussian integral, also closed form.
+  - The velocity is `V(r̃)` along `perp(grad r̃)/|grad r̃|`, where `r̃` is the periodic radius.
+- `validate_positive(h, s)`, for Python-number parameters only, checks that `h > 0` and `s > 0`
+  at the vortex centre. A strong anticyclone can violate this.
+
+### 2.4 Moisture and the saturation knob
+- `moist_fields(h, s, B, ic) -> {'Qv': (1 - ζ) h qsat(h, s, B, ic.q0, ic.H0, ic.g), 'Qc': 0, 'Qr': 0}`.
+  It is used by `ThermalShallowWaterIC.finish`, and by the existing classes (below).
+- **New cfg keys** (in `initial-conditions`, for every TSWE IC):
+
+  ```yaml
+  subsaturation: 0.0   # ζ in [0, 1): 0 = saturated (default, today's behaviour); e.g. 0.001–0.02 = slightly subsaturated
+  q0: null             # optional override of the case's reference saturation humidity
+  ```
+
+  - Initial relative humidity is `1 - ζ` everywhere, which the `rh` diagnostic (in percent)
+    shows directly.
+  - Validation, for Python numbers only: `0 <= ζ < 1` raises otherwise, and `ζ > 0.1` gives a
+    rank-0 warning that this is no longer "slightly" subsaturated (decided in review, Q1).
+  - Dry models (`tswe`) ignore the moisture keys, without warnings.
+- **Why slight subsaturation matters.** At exactly `ζ = 0`, `qv = qsat` only for the analytic fields.
+  After projection, `qv - qsat` has both signs at quadrature points, so `ThreeWayPhysics` condenses
+  wherever the projected `qv` overshoots (`Dqv = max(0, γ(qv - qsat)/τ)`), and a cloud appears in the
+  first step from discretization error alone. A small `ζ` gives margin against that. The docs say so, and
+  §6 tests it.
+- **Existing classes:** `DoubleVortex`, `TC2` and `TC5` read `subsaturation` (default 0) and `q0`
+  (default their current value) and call `moist_fields`. Their output is identical at the defaults.
+  `DensityWave` and `Gaussian` (1D) gain `H0` and `q0` attributes and moisture, so they can run moist
+  too (decided in review, Q2). Riemann problems are compressible-Euler states and are out of scope.
+- **Sweeps and IC-parameter optimization:** `initial-conditions.subsaturation` is a valid sweep path,
+  and a valid `ic-params` parameter (`Qv` is prognostic, so it is differentiated). Today's
+  `ic-params` target rejects bounds (`optimize_params.py:156-157`), which would leave ζ unconstrained.
+  §4a adds bounds support, and declares `[0, 1]` as ζ's default bounds (decided in review, Q8).
+- **Caution on buoyancy anomalies.** `qsat ∝ exp(20 (1 - s/g))`, so a 5% buoyancy anomaly changes
+  `qsat` by about 2.7×, and 10% by about 7×. Cases with thermal anomalies (thermal vortices with `λ < 1`, buoyancy
+  pulses, random buoyancy) keep `|s/g - 1|` to a few percent at their defaults, and the docs state
+  the sensitivity.
+
+## 3. The five initial conditions (Phase 2)
+
+Common defaults, unless stated: the existing 5000 km × 5000 km box, `g = 9.80616`, `H0 = 750 m`,
+`f0 = 6.147e-5` (as `DoubleVortex`), `s∞ = g`, uniform `B = 0`. Defaults marked *(P0)* are starting
+values that the Phase 0 runs confirm or adjust: stable, a sensible Rossby number, and a time step like the double vortex's.
+All keys are flat scalars, so each is sweepable and `ic-params`-optimizable (the exceptions are listed).
+
+### 3.1 `isolatedvortices`
+Well-separated vortices in exact gradient-wind balance (§2.3), after Gouzien et al. (2017) and Kurganov–Liu–
+Zeitlin (2021). The thermal instability needs a buoyancy anomaly opposite in sign to the vorticity, which
+`λ < 1` provides.
+
+| key | default | meaning |
+|---|---|---|
+| `n_vortices` | 2 | 1 (single vortex at the centre plus offset) or 2 (placed at centre ± offset) |
+| `ox`, `oy` | 0.2, 0.0 | offsets as fractions of `Lx`, `Ly`, as in `doublevortex` |
+| `signs` | `[1, -1]` | cyclone / anticyclone per vortex (a list, so not optimizable) |
+| `Ro` | 0.15 *(P0)* | Rossby number `V0/(f0 R)` |
+| `radius` | 0.05 *(P0)* | `R` as a fraction of `Lx` (250 km) |
+| `lambda` | 0.8 | depth / buoyancy split (1 = depth only, 0 = thermal only) |
+| `mode_n`, `mode_amplitude` | 3, 0.0 | optional azimuthal mode-n perturbation of each vortex's depth anomaly (`ufl.atan2`), to seed instability |
+
+- Anomalies are summed. The vortices are far apart (separation `2 ox Lx` = 2000 km ≫ `R`), so the
+  superposition is balanced to within exponentially small overlap terms.
+- Each Gaussian-profile vortex has zero net circulation, so it is compatible with a doubly periodic domain.
+
+### 3.2 `galewsky` (planar analogue)
+There is no standard planar Galewsky case. This one follows its recipe: a balanced zonal jet, a
+localized depth bump that triggers barotropic instability, and optionally a buoyancy bump (the
+thermal modification of Ricardo et al. 2024).
+
+- **Jet:** a Bickley profile `u = u0 sech²((y - yj)/Lj)`. Its integral is `tanh`, so the balanced depth is
+  closed form: `h_bal = H0 + C - (f0 u0 Lj / g) Σ_j σ_j tanh((y - y_j)/Lj)`, with `C` making the
+  mean `H0` (Bickley rather than Galewsky's compact profile, decided in review, Q3).
+  - **Doubly periodic `y`:** two opposite jets (`σ = +1` at `Ly/4`, `-1` at `3Ly/4`), so `h` is periodic
+    to `O(e^{-Ly/(2Lj)})`.
+  - **Bounded `y`** (`mesh.periodic_directions: [x]`): one jet at mid-channel. The walls work with CF
+    essential and LP/CF natural faces, since the flow is zonal. The periodic box is the default, and
+    the channel is supported (decided in review, Q4).
+  - The IC reads which directions are periodic from `mesh.periodic_directions` in `get_value`.
+- **Buoyancy:** `s = g (1 + c H0² / h_bal²)`, the same trick as TC2, which leaves the force `g grad h` and
+  keeps the jet's `u` exact; `c = 0` gives uniform `s`. `u` comes from
+  `thermogeostrophic_velocity`, which reproduces the Bickley jet exactly.
+- **Perturbations** (unbalanced, as in Galewsky): `h += A_h G(x, y)` and `s *= 1 + ε_b G(x, y)`, where `G` is a Gaussian
+  centred on the first jet, periodic in `x`.
+
+| key | default | meaning |
+|---|---|---|
+| `Lx`, `Ly` | `2πa` × `2πa` *(P0)* | domain, as for the planar TC2 |
+| `H0`, `f0` | 10 000 m, 1.03e-4 | Galewsky's mean depth; `f` at 45° |
+| `u0` | 80 m/s | Galewsky's jet maximum |
+| `jet_width` | *(P0)* | `Lj`, matched to Galewsky's jet half-width |
+| `c` | 0.05 | buoyancy trick amplitude (0 = uniform `s`) |
+| `perturbation_height` | 120 m | `A_h` (Galewsky's value) |
+| `perturbation_buoyancy` | 0.0 | `ε_b` (relative) |
+| `perturbation_x`, `perturbation_width_x`, `perturbation_width_y` | *(P0)* | bump centre and widths |
+
+### 3.3 `gravitywave`
+A localized depth and/or buoyancy pulse released from rest: geostrophic adjustment, radiating
+inertia-gravity waves (the "relaxation of localized pressure and temperature perturbations" of
+Kurganov–Liu–Zeitlin, moved to an f-plane on the periodic box).
+
+- `h = H0 (1 + A_h G)`, `s = g (1 + A_b G)`, `u = 0`.
+- `G = exp(-½((x'/(a σ))² + (y'/σ)²))`, in periodic offsets from the centre.
+- `f0: 0` gives pure gravity waves.
+
+| key | default | meaning |
+|---|---|---|
+| `mode` | `pulse` | `pulse` / `plane-wave` (below; not optimizable) |
+| `height_amplitude` | 0.1 | `A_h` (relative to `H0`) |
+| `buoyancy_amplitude` | 0.0 | `A_b` (relative to `g`; ≤ 0.05 recommended, §2.4) |
+| `width`, `aspect` | 0.05, 1.0 | `σ` as a fraction of `Lx`; x/y aspect ratio `a` |
+| `f0` | 6.147e-5 | Coriolis parameter (0 allowed) |
+
+Two modes, both implemented (decided in review, Q7):
+- **`mode: pulse`** (default): the localized pulse above.
+- **`mode: plane-wave`:** a small-amplitude inertia-gravity plane wave with uniform `s = g`, an exact
+  solution of the linearized equations about rest. `get_value(mesh, t)` uses `t`, so it gives a
+  convergence test in the small-amplitude limit, and exact data for natural boundary faces.
+  - With `θ = k·x - ωt`, `c² = g H0` and `ω² = f0² + c²|k|²`:
+    - `h = H0 + A cos θ`
+    - `u = (ω A / (|k| H0)) cos θ k̂ + (f0 A / (|k| H0)) sin θ k̂⊥`, where `k̂⊥ = ẑ × k̂`. Derivation:
+      continuity gives the along-`k` part, the along-crest momentum `∂t u⊥ + f0 u∥ = 0` gives the `k̂⊥` part,
+      and the along-`k` momentum then reduces to the dispersion relation. The §6 test checks the
+      linearized residual.
+  - `k = 2π (n_x/Lx, n_y/Ly)` with integer `wave_numbers`, so the wave is periodic.
+  - Keys: `wave_numbers` (default `[1, 0]`), `amplitude` (default `1e-3`; `A = amplitude · H0`), `f0`.
+  - The comparison is against the linear solution, so the reported error has an `O(A²)`
+    nonlinear floor. The convergence test uses `A = 1e-6`.
+
+### 3.4 `geostrophicturbulence`
+A random, balanced, deterministic (seeded) field that decays into geostrophic turbulence.
+
+- **Depth:** `η = Σ_{n∈K} a_n cos(2π(n_x x/Lx + n_y y/Ly) + φ_n)` over integer wavevectors in a shell
+  `k_min ≤ |n| ≤ k_max` (one of `±n`). The amplitudes follow a spectrum shape with peak `k0`, and
+  the phases come from `numpy.random.default_rng(seed)`. Generation happens in Python at construction, so it
+  is identical on every rank. `h = H0 + η`, so the mean is exactly `H0`.
+- **Scaling:** the amplitudes are scaled so the RMS geostrophic speed equals `U_rms`. That is closed
+  form, `Σ (g/f0)² a_n² |k_n|² / 2`, with no field evaluation.
+- **Buoyancy:**
+  - `uniform` (`s = g`);
+  - `balanced` (the TC2 trick, `s = g(1 + c H0²/h²)`);
+  - `random`: an independent second field, `s = g(1 + ε_b η_b/max|η_b|)` (seed + 1).
+- **Velocity:** `u = thermogeostrophic_velocity(h, s, 0, f0)`. It is balanced in all three
+  buoyancy modes, including the random one, through the `(h/2) grad s` term.
+- **Size:** the UFL expression has one term per mode. `max_modes` caps it (about 64, set by the
+  Phase 0 compile-time measurement), and the shell is thinned at random above the cap. The field
+  stays a UFL Fourier sum (decided in review, Q5), so it works with `ic-params`.
+
+| key | default | meaning |
+|---|---|---|
+| `seed` | 0 | RNG seed (not optimizable) |
+| `U_rms` | 10 m/s *(P0)* | RMS geostrophic speed |
+| `k_min`, `k0`, `k_max` | 3, 6, 10 *(P0)* | spectral shell and peak, in domain wavenumbers |
+| `max_modes` | 64 *(P0)* | cap on the number of modes |
+| `buoyancy` | `balanced` | `uniform` / `balanced` / `random` |
+| `c`, `buoyancy_amplitude` | 0.05, 0.02 | for `balanced` / `random` |
+
+### 3.5 `vortexovertopography` (new; name, seamount default and ridge option decided in review, Q6)
+A vortex next to (or on) an isolated topographic feature, on an f-plane. The vortex drifts and interacts through
+topographic β, as in the topography runs of Kurganov–Liu–Zeitlin (2021).
+
+- **Topography:**
+  - `seamount` (default): `B = B0 exp(-r_B²/(2σ_B²))`;
+  - `ridge`: the KLZ Gaussian ridge along a diagonal, `B = B0 exp(-2 d²/w²)`, with
+    `d = (L/(π√2)) sin(π(y - x - c)/L)`. That is periodic on a square domain, so `ridge` requires `Lx = Ly`.
+- **Background:** a lake at rest, `h = H∞ - B`, with uniform `s∞`. Exactly steady, since `u = 0` from the
+  helper. The TC2 trick is **not** used here: with `s = s(h)` and `B ≠ 0` the lake at rest is not
+  balanced, a point the TC5 docs should also note.
+- **Vortex:** the §2.3 gradient-wind vortex (`Ro`, `radius`, `lambda`, sign), offset from the topography
+  centre by `(ox, oy)`, is added to `h` and `s`. The balance is exact where the vortex and the topography don't
+  overlap, and exact everywhere for a vortex centred on a seamount with `λ = 1`
+  (`h = H∞ - B - Φ/s∞`).
+  - `balance: geostrophic` instead derives `u` from `thermogeostrophic_velocity(h, s, B, f0)`. That is
+    exact geostrophic balance for any overlap, without the curvature term.
+- **Mean depth:** `H∞ = H0 + ⟨B⟩ + λ⟨Φ⟩/s∞` keeps the mean depth `H0`.
+- **Saturation:** `qsat` uses `h + B`, so the moisture is uniform over the topography at rest, as it should be.
+
+| key | default | meaning |
+|---|---|---|
+| `topography` | `seamount` | `seamount` / `ridge` (not optimizable) |
+| `topography_height` | 0.1 | `B0 / H0` (KLZ use 0.1) |
+| `topography_width` | 0.08 | `σ_B` or `w` as a fraction of `Lx` *(P0)* |
+| `ox`, `oy` | 0.15, 0.0 | vortex offset from the topography centre (fractions of `Lx`, `Ly`) *(P0)* |
+| `Ro`, `radius`, `lambda`, `sign` | 0.15, 0.05, 1.0, 1 | vortex, as in §3.1 |
+| `balance` | `gradient-wind` | `gradient-wind` / `geostrophic` |
+
+## 4. Wiring, factory and existing code (Phase 1 and Phase 3)
+
+- `ADVDENS_INITCONDS` (`initial_conditions.py:1219-1246`): point the four names at the new classes, and add
+  `vortexovertopography`. Move the "incomplete" comment block. Import the classes from
+  `tswe_initial_conditions`, which imports only `IC2D`, `qsat` and the tracer helpers from
+  `initial_conditions`, so there is no cycle. The base classes stay where they are.
+- Delete the stub classes (`initial_conditions.py:1092-1213`).
+- Update the module docstring (`:1-24`) and the `get_advdens_initcond` docstring (`:56-80`).
+- `DoubleVortex`, `TC2`, `TC5`: read `subsaturation` and `q0`, then call `moist_fields`. They stay where they are,
+  and their formulas are unchanged.
+- No changes are needed in `models.py`, `dynamics.py`, `physics.py`, `diagnostics.py` or `wavespeeds.py`.
+  The new classes satisfy the existing contract.
+- Validation lives in the constructors (Python numbers only). Unknown `topography`, `buoyancy`,
+  `balance` or `mode` strings raise `ValueError` listing the valid values.
+
+## 4a. Bounds for the `ic-params` target (Phase 5, decided in review, Q8)
+
+**Today.**
+- The library already handles bounds on this target: `reduced_problem(opt_type='ic-params', bounds=...)`
+  passes them to `ReducedProblem` unchanged (`optimize.py:967-1007`).
+- Only the workflow blocks them:
+  - `normalize_parameter_specs` raises "Bounds are not supported for the ic-params target"
+    (`optimize_params.py:156-157`);
+  - `target_has_bounds` is true only for `coeffs` (`:162-168`);
+  - the `ic-params` branch of `build_problem` passes no bounds (`:499-515`).
+- So the work is in the workflow, plus one small library hook for default bounds per IC.
+
+**Design**, mirroring the `coeffs` target:
+1. **Default bounds per IC parameter.**
+   - IC classes may declare `PARAMETER_BOUNDS = {name: (low, high)}`. `ThermalShallowWaterIC`
+     declares `subsaturation: (0, 1)` and `q0: (0, inf)`, and the existing TSWE classes get the same entries.
+   - `ParametricInitialCondition.default_bounds()` returns `(lb, ub)` for its `param_names`,
+     with `±inf` where nothing is declared.
+   - No defaults for positions, offsets or amplitudes (`ox`, `oy`, ...), so the existing
+     Newton-CG example `optimize_ic_params_newton_cg.cfg` stays unbounded and keeps working.
+   - ζ's default upper bound is 1, not 1⁻. At ζ = 1 the state is just dry (`Qv = 0`), which is
+     harmless for an optimizer. The `[0, 1)` range check applies to cfg input only.
+2. **Spec bounds.**
+   - Drop the rejection at `:156-157`. `parameters.<path>.bounds: [low, high]` is accepted for
+     `ic-params`, with the same parsing as `coeffs` (`null` = unbounded).
+   - Spec bounds must lie inside the IC's default bounds, or the job raises (so ζ can't be given
+     `[-0.1, 0.1]`). Inside them, the spec bounds replace the defaults, as for `coeffs` (`:469-474`).
+3. **Bounded or not.** `target_has_bounds(target, use_bounds, parameter_specs=None)`. `ic-params` is
+   bounded when `use_bounds` is true and any free parameter has finite bounds.
+   - At validation time only spec bounds are known (the workflow tables can't import `dimswe`
+     without Firedrake), so `validate_optimizer_spec` checks those.
+   - `build_problem` adds the IC defaults and repeats the method-against-bounds check before the job
+     starts. A run never fails halfway. The error message matches the `coeffs` one: use L-BFGS-B or
+     trust-constr, or set `use_bounds: false`.
+   - With `use_bounds: false`, IC default bounds are dropped, as the model's coefficient bounds are
+     for `coeffs`. Spec bounds with `use_bounds: false` still raise (`:204-207`).
+4. **Start point.** The start-inside-bounds check (raise) and the start-on-a-bound warning of
+   `coeffs` (`:476-486`) move into a helper, `check_initial_in_bounds`, used by both targets. They
+   are skipped when `use_bounds` is false, as today.
+5. **Problem.** The `ic-params` branch builds `(lb, ub)` and passes `bounds=(lb, ub)` to
+   `reduced_problem`. Scaling and `free_mask` already apply to bounds in `ReducedProblem`.
+6. **Interaction with the optimization-backend plan.** Its §8 restructures `validate_optimizer_spec`
+   and `target_has_bounds` per backend, and its §8.2 says "`ic-params` still rejects bounds". This
+   section supersedes that line: the `ic_bounds` key of that plan stays limited to the IC-field targets,
+   and `ic-params` takes per-parameter `bounds` as here. Whichever branch lands second makes a small rebase of
+   `target_has_bounds`; the rule stays "bounded when a free parameter has finite bounds".
+   On that branch the bounded TAO, PyROL and optax methods work for `ic-params` with no further change.
+
+**Docs.**
+- `workflows/README.md:345`: replace "`ic-params` and `ic-field` have no bounds" with the new rule.
+- `docs/hessian_vector_products.md:427, 495`: the same correction.
+- The `ic-params` section of `workflows/README.md` lists the default IC bounds.
+
+**Example:** `workflows/examples/optimize_ic_params_subsaturation.cfg` recovers ζ (`initial: 0.02`,
+`bounds: [0.0, 0.05]`) on the double vortex from the `truth_subsaturation_sweep` truth runs (§5), using L-BFGS-B.
+
+## 5. Docs and examples (Phase 4)
+
+- **New theory page** `docs/sphinx/theory/tswe_test_cases.md`, covering:
+  - the force `G` and the thermo-geostrophic helper;
+  - the gradient-wind vortex derivation with `λ`;
+  - the TC2 buoyancy trick and why it fails over topography;
+  - the formula and defaults of each case;
+  - the saturation knob and the projection argument of §2.4;
+  - references: Galewsky et al. 2004, Gouzien et al. 2017, Kurganov–Liu–Zeitlin 2021, Ricardo et al. 2024,
+    and Eldred et al. 2019 for the TC2 trick.
+- **`docs/sphinx/user_guide/configuration.md`:**
+  - the `initial-conditions` key table (`:213-228`) gets `subsaturation` and `q0`, plus one sub-table per new case;
+  - the domain table gets `galewsky` (`Lx`, `Ly`) and `vortexovertopography`;
+  - the "Known limitations" bullet (`:383`) is removed.
+- **`docs/sphinx/known_bugs.md`:** remove the two IC rows (`:17-18`).
+- **Example cfgs:** `tswe-isolatedvortices.cfg`, `tswe-galewsky.cfg`, `tswe-gravitywave.cfg`,
+  `tswe-geostrophicturbulence.cfg`, `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation:
+  0.01`), next to the existing root cfgs, with time steps from the Phase 0 runs. Also
+  `tswe-gravitywave-planewave.cfg` (`mode: plane-wave`) and `tswe-galewsky-channel.cfg`
+  (`periodic_directions: [x]`, CF essential walls).
+- **Sweep example:** `workflows/examples/truth_subsaturation_sweep.cfg` varies
+  `initial-conditions.subsaturation` over `[0, 0.02]` on the double vortex.
+
+## 6. Testing (Phase 3)
+
+The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in CI.
+
+- **Factory** (`tests/unit/test_initial_condition_factory.py`): drop `INCOMPLETE` (`:31`). Every
+  TSWE name returns `t0 == 0` and has `g`, `H0`, `q0`.
+- **Contract** (new `tests/unit/test_tswe_initial_conditions.py`), parametrized over the ten 2D/1D
+  TSWE cases:
+  - `get_value` returns every key the CF, LP and H1 moist variable sets need;
+  - the fields project without NaN; `h > 0`, `s > 0`;
+  - mean depth equals `H0` to rtol 1e-6 where promised.
+- **Balance**, by assembling the L2 norm of the momentum residual of the analytic expressions,
+  relative to the size of its terms:
+  - `f k×u + G` (geostrophic cases): `galewsky` with zero perturbations, `geostrophicturbulence` in all
+    three buoyancy modes, `vortexovertopography` with `balance: geostrophic`;
+  - `+ (u·∇)u` (gradient-wind cases): `isolatedvortices` with `λ ∈ {0, 0.8, 1}`, and the
+    seamount-centred `λ = 1` vortex;
+  - lake at rest: with `Ro = 0` the topography case has `u = 0` and `h + B` constant.
+- **Periodicity:** the Galewsky depth matches across the `y` seam, and the turbulence field is identical at
+  `x = 0` and `x = Lx`.
+- **Determinism:** the same seed gives the same field, a different seed a different one, and 1-rank
+  and 2-rank projections agree (`@pytest.mark.mpi`).
+- **Saturation:**
+  - `ζ = 0` reproduces today's `DoubleVortex`/`TC2`/`TC5` `Qv` exactly (a regression check on the
+    expressions);
+  - the `rh` diagnostic equals `100(1 - ζ)` to projection error, for ζ ∈ {0, 0.01};
+  - `ζ < 0` or `ζ ≥ 1` raise, and `ζ = 0.2` warns;
+  - `q0` override;
+  - a Taylor test of `ic-params` with `initial-conditions.subsaturation`.
+- **`ic-params` bounds (§4a):**
+  - unit: `normalize_parameter_specs` accepts bounds for `ic-params`. The old rejection test
+    (`test_optimization_workflows.py:160`) is turned around into an acceptance test, plus a rejection of
+    spec bounds outside the IC's defaults;
+  - `target_has_bounds`: true with a bounded free parameter, false with only fixed or unbounded
+    ones, false with `use_bounds: false`; the agreement test at `:627-635` passes the parameter specs;
+  - `ParametricInitialCondition.default_bounds()`: `[0, 1]` for `subsaturation`, `±inf` for `ox`;
+  - `build_problem`: a start outside the bounds raises, a start on a bound warns, and Newton-CG with
+    default ζ bounds raises with the `coeffs`-style message, before the job starts;
+  - integration: the subsaturation example with an upper bound below the truth ends on the bound with
+    a small projected gradient (a KKT check). `optimize_ic_params_newton_cg.cfg` still runs unbounded.
+- **Spurious condensation:** one `threewayphysics` step on the double vortex. `Qc` stays 0 with
+  `ζ = 0.01`, and the test records (without asserting) the cloud produced at `ζ = 0`, which documents the §2.4 effect.
+- **Short runs** (integration): each new case for a few steps with `tswe` (CF, LP, H1) and `mtswe`
+  (CF with `threewayphysics`). No NaN, and energy is conserved to the usual tolerance for the
+  conservative configurations. `galewsky` also runs on a channel mesh (`periodic_directions: [x]`) with
+  CF essential walls.
+- **Plane wave:** the analytic fields satisfy the linearized equations to round-off. A run with
+  `A = 1e-6` converges to the exact solution at the expected order under mesh refinement (CF and
+  LP).
+- **Docs:** `test_docs_build.py` picks up the new page.
+
+## 7. Phases and effort
+
+| Phase | Work | Effort |
+|---|---|---|
+| 0. Spikes | UFL `grad` of IC expressions through projection and `ufl.derivative` (for `ic-params`); `ufl.perp`, `atan2`, `tanh` in TSFC; compile time against the number of Fourier modes; short runs to fix every *(P0)* default | 1 d |
+| 1. Shared pieces | §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` on every existing TSWE IC; regression check at ζ = 0 | 1–1.5 d |
+| 2. New cases | §3.1 0.75 d, §3.2 0.75 d, §3.3 0.5 d (pulse and plane wave), §3.4 0.75 d, §3.5 0.5 d | 3.25 d |
+| 3. Tests | §6, without the §4a tests | 1–1.5 d |
+| 4. Docs, examples | §5 | 0.5–1 d |
+| 5. `ic-params` bounds | §4a: default bounds hook, workflow changes, shared start-point check, example, tests, doc corrections | 0.75–1 d |
+
+**Total: about 7.5–9 days.**
+- Phases 1 → 2 → 3 in order. The five cases in Phase 2 are independent once Phase 1 lands. §3.3 and
+  §3.1 can go first, since §3.5 reuses §3.1's vortex.
+- Phase 5 needs only Phase 1 (for `PARAMETER_BOUNDS` on the existing classes), so it can run
+  alongside Phase 2. It should land before the `subsaturation` example of §5.
+
+**Risks**
+- *UFL `grad` of long expressions* (the turbulence sum) may compile slowly. That is mitigated by `max_modes`,
+  set from the Phase 0 compile-time measurement. A numpy-evaluated field was considered and rejected (Q5).
+- *Balance is exact for the analytic fields only.* After projection, a residual of the size of the discretization error remains, so
+  "balanced" means the adjustment is small, not that there is none. The tests compare residuals, not trajectories.
+- *qsat's exponential sensitivity to `s`* (§2.4) can make moist runs with thermal anomalies very
+  moist or very dry. The defaults keep anomalies small, and the docs warn.
+- *Anticyclone limits:* a strong anticyclone with `λ < 1` can make `s` or `h` negative. That is validated for numeric
+  parameters. In `ic-params` runs, spec bounds on `Ro` and `lambda` (§4a) keep the optimizer away from that region.
+- *Defaults chosen by short runs* may need retuning at higher resolution. They are documented as starting points.
+
+## 8. Open questions (all resolved in review)
+
+1. ~~Saturation key: `subsaturation` or `relative_humidity`; accept `[0, 1)` or cap?~~ Resolved:
+   `subsaturation` (ζ), accept `[0, 1)`, warn above 0.1 (§2.4).
+2. ~~Also give `densitywave` and the 1D `gaussian` moisture?~~ Resolved: yes (§2.4).
+3. ~~Galewsky jet profile: Bickley, Gaussian/`erf`, or Galewsky's compact profile?~~ Resolved: Bickley
+   (§3.2).
+4. ~~Galewsky domain: periodic with two jets, or a walled channel?~~ Resolved: the periodic default,
+   with the channel supported (§3.2).
+5. ~~Geostrophic turbulence: UFL Fourier sum or numpy-evaluated field?~~ Resolved: UFL Fourier sum
+   (§3.4).
+6. ~~Topography case name and default feature?~~ Resolved: `vortexovertopography`, seamount default,
+   ridge option (§3.5).
+7. ~~Gravity wave: pulse only, or also the linear plane wave?~~ Resolved: both (§3.3).
+8. ~~ζ in IC-parameter optimization: accept unbounded, or reparametrize?~~ Resolved: add bounds
+   support to the `ic-params` target (§4a).
+9. ~~β-plane now or later?~~ Resolved: a follow-up (§9).
+
+## 9. Follow-up: β-plane (not part of this plan's phases; about 1.5 d)
+
+A β-plane, `f = f0 + β (y - y_mid)`, is not periodic in `y`, so it needs a mesh with bounded `y`
+(`periodic_directions: [x]`, walls on the `y` faces: CF essential, or CF/LP natural with no normal
+velocity in the data).
+
+- **What already works:** `coriolis` is interpolated into a Function (`dynamics.py:658`,
+  `diagnostics.py:153`), so a spatially varying `f` needs no change outside the initial conditions.
+  `thermogeostrophic_velocity` (§2.3) already takes a variable `f`.
+- **Key:** `beta` (default 0) on `ThermalShallowWaterIC`. A nonzero `beta` with periodic `y` raises,
+  naming `periodic_directions`. `finish` sets `coriolis = f0 + beta (y - y_mid)`.
+- **Per case:**
+  - `galewsky` (channel): the balanced depth stays closed form,
+    `∫ (f0 + β(y - y_m)) sech²ξ dy = f0 Lj tanh ξ + β (Lj (y - y_m) tanh ξ - Lj² ln cosh ξ)`, with
+    `ξ = (y - y_j)/Lj`.
+  - `isolatedvortices`, `vortexovertopography`: the gradient-wind vortex uses the local `f` at its
+    centre. That is the standard initialization for β-drift experiments (the KLZ setup), not an exact
+    balance. `balance: geostrophic` gives exact geostrophic balance with the variable `f`.
+  - `gravitywave`: `f0 = 0` with `beta` gives the KLZ equatorial adjustment problem (a pulse at the equator of a
+    channel). The plane-wave mode is rejected with `beta != 0`, since it is not an exact solution there.
+  - `geostrophicturbulence`: needs a `y`-bounded basis (sine modes in `y` satisfying the wall
+    condition) and is left out of the follow-up unless asked for.
+- **Tests:**
+  - geostrophic residuals with variable `f`;
+  - `beta` with periodic `y` raises;
+  - a short run of a cyclone on a β-channel drifts north-west (a qualitative check, with the drift
+    direction asserted).
+- **Docs:** the β-plane section of the theory page and the `beta` key in `configuration.md`.
