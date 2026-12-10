@@ -869,7 +869,7 @@ Asked for:
 
 ## 10. Performance follow-ups (after correctness)
 
-**Status: three passes implemented and profiled (steady hessp 102.7 → 9.9 s on 4 ranks); fourth pass (shared and cached compilation) implemented and profiled (first-call setup 92 → 62 s, 59 s with a warm disk cache).**
+**Status: three passes implemented and profiled (steady hessp 102.7 → 9.9 s on 4 ranks); fourth pass (shared and cached compilation) implemented and profiled (first-call setup 92 → 62 s, 59 s with a warm disk cache); learned physics profiled. Done.**
 
 - *Operator cache* (`dimswe/ml/operator_cache.py`). Each point space has an `OperatorCache` with
   two levels. Features are interpolated once per tuple of feature expressions, shared by every
@@ -1002,8 +1002,18 @@ Asked for:
     model forward stages 20 s, SSPRK43 dg1limiter 22 s; hessp: their SOA stages 70 s and 104 s).
     The learned substep's own first calls are large as well (hessp: λ̇ increment 57 s, weight
     Hessian increments 54 s, from compiling the cotangent form of about 80 operators, one mixed
-    block each). Open: whether this is cold TSFC/kernel caches (first run of these adjoint and
-    second-order forms) or per-process work; a second run of the same profile decides.
+    block each).
+  - Second run of the same profile: setup obj 58 → 11.2 s, jac 193 → 18.7 s, hessp 531 → 61.0 s
+    (782 → 91 s in all), steady state unchanged (1.78 / 6.47 / 10.48 s). So the 13 minutes were
+    cold compilation caches: the adjoint and second-order forms of this model had never been
+    compiled. With warm caches the learned substep is 22 s of hessp's first call (λ̇ increment
+    9.6 s, weight Hessian increments 8.6 s; JAX's part about 2.6 s above steady), the analytic
+    substeps most of the rest (RK4 λ̇ increment 9.9 s, SSPRK43 SOA stages 9.0 s).
+- Conclusion of section 10: the learned components now cost about what their arithmetic costs. In
+  steady state the network evaluations are 10-26% of an HVP, the stage passes are close to the
+  analytic models', and the first-call setup is dominated by Firedrake's per-process form
+  handling (and, on a cold cache, by kernel compilation), which applies to the analytic models
+  equally. No further learned-component performance work is planned.
 
 Asked for:
 
