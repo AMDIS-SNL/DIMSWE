@@ -215,17 +215,20 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `name` | string | *required* | The initial condition, which also fixes the domain size (table below). |
-| `ox`, `oy` | float | *required* (`doublevortex`) | Vortex offsets of the double vortex. |
+| `ox`, `oy` | float | *required* (`doublevortex`) | Vortex offsets of the double vortex (also read, with defaults, by `isolatedvortices` and `vortexovertopography`). |
+| `subsaturation` | float | `0.0` | Thermal shallow-water cases: initial vapour `Qv = (1 - subsaturation) h qsat`, so the initial relative humidity is `1 - subsaturation`. Must be in [0, 1); above 0.1 a warning says it is no longer slightly subsaturated. A small value (0.001–0.02) avoids spurious condensation in the first step. |
+| `q0` | float | per case | Thermal shallow-water cases: reference saturation humidity of `qsat` (0.002 for most cases, 0.007 for `TC2`/`TC5`). |
+| other keys | | | `isolatedvortices`, `galewsky`, `gravitywave`, `geostrophicturbulence` and `vortexovertopography` take their own keys, listed in their class docstrings ({py:mod}`dimswe.tswe_initial_conditions`). |
 | `tracer_init_conds` | list of strings | *required* (with tracers) | One entry per `model.tracer_names`: `block` or `gaussian`. |
 | `dg_tracer_init_conds` | list of strings | *required* (with DG tracers) | One entry per `model.dg_tracer_names`: `block` or `gaussian`. |
 | `tracer_index_sets` | mapping | `{}` | For tracers of degree `0 < k < dim` (`model.tracer_degrees`): the directions of the constant form $dx^I$ that multiplies the profile, for example `{T1: [y]}`; defaults to the first `k` directions. 0-form tracers are the profile itself (not multiplied by `h`). |
 
 | `name` | Dim | Domain |
 | --- | --- | --- |
-| `doublevortex`, `isolatedvortices`, `geostrophicturbulence`, `gravitywave` | 2 | 5000 km × 5000 km |
+| `doublevortex`, `isolatedvortices`, `geostrophicturbulence`, `gravitywave`, `vortexovertopography` | 2 | 5000 km × 5000 km |
 | `TC2`, `TC5` | 2 | $2\pi a$ × $2\pi a$ (planar analogues of the Williamson test cases, $a$ = Earth radius) |
 | `densitywave` | 2 | unit square |
-| `galewsky` | 2 | not defined (cannot be used with the built-in box meshes) |
+| `galewsky` | 2 | `Lx` × `Ly` from `initial-conditions` (default: the 45° latitude circle, 28 306 km, × half of it) |
 | `gaussian`, `RP1`, `RP2`, `RP3` | 1 | unit interval |
 
 (cfg-advection-ics)=
@@ -380,7 +383,7 @@ problems, including ones not tied to a cfg key, is in {doc}`../known_bugs`.
 - **Initial conditions.** The 1D Riemann problems (`RP1`–`RP3`, `ModifiedSod`, `ToroTest3`, `ToroTest4`,
   `StationaryContact`, `SlowShock`, `PeakProblem`, `LeBlanc`, `StreamCollision`, `RCVCR`,
   `VaccumExpansionLeft`, `VaccumExpansionRight`) are compressible-Euler states and need the `ce`
-  Hamiltonian. `isolatedvortices`, `geostrophicturbulence`, `gravitywave` and `galewsky` are incomplete.
+  Hamiltonian.
 - **Ignored keys.** `mesh.scale_center_meshfile_coords` has no effect yet. Some example cfgs contain keys
   that no code reads: `model.metric_bracket`, `model.thermo`, `model.class`, `timestepping.avf_solver`,
   `timestepping.num_avf_quad`, `timestepping.kgrk2_name`.
