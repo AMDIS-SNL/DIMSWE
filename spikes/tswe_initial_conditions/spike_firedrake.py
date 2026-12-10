@@ -151,6 +151,13 @@ for name, c in cases.items():
     row = {}
     for fld, expr, space in [('h', c['h'], Q), ('s', c['s'], Q), ('u', c['u'], VQ),
                              ('Qv', c['h'] * qsat(c['h'], c['s'], c['B']), Q)]:
+        if expr == 0:
+            # UFL folds a zero field (the pulse's u = 0) to a domain-less Zero, whose projection
+            # form 'Zero * dx' has no integration domain. Variables.initialize skips such fields
+            # the same way (``if not varexpr[var] == 0``), so the model never projects them.
+            row[fld] = dict(skipped='zero field (UFL Zero), not projected, as in Variables.initialize')
+            say('D1 %-22s %-3s zero field: skipped, as in Variables.initialize' % (name, fld))
+            continue
         p_est, t_first = timed(lambda: project(expr, space))
         _, t_second = timed(lambda: project(expr, space))
         p_fix, t_fix = timed(lambda: project(expr, space, form_compiler_parameters={'quadrature_degree': 2 * 1 + 6}))
