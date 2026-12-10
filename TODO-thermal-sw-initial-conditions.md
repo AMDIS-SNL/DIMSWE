@@ -6,8 +6,9 @@ spikes in `spikes/tswe_initial_conditions/`); its findings are folded in below. 
 2026-12-10 (commit `9124331` and following). Phase 2 done on 2026-12-10 (commits `4a1822a`,
 `25eb3de`): the five cases, the example cfgs and the short-run script. Checks D and E ran on
 Firedrake `main` (pyop3) on 2026-12-10, after a pyop3 compatibility port (`a171162`). Every case
-runs, and the findings are folded in below (summary in §10). Phase 3 (tests) written on 2026-12-10
-(commit `162e4aa`); it needs CI to run. Two phases added on 2026-12-10 at the user's request: Phase 6
+runs, and the findings are folded in below (summary in §10). Phase 3 (tests) done on 2026-12-10
+(commit `162e4aa`; CI fixes up to `1ee1075`, all tests pass). Phases 5 (`d2c3015`) and 4 (`7545c08`) done
+on 2026-12-10. Two phases added on 2026-12-10 at the user's request: Phase 6
 makes the CF and LP models well balanced for a lake at rest (§11), and Phase 7 adds the β-plane,
 promoted from the §9 follow-up.
 
@@ -434,8 +435,10 @@ topographic β, as in the topography runs of Kurganov–Liu–Zeitlin (2021).
 - `docs/hessian_vector_products.md:427, 495`: the same correction.
 - The `ic-params` section of `workflows/README.md` lists the default IC bounds.
 
-**Example:** `workflows/examples/optimize_ic_params_subsaturation.cfg` recovers ζ (`initial: 0.02`,
+**Example:** `workflows/examples/optimize_ic_params_subsaturation.cfg` recovers ζ (`initial: 0.025`,
 `bounds: [0.0, 0.05]`) on the double vortex from the `truth_subsaturation_sweep` truth runs (§5), using L-BFGS-B.
+The start differs from every truth value (0, 0.01, 0.02): at a truth value the initial gradient is zero,
+which `run_job` rejects.
 
 ## 5. Docs and examples (Phase 4)
 
@@ -525,9 +528,9 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 | 0. Spikes | **Done.** See `plans/thermal-sw-initial-conditions-phase0-results.md`; check D ran on 2026-12-10 (§10) | 1 d |
 | 1. Shared pieces | **Done.** §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` and `PARAMETER_BOUNDS` on every existing TSWE IC; unit tests; regression check at ζ = 0 against `main` | 1–1.5 d |
 | 2. New cases | **Done**; check E passed (§10). §3.1–§3.5 in `dimswe/tswe_initial_conditions.py`; factory, stubs removed; `check_phase2.py` 60/60 without Firedrake; example cfgs and `spike_short_runs.py` (check E, needs Firedrake); the stale "incomplete" docs fixed | 3.25 d |
-| 3. Tests | **Written** (`162e4aa`), to run in CI. §6, without the §4a tests: `tests/unit/test_tswe_initial_conditions.py`, `tests/unit/test_tswe_ic_params.py`, `tests/integration/test_tswe_initial_condition_runs.py`; thresholds pre-checked without Firedrake by `spikes/tswe_initial_conditions/check_phase3.py`. Found and fixed: the `isolatedvortices` mode perturbation jumped at the centre and the antipode (now a polynomial in the offsets); `thermal_pressure_force` failed on the constant depth of a λ = 0 vortex; a flat `vortexovertopography` bottom was a UFL `Zero`. First CI run (2026-12-10): test bugs fixed (`d044991`); and a **pre-existing NaN in every adjoint** with `|v·n| > 7.1 m/s`: UFL differentiates the default `tanh(v·n/1e-2)` upwind switch through `cosh`, which overflows. Fixed by clamping the argument to ±30, which leaves the forward model bit-identical (`fb6192a`, regression test in `test_dg_forms.py`). Second CI run: all pass except LP plane-wave convergence, which is first order (0.97). The test now expects that (see the LP note in §10) | 1–1.5 d |
-| 4. Docs, examples | §5. Already done in Phase 2: the example cfgs, `known_bugs.md`, the `configuration.md` key and domain rows, the API index. Left: the theory page, per-case key tables, `workflows/README.md`, the sweep example | 0.5–1 d |
-| 5. `ic-params` bounds | §4a: default bounds hook, workflow changes, shared start-point check, example, tests, doc corrections | 0.75–1 d |
+| 3. Tests | **Done**; all tests pass in CI (`162e4aa` … `1ee1075`). §6, without the §4a tests: `tests/unit/test_tswe_initial_conditions.py`, `tests/unit/test_tswe_ic_params.py`, `tests/integration/test_tswe_initial_condition_runs.py`; thresholds pre-checked without Firedrake by `spikes/tswe_initial_conditions/check_phase3.py`. Found and fixed: the `isolatedvortices` mode perturbation jumped at the centre and the antipode (now a polynomial in the offsets); `thermal_pressure_force` failed on the constant depth of a λ = 0 vortex; a flat `vortexovertopography` bottom was a UFL `Zero`. First CI run (2026-12-10): test bugs fixed (`d044991`); and a **pre-existing NaN in every adjoint** with `|v·n| > 7.1 m/s`: UFL differentiates the default `tanh(v·n/1e-2)` upwind switch through `cosh`, which overflows. Fixed by clamping the argument to ±30, which leaves the forward model bit-identical (`fb6192a`, regression test in `test_dg_forms.py`). Second CI run: all pass except LP plane-wave convergence, which is first order (0.97). The test now expects that (see the LP note in §10) | 1–1.5 d |
+| 4. Docs, examples | **Done** (`7545c08`). §5: theory page `docs/sphinx/theory/tswe_test_cases.md`, the per-case key tables in `configuration.md`, the workflow README, the sweep example (with Phase 5). `sphinx-build -W` passes; it caught a malformed table in the `VortexOverTopography` docstring | 0.5–1 d |
+| 5. `ic-params` bounds | **Done** (`d2c3015`). §4a: `ParametricInitialCondition.default_bounds()`, workflow changes (`merge_ic_bounds`, `target_has_bounds` with the parameter specs, `check_initial_in_bounds`, `Job.ic_params_bounds`), examples, tests (the workflow logic runs without Firedrake and passes here), doc corrections. The moist root cfgs gain `subsaturation: 0.0`, since a strict sweep needs the key in its template | 0.75–1 d |
 | 6. Well-balanced CF and LP | §11: topography before the state in `MetriplecticDynamics.initialize`; `well_balanced_init` (h from the free surface minus the discrete `b`, S from the discrete h); the same rule in the `ic-params` map; tests; theory and configuration docs; a spike on thermal rest states | 1.5–2 d |
 | 7. β-plane | §9: `beta` key, per-case balance, tests, docs | 1.5 d |
 
