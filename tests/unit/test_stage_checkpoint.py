@@ -34,18 +34,29 @@ def setup():
     return setup_problem(NSTEPS, obs_steps=OBS_STEPS)
 
 
-@pytest.fixture(scope="module")
-def rk_optimizer(setup):
-    """An optimizer on the same objective with a single RK4 timestepper (the model's dynamics terms)."""
+def single_method_optimizer(setup, method):
+    """An optimizer on the same objective with one timestepper of the named method (the model's dynamics terms)."""
     from dimswe.optimize import Lagrangian_ODEConstrainedOptimization
-    from dimswe.timestepping import RK4
+    from dimswe.timestepping import INTEGRATORS
 
     terms = setup.parameters["timestepping"]["termlist"][0]
-    timestepper = RK4(setup.model, setup.logger, SOLVER_PARAMETERS, terms=terms)
+    timestepper = INTEGRATORS[method](setup.model, setup.logger, SOLVER_PARAMETERS, terms=terms)
     timestepper.set_coeff(setup.coeff)
     optimizer = Lagrangian_ODEConstrainedOptimization(setup.model, timestepper, setup.objective, setup.dt)
     optimizer.verbose = False
     return optimizer
+
+
+@pytest.fixture(scope="module")
+def rk_optimizer(setup):
+    """An optimizer on the same objective with a single RK4 timestepper (the model's dynamics terms)."""
+    return single_method_optimizer(setup, "RK4")
+
+
+@pytest.fixture(scope="module")
+def kg_optimizer(setup):
+    """The same with KG52: a single sub-diagonal and zero weights for the first four stages."""
+    return single_method_optimizer(setup, "KG52")
 
 
 def point_and_direction(setup, seed=50, shift=1.0):
@@ -120,9 +131,9 @@ def test_resolve_checkpoint_falls_back_to_states_without_support():
         resolve_checkpoint("everything", supported)
 
 
-@pytest.mark.parametrize("which", ["lie_split", "rk4"])
-def test_checkpointed_gradient_and_hvps_equal_the_recomputed_ones(setup, rk_optimizer, which):
-    optimizer = setup.optimizer if which == "lie_split" else rk_optimizer
+@pytest.mark.parametrize("which", ["lie_split", "rk4", "kg52"])
+def test_checkpointed_gradient_and_hvps_equal_the_recomputed_ones(setup, rk_optimizer, kg_optimizer, which):
+    optimizer = {"lie_split": setup.optimizer, "rk4": rk_optimizer, "kg52": kg_optimizer}[which]
     coeffs, ics, coeffs_dir, ics_dir = point_and_direction(setup)
     rng = np.random.default_rng(51)
     second = (coeffs_dir * rng.standard_normal(coeffs_dir.size), ics_dir * rng.standard_normal(ics_dir.shape))

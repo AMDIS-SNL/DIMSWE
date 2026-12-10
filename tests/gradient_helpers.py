@@ -108,6 +108,19 @@ def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG, par
     return setup
 
 
+def parameters_with_timesteppers(methods, cfg=DEFAULT_CFG):
+    """Parameters of cfg (a LieSplit) with its timestepper_list replaced by methods.
+
+    Used to run the gradient and Hessian tests through other Runge-Kutta methods on the same
+    problem; methods must have one entry per termlist entry.
+    """
+    parameters = get_parameters(cfg)
+    if len(methods) != len(parameters['timestepping']['timestepper_list']):
+        raise ValueError("methods needs one entry per LieSplit stage of " + cfg)
+    parameters['timestepping']['timestepper_list'] = list(methods)
+    return parameters
+
+
 def perturbed_initial_state(setup, ic_changes):
     """Return the flattened initial state for the cfg's initial condition with changed parameters.
 
