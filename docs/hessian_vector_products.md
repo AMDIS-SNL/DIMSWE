@@ -722,7 +722,7 @@ The shared `MassSolver` of section 26 LU-factored its matrix with MUMPS. With `l
 - Tests: `tests/unit/test_mass_inverse.py` (choice per space and mode, mixed and coupled spaces, agreement with LU to 1e-11).
 
 
-## 29. Network weights (TODO-jax-nn.md section 8)
+## 29. Network weights (plans/jax-nn-plan.md section 8)
 
 Learned components (`dimswe/ml`, see the neural operator notes in the Sphinx theory pages) add network weights to the parameter vector: `[global coefficient values, θ_1, θ_2, ...]` (`get_parameter_size`), the same on every rank (on Firedrake main a coefficient lives on one rank, so its values are gathered, `create_global_numpy_arr_from_mixed_function`). Each `θ` is one Function on a vector Real space, and Firedrake has no `Argument` on such a space, so the weight gradient cannot come from `derivative(residual, θ, trial)` like the coefficient gradient. Everything else in sections 2-7 is unchanged.
 

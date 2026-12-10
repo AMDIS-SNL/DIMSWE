@@ -1,4 +1,4 @@
-"""Pure-JAX pointwise networks with a flat parameter vector (TODO-jax-nn.md section 2).
+"""Pure-JAX pointwise networks with a flat parameter vector (plans/jax-nn-plan.md section 2).
 
 A network here is a smooth function ``f(z, theta)`` of one point: ``z`` is the vector of input
 features at that point and ``theta`` is a flat float64 parameter vector. The flat vector maps one

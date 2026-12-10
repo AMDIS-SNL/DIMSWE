@@ -1,4 +1,4 @@
-"""Thermal shallow-water Hamiltonians with a learned potential or internal energy (TODO-jax-nn.md section 4).
+"""Thermal shallow-water Hamiltonians with a learned potential or internal energy (plans/jax-nn-plan.md section 4).
 
 ``NeuralThermalShallowWater_Hamiltonian_CF`` and ``_LP`` subclass the analytic CF and LP
 Hamiltonians, reusing their variable sets, aux variables, spaces and topography. They are selected

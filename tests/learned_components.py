@@ -1,6 +1,6 @@
 """Test-only model components with trainable parameters, for the parameter-plumbing tests.
 
-The real learned components (a learned Hamiltonian and learned physics, TODO-jax-nn.md sections
+The real learned components (a learned Hamiltonian and learned physics, plans/jax-nn-plan.md sections
 4 and 5) come later; these small components exercise the plumbing of section 3:
 
 - ``ScaledPotentialHamiltonianCF``: the CF thermal shallow-water Hamiltonian with its internal

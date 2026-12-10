@@ -1,4 +1,4 @@
-"""Learned components (dimswe.ml) in the optimization workflow (TODO-jax-nn.md section 6).
+"""Learned components (dimswe.ml) in the optimization workflow (plans/jax-nn-plan.md section 6).
 
 A learned component is a cfg block whose model part has network weights:
 
@@ -150,7 +150,7 @@ def check_learned_optimizer(optimizer_spec: dict[str, Any], model_parameters: di
     """Check the optimizer settings that concern learned components.
 
     Every method works with learned components, second-order ones included: the Hessian-vector
-    products cover the network weights (TODO-jax-nn.md section 8). weight_decay needs a model
+    products cover the network weights (plans/jax-nn-plan.md section 8). weight_decay needs a model
     with network weights.
     """
     active = active_learned_blocks(model_parameters)

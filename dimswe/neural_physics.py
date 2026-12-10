@@ -1,4 +1,4 @@
-"""Three-way moist physics with learned rates (TODO-jax-nn.md section 5).
+"""Three-way moist physics with learned rates (plans/jax-nn-plan.md section 5).
 
 ``NeuralThreeWayPhysics`` is the forcing term ``neuralthreewayphysics``, configured by the block of
 the same name. It keeps the structure of ``ThreeWayPhysics`` exactly; a network only supplies the

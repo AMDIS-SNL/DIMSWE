@@ -9,7 +9,7 @@ the same function objects and JAX does not recompile.
 
 Feature derivatives are canonical: mixed partials of the same function are one kernels object
 whatever the order of differentiation (d2f/dz0dz1 and d2f/dz1dz0 are the same), so a form with
-both gets one operator, which is evaluated once (TODO-jax-nn.md section 10).
+both gets one operator, which is evaluated once (plans/jax-nn-plan.md section 10).
 """
 
 from .jax_setup import import_jax

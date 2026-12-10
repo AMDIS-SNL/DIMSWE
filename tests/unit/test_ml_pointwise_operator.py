@@ -1,6 +1,6 @@
 """Tests for dimswe/ml/pointwise_operator.py, the pointwise JAX operator with UFL derivatives.
 
-Promoted from the spike (TODO-jax-nn.md section 1). Every check compares the operator with the
+Promoted from the spike (plans/jax-nn-plan.md section 1). Every check compares the operator with the
 same model written directly in UFL (``scalar_model`` / ``vector_model`` against ``*_model_ufl``).
 Both are evaluated at the same quadrature points, so the assembled values must agree to
 round-off. The forms are those DIMSWE's time steppers build: residuals, derivatives (tangent,

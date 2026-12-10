@@ -1,4 +1,4 @@
-"""End-to-end workflow with a learned Hamiltonian (TODO-jax-nn.md section 6), on Firedrake main.
+"""End-to-end workflow with a learned Hamiltonian (plans/jax-nn-plan.md section 6), on Firedrake main.
 
 A small twin experiment: the truth is tswe-nn (metriplectic CF, tests/mtswe-cf.cfg) with "teacher"
 weights (make_teacher_weights: the residual network with a random last layer). Then:
@@ -9,7 +9,7 @@ weights (make_teacher_weights: the residual network with a random last layer). T
 2. validate reruns the trained model from optimal.cfg's weights;
 3. pretrain_nn fits an mlp energy to the analytic hS/2 on the truth states;
 4. a job whose only parameters are the weights, and a Newton-CG job, which uses
-   Hessian-vector products in the weights (TODO-jax-nn.md section 8).
+   Hessian-vector products in the weights (plans/jax-nn-plan.md section 8).
 
 Serial, and skipped where learned components are unsupported.
 """

@@ -1,7 +1,7 @@
 # Learned components: pointwise neural operators
 
 % Written from dimswe/ml/*.py, dimswe/neural_hamiltonians.py, dimswe/neural_physics.py, the
-% network-weight parts of dimswe/timestepping.py and dimswe/optimize.py, and TODO-jax-nn.md.
+% network-weight parts of dimswe/timestepping.py and dimswe/optimize.py, and plans/jax-nn-plan.md.
 % Keep in sync with them. Labels are prefixed with "nn-" because Sphinx labels are global.
 
 DIMSWE can replace two parts of the thermal shallow water models by neural networks written in JAX:

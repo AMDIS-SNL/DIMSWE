@@ -1,7 +1,7 @@
 # Installing Firedrake main (for learned components)
 
 DIMSWE's learned (JAX neural-network) components need Firedrake and UFL from their `main`
-branches (see `TODO-jax-nn.md`, section 0). The analytic models run on releases too. This page
+branches (see `plans/jax-nn-plan.md`, section 0). The analytic models run on releases too. This page
 installs a **non-editable** Firedrake `main` with **SLEPc**, **JAX** and **VTK**, alongside an
 existing release install, in a separate environment `~/venv-firedrake-main`.
 

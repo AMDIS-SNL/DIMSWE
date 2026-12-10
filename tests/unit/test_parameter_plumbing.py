@@ -1,4 +1,4 @@
-"""Tests for the parameter plumbing (TODO-jax-nn.md section 3).
+"""Tests for the parameter plumbing (plans/jax-nn-plan.md section 3).
 
 The optimizer's parameter vector is [scalar coefficients, network weights]. Scalar coefficients
 come from every parameter owner (the Hamiltonian first, then the forcing terms) and have UFL

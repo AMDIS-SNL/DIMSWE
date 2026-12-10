@@ -1,4 +1,4 @@
-"""Shared caches of pointwise-operator inputs and values, checked by data version (TODO-jax-nn.md section 10).
+"""Shared caches of pointwise-operator inputs and values, checked by data version (plans/jax-nn-plan.md section 10).
 
 Firedrake evaluates an external operator on every assembly of a form that contains it, and
 DIMSWE assembles many forms per stage that contain the same operators, or operators of the same

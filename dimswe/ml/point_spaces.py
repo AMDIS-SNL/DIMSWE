@@ -4,7 +4,7 @@ A ``PointSpace`` pairs a quadrature rule (degree and FInAT scheme) with Firedrak
 element spaces on that rule's points and the ``dx`` measure that integrates exactly on them. A
 network evaluated into such a space holds its values at exactly the points where a form using
 the measure evaluates its integrand, so "pointwise network" means "integrand evaluated by the
-network", with no projection error (checked by the spike, TODO-jax-nn.md section 1, item 3).
+network", with no projection error (checked by the spike, plans/jax-nn-plan.md section 1, item 3).
 
 ``get_point_space`` derives the rule DIMSWE's physics uses (ThreeWayPhysics.get_physics_measure):
 

@@ -105,7 +105,7 @@ class OperatorBase():
         the operator's ``PointwiseJaxOperator``s. The weights are optimized together with the
         scalar coefficients (Dynamics.get_parameter_size), but their gradient comes from a JAX
         vector-Jacobian product rather than a UFL derivative, since Firedrake has no Argument on a
-        vector Real space (TODO-jax-nn.md section 3). Returns an empty list by default.
+        vector Real space (plans/jax-nn-plan.md section 3). Returns an empty list by default.
         """
         return []
 

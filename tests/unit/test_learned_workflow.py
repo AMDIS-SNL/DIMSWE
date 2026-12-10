@@ -1,4 +1,4 @@
-"""Workflow support for learned components (TODO-jax-nn.md section 6), without running a model.
+"""Workflow support for learned components (plans/jax-nn-plan.md section 6), without running a model.
 
 Spec handling (model_changes, networks, second-order methods, weight decay), the
 learned-model cfg used for optimization and validation, history columns, the weight-decay

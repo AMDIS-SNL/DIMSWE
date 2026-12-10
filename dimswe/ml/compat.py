@@ -1,7 +1,7 @@
 """Check that the installed Firedrake, UFL and JAX support DIMSWE's learned components.
 
 The learned components embed JAX models in UFL forms as Firedrake ``JaxOperator`` subclasses and
-let UFL differentiate them like any other expression (TODO-jax-nn.md sections 0-2). That relies
+let UFL differentiate them like any other expression (plans/jax-nn-plan.md sections 0-2). That relies
 on the expression-level chain rule for external operators in UFL main (2026.3.0.dev0 and later),
 where UFL calls ``_ufl_expr_reconstruct_`` for each operand derivative, and on Firedrake main,
 which assembles such forms through ``ufl.algorithms.restructure_base_form``.

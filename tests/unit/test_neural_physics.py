@@ -1,4 +1,4 @@
-"""Tests for the learned three-way moist physics (TODO-jax-nn.md section 5).
+"""Tests for the learned three-way moist physics (plans/jax-nn-plan.md section 5).
 
 - Configuration (any Firedrake).
 - NeuralThreeWayPhysics (Firedrake main; skipped elsewhere with the reason):

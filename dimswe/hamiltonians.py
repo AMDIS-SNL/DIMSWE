@@ -187,7 +187,7 @@ class Hamiltonian_Base(FunctionalBase):
 
         The default integrates ``compute_total_energy`` with dx. Hamiltonians whose energy has
         parts on other measures (a learned energy density on its quadrature point space,
-        TODO-jax-nn.md section 4) override this; statistics use it in preference to
+        plans/jax-nn-plan.md section 4) override this; statistics use it in preference to
         ``compute_total_energy(state) * dx``.
 
         Args:

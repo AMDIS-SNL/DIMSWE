@@ -37,7 +37,7 @@ def split_hamiltonian_name(name):
     """Split model.hamiltonian into (analytic name, learned).
 
     'tswe-nn' and 'mtswe-nn' select the analytic 'tswe'/'mtswe' variables with a learned potential
-    or internal energy (dimswe.neural_hamiltonians, TODO-jax-nn.md section 4).
+    or internal energy (dimswe.neural_hamiltonians, plans/jax-nn-plan.md section 4).
     """
     if name.endswith(LEARNED_HAMILTONIAN_SUFFIX):
         return name[:-len(LEARNED_HAMILTONIAN_SUFFIX)], True

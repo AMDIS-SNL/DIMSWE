@@ -1,6 +1,6 @@
 """Pretrain a learned component offline, by regression on states of truth runs.
 
-A cheap warm start before the PDE-constrained optimization (TODO-jax-nn.md section 6): the
+A cheap warm start before the PDE-constrained optimization (plans/jax-nn-plan.md section 6): the
 network is fitted, pointwise at the quadrature points the model evaluates it at, to the analytic
 part it replaces, so a fully learned component starts close to the analytic model:
 

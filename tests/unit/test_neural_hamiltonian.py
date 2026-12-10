@@ -1,4 +1,4 @@
-"""Tests for the learned thermal shallow-water Hamiltonians (TODO-jax-nn.md section 4).
+"""Tests for the learned thermal shallow-water Hamiltonians (plans/jax-nn-plan.md section 4).
 
 - Configuration, name handling and model wiring (any Firedrake).
 - An analytic metriplectic baseline: the initial-state gradient of the metriplectic CF and LP

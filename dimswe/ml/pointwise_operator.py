@@ -1,4 +1,4 @@
-"""Pointwise JAX operators in UFL forms, differentiated symbolically (TODO-jax-nn.md section 2).
+"""Pointwise JAX operators in UFL forms, differentiated symbolically (plans/jax-nn-plan.md section 2).
 
 ``PointwiseJaxOperator`` is a Firedrake ``JaxOperator`` (an ``MLOperator`` external operator) that
 evaluates a JAX function of one point, ``f(z, *vectors)``, at every quadrature point of a
@@ -26,7 +26,7 @@ runs the compatibility check, which raises ``IncompatibleFiredrakeError`` on oth
 
 Gradients with respect to a weights Function come from ``parameter_gradient``, a JAX
 vector-Jacobian product of the cotangent at the points, since Firedrake has no Argument on a
-vector Real space (TODO-jax-nn.md section 3).
+vector Real space (plans/jax-nn-plan.md section 3).
 
 Evaluations go through the point space's OperatorCache (dimswe.ml.operator_cache): features
 shared by several operators are interpolated once, and an operator whose inputs have not changed

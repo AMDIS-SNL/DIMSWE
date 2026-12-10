@@ -2,7 +2,7 @@
 
 Interpolating into a point space and integrating with its measure must be exact (to round-off),
 both for the default rule of the physics measure and for the lumped-mass GLL rule (spike item 3,
-TODO-jax-nn.md section 1). These need only Firedrake, not Firedrake main.
+plans/jax-nn-plan.md section 1). These need only Firedrake, not Firedrake main.
 """
 
 from types import SimpleNamespace

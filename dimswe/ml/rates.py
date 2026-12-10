@@ -1,4 +1,4 @@
-"""Learned moist-physics rates (TODO-jax-nn.md section 5).
+"""Learned moist-physics rates (plans/jax-nn-plan.md section 5).
 
 ``PhysicsRate`` is one output of the network of ``NeuralThreeWayPhysics``
 (dimswe.neural_physics): the condensation, evaporation or autoconversion rate (or its correction)

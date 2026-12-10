@@ -1,4 +1,4 @@
-"""Learned energy densities of the thermal shallow-water layer (TODO-jax-nn.md section 4).
+"""Learned energy densities of the thermal shallow-water layer (plans/jax-nn-plan.md section 4).
 
 ``LearnedEnergyDensity`` is the pointwise JAX function e_theta(h, S[, b]) evaluated by the learned
 Hamiltonian (dimswe.neural_hamiltonians) at the quadrature points. It depends on the layer

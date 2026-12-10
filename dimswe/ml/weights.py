@@ -5,7 +5,7 @@ The flat parameter vector of a network (``dimswe.ml.networks``) lives in a Funct
 ``PointwiseJaxOperator``. Such a Function can take ``Function`` tangent directions in UFL, but
 Firedrake has no ``Argument`` on a vector Real space, so the weights are not DIMSWE ``coeff``
 components and their gradient is a JAX vector-Jacobian product (``parameter_gradient`` in
-``dimswe.ml.pointwise_operator``, TODO-jax-nn.md section 3).
+``dimswe.ml.pointwise_operator``, plans/jax-nn-plan.md section 3).
 
 A Real space holds one global value, owned by one rank on Firedrake main, with ghost copies on
 the other ranks (pyop3's single-star SF). Values are read with ``dat.global_data`` (as Firedrake's

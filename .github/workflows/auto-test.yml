@@ -36,7 +36,7 @@ env:
 #   slepc4py from source, Firedrake main and UFL/FIAT/pyadjoint main, checked with
 #   firedrake-check (firedrake docker/Dockerfile.vanilla with BRANCH=main). Using it means CI
 #   never builds PETSc or Firedrake itself.
-# The learned (JAX) components need Firedrake main (TODO-jax-nn.md section 0) and skip on release.
+# The learned (JAX) components need Firedrake main (plans/jax-nn-plan.md section 0) and skip on release.
 
 jobs:
   tests:
@@ -83,7 +83,7 @@ jobs:
 
     - name: Install test dependencies
       run: |
-        # jax: the neural-network operator tests (marker jax, TODO-jax-nn.md). The main image
+        # jax: the neural-network operator tests (marker jax, plans/jax-nn-plan.md). The main image
         # already has pytest, pytest-xdist, matplotlib and vtk (Firedrake's [docker] extra).
         pip install pytest pytest-xdist pyyaml jax
 
