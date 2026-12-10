@@ -1,7 +1,8 @@
 # Plan: the missing thermal shallow-water initial conditions, and adjustable saturation
 
-Status: plan only, no code written yet. Drafted 2026-12-09; all open questions resolved in review the
-same day (§8).
+Status: drafted 2026-12-09; all open questions resolved in review the same day (§8). Phase 0 done
+on 2026-12-10 except the Firedrake run (results in `plans/thermal-sw-initial-conditions-phase0-results.md`,
+spikes in `spikes/tswe_initial_conditions/`); its findings are folded in below. Phase 1 in progress.
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
 `jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
@@ -101,10 +102,13 @@ The contract every 2D TSWE initial condition follows:
   both periodic and bounded meshes.
 
 ### 2.2 Periodic coordinates
-- `periodic_offset(x, c, L)` = `(L/π) sin(π(x - c)/L)`: equal to `x - c` near `c`, smooth and periodic.
-  This factors out the `xprime` terms of `DoubleVortex`.
-- `periodic_radius(xs, center, (Lx, Ly))` = `sqrt(dx'² + dy'²)`. It is used only for features much
-  smaller than the domain (vortices, seamounts, pulses), where the distortion is negligible.
+- `periodic_offset(x, c, L)` = `(L/2π) sin(2π(x - c)/L)`: a **signed** offset, equal to `x - c` near `c`,
+  smooth and `L`-periodic. Used wherever the sign matters (velocity directions, the `atan2` angle).
+- `periodic_radius2(xs, center, (Lx, Ly))` = `Σ ((L/π) sin(π d/L))²`: a squared distance, smooth and
+  `L`-periodic. `(L/π) sin(π d/L)` itself flips sign over one period, so it is only ever used squared
+  (Phase 0, A). These factor out the `xprime`/`xprimeprime` terms of `DoubleVortex`. They are used only
+  for features much smaller than the domain (vortices, seamounts, pulses), where the distortion is
+  negligible.
 - On a non-periodic direction the helpers return the plain offset.
 
 ### 2.3 Balance helpers
@@ -112,7 +116,8 @@ The contract every 2D TSWE initial condition follows:
   `thermogeostrophic_velocity(h, s, B, f) = ufl.perp(s grad(h + B) + (h/2) grad(s)) / f`.
   It is exact geostrophic balance for any analytic `h`, `s`, `B`, with constant or variable `f`.
   Checks: it reproduces TC2's `u = u0 cos(y/a)` exactly, and gives `u = 0` for a lake at rest (`h + B` and `s`
-  constant).
+  constant). `ufl.grad` of a plain number raises, so the helper skips the `grad s` term when `s` is a
+  number (Phase 0, B).
 - **Gradient-wind vortex (closed form).** For a radial vortex with azimuthal speed
   `V(r) = V0 (r/R) exp((1 - r²/R²)/2)` (peak `V0` at `r = R`; Rossby number `Ro = V0/(f0 R)`), the radial balance
   `V²/r + f V = (1/h) dP/dr`, with `P = s h²/2`, integrates in closed form.
@@ -125,7 +130,9 @@ The contract every 2D TSWE initial condition follows:
   - `λ = 1` is the ordinary (depth) vortex with uniform `s`, `λ = 0` the purely thermal vortex
     with flat `h`, and anything in between is mixed. Every case is exact.
   - `H∞` is set so the domain-mean depth is `H0`; `∫Φ dA` is a Gaussian integral, also closed form.
-  - The velocity is `V(r̃)` along `perp(grad r̃)/|grad r̃|`, where `r̃` is the periodic radius.
+  - The velocity is `(V/r) perp(d)`, with `d` the signed periodic offsets and
+    `V/r = (V0/R) e^{(1-ρ²)/2}`, which is smooth. Normalizing `perp(grad r̃)` instead would divide by
+    zero at the centre and the antipode (Phase 0, B).
 - `validate_positive(h, s)`, for Python-number parameters only, checks that `h > 0` and `s > 0`
   at the vortex centre. A strong anticyclone can violate this.
 
@@ -165,8 +172,9 @@ The contract every 2D TSWE initial condition follows:
 ## 3. The five initial conditions (Phase 2)
 
 Common defaults, unless stated: the existing 5000 km × 5000 km box, `g = 9.80616`, `H0 = 750 m`,
-`f0 = 6.147e-5` (as `DoubleVortex`), `s∞ = g`, uniform `B = 0`. Defaults marked *(P0)* are starting
-values that the Phase 0 runs confirm or adjust: stable, a sensible Rossby number, and a time step like the double vortex's.
+`f0 = 6.147e-5` (as `DoubleVortex`), `s∞ = g`, uniform `B = 0`. The defaults below
+come from Phase 0's napkin check (C): a sensible Rossby number, buoyancy anomalies within a few percent of
+`g`, and a time step like the double vortex's. The Phase 2 short runs (check E) confirm them.
 All keys are flat scalars, so each is sweepable and `ic-params`-optimizable (the exceptions are listed).
 
 ### 3.1 `isolatedvortices`
@@ -177,14 +185,16 @@ Zeitlin (2021). The thermal instability needs a buoyancy anomaly opposite in sig
 | key | default | meaning |
 |---|---|---|
 | `n_vortices` | 2 | 1 (single vortex at the centre plus offset) or 2 (placed at centre ± offset) |
-| `ox`, `oy` | 0.2, 0.0 | offsets as fractions of `Lx`, `Ly`, as in `doublevortex` |
+| `ox`, `oy` | 0.25, 0.0 | offsets as fractions of `Lx`, `Ly`, as in `doublevortex` (pair 2500 km apart) |
 | `signs` | `[1, -1]` | cyclone / anticyclone per vortex (a list, so not optimizable) |
-| `Ro` | 0.15 *(P0)* | Rossby number `V0/(f0 R)` |
-| `radius` | 0.05 *(P0)* | `R` as a fraction of `Lx` (250 km) |
-| `lambda` | 0.8 | depth / buoyancy split (1 = depth only, 0 = thermal only) |
+| `Ro` | 0.3 | Rossby number `V0/(f0 R)` (V0 = 9.2 m/s) |
+| `radius` | 0.1 | `R` as a fraction of `Lx` (500 km, Burger number 7.8) |
+| `lambda` | 0.9 | depth / buoyancy split (1 = depth only, 0 = thermal only); `s/g - 1` stays within 2% |
 | `mode_n`, `mode_amplitude` | 3, 0.0 | optional azimuthal mode-n perturbation of each vortex's depth anomaly (`ufl.atan2`), to seed instability |
 
-- Anomalies are summed. The vortices are far apart (separation `2 ox Lx` = 2000 km ≫ `R`), so the
+- Defaults from Phase 0 (C): depth anomalies −53 m (cyclone) and +32 m (anticyclone), and centre-to-far
+  `qsat` ratios 1.5 and 0.8.
+- Anomalies are summed. The vortices are far apart (2500 km, overlap factor 4e-6), so the
   superposition is balanced to within exponentially small overlap terms.
 - Each Gaussian-profile vortex has zero net circulation, so it is compatible with a doubly periodic domain.
 
@@ -193,9 +203,13 @@ There is no standard planar Galewsky case. This one follows its recipe: a balanc
 localized depth bump that triggers barotropic instability, and optionally a buoyancy bump (the
 thermal modification of Ricardo et al. 2024).
 
-- **Jet:** a Bickley profile `u = u0 sech²((y - yj)/Lj)`. Its integral is `tanh`, so the balanced depth is
-  closed form: `h_bal = H0 + C - (f0 u0 Lj / g) Σ_j σ_j tanh((y - y_j)/Lj)`, with `C` making the
-  mean `H0` (Bickley rather than Galewsky's compact profile, decided in review, Q3).
+- **Jet:** a Bickley profile `u = u0 sech²((y - yj)/Lj)`, written `u0 / cosh²(...)` (UFL has no `sech`).
+  Its integral is `tanh`, so the balanced depth is closed form:
+  `h_bal = H0 + C - (f0 u0 Lj / g) Σ_j σ_j tanh((y - y_j)/Lj)` (Bickley rather than Galewsky's compact
+  profile, decided in review, Q3).
+  - `C` makes the mean `H0`. For the two-jet bracket the mean is `(2Lj/Ly) ln(cosh(3Ly/4Lj)/cosh(Ly/4Lj))`,
+    which is 1 only asymptotically (`1 - mean` = 1.3e-3 at `Ly/Lj = 10`), so `C` uses this exact form
+    (Phase 0, A). For one jet in a channel, the mean is `(Lj/Ly) ln(cosh((Ly - y_j)/Lj)/cosh(y_j/Lj))` with `y` measured from the wall.
   - **Doubly periodic `y`:** two opposite jets (`σ = +1` at `Ly/4`, `-1` at `3Ly/4`), so `h` is periodic
     to `O(e^{-Ly/(2Lj)})`.
   - **Bounded `y`** (`mesh.periodic_directions: [x]`): one jet at mid-channel. The walls work with CF
@@ -210,14 +224,18 @@ thermal modification of Ricardo et al. 2024).
 
 | key | default | meaning |
 |---|---|---|
-| `Lx`, `Ly` | `2πa` × `2πa` *(P0)* | domain, as for the planar TC2 |
-| `H0`, `f0` | 10 000 m, 1.03e-4 | Galewsky's mean depth; `f` at 45° |
+| `Lx`, `Ly` | 28 307 km, `Lx/2` | `Lx` = the 45° latitude circle; jets 7077 km apart, periodic mismatch about 1 cm |
+| `H0`, `f0` | 10 000 m, 1.0312e-4 | Galewsky's mean depth; `f` at 45° |
 | `u0` | 80 m/s | Galewsky's jet maximum |
-| `jet_width` | *(P0)* | `Lj`, matched to Galewsky's jet half-width |
+| `jet_width` | 657 km | `Lj`, giving Galewsky's jet FWHM of 1157 km; depth drop 1105 m |
 | `c` | 0.05 | buoyancy trick amplitude (0 = uniform `s`) |
 | `perturbation_height` | 120 m | `A_h` (Galewsky's value) |
 | `perturbation_buoyancy` | 0.0 | `ε_b` (relative) |
-| `perturbation_x`, `perturbation_width_x`, `perturbation_width_y` | *(P0)* | bump centre and widths |
+| `perturbation_x`, `perturbation_width_x`, `perturbation_width_y` | 0.5, 1502 km, 425 km | bump centre (fraction of `Lx`) and widths, from Galewsky's α = 1/3, β = 1/15 |
+
+The example cfg needs coarser cells and a shorter step than the double vortex (`c` = 313 m/s; Courant
+3.2 at the double vortex's 100 km cells and dt 400 s): for example 128 × 64 cells and dt about 200 s,
+confirmed by the Phase 2 runs.
 
 ### 3.3 `gravitywave`
 A localized depth and/or buoyancy pulse released from rest: geostrophic adjustment, radiating
@@ -267,16 +285,18 @@ A random, balanced, deterministic (seeded) field that decays into geostrophic tu
   - `random`: an independent second field, `s = g(1 + ε_b η_b/max|η_b|)` (seed + 1).
 - **Velocity:** `u = thermogeostrophic_velocity(h, s, 0, f0)`. It is balanced in all three
   buoyancy modes, including the random one, through the `(h/2) grad s` term.
-- **Size:** the UFL expression has one term per mode. `max_modes` caps it (about 64, set by the
-  Phase 0 compile-time measurement), and the shell is thinned at random above the cap. The field
-  stays a UFL Fourier sum (decided in review, Q5), so it works with `ic-params`.
+- **Size:** the UFL expression has one term per mode, summed pairwise as a balanced tree: Python's
+  `sum()` nests the additions and hits the recursion limit at 256 modes (Phase 0, B). With pairwise
+  summation, lowering stays linear (0.2 s at 512 modes). `max_modes` caps the count (64; check D
+  measures the compile time), and the shell is thinned at random above the cap. The field stays a UFL
+  Fourier sum (decided in review, Q5), so it works with `ic-params`.
 
 | key | default | meaning |
 |---|---|---|
 | `seed` | 0 | RNG seed (not optimizable) |
-| `U_rms` | 10 m/s *(P0)* | RMS geostrophic speed |
-| `k_min`, `k0`, `k_max` | 3, 6, 10 *(P0)* | spectral shell and peak, in domain wavenumbers |
-| `max_modes` | 64 *(P0)* | cap on the number of modes |
+| `U_rms` | 5 m/s | RMS geostrophic speed (Ro 0.31 at `k0`) |
+| `k_min`, `k0`, `k_max` | 2, 3, 6 | spectral shell and peak, in domain wavenumbers (52 modes) |
+| `max_modes` | 64 | cap on the number of modes |
 | `buoyancy` | `balanced` | `uniform` / `balanced` / `random` |
 | `c`, `buoyancy_amplitude` | 0.05, 0.02 | for `balanced` / `random` |
 
@@ -292,9 +312,10 @@ topographic β, as in the topography runs of Kurganov–Liu–Zeitlin (2021).
   helper. The TC2 trick is **not** used here: with `s = s(h)` and `B ≠ 0` the lake at rest is not
   balanced, a point the TC5 docs should also note.
 - **Vortex:** the §2.3 gradient-wind vortex (`Ro`, `radius`, `lambda`, sign), offset from the topography
-  centre by `(ox, oy)`, is added to `h` and `s`. The balance is exact where the vortex and the topography don't
-  overlap, and exact everywhere for a vortex centred on a seamount with `λ = 1`
-  (`h = H∞ - B - Φ/s∞`).
+  centre by `(ox, oy)`, is added to `h` and `s`.
+  - With `λ = 1` (the default) the balance is **exact at any offset**: `s` is uniform and
+    `h + B = H∞ - Φ/s∞`, so `G = -∇Φ` whatever `B` is (Phase 0, A and C).
+  - With `λ < 1` it is exact only where the vortex and the topography don't overlap.
   - `balance: geostrophic` instead derives `u` from `thermogeostrophic_velocity(h, s, B, f0)`. That is
     exact geostrophic balance for any overlap, without the curvature term.
 - **Mean depth:** `H∞ = H0 + ⟨B⟩ + λ⟨Φ⟩/s∞` keeps the mean depth `H0`.
@@ -304,9 +325,9 @@ topographic β, as in the topography runs of Kurganov–Liu–Zeitlin (2021).
 |---|---|---|
 | `topography` | `seamount` | `seamount` / `ridge` (not optimizable) |
 | `topography_height` | 0.1 | `B0 / H0` (KLZ use 0.1) |
-| `topography_width` | 0.08 | `σ_B` or `w` as a fraction of `Lx` *(P0)* |
-| `ox`, `oy` | 0.15, 0.0 | vortex offset from the topography centre (fractions of `Lx`, `Ly`) *(P0)* |
-| `Ro`, `radius`, `lambda`, `sign` | 0.15, 0.05, 1.0, 1 | vortex, as in §3.1 |
+| `topography_width` | 0.05 | `σ_B` or `w` as a fraction of `Lx` (250 km; the flank's topographic β exceeds planetary β at 45°) |
+| `ox`, `oy` | 0.1, 0.0 | vortex offset from the topography centre (fractions of `Lx`, `Ly`; 500 km) |
+| `Ro`, `radius`, `lambda`, `sign` | 0.3, 0.05, 1.0, 1 | vortex, as in §3.1 |
 | `balance` | `gradient-wind` | `gradient-wind` / `geostrophic` |
 
 ## 4. Wiring, factory and existing code (Phase 1 and Phase 3)
@@ -458,9 +479,9 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 
 | Phase | Work | Effort |
 |---|---|---|
-| 0. Spikes | UFL `grad` of IC expressions through projection and `ufl.derivative` (for `ic-params`); `ufl.perp`, `atan2`, `tanh` in TSFC; compile time against the number of Fourier modes; short runs to fix every *(P0)* default | 1 d |
+| 0. Spikes | Done except the Firedrake run (check D), see `plans/thermal-sw-initial-conditions-phase0-results.md`; the short runs (check E) move to Phase 2 | 1 d |
 | 1. Shared pieces | §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` on every existing TSWE IC; regression check at ζ = 0 | 1–1.5 d |
-| 2. New cases | §3.1 0.75 d, §3.2 0.75 d, §3.3 0.5 d (pulse and plane wave), §3.4 0.75 d, §3.5 0.5 d | 3.25 d |
+| 2. New cases | §3.1 0.75 d, §3.2 0.75 d, §3.3 0.5 d (pulse and plane wave), §3.4 0.75 d, §3.5 0.5 d; short runs confirming the Phase 0 defaults (check E) | 3.25 d |
 | 3. Tests | §6, without the §4a tests | 1–1.5 d |
 | 4. Docs, examples | §5 | 0.5–1 d |
 | 5. `ic-params` bounds | §4a: default bounds hook, workflow changes, shared start-point check, example, tests, doc corrections | 0.75–1 d |
