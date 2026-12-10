@@ -82,8 +82,11 @@ quadrature point of a point space. Its operands are
   shared by all points (or vector-valued expressions, which are evaluated per point).
 
 The batch over the points is `jax.jit(jax.vmap(f))`, built once per function and cached
-({py:class}`~dimswe.ml.kernels.PointwiseKernels`), so rebuilding forms does not recompile. Each rank
-evaluates only its own points.
+({py:class}`~dimswe.ml.kernels.PointwiseKernels`), so rebuilding forms does not recompile. The
+operators of one form are evaluated together in one jitted function, and forms with the same
+operators (the same residual at every Runge–Kutta stage) share that function, so it is compiled
+once; compiled programs are also kept on disk for later runs (see {doc}`../getting_started`). Each
+rank evaluates only its own points.
 
 Firedrake evaluates an external operator on every assembly of a form that contains it, and a time
 step assembles many forms with the same operators, or with operators of the same features (the

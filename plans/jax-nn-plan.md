@@ -869,7 +869,7 @@ Asked for:
 
 ## 10. Performance follow-ups (after correctness)
 
-**Status: three passes implemented and profiled (steady hessp 102.7 → 9.9 s on 4 ranks).**
+**Status: three passes implemented and profiled (steady hessp 102.7 → 9.9 s on 4 ranks); fourth pass (shared and cached compilation) implemented, not yet profiled.**
 
 - *Operator cache* (`dimswe/ml/operator_cache.py`). Each point space has an `OperatorCache` with
   two levels. Features are interpolated once per tuple of feature expressions, shared by every
@@ -947,15 +947,34 @@ Asked for:
     (λ̇ increment about 20 ms, Hessian increment about 10 ms, SOA stage about 6 ms) than in the
     forward pass (about 1.1 ms), because they evaluate nested `jax.grad` derivatives up to third
     order.
-- Candidate next steps, in order of expected payoff:
-  - Derivatives from one forward pass: inside a fused evaluation, compute every partial
-    derivative of one base function together (Taylor mode via `jax.experimental.jet`, or
-    `jax.jacfwd` of `jax.jacrev` per point) instead of one nested `jax.grad` per operator. This
-    targets the 10-20 ms second-order evaluations.
-  - JAX's persistent compilation cache (`jax_compilation_cache_dir`) for the fused functions, to
-    cut the first-call setup on repeated runs. Nothing configures it yet.
-  - Profile `optimize_nn_physics.cfg` with `workflows/profile_hvp.py`; it has three rate
-    operators per point space instead of two energy derivatives.
+- *Fourth pass*:
+  - **Derivatives from one forward pass: tried, not adopted.** In a benchmark (JAX 0.12.1, CPU,
+    MLP 2-32-32-1, 4000 points), the value and all 9 partials up to third order took 3.07 ms as
+    separate nested-JVP functions in one jit, 3.39 ms from derivative tensors (nested `jacfwd`
+    restricted to the differentiated features, primal shared), 2.89 ms with
+    `grad`/`hessian`/`jacfwd(hessian)`, and 4.80 ms with `jax.experimental.jet` along 4
+    directions. XLA already shares the common work of the separately traced partials, so no
+    variant gains more than about 6%. The second-order evaluations cost what their arithmetic
+    costs: a λ̇-like set (4 third partials, 3 second partials, 3 weight-JVPs of second partials)
+    is about 7-9 forward passes.
+  - **Compilation shared within a run** (`pointwise_operator.shared_jit`). Every
+    `FusedEvaluation` and `ParameterGradient` built its own jitted closure, so the same form at
+    every RK stage was traced and compiled again (0.1-0.5 s per program in the benchmark). Their
+    jitted functions are now shared by signature: per operator its `PointwiseKernels` (canonical,
+    compared by identity), vmap `in_axes` and feature group (or weight uses), so they compile once
+    per signature and input shape.
+  - **Persistent compilation cache** (`dimswe/ml/jax_setup.py`). On by default in
+    `~/.cache/dimswe/jax` (`$XDG_CACHE_HOME`), `DIMSWE_JAX_COMPILATION_CACHE=<dir>` or `=0`; a
+    directory already given to JAX wins. The minimum compile time to cache drops from JAX's 1 s
+    to 0 (unless `JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS` is set), since DIMSWE's programs
+    compile in less. In the benchmark, a first call went from 0.79 s to 0.20 s in the second run.
+    Entries are per rank-local shape, so a different mesh or rank count compiles again. Without
+    `JAX_COMPILATION_CACHE_MAX_SIZE` (and `filelock`) JAX does not lock the directory; a rank that
+    reads an entry being written warns and recompiles.
+  - Not yet re-profiled. What it can save is bounded by the first-call compilation share:
+    hessp's 67 s setup minus 4.6 s of form and solver construction (which also includes TSFC).
+- Next: profile `optimize_nn_physics.cfg` with `workflows/profile_hvp.py`; it has three rate
+  operators per point space instead of two energy derivatives.
 
 Asked for:
 

@@ -36,6 +36,17 @@ the process: with `taskset -c 0` the same run used one core. So with several MPI
 rank to its own cores (Open MPI `mpiexec --bind-to core`, checked with `--report-bindings`; MPICH
 `mpiexec -bind-to core`), so the ranks' JAX threads do not compete for the same cores.
 
+Compiling the networks' fused evaluations and weight gradients takes 0.1-0.5 s per program, a
+large part of the first gradient and Hessian-vector product of a run. DIMSWE therefore turns on
+JAX's persistent compilation cache: compiled programs are kept in `~/.cache/dimswe/jax` (under
+`$XDG_CACHE_HOME` if set), and later runs with the same networks, meshes and number of ranks load
+them instead. `DIMSWE_JAX_COMPILATION_CACHE=<directory>` moves the cache, and
+`DIMSWE_JAX_COMPILATION_CACHE=0` turns it off. A directory already given to JAX
+(`JAX_COMPILATION_CACHE_DIR`) is used as is. The cache is never pruned; delete the directory to
+clear it, or bound it with JAX's `JAX_COMPILATION_CACHE_MAX_SIZE` (bytes, needs the `filelock`
+package, which also locks the cache between MPI ranks). Without that lock, a rank that reads an
+entry another rank is still writing gets a warning and compiles the program itself.
+
 ## Running a model
 
 Every run is described by a YAML configuration file (cfg); every block and key is listed in

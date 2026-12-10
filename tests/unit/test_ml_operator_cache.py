@@ -257,6 +257,31 @@ def test_fused_evaluation_matches_single_operators(s):
         assert np.allclose(got, operator._compute_values(), rtol=1e-12, atol=1e-12)
 
 
+def test_fused_evaluations_of_equal_structure_share_one_jitted_function(s):
+    """The same form at different operands (as at every RK stage) compiles one JAX function."""
+    from firedrake import replace
+
+    from dimswe.ml.pointwise_operator import FusedEvaluation, ParameterGradient
+
+    F, _ = forms(s)
+    stage_residual = replace(F, {s.u: s.u + 0.1 * s.du})
+    second, stage = (expand_derivatives(derivative(derivative(form, s.u, s.du), s.u, s.du2))
+                     for form in (F, stage_residual))
+    fused = []
+    for form in (second, stage):
+        operators = sorted(extract_type(form, ExternalOperator), key=lambda op: op.count())
+        fused.append(FusedEvaluation(operators))
+    assert fused[0]._jax_function() is fused[1]._jax_function()
+    for evaluation in fused:
+        for operator, got in zip(evaluation.operators, evaluation.values()):
+            assert np.allclose(got, operator._compute_values(), rtol=1e-12, atol=1e-12)
+    assert not np.allclose(fused[0].values()[0], fused[1].values()[0])
+    # the weight pullbacks of the two functionals are shared in the same way
+    v = Function(s.V).interpolate(s.x + s.y)
+    gradients = [ParameterGradient(replace(form, {form.arguments()[0]: v}), [s.theta]) for form in (second, stage)]
+    assert gradients[0]._pullback_function() is gradients[1]._pullback_function()
+
+
 def test_get_weights_is_cached_until_written(s, monkeypatch):
     """get_weights gathers the weights once per write (the gather is a collective)."""
     import dimswe.ml.weights as weights_module

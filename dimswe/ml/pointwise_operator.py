@@ -308,6 +308,30 @@ class PointwiseJaxOperator(JaxOperator):
         return dot(jacobian, direction)
 
 
+#: Jitted fused evaluations and pullbacks, by signature (see shared_jit).
+_SHARED_JITS = {}
+
+
+def shared_jit(signature, make):
+    """Return the jitted function for a signature, created by make() on first use.
+
+    A signature lists, per operator, its PointwiseKernels (canonical objects, cached by the
+    kernels that derive them, so equal operators have the same one), its vmap in_axes and how
+    the evaluation uses it. Forms that differ only in their operands, such as the same residual
+    at every RK stage or in every LieSplit substep, then share one jitted function, which JAX
+    traces and compiles once per input shape instead of once per form. Each compilation takes
+    0.1-0.5 s (plans/jax-nn-plan.md section 10). Kernels are compared by identity.
+
+    Args:
+        signature: hashable description of the function.
+        make: builds the jitted function.
+    """
+    function = _SHARED_JITS.get(signature)
+    if function is None:
+        function = _SHARED_JITS[signature] = make()
+    return function
+
+
 class FusedEvaluation:
     """Evaluate a fixed list of operators together: one cache check and one jitted JAX call.
 
@@ -340,17 +364,24 @@ class FusedEvaluation:
         self._function = None
 
     def _jax_function(self):
-        """The jitted function (zs, vectors) -> tuple of every operator's values at the points."""
+        """The jitted function (zs, vectors) -> tuple of every operator's values at the points.
+
+        Shared by every FusedEvaluation with the same signature (see shared_jit), such as the same
+        form at every RK stage, so that it is traced and compiled once per run.
+        """
         if self._function is None:
-            specs = [(operator.kernels.pointwise, (0,) + operator.vector_in_axes, group)
-                     for operator, group in zip(self.operators, self.group_of)]
+            specs = tuple((operator.kernels, (0,) + operator.vector_in_axes, group)
+                          for operator, group in zip(self.operators, self.group_of))
 
-            def fused(zs, vectors):
-                """All operators at the points, one vmap each."""
-                return tuple(jax.vmap(pointwise, in_axes=in_axes)(zs[group], *vector)
-                             for (pointwise, in_axes, group), vector in zip(specs, vectors))
+            def make():
+                """Jit the fused evaluation of these specs."""
+                def fused(zs, vectors):
+                    """All operators at the points, one vmap each."""
+                    return tuple(jax.vmap(kernels.pointwise, in_axes=in_axes)(zs[group], *vector)
+                                 for (kernels, in_axes, group), vector in zip(specs, vectors))
+                return jax.jit(fused)
 
-            self._function = jax.jit(fused)
+            self._function = shared_jit(('fused', specs), make)
         return self._function
 
     def compute(self):
@@ -516,21 +547,24 @@ class ParameterGradient:
     def _pullback_function(self):
         """The jitted gradient of sum_i <cotangent_i, N_i> with respect to every weights vector."""
         if self._pullback is None:
-            specs = [(self.operators[index].kernels.pointwise, (0,) + self.operators[index].vector_in_axes, uses)
-                     for index, uses in self.terms]
+            specs = tuple((self.operators[index].kernels, (0,) + self.operators[index].vector_in_axes,
+                           tuple(uses)) for index, uses in self.terms)
 
-            def total(weights, data):
-                """sum over the terms of the cotangent-weighted operator values."""
-                result = 0.0
-                for (pointwise, in_axes, uses), (cotangent, z, vector) in zip(specs, data):
-                    vector = list(vector)
-                    for w, k in uses:
-                        vector[k] = weights[w]
-                    values = jax.vmap(pointwise, in_axes=in_axes)(z, *vector)
-                    result = result + jnp.sum(cotangent * values)
-                return result
+            def make():
+                """Jit the gradient of the cotangent-weighted sum of these specs."""
+                def total(weights, data):
+                    """sum over the terms of the cotangent-weighted operator values."""
+                    result = 0.0
+                    for (kernels, in_axes, uses), (cotangent, z, vector) in zip(specs, data):
+                        vector = list(vector)
+                        for w, k in uses:
+                            vector[k] = weights[w]
+                        values = jax.vmap(kernels.pointwise, in_axes=in_axes)(z, *vector)
+                        result = result + jnp.sum(cotangent * values)
+                    return result
+                return jax.jit(jax.grad(total))
 
-            self._pullback = jax.jit(jax.grad(total))
+            self._pullback = shared_jit(('pullback', specs), make)
         return self._pullback
 
     def compute(self):
