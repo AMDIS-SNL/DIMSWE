@@ -1,10 +1,12 @@
 # Phase 0 results (TODO-optimization-backends.md, section 9)
 
-Status: run on 2026-12-09 in a workspace **without Firedrake or MPI**: serial PETSc/petsc4py
-3.26.2 built from PyPI, `rol-python` 2026.11.09.dev1945, JAX 0.12.1, optax 0.2.9, `soap-jax`
-0.2.2 (commit `a7c92f1`), `optax-shampoo` 0.0.6, Python 3.13. The raw output is in
-`results/*.json`. The checks that need Firedrake or several ranks are still to run (bottom of this
-file).
+Status: the TAO, PyROL and optax spikes ran on 2026-12-09 in a workspace **without Firedrake or
+MPI**: serial PETSc/petsc4py 3.26.2 built from PyPI, `rol-python` 2026.11.09.dev1945, JAX 0.12.1,
+optax 0.2.9, `soap-jax` 0.2.2 (commit `a7c92f1`), Python 3.13. Shampoo was re-run on 2026-12-10
+with Google Research's optax Shampoo (commit `cd1487a`, flax 0.12.12, chex 0.1.92), replacing
+`optax-shampoo` 0.0.6. The raw output is in `results/*.json`. `spike_firedrake_shared.py` was run
+in the Firedrake `main` environment, serial and on 2 ranks (its output is quoted below). The
+2-rank TAO and PyROL runs are still to do (bottom of this file).
 
 The test problem throughout is a 20-variable diagonal quadratic with condition number 100 (and a
 bounded variant with about a third of the bounds active), standing in for `ReducedProblem`. It
@@ -22,7 +24,9 @@ checks the APIs and the plumbing; it says little about performance on PDE-constr
 | PyROL settings | key paths take effect; `ParameterList.unused` is no use for validation | validate keys ourselves |
 | optax | float64, projected Adam, `partition`, `projection_box`, schedules all work; `lbfgs` works through the `pure_callback` wrapper | none |
 | SOAP | runs in float64, about 500× lower loss than Adam on a Kronecker-structured problem; first step is zero; `weight_decay` defaults to 0 | fix the plan's default; `xtol` must ignore the zero first step |
-| Shampoo (`optax-shampoo`) | broken on current JAX, and not a small patch | replace the package (as already intended) |
+| Shampoo (`optax-shampoo`) | broken on current JAX, and not a small patch | replaced by Google Research's code |
+| Shampoo (Google Research `scalable_shampoo/optax`) | fails under float64 as is; works after a mechanical patch (float32 state → `_state_dtype()`); with Kronecker factors and inverse square roots, more than 1e6× lower loss than SOAP | vendor the patched copy; DIMSWE's own Shampoo defaults |
+| Firedrake shared (R spaces, fields, memo) | all pass on 2 ranks; **R values are owned by rank 0** | none: section 3.6 holds, and `ReducedVecMap` can alias R values |
 
 ## TAO (`spike_tao.py`)
 
@@ -131,26 +135,74 @@ checks the APIs and the plumbing; it says little about performance on PDE-constr
   plan's reason for unflattening the weights. It also means the optax loop's `xtol` step test
   must not fire on a zero first step: skip the step test at iteration 0, or for the first
   `precondition_frequency` steps.
-- **`optax-shampoo` 0.0.6 is broken on current JAX.** It calls `jax.tree_map`, which JAX 0.12 has
-  removed. With `jax.tree_map` and friends shimmed back, it fails inside its matrix inverse-root
-  `while_loop` with a bool/float64 carry mismatch under x64. Fixing that means porting the code,
-  not a one-line patch, which supports replacing the package.
+- **`optax-shampoo` 0.0.6 is broken on current JAX** (first run, spike commit `31d54b4`). It calls
+  `jax.tree_map`, which JAX 0.12 has removed. With `jax.tree_map` and friends shimmed back, it
+  fails inside its matrix inverse-root `while_loop` with a bool/float64 carry mismatch under x64.
+- **Google Research's Shampoo replaces it.** The source is `scalable_shampoo/optax/
+  distributed_shampoo.py` in `google-research/google-research` (Apache-2.0), tested at commit
+  `cd1487a` (7 December 2026). It is an optax `GradientTransformation` and needs only `flax.struct`,
+  `chex` and `optax`, plus its sibling `quantization_utils.py`. The neighbouring
+  `scalable_shampoo/jax/shampoo.py` is built on `flax.optim`, which Flax removed, so it is not
+  usable. Upstream imports as `scalable_shampoo.optax...` and isn't published on PyPI, so it has to
+  be vendored.
+- **Upstream fails under float64.** It hardcodes `jnp.float32` for its statistics,
+  preconditioners and momentum, and uses `jnp.float32` as its "not quantized" sentinel, while it
+  computes the inverse p-th root in float64 when `jax_enable_x64` is on. The first update then
+  fails in a `lax.cond` ("float32[8,8] vs float64[8,8]"). `patch_shampoo.py` fetches the pinned
+  commit and replaces all 48 `jnp.float32` (45 + 3) in the two files with `_state_dtype()`, which
+  returns float64 under x64 and float32 otherwise. The patched code runs with float64 state. With
+  x64 off it is upstream unchanged. With x64 on it follows upstream's float32 path to 1.7e-5
+  relative over the first 3 steps (1.2e-4 over 10, while the loss transiently rises to about 1e3).
+- **Float64 matters for Shampoo.** After 20 steps with upstream's shape handling, the 32×32
+  statistic's eigenvalues span 8e-7 to 1.7e10 in float64; in float32 the smallest is −176. A
+  float32 statistic stops being positive semidefinite, which makes inverse roots unreliable.
+- **Settings matter more than for SOAP.** On the same Kronecker problem and learning-rate sweep,
+  1,000 iterations:
+
+  | settings | best loss/f0 |
+  |---|---|
+  | upstream defaults (SGD grafting) | diverges at every swept rate: SGD grafting gives each layer plain SGD's step length, so it needs lr < 2/λmax ≈ 2.5e-6 here |
+  | upstream defaults, RMSprop grafting | 5.7e-2 (no better than Adam's 7.5e-2) |
+  | Kronecker factors, inverse square roots, Adagrad grafting, `beta2` 0.99 | **5.4e-11** (below 5e-8 for every rate from 0.1 to 0.01) |
+  | for comparison: SOAP / Adam | 1.5e-4 / 7.5e-2 |
+
+  Two settings make the difference. Upstream merges small dimensions into one vector up to
+  `merge_small_dims_block_size=4096`. So the (4, 8) weight became a 32-vector with one 32×32
+  full-matrix statistic, and no Kronecker factors were used. `best_effort_shape_interpretation=False`
+  keeps a 4×4 and an 8×8 factor. `exponent_override=2` then applies inverse square roots of the
+  factors in place of the default fourth roots. With the defaults' exponent and Kronecker factors,
+  RMSprop grafting reached 1.3e-3. This is one small problem; DIMSWE's defaults should be checked
+  again in the section 7.6 comparison run.
+
+## Firedrake shared checks (`spike_firedrake_shared.py`)
+
+Run by the project in the Firedrake `main` environment, serial and with `mpiexec -n 2`
+(`dimswe.ml.weights` was available). Everything passes on 2 ranks:
+
+- **1a. Scalar and mixed R Functions.** On 2 ranks, rank 0 owns each value (owned size 1) and
+  rank 1 owns none (owned size 0). `dat.global_data` gives the value on both ranks, for a scalar R
+  Function and for each component of a mixed R×3 Function.
+- **1b. Vector R (the weights).** A 37-entry weights Function is owned entirely by rank 0: owned
+  size and `dat.vec` local size are 37 on rank 0 and 0 on rank 1, and `global_data` has all 37 on
+  both. The `dimswe.ml.weights` round trip is exact on both ranks.
+- **1c. Assembled R cofunction (a gradient).** Rank 0 owns the value, rank 1 none, and
+  `global_data` gives the domain area 1.0 once on both ranks, not once per rank.
+- **1d. Field owned sizes.** CG1: 24 + 57 = 81 owned of 81; DG0: 64 + 64 = 128 of 128; `dat.vec`
+  local sizes match.
+- **1e. Owner rank.** R values are owned by **rank 0**, which is what section 3.6 assumes. So
+  `ReducedVecMap` can put the replicated entries on rank 0 and alias `dat.vec` for R Functions as
+  it does for fields. Writes still go through `data_wo` on every rank, as in `jax_physics`
+  `d48ca99`.
+- **2. Collective memo.** With a point that differs by 1e-12 on rank 1, per-rank memo decisions
+  disagree (`[True, False]`, the deadlock hazard), and `allreduce(LAND)` makes them agree
+  (`[False, False]`: every rank recomputes). The plan's collective memo works.
 
 ## Still to run (in the Firedrake `main` environment)
 
 | what | command | answers |
 |---|---|---|
-| R-space ownership, `global_data`, field owned sizes, R cofunction values, owner rank | `python spike_firedrake_shared.py` and `mpiexec -n 2 python spike_firedrake_shared.py` | Shared 1a–1e |
-| collective memo with a point that differs on one rank | same, on 2 ranks | Shared 2 |
 | section 3.6 layout with TAO (`blmvm`, `bntr`) on 2 ranks | `mpiexec -n 2 python spike_tao.py` | TAO 3.6 |
 | PETSc-backed ROL vector, Lin-More SPMD on 2 ranks | `mpiexec -n 2 python spike_pyrol.py` | PyROL 1/4 in parallel |
 | TAO and PyROL with Firedrake's own PETSc | `python spike_tao.py`, `python spike_pyrol.py` | confirms the above |
 
 `bash run_spikes.sh mpi` runs all of these.
-
-One point to watch, from the `jax_physics` branch (commit `d48ca99`): on Firedrake `main` an R
-value is owned by **one** rank, with ghost copies elsewhere, and `dat.data_ro` is empty on the
-other ranks. Section 3.6 puts replicated entries on rank 0. Shared 1e reports which rank owns
-them. If it isn't rank 0, `ReducedVecMap` must copy R values in and out (it already plans to,
-through `to_vec`/`from_vec`) rather than alias `dat.vec`. Writes must take `data_wo` on every
-rank, as `set_weights` does.

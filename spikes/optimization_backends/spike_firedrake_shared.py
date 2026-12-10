@@ -163,9 +163,22 @@ def check_collective_memo():
         "allreduce(LAND) decisions " + str(collectives) + " (agree: every rank recomputes)"
 
 
+def firedrake_version():
+    """Best-effort Firedrake version string: package metadata, then the module attribute, else '?'.
+
+    Firedrake ``main`` has no ``__version__`` attribute, so the installed distribution's metadata
+    is tried first.
+    """
+    import importlib.metadata as md
+    try:
+        return md.version("firedrake")
+    except md.PackageNotFoundError:
+        import firedrake
+        return getattr(firedrake, "__version__", "?")
+
+
 if __name__ == "__main__":
-    import firedrake
-    report.add("Shared", "environment", INFO, "Firedrake " + getattr(firedrake, "__version__", "?") + ", ranks=" + str(COMM.size))
+    report.add("Shared", "environment", INFO, "Firedrake " + firedrake_version() + ", ranks=" + str(COMM.size))
     report.run("Shared 1a", "scalar and mixed R Functions: ownership, global_data", check_scalar_and_mixed_r)
     report.run("Shared 1b", "vector R (weights) Function: ownership, round trip", check_vector_r_weights)
     report.run("Shared 1c", "assembled R cofunction (gradient) per rank", check_r_cofunction)

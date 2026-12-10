@@ -1,8 +1,10 @@
 # Plan: optimization backends for DIMSWE (SciPy, TAO, PyROL, optax)
 
-Status: Phase 0 partly done (2026-12-09): the TAO, PyROL and optax spikes ran outside Firedrake;
-results and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md`, and the
-Firedrake/MPI checks are still to run (§9). No backend code yet. Drafted 2026-12-09. This plan replaces
+Status: Phase 0 mostly done (2026-12-10). The TAO, PyROL and optax spikes ran outside Firedrake,
+and the Firedrake shared checks ran in the Firedrake `main` environment on 1 and 2 ranks. Results
+and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md`. The 2-rank TAO
+and PyROL runs are still to do (§9). Shampoo now comes from Google Research's
+`scalable_shampoo/optax`, vendored with a float64 patch (§7.6). No backend code yet. Drafted 2026-12-09. This plan replaces
 `plans/tao-backend-plan.md` and `plans/pyrol-backend-plan.md`. The optax backend is new here;
 there was no earlier plan for it.
 
@@ -35,8 +37,9 @@ there was no earlier plan for it.
 - `rol-python` and `optax` are installed only in dedicated CI jobs (§10, decided in review).
 - The `ic-field` target gets bounds on IC components, for example h ≥ 0 (§8.2, decided in review).
 - optax defaults to `adam` (decided in review).
-- optax also offers Shampoo (`optax-shampoo`) and SOAP (`SOAP_JAX`) for the network weights, as
-  optional, experimental methods (§7.6, requested in review).
+- optax also offers Shampoo (Google Research's distributed Shampoo, vendored) and SOAP
+  (`SOAP_JAX`) for the network weights, as optional, experimental methods (§7.6, requested in
+  review).
 - A new workflow target, `coeffs+ic-field`, trains an IC field together with model coefficients and
   NN weights (§8.3, decided in review).
 - The steady Tikhonov term uses an L2 norm on DG0 field coefficients (§8.4, decided in review).
@@ -92,8 +95,8 @@ dimswe/optimize_optax.py    new: optax                  (serial; optional extra 
     momentum), learning-rate schedules, gradient clipping, and different optimizers per
     parameter group (for example Adam on the weights and a smaller rate on the scalar
     coefficients), plus an L-BFGS with a zoom line search. Optionally it also brings the
-    Kronecker-factored preconditioned methods Shampoo (`optax-shampoo`) and SOAP (`SOAP_JAX`) for
-    the network weights (§7.6).
+    Kronecker-factored preconditioned methods Shampoo (Google Research's, vendored) and SOAP
+    (`SOAP_JAX`) for the network weights (§7.6).
 - **HVPs everywhere they are consumed.** Since `TODO-jax-nn.md` §8, `reduced_problem` always passes
   `full_hessp`, network weights included (`optimize.py:993-998`). TAO's and PyROL's Newton methods
   can therefore train network weights. optax uses no HVPs, Shampoo and SOAP included.
@@ -102,7 +105,7 @@ dimswe/optimize_optax.py    new: optax                  (serial; optional extra 
   - petsc4py 3.26 (TAO);
   - the `rol-python` `2026.11.9.dev1945` wheel (checked when the PyROL plan was drafted);
   - the optax documentation (latest);
-  - the `optax-shampoo` PyPI page and the `SOAP_JAX` README.
+  - Google Research's `scalable_shampoo` sources (commit `cd1487a`) and the `SOAP_JAX` README.
 
   Every runtime assumption is collected in the Phase 0 spikes (§9).
 
@@ -313,6 +316,9 @@ always present with Firedrake.
   distributed segments, and **on rank 0 only**, the free entries of the replicated segments
   (coefficients, NN weights, IC parameters). A replicated entry then counts once in every PETSc
   dot product and norm.
+  - Phase 0 (Shared 1e) confirmed that Firedrake `main` puts R values on rank 0, with owned size
+    0 on the other ranks, so an R Function's `dat.vec` already has this layout and can be aliased.
+    Writes still take `data_wo` on every rank.
   - Distributed `dat.data` holds owned dofs only (`numpy_helpers.py`), so the local sizes add up to
     the true global size.
 - Precomputed index arrays give three operations:
@@ -564,7 +570,7 @@ optax's `lbfgs` and `scale_by_zoom_linesearch` need `value`, `grad` and `value_f
 | `rmsprop` | `optax.rmsprop(lr, ...)` | projection | |
 | `sgd` | `optax.sgd(lr, momentum, nesterov)` | projection | |
 | `lbfgs` | `optax.lbfgs(memory_size=10)` with the zoom line search | no | needs §7.4 |
-| `shampoo` | distributed Shampoo from `optax-shampoo`, on the weights | projection | optional, §7.6 |
+| `shampoo` | `distributed_shampoo` from the vendored Google Research copy, on the weights | projection | optional, §7.6 |
 | `soap` | `soap_jax.soap`, on the weights | projection | optional, §7.6 |
 
 Method keyword arguments come from `backend_options['kwargs']`. The learning rate is in **reduced,
@@ -577,18 +583,33 @@ precondition with them. SOAP runs Adam in the eigenbasis of Shampoo's preconditi
 optax, and they cost one forward and one adjoint per iteration, like Adam.
 
 - **Packages.** Both are lazy, optional imports behind a new extra, separate from `optax`:
-  - **Shampoo:** `optax-shampoo` on PyPI. It is the Google Research distributed Shampoo (Apache-2.0),
-    and its last release is 0.0.6 from October 2022, marked alpha, with one maintainer.
+  - **Shampoo:** Google Research's distributed Shampoo, `scalable_shampoo/optax/distributed_shampoo.py`
+    in `google-research/google-research` (Apache-2.0). It isn't on PyPI, so it is vendored as
+    `dimswe/third_party/scalable_shampoo/`: `distributed_shampoo.py`, `quantization_utils.py`, the
+    license, and an `UPSTREAM.txt` with the commit and the patch. Phase 0 tested commit `cd1487a`
+    (7 December 2026).
+    - Not `optax-shampoo` 0.0.6, a 2022 repackaging of the same code, which doesn't run on current
+      JAX (Phase 0). Not `scalable_shampoo/jax/shampoo.py` either: it is built on `flax.optim`,
+      which Flax removed.
+    - **Float64 patch.** Upstream hardcodes `jnp.float32` for its statistics, preconditioners and
+      momentum, and as its "not quantized" sentinel, while it computes inverse roots in float64
+      under x64. So under DIMSWE's x64 the first update fails. The patch replaces every
+      `jnp.float32` with `_state_dtype()`, which returns float64 under x64 (float32 otherwise, so
+      it is upstream unchanged with x64 off). The vendored copy is produced by
+      `spikes/optimization_backends/patch_shampoo.py` (moved to `dimswe/third_party/` in Phase 3d),
+      so a later upstream commit is re-vendored by rerunning it. Vendoring also turns upstream's
+      absolute `scalable_shampoo.optax.quantization_utils` import into a relative one.
+    - It needs `flax` (only `flax.struct`) and `chex`, which go into the extra. It is imported
+      lazily, so DIMSWE without the extra is unaffected.
   - **SOAP:** `SOAP_JAX` (MIT), an unofficial port of the PyTorch reference implementation. It is not
-    on PyPI, so it is installed from git, pinned to a commit. Its 2026-01-09 update changed the
-    optimizer's results (a fix to stale EMA updates), so pin a commit after that fix and record it.
-  - Neither page documents the full API, so Phase 0 confirms the import names, the signatures, and
-    that each returns an optax `GradientTransformation`.
-  - `pyproject.toml`: `optax-precond = ["optax-shampoo==0.0.6", "soap-jax @ git+https://github.com/haydn-jones/SOAP_JAX@<commit>"]`.
+    on PyPI, so it is installed from git, pinned to commit `a7c92f1` (`soap-jax` 0.2.2, July 2026).
+    That commit is after the 2026-01-09 fix to stale EMA updates and also fixes float64 parameters.
+  - Phase 0 confirmed the import names and signatures; both return an optax `GradientTransformation`.
+  - `pyproject.toml`: `optax-precond = ["flax", "chex", "soap-jax @ git+https://github.com/haydn-jones/SOAP_JAX@a7c92f1"]`.
     A direct git reference can't go into a package published on PyPI. If DIMSWE is published, SOAP
-    moves to a vendored copy (below).
-  - If a package doesn't import, its method is missing from `OPTAX_METHODS.known`, and validation
-    names the extra to install.
+    is vendored the same way as Shampoo.
+  - If `soap_jax`, or Shampoo's `flax`/`chex`, doesn't import, that method is missing from
+    `OPTAX_METHODS.known`, and validation names the extra to install.
 - **Weights in their layer shapes.** Kronecker factors need the weight *matrices*. On a flat 1-D
   vector, Shampoo reduces to a diagonal method, and SOAP (with `precondition_1d: false`) to plain
   Adam. So for these two methods, each `weights:<block>` segment of the pytree (§7.2) is unflattened
@@ -610,12 +631,25 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
     uses 0.01). A nonzero value
     is decoupled decay towards 0, with the same rule as `adamw`: it can't be combined with
     `optimizer.weight_decay` (§6).
-  - Shampoo's preconditioner settings (block size, preconditioning steps, grafting, statistics
-    precision) go through `backend_options['kwargs']`, along with SOAP's `precondition_frequency` and
-    `precondition_1d`.
-  - Both packages are written for float32/bfloat16 training at scale. Under DIMSWE's x64, Phase 0
-    checks that they run in float64, with no silent downcast in the matrix root or the
-    eigendecomposition.
+  - **Shampoo defaults are DIMSWE's own, not upstream's** (Phase 0, on a Kronecker-structured
+    two-layer problem):
+    - `best_effort_shape_interpretation: false`: a Kronecker factor per weight dimension. Upstream
+      merges small dimensions (up to 4096), so a 4×8 weight becomes one 32-vector with a single
+      full-matrix statistic and no Kronecker structure.
+    - `exponent_override: 2`: inverse square roots of the factors, not upstream's fourth roots.
+    - `graft_type: ADAGRAD`: upstream's default SGD grafting gives each layer plain SGD's step
+      length, so it needs lr < 2/λmax and diverged at every rate tried.
+    - `beta2: 0.99`, `start_preconditioning_step: 1`, `preconditioning_compute_steps: 1` (the
+      factors are at most a few 32×32 matrices), `block_size: 128`, `weight_decay: 0`.
+
+    With these, Shampoo reached 5e-11 of the initial loss in 1,000 iterations, against 1.5e-4 for
+    SOAP, 7.5e-2 for Adam, and 5.7e-2 for Shampoo with upstream's defaults (RMSprop grafting). The
+    comparison run below re-checks them on DIMSWE's losses.
+  - Other Shampoo settings go through `backend_options['kwargs']` (`graft_type` by name), along
+    with SOAP's `precondition_frequency` and `precondition_1d`.
+  - Float64 (Phase 0): SOAP at `a7c92f1` runs in float64 as is. Shampoo runs in float64 after the
+    patch. In float32 its statistic lost positive semidefiniteness on the test problem (smallest
+    eigenvalue −176 against a largest of 1.7e10), which float64 avoids.
 - **Stopping and result.** As for the other first-order optax methods: projected-gradient `gtol`,
   `stalled` with patience, the best iterate returned.
 - **Cost.** The networks are small (for example `hidden: [32, 32]`), so the factors are at most a few
@@ -624,10 +658,8 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
   DIMSWE's losses are deterministic and full-batch, and their benefit there is unknown. They are
   added as experimental methods and judged by a `compare_optimizers.py` run on the NN Hamiltonian twin
   against `adam`, L-BFGS-B and TAO `bntr`.
-- **Fallback.** If `optax-shampoo` doesn't import with current JAX/optax (it is from 2022 and may
-  pull old `flax`/`chex` APIs), vendor a pinned copy of the upstream `distributed_shampoo.py` under
-  `dimswe/third_party/` with its license and a note of the upstream commit, or drop `shampoo` and keep
-  `soap`.
+- **Fallback.** If a later JAX/optax/flax breaks the vendored Shampoo, re-vendor a newer upstream
+  commit with the patch script. If that fails too, drop `shampoo` from `known` and keep `soap`.
 
 ## 8. Workflows and config (Phase 4)
 
@@ -823,10 +855,11 @@ equally whatever its size, so the term depends on the mesh. As decided in review
 
 The spikes are in `spikes/optimization_backends/` (`bash run_spikes.sh mpi` runs them all), with
 the results in `RESULTS.md` there. Done outside Firedrake: TAO 1–6, PyROL 1–6 (serial), optax 1–6.
-Still to run in the Firedrake environment: Shared 1–2, and the 2-rank TAO and PyROL runs. Phase 0
-also found that `optax-shampoo` 0.0.6 doesn't run on current JAX (`jax.tree_map` is gone, and
-with that shimmed it fails in its matrix-root loop under float64), so §7.6 needs another Shampoo
-package. SOAP (`soap-jax` 0.2.2, commit `a7c92f1`) works in float64.
+Done in the Firedrake `main` environment, on 1 and 2 ranks: Shared 1–2 (all pass; R values are
+owned by rank 0). Still to run there: the 2-rank TAO and PyROL runs, and TAO/PyROL with
+Firedrake's own PETSc. For optax 6, `optax-shampoo` 0.0.6 doesn't run on current JAX, so Shampoo
+comes from Google Research's `scalable_shampoo/optax` with a float64 patch
+(`patch_shampoo.py`); SOAP (`soap-jax` 0.2.2, commit `a7c92f1`) works in float64 as is.
 
 **TAO**
 1. The petsc4py version, and that the listed types exist.
@@ -852,17 +885,20 @@ package. SOAP (`soap-jax` 0.2.2, commit `a7c92f1`) works in float64.
    (§7.4).
 4. `optax.partition` on the segment dict.
 5. `projection_box` with ±inf.
-6. `optax-shampoo` and `SOAP_JAX` with the project's JAX/optax: their import names and signatures,
-   that each returns a `GradientTransformation`, float64 throughout, and a run on a two-layer MLP
-   pytree.
+6. Shampoo (Google Research, patched) and `SOAP_JAX` with the project's JAX/optax: their import
+   names and signatures, that each returns a `GradientTransformation`, float64 throughout, and a
+   run on a two-layer MLP pytree.
 
 **Shared**
 1. R-space layout for coefficients and weights. On Firedrake `main` an R value is owned by one
    rank, with ghost copies elsewhere, and `dat.data_ro` is empty on the other ranks (`jax_physics`
    commit `d48ca99`); `dat.global_data` gives every rank the value. The spike checks that, which
    rank owns it (§3.6 puts replicated entries on rank 0, so `ReducedVecMap` copies rather than
-   aliases if it isn't rank 0), and that writes take `data_wo` on every rank.
-2. The collective memo with a point that differs on one rank only.
+   aliases if it isn't rank 0), and that writes take `data_wo` on every rank. **Done: rank 0 owns
+   every R value (scalar, mixed, the 37-entry weights, and an assembled R cofunction), and
+   `global_data` is correct on both ranks.**
+2. The collective memo with a point that differs on one rank only. **Done: per-rank decisions
+   disagree, and `allreduce(LAND)` makes every rank recompute.**
 
 ## 10. Testing
 
@@ -883,10 +919,11 @@ package. SOAP (`soap-jax` 0.2.2, commit `a7c92f1`) works in float64.
     reference.
   - optax (`importorskip("optax")`): every method, partitioned learning rates, projection, best
     iterate, and `adamw` + `weight_decay` rejected.
-  - Shampoo/SOAP (`importorskip` on each package), on a quadratic in a two-layer MLP parameter
-    pytree: convergence; layer shapes restored from the flat segment; non-weight segments routed to
-    `adam`; SOAP `weight_decay` defaults to 0; rejected with no trained network or a partially fixed
-    one; a missing package gives an error naming `optax-precond`.
+  - Shampoo/SOAP (`importorskip("flax")` for Shampoo, `importorskip("soap_jax")` for SOAP), on a
+    quadratic in a two-layer MLP parameter pytree: convergence; float64 state; layer shapes restored
+    from the flat segment; non-weight segments routed to `adam`; DIMSWE's Shampoo defaults applied;
+    SOAP `weight_decay` defaults to 0; rejected with no trained network or a partially fixed one; a
+    missing package gives an error naming `optax-precond`.
 - **Targets × backends (integration, through `optimize_params`):**
 
 | target | SciPy | TAO | PyROL | optax |
@@ -970,7 +1007,7 @@ package. SOAP (`soap-jax` 0.2.2, commit `a7c92f1`) works in float64.
 | 3a. TAO | §4; quadratic tests | 2 d |
 | 3b. PyROL | §5 (vector on the shared map, bounds, adapter, ParameterList, status test); quadratic tests | 2–3 d |
 | 3c. optax | §7.1–7.5; quadratic tests | 1.5–2 d |
-| 3d. Shampoo and SOAP | §7.6: optional imports, layer-shaped weights, default partition, tests, comparison example | 1 d |
+| 3d. Shampoo and SOAP | §7.6: vendored, patched Shampoo; optional SOAP import; layer-shaped weights; default partition; tests; comparison example | 1–1.5 d |
 | 4. Workflows | §8 for all backends; examples; integration matrix | 2 d |
 | 4b. Multi-stage runs | §8.1: `run_minimize_stages`, `restart`, validation, History/result.yaml, example, tests | 1 d |
 | 4c. IC bounds | §8.2: `ic_component_slices`, `ic_bounds`, projection, cellmin report, example, tests | 1 d |
@@ -999,9 +1036,10 @@ multi-stage runs, IC bounds, the combined target, the steady L2 term or Shampoo/
   rank unless silenced.
 - *optax `lbfgs`* depends on the `pure_callback` wrapper inside the line search. It is optional:
   the table can drop it.
-- *Shampoo/SOAP packages.* `optax-shampoo` has had no release since 2022, and `SOAP_JAX` is an
-  unofficial git-only port whose results changed in January 2026. Both are pinned, optional, and
-  have a fallback (vendoring, or dropping the method). Their benefit on full-batch PDE-constrained
+- *Shampoo/SOAP packages.* Shampoo is a vendored, patched copy of research code that isn't
+  released on its own, so DIMSWE maintains the float64 patch; the patch is mechanical and
+  scripted. `SOAP_JAX` is an unofficial git-only port whose results changed in January 2026. Both
+  are pinned and optional, and either method can be dropped. Their benefit on full-batch PDE-constrained
   losses is unproven, so they stay experimental until the comparison run shows otherwise.
 - *Stopping behaviour differs* between backends, so iteration counts won't match. Documented, and
   compared by final loss.

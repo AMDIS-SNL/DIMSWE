@@ -7,9 +7,9 @@
   "results": [
     {
       "item": "optax 6",
-      "check": "optax_shampoo and soap_jax import",
+      "check": "patched Shampoo and soap_jax import",
       "status": "PASS",
-      "detail": "jax 0.12.1; optax 0.2.9; optax_shampoo imports; soap_jax 0.2.2 imports"
+      "detail": "jax 0.12.1; optax 0.2.9; patched google-research distributed_shampoo (cd1487a) imports from third_party/scalable_shampoo/optax/distributed_shampoo.py; soap_jax 0.2.2 imports"
     },
     {
       "item": "optax 7.6",
@@ -36,16 +36,40 @@
       "detail": "first SOAP step size 0.0e+00; max |adam step k - soap step k+1| over 50 steps: 2.1e-08"
     },
     {
-      "item": "optax 6",
-      "check": "Shampoo on the Kronecker MLP problem, float64",
-      "status": "FAIL",
-      "detail": "AttributeError: module 'jax' has no attribute 'tree_map' |     _, final, dtypes = run_flat(make_optimizer(name, lr), loss, params0, maxiter, tol=0.0) /                        ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ / AttributeError: module 'jax' has no attribute 'tree_map'"
+      "item": "optax 7.6",
+      "check": "unpatched upstream Shampoo fails under x64",
+      "status": "PASS",
+      "detail": "upstream raises TypeError: The output of true_fun has type float32[8,8] but the corresponding output of false_fun has type float64[8,8], so the dtypes do not match."
     },
     {
       "item": "optax 7.6",
-      "check": "Shampoo with the removed jax.tree_* functions shimmed back",
-      "status": "FAIL",
-      "detail": "TypeError: while_loop body function carry input and carry output must have equal types, but they differ:\n\nThe input carry component state[5] has type bool[] but the corresponding output carry component has type float64[], so the dtypes do not match.\n\nRevise the function so that all output types match the corresponding input types. | Revise the function so that all output types match the corresponding input types. / -------------------- / For simplicity, JAX has removed its internal frames from the traceback of the following exception. Set JAX_TRACEBACK_FILTERING=off to include these."
+      "check": "patched Shampoo (float64) matches upstream (float32)",
+      "status": "PASS",
+      "detail": "relative loss difference, float64 patched vs float32 upstream: steps 0-2 max 1.7e-05, steps 0-9 max 1.2e-04; final losses 1188.26 / 1188.4"
+    },
+    {
+      "item": "optax 6",
+      "check": "Shampoo on the Kronecker MLP problem, float64 (recommended settings)",
+      "status": "PASS",
+      "detail": "loss/f0 after 1000 iterations per lr {0.3:1.1e-04, 0.1:3.3e-10, 0.03:4.9e-08, 0.01:5.4e-11, 0.003:8.1e-03}; best lr=0.01 loss/f0=5.4e-11; state dtypes ['float64']"
+    },
+    {
+      "item": "optax 7.6",
+      "check": "Shampoo with upstream defaults apart from grafting (reference)",
+      "status": "INFO",
+      "detail": "loss/f0 after 1000 iterations per lr {0.3:7.3e+00, 0.1:6.6e-01, 0.03:6.2e-02, 0.01:5.7e-02, 0.003:7.4e-02}; best lr=0.01 loss/f0=5.7e-02; state dtypes ['float64']"
+    },
+    {
+      "item": "optax 7.6",
+      "check": "Shampoo with upstream's default SGD grafting",
+      "status": "INFO",
+      "detail": "loss after 20 steps at lr 0.003: 3.81e+143 (f0 26)"
+    },
+    {
+      "item": "optax 7.6",
+      "check": "Shampoo statistics in float32 vs float64",
+      "status": "INFO",
+      "detail": "first statistic eigenvalues (min, max): float64 (8.14e-07, 1.68e+10); float32 (-1.76e+02, 1.68e+10)"
     }
   ]
 }

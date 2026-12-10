@@ -22,6 +22,10 @@ run() {
 }
 
 run python spike_optax.py
+# Shampoo comes from Google Research's repository, patched for float64 (needs git and network once)
+if [ ! -d third_party/scalable_shampoo ]; then
+    run python patch_shampoo.py --fetch
+fi
 run python spike_optax_precond.py
 run python spike_pyrol.py
 run python spike_tao.py

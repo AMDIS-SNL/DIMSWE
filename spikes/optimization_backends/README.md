@@ -11,7 +11,8 @@ check (labelled with the plan item it answers, for example `TAO 2`), and writes
 | `spike_tao.py` | TAO 1–6, sections 3.6, 4.2–4.4 | petsc4py (mpi4py for the parallel layout check) |
 | `spike_pyrol.py` | PyROL 1–6, sections 5.1, 5.3, 5.4 | `rol-python` (petsc4py for the PETSc-backed vector) |
 | `spike_optax.py` | optax 1–5, section 7.2 | `jax`, `optax`, `scipy` |
-| `spike_optax_precond.py` | optax 6, section 7.6 | `jax`, `optax`, `optax-shampoo` (+ `flax`, `chex`, `absl-py`), `soap-jax` |
+| `spike_optax_precond.py` | optax 6, section 7.6 | `jax`, `optax`, `flax`, `chex`, `soap-jax`, and the patched Shampoo from `patch_shampoo.py` |
+| `patch_shampoo.py` | section 7.6 | `git`: fetches Google Research's optax Shampoo at a pinned commit into `third_party/` (git-ignored) and patches it to keep its state in float64 |
 | `spike_firedrake_shared.py` | Shared 1–2 | Firedrake (run with `mpiexec -n 2`) |
 | `spike_common.py` | — | helpers: report, quadratic stand-in for `ReducedProblem`, C-level stdout capture |
 
@@ -25,7 +26,8 @@ In the project's Firedrake `main` environment, from this directory:
 ```bash
 pip install --pre rol-python            # PyROL
 pip install optax soap-jax@git+https://github.com/haydn-jones/SOAP_JAX@a7c92f1
-pip install optax-shampoo absl-py chex flax   # only for the Shampoo check
+pip install flax chex                   # Shampoo's dependencies (optax already brings chex)
+python patch_shampoo.py --fetch         # patched Shampoo into third_party/ (run_spikes.sh does this if missing)
 bash run_spikes.sh mpi                  # serial spikes, then the 2-rank ones
 ```
 
@@ -36,9 +38,9 @@ reported and skipped; the others still run.
 
 The results in `results/` come from a workspace without Firedrake or MPI (a serial PETSc 3.26.2
 built from PyPI, `rol-python` 2026.11.09.dev1945, JAX 0.12.1, optax 0.2.9). Still to run in the
-Firedrake environment:
+Firedrake environment (`spike_firedrake_shared.py` has been run there, serial and on 2 ranks;
+its results are in `RESULTS.md`):
 
-- `spike_firedrake_shared.py`, serial and `mpiexec -n 2` (Shared 1–2);
 - `mpiexec -n 2 python spike_tao.py` (section 3.6 layout with TAO);
 - `mpiexec -n 2 python spike_pyrol.py` (PETSc-backed ROL vector, SPMD);
 - `spike_tao.py` and `spike_pyrol.py` once more in serial, to confirm the results with
