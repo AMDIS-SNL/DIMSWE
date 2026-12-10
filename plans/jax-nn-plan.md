@@ -869,7 +869,7 @@ Asked for:
 
 ## 10. Performance follow-ups (after correctness)
 
-**Status: three passes implemented and profiled (steady hessp 102.7 → 9.9 s on 4 ranks); fourth pass (shared and cached compilation) implemented and profiled (first-call setup 92 → 62 s).**
+**Status: three passes implemented and profiled (steady hessp 102.7 → 9.9 s on 4 ranks); fourth pass (shared and cached compilation) implemented and profiled (first-call setup 92 → 62 s, 59 s with a warm disk cache).**
 
 - *Operator cache* (`dimswe/ml/operator_cache.py`). Each point space has an `OperatorCache` with
   two levels. Features are interpolated once per tuple of feature expressions, shared by every
@@ -975,8 +975,15 @@ Asked for:
     cache started empty): first-call setup obj 5.9 → 5.5 s, jac 18.7 → 13.5 s, hessp 67.1 →
     42.9 s, 91.7 → 61.9 s in all, from compiling each shared function once per run. Steady state
     unchanged within noise (obj 1.41, jac 4.55, hessp 10.17 s). Most of the remaining setup is
-    TSFC form compilation, plus 4.8 s of form and solver construction. A second run, which loads
-    the JAX programs from the disk cache, is not measured yet.
+    TSFC form compilation, plus 4.8 s of form and solver construction.
+  - Second run (JAX programs loaded from the disk cache): setup obj 5.6, jac 12.7, hessp
+    40.4 s, 58.7 s in all (−3.1 s). JAX's first-call overhead (first-call minus steady time of
+    the "jax operator" regions) went from about 0.6 s in jac and 5.0 s in hessp to 0.6 s and
+    2.8 s. What remains is tracing (not cached) and loading. So JAX is now about 3.5 s of the 59 s
+    setup; the rest is Firedrake's first assembly of each form (stage and increment self times
+    7-10 s above steady in each sweep, `setup second order` 4.7 s, observation sources 2 s),
+    even with warm TSFC caches. Reducing it further is a Firedrake/UFL-side question (form
+    preprocessing and kernel loading per process), not a learned-component one.
 - Next: profile `optimize_nn_physics.cfg` with `workflows/profile_hvp.py`; it has three rate
   operators per point space instead of two energy derivatives.
 
