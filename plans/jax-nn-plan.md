@@ -869,7 +869,7 @@ Asked for:
 
 ## 10. Performance follow-ups (after correctness)
 
-**Status: first pass implemented and profiled; second pass (operator replacement, vector feature interpolation) implemented, not yet re-profiled.**
+**Status: three passes implemented and profiled (steady hessp 102.7 → 9.9 s on 4 ranks).**
 
 - *Operator cache* (`dimswe/ml/operator_cache.py`). Each point space has an `OperatorCache` with
   two levels. Features are interpolated once per tuple of feature expressions, shared by every
@@ -934,11 +934,28 @@ Asked for:
     one jitted `jax.grad` of the cotangent-weighted sum.
   - `get_weights` remembers the gathered values with the Function's data version, so the
     collective gather runs once per write instead of once per evaluation.
-  - Not yet re-profiled.
-- Not done yet: profile `optimize_nn_physics.cfg` with
-  `workflows/profile_hvp.py`. If "jax operator evaluation" dominates, the next step is to
-  evaluate all partial derivatives of one base function in a single JAX call (one forward pass,
-  `jax.jacfwd`/`hessian` per point), with each operator reading its slice.
+  - Re-profiled (same job, 2026-12-10): steady obj 1.51 → 1.53 s (unchanged), jac 5.56 →
+    4.47 s, hessp 17.65 → 9.89 s; first-call setup 110 → 92 s in all (hessp 67 s, of which
+    4.6 s is form and solver construction and the rest mostly compilation). In hessp, network
+    evaluations 4.8 s in 3360 calls → 2.56 s in 360 calls; weight VJPs 2.6 s in 1120 calls →
+    0.66 s in 40 calls; "weights hessian increments" 1.50 s in all. Stage passes are now close to
+    the analytic models: tangent 1.79 and SOA 2.12 forward passes. Ratios against the cost model:
+    jac/obj 2.93 (model 2), hessp/jac 2.21 (model 1).
+  - What is left in steady hessp (9.9 s): SOA stages 2.36 s, tangent stages 2.00 s, λ̇ increment
+    solve 1.98 s, weight increments 1.50 s, Hessian increments 0.80 s. The fused network
+    evaluations are 26% of it, and they cost much more per call in the second-order regions
+    (λ̇ increment about 20 ms, Hessian increment about 10 ms, SOA stage about 6 ms) than in the
+    forward pass (about 1.1 ms), because they evaluate nested `jax.grad` derivatives up to third
+    order.
+- Candidate next steps, in order of expected payoff:
+  - Derivatives from one forward pass: inside a fused evaluation, compute every partial
+    derivative of one base function together (Taylor mode via `jax.experimental.jet`, or
+    `jax.jacfwd` of `jax.jacrev` per point) instead of one nested `jax.grad` per operator. This
+    targets the 10-20 ms second-order evaluations.
+  - JAX's persistent compilation cache (`jax_compilation_cache_dir`) for the fused functions, to
+    cut the first-call setup on repeated runs. Nothing configures it yet.
+  - Profile `optimize_nn_physics.cfg` with `workflows/profile_hvp.py`; it has three rate
+    operators per point space instead of two energy derivatives.
 
 Asked for:
 
