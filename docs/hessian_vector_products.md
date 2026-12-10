@@ -420,11 +420,11 @@ optimizer:
 - unknown method names, and `dogleg`/`trust-exact`, which need a full Hessian;
 - non-boolean `use_hessp`/`use_bounds`;
 - `use_hessp: true` with a method that does not use HVPs, and `use_hessp: false` with `trust-ncg`/`trust-krylov`;
-- `Newton-CG`/`trust-ncg`/`trust-krylov` on the `coeffs` target while bounds are on. That target is always bounded by the model's coefficient bounds, so the message suggests `trust-constr` or `use_bounds: false`;
+- `Newton-CG`/`trust-ncg`/`trust-krylov` on a bounded target while bounds are on: `coeffs` is always bounded by the model's coefficient bounds, and `ic-params` when a free parameter has a finite bound. The message suggests `trust-constr` or `use_bounds: false`;
 - `use_bounds: false` when parameters set explicit bounds, which would otherwise be ignored silently;
 - an invalid `xtol`, or `xtol` with a method that does not use it.
 
-First-order methods are only checked for a known name. `ic-params` (bounds are rejected) and `ic-field` (no bounds) accept every HVP method. With `use_bounds: false`, `build_problem` skips the start-inside-bounds checks for coefficients.
+First-order methods are only checked for a known name. `ic-field` (no bounds) accepts every HVP method. `ic-params` is bounded when a free parameter has a finite bound, from the spec or from the initial condition's default bounds (`subsaturation` in `[0, 1]`, TODO-thermal-sw-initial-conditions.md §4a). Spec bounds are checked when the spec is loaded, and the defaults in `build_problem` before the job starts. With `use_bounds: false`, `build_problem` skips the start-inside-bounds checks for both targets.
 
 **Validation location.** The workflow validates without Firedrake, so it keeps pure-Python copies of the method tables (`HESSP_METHODS`, `BOUNDED_METHODS`, ...). `tests/unit/test_workflow_optimizer_tables.py` keeps them in sync with `dimswe.optimize`, and checks that anything the workflow accepts also passes the runtime `resolve_hessp_use`. `run_job` forwards `use_hessp`, `use_bounds` and `xtol` to `optimize()`, so the runtime check still applies too.
 
@@ -492,7 +492,7 @@ Pure-Python tests in `tests/integration/test_optimization_workflows.py`:
 Each L-BFGS-B example in `workflows/examples/` has a second-order counterpart that solves the same problem. Only `optimization_name` and the `optimizer` section differ:
 
 - `optimize_coeff_trust_constr.cfg` (`coeffs`) uses `trust-constr`, the only HVP method that handles the coefficient bounds. It stops on `gtol` (projected gradient) or `xtol` (trust radius).
-- `optimize_ic_params_newton_cg.cfg` (`ic-params`) uses `Newton-CG`. The target has no bounds. Newton-CG stops on `xtol`, and `gtol` is not passed to it.
+- `optimize_ic_params_newton_cg.cfg` (`ic-params`) uses `Newton-CG`. Its parameters (`ox`, `oy`) have no bounds, so the problem is unbounded. Newton-CG stops on `xtol`, and `gtol` is not passed to it.
 
 Both set `use_hessp: true` explicitly. Tests check that each pair matches outside the optimizer settings and name, that the second-order examples use HVPs, and that `workflows/README.md` lists them.
 

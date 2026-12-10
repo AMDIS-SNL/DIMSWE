@@ -8,8 +8,12 @@ model, as ``test_optimize_gradients.py`` does for ``ox``/``oy``:
 - the reduced gradient with respect to ζ (double vortex) converges at second order;
 - the same for ``Ro`` and ζ together on ``vortexovertopography``, a new case whose UFL expressions are
   differentiated through ``ParametricInitialCondition``;
-- the parametric map's initial state equals ``Model.initialize`` for the new case.
+- the parametric map's initial state equals ``Model.initialize`` for the new case;
+- ``ParametricInitialCondition.default_bounds``: ζ in [0, 1], ``q0`` in [0, inf), others unbounded (§4a);
+- a bounded optimization of ζ whose upper bound lies below the truth ends on the bound with the
+  gradient pointing out of the box (a KKT check of the bounded ic-params target).
 """
+import pytest
 import numpy as np
 
 from dimswe.optimize import ParametricInitialCondition
@@ -81,3 +85,33 @@ def test_parametric_map_matches_model_initialize_for_new_case():
     x0_map = ic_map.forward(ic_map.get_initial_values(setup.parameters))
     x0_model = flat(setup.x0[0])
     assert np.allclose(x0_map, x0_model, rtol=1e-6, atol=1e-8 * np.max(np.abs(x0_model)))
+
+
+def test_default_bounds_of_the_parametric_map():
+    """subsaturation [0, 1] and q0 [0, inf) from the initial condition's PARAMETER_BOUNDS; ox unbounded."""
+    setup = setup_problem(1, obs_steps=[1], parameters=moist_parameters('doublevortex', ox=0.1, oy=0.1,
+                                                                         subsaturation=0.01, q0=0.002))
+    ic_map = ParametricInitialCondition(setup.model, setup.parameters, ['subsaturation', 'q0', 'ox'])
+    lb, ub = ic_map.default_bounds()
+    assert list(lb) == [0.0, 0.0, -np.inf]
+    assert list(ub) == [1.0, np.inf, np.inf]
+
+
+def test_bounded_subsaturation_stops_on_the_bound():
+    """Truth ζ = 0.01, bounds [0, 0.006], start 0.003: L-BFGS-B ends on the upper bound, where the
+    loss still decreases outward (dJ/dζ < 0), and below the starting loss: the KKT conditions."""
+    setup = setup_problem(2, obs_steps=[2], parameters=moist_parameters('doublevortex', ox=0.1, oy=0.1,
+                                                                         subsaturation=0.01))
+    ic_map = ParametricInitialCondition(setup.model, setup.parameters, ['subsaturation'])
+    upper, scale = 0.006, np.array([0.01])
+    problem = setup.optimizer.reduced_problem(np.array([0.003]), opt_type='ic-params', coeffs0=setup.coeff,
+                                              ic_map=ic_map, bounds=(np.array([0.0]), np.array([upper])),
+                                              scaling_factors=scale)
+    start_loss = problem.fun(problem.z0.copy())
+    x, result = setup.optimizer.optimize(None, method='L-BFGS-B', gtol=1e-12, ftol=1e-14, maxiter=30,
+                                         problem=problem, return_result=True)
+    assert x[0] == pytest.approx(upper, abs=1e-10)
+    z = np.array([upper]) / scale
+    assert problem.jac(z)[0] < 0.0
+    assert problem.fun(z) < start_loss
+

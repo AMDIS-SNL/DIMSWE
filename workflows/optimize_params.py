@@ -22,6 +22,7 @@ forward/adjoint solve per evaluation and no time window (see workflows/steady_st
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 import sys
 import time
@@ -153,19 +154,124 @@ def normalize_parameter_specs(target: str, parameter_specs: dict[str, Any]) -> d
             entry["bounds"] = [low, high]
         if entry["scale"] is not None and float(entry["scale"]) <= 0:
             raise ValueError(f"Parameter '{path}' scale must be positive")
-        if target == "ic-params" and entry["bounds"] is not None:
-            raise ValueError("Bounds are not supported for the ic-params target; use 'scale' instead")
         normalized[path] = entry
     return normalized
 
 
-def target_has_bounds(target: str, use_bounds: bool) -> bool:
+def target_has_bounds(
+    target: str,
+    use_bounds: bool,
+    parameter_specs: dict[str, dict[str, Any]] | None = None,
+    default_bounds: dict[str, tuple[float, float]] | None = None,
+) -> bool:
     """Return True if an optimization target passes bounds to scipy.
 
-    The coeffs target always has bounds (the model's coefficient bounds, possibly narrowed per
-    parameter) unless use_bounds is false. ic-params rejects bounds and ic-field has none.
+    - coeffs: always bounded (the model's coefficient bounds, possibly narrowed per parameter)
+      unless use_bounds is false.
+    - ic-params: bounded when use_bounds is true and a free parameter has a finite bound, from
+      its spec bounds or, when the spec sets none, from default_bounds (the initial condition's
+      PARAMETER_BOUNDS, e.g. subsaturation in [0, 1]). At validation time only the spec bounds are
+      known, since the workflow cannot import dimswe without Firedrake; Job.build_problem repeats
+      the check with the defaults.
+    - ic-field: never bounded.
+
+    Args:
+        target: optimization target.
+        use_bounds: optimizer.use_bounds.
+        parameter_specs: normalized spec parameters ({path: {initial, bounds, scale, fixed}}).
+        default_bounds: {path: (low, high)} default bounds of the initial condition.
     """
-    return target == "coeffs" and use_bounds
+    if not use_bounds:
+        return False
+    if target == "coeffs":
+        return True
+    if target != "ic-params":
+        return False
+    for path, entry in (parameter_specs or {}).items():
+        if entry.get("fixed"):
+            continue
+        bounds = entry.get("bounds")
+        if bounds is None:
+            bounds = (default_bounds or {}).get(path)
+        if bounds is not None and any(math.isfinite(float(value)) for value in bounds):
+            return True
+    return False
+
+
+def bounded_method_message(method: str, target: str) -> str:
+    """The error for a second-order method that would ignore the target's bounds (one wording for every target)."""
+    source = ("the model's coefficient bounds" if target == "coeffs"
+              else "its parameter bounds (spec bounds, or the initial condition's defaults such as "
+                   "initial-conditions.subsaturation in [0, 1])")
+    return (
+        f"optimizer.method {method} cannot handle bounds, and the {target} target is bounded by {source}; "
+        "use trust-constr (or a first-order method such as L-BFGS-B), or set optimizer.use_bounds: false "
+        "to optimize without bounds"
+    )
+
+
+def merge_ic_bounds(
+    names: list[str],
+    spec_bounds: dict[str, list[float] | None],
+    default_lb: Any,
+    default_ub: Any,
+) -> tuple[Any, Any]:
+    """Combine spec bounds with the initial condition's default bounds for the ic-params target.
+
+    A parameter with spec bounds uses them, and they must lie inside its default bounds (so
+    initial-conditions.subsaturation cannot be given [-0.1, 0.1]); otherwise it gets the defaults.
+
+    Args:
+        names: dotted parameter paths, in the order of the defaults.
+        spec_bounds: {path: [low, high] or None}.
+        default_lb, default_ub: default bounds per name (from ParametricInitialCondition.default_bounds).
+
+    Returns:
+        (lb, ub) as float numpy arrays.
+
+    Raises:
+        ValueError: spec bounds outside the default bounds.
+    """
+    import numpy as np
+
+    lb = np.array(default_lb, dtype=float)
+    ub = np.array(default_ub, dtype=float)
+    for k, name in enumerate(names):
+        bounds = spec_bounds.get(name)
+        if bounds is None:
+            continue
+        low, high = float(bounds[0]), float(bounds[1])
+        if low < lb[k] or high > ub[k]:
+            raise ValueError(
+                f"Parameter '{name}' bounds [{low}, {high}] lie outside the initial condition's default "
+                f"bounds [{lb[k]}, {ub[k]}]"
+            )
+        lb[k], ub[k] = low, high
+    return lb, ub
+
+
+def check_initial_in_bounds(names: list[str], initial: Any, lb: Any, ub: Any, free: Any) -> None:
+    """Check the start point of a bounded target (coeffs and ic-params alike).
+
+    Raises if a free parameter starts outside its bounds, and warns (on rank 0) if one starts exactly
+    on a bound: L-BFGS-B projects the gradient onto the bounds, so a parameter on a bound with an
+    outward-pointing gradient contributes zero and can make the optimizer stop at once. Fixed
+    parameters are not checked (free_mask excludes them).
+
+    Args:
+        names: parameter names.
+        initial, lb, ub: arrays of initial values and bounds.
+        free: boolean array, True for free parameters.
+
+    Raises:
+        ValueError: a free parameter starts outside its bounds.
+    """
+    outside = [name for k, name in enumerate(names) if free[k] and not lb[k] <= initial[k] <= ub[k]]
+    if outside:
+        raise ValueError(f"Initial values of {outside} lie outside their bounds {list(zip(lb, ub))}")
+    on_bound = [name for k, name in enumerate(names) if free[k] and initial[k] in (lb[k], ub[k])]
+    if on_bound:
+        root_print(f"  warning: {on_bound} start exactly on a bound and may be unable to move; start strictly inside the bounds")
 
 
 def validate_optimizer_spec(optimizer_spec: dict[str, Any], target: str, parameter_specs: dict[str, dict[str, Any]]) -> None:
@@ -205,12 +311,9 @@ def validate_optimizer_spec(optimizer_spec: dict[str, Any], target: str, paramet
         bounded = [path for path, entry in parameter_specs.items() if entry.get("bounds") is not None]
         if bounded:
             raise ValueError(f"Parameters {bounded} set bounds, but optimizer.use_bounds is false, so they would be ignored")
-    if target_has_bounds(target, use_bounds) and name in HESSP_METHODS and name not in BOUNDED_METHODS:
-        raise ValueError(
-            f"optimizer.method {method} cannot handle bounds, and the {target} target is bounded by the model's "
-            "coefficient bounds; use trust-constr (or a first-order method such as L-BFGS-B), or set "
-            "optimizer.use_bounds: false to optimize without bounds"
-        )
+    if (target_has_bounds(target, use_bounds, parameter_specs) and name in HESSP_METHODS
+            and name not in BOUNDED_METHODS):
+        raise ValueError(bounded_method_message(method, target))
 
     # null defers the choice to the timestepper (dimswe.optimize.resolve_checkpoint)
     if optimizer_spec["checkpoint"] is not None and optimizer_spec["checkpoint"] not in CHECKPOINT_MODES:
@@ -476,14 +579,7 @@ class Job:
             # with optimizer.use_bounds false the bounds are never passed to scipy, so the start
             # point need not lie inside them
             if self.spec["optimizer"]["use_bounds"]:
-                outside = [name for k, name in enumerate(names) if free[k] and not lb[k] <= initial[k] <= ub[k]]
-                if outside:
-                    raise ValueError(f"Initial values of {outside} lie outside their bounds {list(zip(lb, ub))}")
-                # L-BFGS-B projects the gradient onto the bounds, so a parameter starting on a bound with
-                # an outward-pointing gradient contributes zero and can make the optimizer stop at once
-                on_bound = [name for k, name in enumerate(names) if free[k] and initial[k] in (lb[k], ub[k])]
-                if on_bound:
-                    root_print(f"  warning: {on_bound} start exactly on a bound and may be unable to move; start strictly inside the bounds")
+                check_initial_in_bounds(names, initial, lb, ub, free)
             # fixed coefficients are excluded by free_mask, so their bounds must just contain them
             lb[~free] = np.minimum(lb[~free], initial[~free])
             ub[~free] = np.maximum(ub[~free], initial[~free])
@@ -509,9 +605,10 @@ class Job:
                 resolved[name]["scale"] if resolved[name]["scale"] is not None else (abs(resolved[name]["initial"]) or 1.0)
                 for name in names
             ], dtype=float)
+            bounds = self.ic_params_bounds(names, resolved, initial, free)
             problem = self.optimizer.reduced_problem(
                 initial, opt_type="ic-params", coeffs0=self.coeff, ic_map=self.ic_map,
-                scaling_factors=scale, free_mask=free,
+                bounds=bounds, scaling_factors=scale, free_mask=free,
             )
             return problem, names, resolved
 
@@ -529,6 +626,44 @@ class Job:
         scale = per_variable_scaling(self.model, self.truth_states[0][self.schedule["block_start_indices"][0]][0])
         problem = self.optimizer.reduced_problem(initial, opt_type="ics", coeffs0=self.coeff, scaling_factors=scale)
         return problem, None, resolved
+
+
+    def ic_params_bounds(self, names: list[str], resolved: dict[str, Any], initial: Any, free: Any) -> tuple[Any, Any] | None:
+        """Bounds of the ic-params target: spec bounds inside the initial condition's defaults (§4a).
+
+        With optimizer.use_bounds false, or when no free parameter has a finite bound, the problem
+        is unbounded (None), as before. Otherwise this checks the start point
+        (check_initial_in_bounds) and repeats the method-against-bounds check of
+        validate_optimizer_spec with the default bounds now known, so a second-order method that
+        would ignore them fails before the job starts.
+
+        Args:
+            names: dotted parameter paths.
+            resolved: resolve_parameter_values output.
+            initial: initial parameter values (array).
+            free: boolean array of free parameters.
+
+        Returns:
+            (lb, ub) arrays, or None for an unbounded problem.
+        """
+        import numpy as np
+
+        optimizer_spec = self.spec["optimizer"]
+        default_lb, default_ub = self.ic_map.default_bounds()
+        defaults = {name: (default_lb[k], default_ub[k]) for k, name in enumerate(names)}
+        # spec bounds must lie inside the defaults even when use_bounds is false (validation then
+        # already rejects spec bounds, so only the defaults are left)
+        lb, ub = merge_ic_bounds(names, {name: resolved[name]["bounds"] for name in names}, default_lb, default_ub)
+        if not target_has_bounds("ic-params", optimizer_spec["use_bounds"], self.spec["parameters"], defaults):
+            return None
+        method = optimizer_spec["method"]
+        if method.upper() in HESSP_METHODS and method.upper() not in BOUNDED_METHODS:
+            raise ValueError(bounded_method_message(method, "ic-params"))
+        check_initial_in_bounds(names, initial, lb, ub, free)
+        # fixed parameters are excluded by free_mask, so their bounds must just contain them
+        lb[~free] = np.minimum(lb[~free], initial[~free])
+        ub[~free] = np.maximum(ub[~free], initial[~free])
+        return lb, ub
 
 
 def run_taylor_test(problem: Any, job_dir: Path) -> dict[str, Any]:

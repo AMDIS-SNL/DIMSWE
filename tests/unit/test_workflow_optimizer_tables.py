@@ -34,3 +34,24 @@ def test_workflow_validation_agrees_with_runtime_checks():
             except ValueError:
                 continue
             dimswe_optimize.resolve_hessp_use(method, None, True, has_hessp=True, has_bounds=use_bounds)
+
+
+def test_workflow_ic_params_bounds_agree_with_runtime_checks():
+    """The same agreement for ic-params with bounded and unbounded parameters (§4a of
+    TODO-thermal-sw-initial-conditions.md): when validation accepts a method, the runtime check does
+    too, with has_bounds as the workflow decides it (target_has_bounds)."""
+    bounded = optimize_params.normalize_parameter_specs(
+        "ic-params", {"initial-conditions.subsaturation": {"initial": 0.01, "bounds": [0.0, 0.05]}})
+    unbounded = optimize_params.normalize_parameter_specs("ic-params", {"initial-conditions.ox": {"initial": 0.1}})
+    for method in optimize_params.KNOWN_METHODS:
+        if method in optimize_params.FULL_HESSIAN_METHODS:
+            continue
+        for parameters in (bounded, unbounded):
+            for use_bounds in (True, False):
+                spec = {**optimize_params.DEFAULT_OPTIMIZER, "method": method, "use_bounds": use_bounds}
+                try:
+                    optimize_params.validate_optimizer_spec(spec, "ic-params", parameters)
+                except ValueError:
+                    continue
+                has_bounds = optimize_params.target_has_bounds("ic-params", use_bounds, parameters)
+                dimswe_optimize.resolve_hessp_use(method, None, True, has_hessp=True, has_bounds=has_bounds)

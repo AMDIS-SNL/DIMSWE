@@ -156,8 +156,9 @@ def test_normalize_parameter_specs_handles_fixed_shorthand_and_bounds():
     assert normalized["a.b"] == {"initial": 3.2, "bounds": None, "scale": None, "fixed": True}
     assert normalized["a.c"]["initial"] == 0.5 and normalized["a.c"]["fixed"] is False
     assert normalized["a.d"]["bounds"] == [float("-inf"), 2.0]
-    with pytest.raises(ValueError):
-        normalize_parameter_specs("ic-params", {"initial-conditions.ox": {"initial": 0.1, "bounds": [0, 1]}})
+    # ic-params takes per-parameter bounds too (TODO-thermal-sw-initial-conditions.md §4a); it used to reject them
+    accepted = normalize_parameter_specs("ic-params", {"initial-conditions.subsaturation": {"initial": 0.01, "bounds": [0, 0.05]}})
+    assert accepted["initial-conditions.subsaturation"]["bounds"] == [0.0, 0.05]
     with pytest.raises(ValueError):
         normalize_parameter_specs("coeffs", {"a.b": {"initial": 1.0, "scale": 0.0}})
 
@@ -174,7 +175,8 @@ def test_summarize_series_splits_training_and_forecast():
     "name",
     ["truth_coeff_sweep.cfg", "truth_ic_sweep.cfg", "optimize_coeff.cfg", "optimize_ic_params.cfg", "optimize_ic_field.cfg",
      "optimize_coeff_trust_constr.cfg", "optimize_ic_params_newton_cg.cfg", "advection_truth_sweep.cfg",
-     "optimize_advection_ic.cfg", "advection_sweep.cfg"],
+     "optimize_advection_ic.cfg", "advection_sweep.cfg", "truth_subsaturation_sweep.cfg",
+     "optimize_ic_params_subsaturation.cfg"],
 )
 def test_example_optimization_cfgs_are_valid_yaml(name):
     data = yaml.safe_load((WORKFLOWS / "examples" / name).read_text(encoding="utf-8"))
@@ -184,7 +186,8 @@ def test_example_optimization_cfgs_are_valid_yaml(name):
 @pytest.mark.parametrize(
     "name",
     ["optimize_coeff.cfg", "optimize_ic_params.cfg", "optimize_ic_field.cfg",
-     "optimize_coeff_trust_constr.cfg", "optimize_ic_params_newton_cg.cfg", "optimize_advection_ic.cfg"],
+     "optimize_coeff_trust_constr.cfg", "optimize_ic_params_newton_cg.cfg", "optimize_advection_ic.cfg",
+     "optimize_ic_params_subsaturation.cfg"],
 )
 def test_example_optimization_specs_pass_validation(name):
     from workflows.optimize_params import load_spec
@@ -632,8 +635,8 @@ def test_second_order_examples_resolve_to_hessian_vector_products(first_order, s
     assert first["method"].upper() not in HESSP_METHODS and first["use_hessp"] is None
     assert second["method"].upper() in HESSP_METHODS and second["use_hessp"] is True
     assert second["xtol"] is not None
-    if target_has_bounds(second_spec["target"], second["use_bounds"]):
-        # only trust-constr handles the coefficient bounds of the coeffs target
+    if target_has_bounds(second_spec["target"], second["use_bounds"], second_spec["parameters"]):
+        # only trust-constr handles bounds (the coefficient bounds of coeffs, or ic-params parameter bounds)
         assert second["method"] == "trust-constr"
 
 
@@ -668,3 +671,149 @@ def test_workflow_readme_documents_second_order_methods_and_reporting():
     # the new result fields and the comparison script
     for text in ("`nhvp`", "`hessp_used`", "`optimize_seconds`", "compare_optimizers.sh", "optimizer-comparison.csv"):
         assert text in readme, text
+
+
+# Phase 5 of TODO-thermal-sw-initial-conditions.md (§4a): bounds for the ic-params target.
+
+IC_SPECS = {
+    "free_bounded": {"initial-conditions.subsaturation": {"initial": 0.01, "bounds": [0.0, 0.05], "scale": None, "fixed": False}},
+    "free_unbounded": {"initial-conditions.ox": {"initial": 0.1, "bounds": None, "scale": None, "fixed": False}},
+    "fixed_bounded": {"initial-conditions.ox": {"initial": 0.1, "bounds": None, "scale": None, "fixed": False},
+                      "initial-conditions.subsaturation": {"initial": 0.01, "bounds": [0.0, 0.05], "scale": None, "fixed": True}},
+    "half_open": {"initial-conditions.q0": {"initial": 0.002, "bounds": [0.0, None], "scale": None, "fixed": False}},
+}
+
+
+@pytest.mark.parametrize("case, use_bounds, defaults, expected", [
+    ("free_bounded", True, None, True),
+    ("free_bounded", False, None, False),
+    ("free_unbounded", True, None, False),
+    ("fixed_bounded", True, None, False),
+    ("half_open", True, None, True),
+    # the initial condition's defaults bound a parameter the spec leaves unbounded
+    ("free_unbounded", True, {"initial-conditions.ox": (0.0, 1.0)}, True),
+    ("free_unbounded", True, {"initial-conditions.ox": (float("-inf"), float("inf"))}, False),
+])
+def test_target_has_bounds_for_ic_params(case, use_bounds, defaults, expected):
+    """ic-params is bounded when a free parameter has a finite bound, from its spec or the defaults."""
+    from workflows.optimize_params import normalize_parameter_specs, target_has_bounds
+
+    specs = normalize_parameter_specs("ic-params", IC_SPECS[case])
+    assert target_has_bounds("ic-params", use_bounds, specs, defaults) is expected
+
+
+def test_target_has_bounds_for_coeffs_and_ic_field():
+    """coeffs is bounded unless use_bounds is false; ic-field never is."""
+    from workflows.optimize_params import target_has_bounds
+
+    assert target_has_bounds("coeffs", True) and not target_has_bounds("coeffs", False)
+    assert not target_has_bounds("ic-field", True, IC_SPECS["free_bounded"])
+
+
+def test_merge_ic_bounds_uses_spec_bounds_inside_the_defaults():
+    """Spec bounds replace the defaults when inside them; parameters without spec bounds keep the defaults."""
+    from workflows.optimize_params import merge_ic_bounds
+
+    names = ["initial-conditions.subsaturation", "initial-conditions.ox"]
+    lb, ub = merge_ic_bounds(names, {names[0]: [0.0, 0.05], names[1]: None}, [0.0, float("-inf")], [1.0, float("inf")])
+    assert list(lb) == [0.0, float("-inf")] and list(ub) == [0.05, float("inf")]
+    with pytest.raises(ValueError, match="outside the initial condition's default bounds"):
+        merge_ic_bounds(names[:1], {names[0]: [-0.1, 0.1]}, [0.0], [1.0])
+    with pytest.raises(ValueError, match="outside the initial condition's default bounds"):
+        merge_ic_bounds(names[:1], {names[0]: [0.0, 2.0]}, [0.0], [1.0])
+
+
+def test_check_initial_in_bounds(capsys):
+    """A free start outside the bounds raises, one on a bound warns, and fixed parameters are not checked."""
+    import numpy as np
+
+    from workflows.optimize_params import check_initial_in_bounds
+
+    names = ["a", "b"]
+    lb, ub = np.array([0.0, 0.0]), np.array([1.0, 1.0])
+    with pytest.raises(ValueError, match="outside their bounds"):
+        check_initial_in_bounds(names, np.array([1.5, 0.5]), lb, ub, np.array([True, True]))
+    check_initial_in_bounds(names, np.array([1.5, 0.5]), lb, ub, np.array([False, True]))
+    check_initial_in_bounds(names, np.array([0.0, 0.5]), lb, ub, np.array([True, True]))
+    assert "start exactly on a bound" in capsys.readouterr().out
+
+
+def test_validate_rejects_newton_cg_with_ic_params_spec_bounds():
+    """A second-order method that ignores bounds is rejected for bounded ic-params, with the coeffs-style message."""
+    from workflows.optimize_params import DEFAULT_OPTIMIZER, normalize_parameter_specs, validate_optimizer_spec
+
+    bounded = normalize_parameter_specs("ic-params", IC_SPECS["free_bounded"])
+    with pytest.raises(ValueError, match="cannot handle bounds, and the ic-params target is bounded"):
+        validate_optimizer_spec({**DEFAULT_OPTIMIZER, "method": "Newton-CG"}, "ic-params", bounded)
+    # trust-constr handles them; without bounds Newton-CG is fine
+    validate_optimizer_spec({**DEFAULT_OPTIMIZER, "method": "trust-constr"}, "ic-params", bounded)
+    unbounded = normalize_parameter_specs("ic-params", IC_SPECS["free_unbounded"])
+    validate_optimizer_spec({**DEFAULT_OPTIMIZER, "method": "Newton-CG"}, "ic-params", unbounded)
+    # spec bounds with use_bounds: false would be ignored, so they are rejected
+    with pytest.raises(ValueError, match="use_bounds is false"):
+        validate_optimizer_spec({**DEFAULT_OPTIMIZER, "use_bounds": False}, "ic-params", bounded)
+
+
+def ic_params_job(method="L-BFGS-B", use_bounds=True, specs=None, defaults=((0.0, 1.0),)):
+    """A stand-in for Job with the spec and an ic_map whose default_bounds are given (no Firedrake)."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from workflows.optimize_params import DEFAULT_OPTIMIZER, normalize_parameter_specs
+
+    parameters = normalize_parameter_specs("ic-params", specs or IC_SPECS["free_bounded"])
+    lb = np.array([low for low, _ in defaults], dtype=float)
+    ub = np.array([high for _, high in defaults], dtype=float)
+    return SimpleNamespace(
+        spec={"optimizer": {**DEFAULT_OPTIMIZER, "method": method, "use_bounds": use_bounds}, "parameters": parameters},
+        ic_map=SimpleNamespace(default_bounds=lambda: (lb.copy(), ub.copy())),
+    )
+
+
+def ic_params_bounds(job, initial, free=None):
+    """Job.ic_params_bounds on the stand-in, for its parameters in spec order."""
+    import numpy as np
+
+    from workflows.optimize_params import Job
+
+    names = list(job.spec["parameters"])
+    resolved = {name: {"bounds": entry["bounds"]} for name, entry in job.spec["parameters"].items()}
+    free = np.ones(len(names), dtype=bool) if free is None else np.asarray(free)
+    return Job.ic_params_bounds(job, names, resolved, np.asarray(initial, dtype=float), free)
+
+
+def test_build_problem_bounds_for_ic_params():
+    """The spec bounds (inside the defaults) are passed on; the start point is checked against them."""
+    lb, ub = ic_params_bounds(ic_params_job(), [0.01])
+    assert list(lb) == [0.0] and list(ub) == [0.05]
+    with pytest.raises(ValueError, match="outside their bounds"):
+        ic_params_bounds(ic_params_job(), [0.06])
+
+
+def test_build_problem_applies_default_bounds_and_rejects_newton_cg():
+    """Without spec bounds the IC defaults bound subsaturation, so Newton-CG fails before the job starts."""
+    specs = {"initial-conditions.subsaturation": {"initial": 0.01}}
+    lb, ub = ic_params_bounds(ic_params_job(specs=specs), [0.01])
+    assert list(lb) == [0.0] and list(ub) == [1.0]
+    with pytest.raises(ValueError, match="cannot handle bounds, and the ic-params target is bounded"):
+        ic_params_bounds(ic_params_job(method="Newton-CG", specs=specs), [0.01])
+    # use_bounds: false drops the defaults, so Newton-CG runs unbounded
+    assert ic_params_bounds(ic_params_job(method="Newton-CG", use_bounds=False, specs=specs), [0.01]) is None
+
+
+def test_build_problem_keeps_unbounded_ic_params_unbounded():
+    """Parameters without spec or default bounds (ox) keep the problem unbounded, as before Phase 5."""
+    job = ic_params_job(method="Newton-CG", specs={"initial-conditions.ox": {"initial": 0.1}},
+                        defaults=((float("-inf"), float("inf")),))
+    assert ic_params_bounds(job, [0.1]) is None
+
+
+def test_build_problem_widens_bounds_of_fixed_parameters():
+    """A fixed parameter outside its bounds is not an error; its bounds are widened to contain it."""
+    specs = {"initial-conditions.ox": {"initial": 0.1},
+             "initial-conditions.subsaturation": {"initial": 0.2, "bounds": [0.0, 0.05], "fixed": True}}
+    job = ic_params_job(specs=specs, defaults=((0.0, 1.0), (0.0, 1.0)))
+    lb, ub = ic_params_bounds(job, [0.1, 0.2], free=[True, False])
+    assert ub[1] == 0.2 and lb[1] == 0.0
+
