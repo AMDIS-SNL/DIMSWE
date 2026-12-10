@@ -1,0 +1,401 @@
+"""Shared helpers for thermal shallow-water (TSWE) initial conditions.
+
+These are the pieces of TODO-thermal-sw-initial-conditions.md §2 that do not depend on the IC
+class hierarchy, so both ``initial_conditions`` (the existing cases) and
+``tswe_initial_conditions`` (the new base class and cases) can import them without an import
+cycle:
+
+- reading IC parameters from the cfg with defaults, keeping symbolic (UFL) values untouched, so
+  ``ParametricInitialCondition`` can substitute R-space Functions for any numeric key;
+- the saturation knob: ``initial-conditions.subsaturation`` (ζ) and ``initial-conditions.q0``, and
+  ``moist_fields``, which sets ``Qv = (1 - ζ) h qsat``, ``Qc = Qr = 0``;
+- periodic coordinates for localized features on periodic meshes;
+- the thermo-geostrophic velocity, exact geostrophic balance for any depth, buoyancy and
+  topography;
+- the closed-form gradient-wind vortex with a depth/buoyancy split ``λ``;
+- pairwise summation of long UFL sums.
+
+The TSWE pressure force used throughout comes from the Hamiltonian
+``H = h|v|²/2 + h S/2 + S B`` with ``S = h s``:
+
+    dv/dt + (v·∇)v + f k×v = -G,    G = s ∇(h + B) + (h/2) ∇s.
+
+Every formula here was checked symbolically in Phase 0 (``spikes/tswe_initial_conditions``).
+"""
+import math
+import numbers
+import warnings
+
+import ufl
+
+#: ζ above this is no longer "slightly" subsaturated; it is accepted with a warning.
+SUBSATURATION_WARN_ABOVE = 0.1
+
+
+# --------------------------------------------------------------------------- parameters
+def is_number(value):
+    """Return True for a plain real number (not a bool, not a UFL expression).
+
+    Range checks run only on plain numbers: under ``ParametricInitialCondition`` the cfg values are
+    R-space Functions, whose value is not known when the IC is built.
+
+    Args:
+        value: any cfg value.
+
+    Returns:
+        bool.
+    """
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+
+def ic_section(parameters):
+    """Return ``parameters['initial-conditions']``, or an empty dict when it is absent.
+
+    Args:
+        parameters: the full cfg dict.
+
+    Returns:
+        dict.
+    """
+    section = parameters.get('initial-conditions') if hasattr(parameters, 'get') else None
+    return section if section is not None else {}
+
+
+def read_ic_parameters(parameters, defaults):
+    """Merge ``initial-conditions`` values over a dict of defaults.
+
+    Only keys that appear in ``defaults`` are read; other keys of the section (the IC name,
+    tracer settings, keys of other cases) are left alone. A cfg value of ``None`` (YAML ``null``)
+    means "use the default". Values are returned as they are, so a UFL value (an R-space Function
+    put there by ``ParametricInitialCondition``) stays symbolic.
+
+    Args:
+        parameters: the full cfg dict.
+        defaults: dict mapping key names to default values.
+
+    Returns:
+        dict with one entry per key of ``defaults``.
+    """
+    section = ic_section(parameters)
+    values = {}
+    for key, default in defaults.items():
+        value = section.get(key, None)
+        values[key] = default if value is None else value
+    return values
+
+
+def _warn_rank0(message):
+    """Issue a warning on MPI rank 0 only (everywhere when mpi4py is unavailable).
+
+    Args:
+        message: the warning text.
+    """
+    try:
+        from mpi4py import MPI
+        rank = MPI.COMM_WORLD.rank
+    except ImportError:  # pragma: no cover - mpi4py ships with Firedrake
+        rank = 0
+    if rank == 0:
+        warnings.warn(message, stacklevel=3)
+
+
+def check_subsaturation(zeta):
+    """Validate ``initial-conditions.subsaturation`` (ζ) when it is a plain number.
+
+    ζ must lie in [0, 1): 0 is saturated, and values above ``SUBSATURATION_WARN_ABOVE`` are accepted
+    with a rank-0 warning that they are no longer slightly subsaturated. Symbolic values (R-space
+    Functions) are not checked; the ``ic-params`` target bounds them instead.
+
+    Args:
+        zeta: the subsaturation value.
+
+    Raises:
+        ValueError: ζ is a number outside [0, 1).
+    """
+    if not is_number(zeta):
+        return
+    if not 0.0 <= zeta < 1.0:
+        raise ValueError('initial-conditions.subsaturation must be in [0, 1) (0 = saturated), got '
+                         + repr(zeta))
+    if zeta > SUBSATURATION_WARN_ABOVE:
+        _warn_rank0('initial-conditions.subsaturation = %g is more than slightly subsaturated '
+                    '(initial relative humidity %.0f%%)' % (zeta, 100.0 * (1.0 - zeta)))
+
+
+def read_moisture_parameters(parameters, q0_default):
+    """Read and validate the saturation settings shared by every TSWE initial condition.
+
+    Keys (all optional) in ``initial-conditions``:
+
+    - ``subsaturation`` (ζ, default 0): the initial vapour is ``(1 - ζ)`` times saturation, so the
+      initial relative humidity is ``1 - ζ`` everywhere;
+    - ``q0`` (default ``q0_default``): the reference saturation humidity of ``physics.qsat``.
+
+    Args:
+        parameters: the full cfg dict.
+        q0_default: the case's own reference saturation humidity.
+
+    Returns:
+        (subsaturation, q0).
+
+    Raises:
+        ValueError: ζ is a number outside [0, 1), or ``q0`` is a number that is not positive.
+    """
+    values = read_ic_parameters(parameters, {'subsaturation': 0.0, 'q0': q0_default})
+    check_subsaturation(values['subsaturation'])
+    if is_number(values['q0']) and not values['q0'] > 0.0:
+        raise ValueError('initial-conditions.q0 must be positive, got ' + repr(values['q0']))
+    return values['subsaturation'], values['q0']
+
+
+#: Default bounds of the shared IC parameters, for the ``ic-params`` target (plan §4a).
+MOISTURE_PARAMETER_BOUNDS = {'subsaturation': (0.0, 1.0), 'q0': (0.0, math.inf)}
+
+
+# --------------------------------------------------------------------------- moisture
+def moist_fields(h, s, B, subsaturation, q0, H0, g):
+    """Return the initial moisture fields at a given saturation.
+
+    ``Qv = (1 - ζ) h qsat(h, s, B)``, with ``qsat`` from ``physics.qsat``, and no cloud or rain.
+    With ζ = 0 this is the expression every existing TSWE initial condition used, so their output is
+    unchanged at the default.
+
+    Args:
+        h: depth (UFL expression).
+        s: buoyancy ``S/h`` (UFL expression or number).
+        B: bottom topography (UFL expression or number).
+        subsaturation: ζ (number or UFL value).
+        q0: reference saturation humidity.
+        H0: reference depth.
+        g: gravitational acceleration.
+
+    Returns:
+        dict with keys ``'Qv'``, ``'Qc'``, ``'Qr'``.
+    """
+    from .physics import qsat  # imported here so this module imports without a Firedrake mesh
+    return {'Qv': h * (1. - subsaturation) * qsat(h, s, B, q0, H0, g), 'Qc': 0.0, 'Qr': 0.0}
+
+
+# --------------------------------------------------------------------------- periodic coordinates
+def periodic_offset(x, c, L, periodic=True):
+    """Signed offset of ``x`` from ``c`` that is ``L``-periodic: ``(L/2π) sin(2π(x - c)/L)``.
+
+    It equals ``x - c`` near ``c`` and is smooth across the seam of a periodic mesh, where
+    ``SpatialCoordinate`` jumps. Use it wherever the sign matters (velocity directions, angles).
+    On a non-periodic direction it is the plain offset.
+
+    Args:
+        x: coordinate (UFL expression).
+        c: centre.
+        L: period (domain length).
+        periodic: whether this direction is periodic.
+
+    Returns:
+        UFL expression.
+    """
+    if not periodic:
+        return x - c
+    return L / (2. * math.pi) * ufl.sin(2. * math.pi * (x - c) / L)
+
+
+def periodic_offset2(x, c, L, periodic=True):
+    """Squared ``L``-periodic offset ``((L/π) sin(π(x - c)/L))²``, equal to ``(x - c)²`` near ``c``.
+
+    ``(L/π) sin(π(x - c)/L)`` changes sign over one period, so it is only ever used squared
+    (Phase 0 finding). This is the distance ``DoubleVortex`` uses.
+
+    Args:
+        x: coordinate (UFL expression).
+        c: centre.
+        L: period.
+        periodic: whether this direction is periodic.
+
+    Returns:
+        UFL expression.
+    """
+    if not periodic:
+        return (x - c) * (x - c)
+    d = L / math.pi * ufl.sin(math.pi * (x - c) / L)
+    return d * d
+
+
+def periodic_distance2(xs, centre, lengths, periodic=(True, True)):
+    """Squared distance from ``centre`` on a (partly) periodic 2D domain.
+
+    Meant for features much smaller than the domain (vortices, seamounts, pulses), where the
+    distortion of the periodic distance is negligible.
+
+    Args:
+        xs: ``SpatialCoordinate``.
+        centre: (xc, yc).
+        lengths: (Lx, Ly).
+        periodic: (x periodic, y periodic).
+
+    Returns:
+        UFL expression.
+    """
+    return (periodic_offset2(xs[0], centre[0], lengths[0], periodic[0])
+            + periodic_offset2(xs[1], centre[1], lengths[1], periodic[1]))
+
+
+def balanced_sum(terms):
+    """Sum UFL terms pairwise, so the expression tree has depth log2(N) rather than N.
+
+    Python's ``sum()`` nests N additions, and UFL's recursive algorithms then exceed Python's
+    recursion limit at about 256 terms (Phase 0 finding).
+
+    Args:
+        terms: non-empty list of UFL expressions (or numbers).
+
+    Returns:
+        Their sum.
+
+    Raises:
+        ValueError: the list is empty.
+    """
+    terms = list(terms)
+    if not terms:
+        raise ValueError('balanced_sum needs at least one term')
+    while len(terms) > 1:
+        terms = [terms[i] + terms[i + 1] if i + 1 < len(terms) else terms[i]
+                 for i in range(0, len(terms), 2)]
+    return terms[0]
+
+
+# --------------------------------------------------------------------------- balance
+def _grad_or_none(e):
+    """``ufl.grad(e)``, or None when ``e`` is a plain number.
+
+    ``ufl.grad`` cannot take a number that has no domain (Phase 0 finding); its gradient is zero.
+    """
+    return None if is_number(e) else ufl.grad(e)
+
+
+def thermal_pressure_force(h, s, B=0.0):
+    """Return ``G = s ∇(h + B) + (h/2) ∇s``, the TSWE pressure force (momentum tendency ``-G``).
+
+    Terms whose gradient is zero because the field is a plain number are skipped.
+
+    Args:
+        h: depth (UFL expression on a mesh).
+        s: buoyancy ``S/h`` (UFL expression or number).
+        B: bottom topography (UFL expression or number).
+
+    Returns:
+        UFL 2-vector.
+    """
+    surface = h if (is_number(B) and B == 0) else h + B
+    G = s * ufl.grad(surface)
+    grad_s = _grad_or_none(s)
+    return G if grad_s is None else G + h / 2. * grad_s
+
+
+def thermogeostrophic_velocity(h, s, B, f):
+    """Velocity in exact thermo-geostrophic balance: ``u = (1/f) k×G``, so ``f k×u + G = 0``.
+
+    Exact for any analytic ``h``, ``s``, ``B`` and constant or variable ``f``, because UFL
+    differentiates the expressions themselves. It reproduces TC2's ``u0 cos(y/a)`` and gives
+    ``u = 0`` for a lake at rest (``h + B`` and ``s`` uniform).
+
+    Args:
+        h: depth (UFL expression).
+        s: buoyancy (UFL expression or number).
+        B: bottom topography (UFL expression or number).
+        f: Coriolis parameter (nonzero number or UFL expression).
+
+    Returns:
+        UFL 2-vector.
+    """
+    return ufl.perp(thermal_pressure_force(h, s, B)) / f
+
+
+def vortex_phi(r2, R, V0, f):
+    """``Φ(r) = ∫_r^∞ (f V + V²/r') dr'`` for ``V(r) = V0 (r/R) exp((1 - r²/R²)/2)``.
+
+    Closed form: ``Φ = f V0 R e^{(1-ρ²)/2} + (V0²/2) e^{1-ρ²}``, with ``ρ = r/R``.
+
+    Args:
+        r2: squared distance from the vortex centre (UFL expression).
+        R: radius of maximum wind.
+        V0: maximum azimuthal speed (positive = counter-clockwise).
+        f: Coriolis parameter.
+
+    Returns:
+        UFL expression.
+    """
+    e = ufl.exp((1. - r2 / (R * R)) / 2.)
+    return f * V0 * R * e + V0 * V0 / 2. * e * e
+
+
+def vortex_phi_integral(R, V0, f):
+    """``∫ Φ dA`` over the plane: ``2π R² e^{1/2} f V0 R + π R² e V0²/2``.
+
+    Used to set the far-field depth so the domain-mean depth is unchanged (exact on the infinite
+    plane; the periodic tails are negligible for vortices much smaller than the domain).
+
+    Args:
+        R: radius of maximum wind.
+        V0: maximum azimuthal speed.
+        f: Coriolis parameter.
+
+    Returns:
+        number or UFL expression.
+    """
+    return 2. * math.pi * R * R * math.exp(0.5) * f * V0 * R + math.pi * R * R * math.e * V0 * V0 / 2.
+
+
+def gradient_wind_vortex(offsets, r2, R, V0, f, lam, H_inf, s_inf):
+    """Closed-form vortex in exact gradient-wind balance, with a depth/buoyancy split ``λ``.
+
+    For ``V(r) = V0 (r/R) exp((1 - r²/R²)/2)`` the radial balance ``V²/r + fV = (1/h) dP/dr`` with
+    ``P = s h²/2`` integrates to
+
+        h = H∞ - λ Φ / s∞,   P = s∞ H∞²/2 - H∞ Φ + λ Φ²/(2 s∞),   s = 2P / h².
+
+    ``λ = 1`` is the ordinary vortex (uniform ``s``), ``λ = 0`` the purely thermal one (flat ``h``).
+    The velocity is ``(V/r) k×d`` with ``d`` the signed offsets from the centre, and
+    ``V/r = (V0/R) e^{(1-ρ²)/2}`` is smooth, so nothing is divided by ``r``.
+
+    Args:
+        offsets: (dx, dy) signed offsets from the centre (``periodic_offset``).
+        r2: squared distance from the centre (``periodic_distance2``).
+        R: radius of maximum wind.
+        V0: maximum azimuthal speed; positive is counter-clockwise (a cyclone when f > 0).
+        f: Coriolis parameter used in the balance.
+        lam: depth/buoyancy split λ.
+        H_inf: far-field depth.
+        s_inf: far-field buoyancy.
+
+    Returns:
+        dict with keys ``'h'``, ``'s'``, ``'u'`` (UFL 2-vector) and ``'Phi'``.
+    """
+    phi = vortex_phi(r2, R, V0, f)
+    h = H_inf - lam * phi / s_inf
+    P = s_inf * H_inf * H_inf / 2. - H_inf * phi + lam * phi * phi / (2. * s_inf)
+    s = 2. * P / (h * h)
+    v_over_r = V0 / R * ufl.exp((1. - r2 / (R * R)) / 2.)
+    u = v_over_r * ufl.perp(ufl.as_vector([offsets[0], offsets[1]]))
+    return {'h': h, 's': s, 'u': u, 'Phi': phi}
+
+
+def check_vortex_positive(R, V0, f, lam, H_inf, s_inf, name='vortex'):
+    """Check that a gradient-wind vortex has positive depth and buoyancy at its centre.
+
+    Only runs when every argument is a plain number. A strong anticyclone with ``λ < 1`` can make
+    ``P``, and so ``s``, negative at the centre.
+
+    Args:
+        R, V0, f, lam, H_inf, s_inf: as for ``gradient_wind_vortex``.
+        name: label for the error message.
+
+    Raises:
+        ValueError: the centre depth or buoyancy is not positive.
+    """
+    if not all(is_number(v) for v in (R, V0, f, lam, H_inf, s_inf)):
+        return
+    phi0 = f * V0 * R * math.exp(0.5) + V0 * V0 / 2. * math.e
+    h0 = H_inf - lam * phi0 / s_inf
+    P0 = s_inf * H_inf * H_inf / 2. - H_inf * phi0 + lam * phi0 * phi0 / (2. * s_inf)
+    if not (h0 > 0. and P0 > 0.):
+        raise ValueError('%s: the centre depth (%g) or buoyancy (%g) is not positive; reduce Ro or '
+                         'raise lambda' % (name, h0, 2. * P0 / (h0 * h0) if h0 != 0 else float('nan')))
