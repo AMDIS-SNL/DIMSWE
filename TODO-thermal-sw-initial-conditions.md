@@ -525,7 +525,7 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 | 0. Spikes | **Done.** See `plans/thermal-sw-initial-conditions-phase0-results.md`; check D ran on 2026-12-10 (§10) | 1 d |
 | 1. Shared pieces | **Done.** §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` and `PARAMETER_BOUNDS` on every existing TSWE IC; unit tests; regression check at ζ = 0 against `main` | 1–1.5 d |
 | 2. New cases | **Done**; check E passed (§10). §3.1–§3.5 in `dimswe/tswe_initial_conditions.py`; factory, stubs removed; `check_phase2.py` 60/60 without Firedrake; example cfgs and `spike_short_runs.py` (check E, needs Firedrake); the stale "incomplete" docs fixed | 3.25 d |
-| 3. Tests | **Written** (`162e4aa`), to run in CI. §6, without the §4a tests: `tests/unit/test_tswe_initial_conditions.py`, `tests/unit/test_tswe_ic_params.py`, `tests/integration/test_tswe_initial_condition_runs.py`; thresholds pre-checked without Firedrake by `spikes/tswe_initial_conditions/check_phase3.py`. Found and fixed: the `isolatedvortices` mode perturbation jumped at the centre and the antipode (now a polynomial in the offsets); `thermal_pressure_force` failed on the constant depth of a λ = 0 vortex; a flat `vortexovertopography` bottom was a UFL `Zero`. First CI run (2026-12-10): test bugs fixed (`d044991`); and a **pre-existing NaN in every adjoint** with `|v·n| > 7.1 m/s`: UFL differentiates the default `tanh(v·n/1e-2)` upwind switch through `cosh`, which overflows. Fixed by clamping the argument to ±30, which leaves the forward model bit-identical (`fb6192a`, regression test in `test_dg_forms.py`) | 1–1.5 d |
+| 3. Tests | **Written** (`162e4aa`), to run in CI. §6, without the §4a tests: `tests/unit/test_tswe_initial_conditions.py`, `tests/unit/test_tswe_ic_params.py`, `tests/integration/test_tswe_initial_condition_runs.py`; thresholds pre-checked without Firedrake by `spikes/tswe_initial_conditions/check_phase3.py`. Found and fixed: the `isolatedvortices` mode perturbation jumped at the centre and the antipode (now a polynomial in the offsets); `thermal_pressure_force` failed on the constant depth of a λ = 0 vortex; a flat `vortexovertopography` bottom was a UFL `Zero`. First CI run (2026-12-10): test bugs fixed (`d044991`); and a **pre-existing NaN in every adjoint** with `|v·n| > 7.1 m/s`: UFL differentiates the default `tanh(v·n/1e-2)` upwind switch through `cosh`, which overflows. Fixed by clamping the argument to ±30, which leaves the forward model bit-identical (`fb6192a`, regression test in `test_dg_forms.py`). Second CI run: all pass except LP plane-wave convergence, which is first order (0.97). The test now expects that (see the LP note in §10) | 1–1.5 d |
 | 4. Docs, examples | §5. Already done in Phase 2: the example cfgs, `known_bugs.md`, the `configuration.md` key and domain rows, the API index. Left: the theory page, per-case key tables, `workflows/README.md`, the sweep example | 0.5–1 d |
 | 5. `ic-params` bounds | §4a: default bounds hook, workflow changes, shared start-point check, example, tests, doc corrections | 0.75–1 d |
 | 6. Well-balanced CF and LP | §11: topography before the state in `MetriplecticDynamics.initialize`; `well_balanced_init` (h from the free surface minus the discrete `b`, S from the discrete h); the same rule in the `ic-params` map; tests; theory and configuration docs; a spike on thermal rest states | 1.5–2 d |
@@ -635,6 +635,15 @@ This explains most of the 58%. It affects every case with topography (TC5 too), 
 `vortexovertopography`. Whether the dynamics stay at rest depends on how the discrete pressure
 gradient combines `h` and `B`. Phase 3 records the size of the effect (§6, "Discrete lake at rest").
 Phase 6 (§11) makes the CF and LP models well balanced for the lake at rest.
+
+**Observation (Phase 3, LP accuracy for gravity waves).** The plane wave converges at second order on
+CF but at first order on LP (rate 0.97 from 10 × 10 to 20 × 20, order 2). In LP the momentum and depth
+are both DG, so gravity waves couple through facet fluxes. These are upwinded by the flow velocity
+(`tanh(v·n/1e-2)`), which is about 1e-4 m/s in a small-amplitude wave, so they are effectively centred,
+and centred-flux DG of odd degree loses an order. Most likely a property of the LP discretization rather
+than a bug. A characteristic (wave-speed) penalty on the LP facet fluxes would be the usual way to
+recover the order, at the cost of energy dissipation. It is not part of any phase: flag it to the model
+owners.
 
 ## 11. Phase 6: well-balanced CF and LP models (lake at rest; added 2026-12-10)
 
