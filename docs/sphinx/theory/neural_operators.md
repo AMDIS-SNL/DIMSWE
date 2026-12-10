@@ -101,7 +101,10 @@ Firedrake's external-operator assembly, which repeats symbolic work on every cal
 derivatives are expanded once, each operator is replaced once by a value Function shared by all
 forms that contain it ({py:class}`~dimswe.ml.pointwise_operator.FormOperatorValues`), and those
 Functions are rewritten before an assembly only when the operator values changed. The forms are
-then assembled like analytic ones.
+then assembled like analytic ones. The operators of one form are evaluated together
+({py:class}`~dimswe.ml.pointwise_operator.FusedEvaluation`): one cache check, and one jitted JAX
+call with a `vmap` per operator, in which XLA can share the network's forward pass between the
+value, its derivatives and its JVPs.
 
 (nn-linearization)=
 ### Symbolic linearization
@@ -152,9 +155,11 @@ $$
 \;=\; \sum_k \Big(\frac{\partial \mathcal{F}}{\partial N^{(k)}}\Big)^{\!\top} \frac{\partial N^{(k)}}{\partial \theta}:
 $$
 
-each operator is replaced by a Function of its values, the cotangent $\partial\mathcal{F}/\partial N^{(k)}$ is
-assembled on its point space, and `jax.vjp` pulls it back through the kernel. The contributions are summed
-over operators and ranks (an MPI allreduce), so every rank holds the same gradient.
+the operators are replaced by the components of one mixed Function of their values, all cotangents
+$\partial\mathcal{F}/\partial N^{(k)}$ are assembled together as one 1-form on that mixed space, and one
+jitted JAX gradient of $\sum_k \langle \partial\mathcal{F}/\partial N^{(k)}, N^{(k)}(\theta)\rangle$ pulls them all
+back to the weights. The result is summed over the ranks (an MPI allreduce), so every rank holds the same
+gradient.
 
 In the time stepper, $\mathcal{F}$ is the sum of the adjoint-weighted stage residuals of a step, so the
 weight gradient is one more increment of the existing adjoint sweep, next to the coefficient increment.

@@ -232,3 +232,42 @@ def test_check_mode_detects_a_stale_hit(s, monkeypatch):
     write(s, "interpolate")
     with pytest.raises(operator_cache_module.StaleCacheError, match="stale cache hit"):
         N.evaluate()
+
+
+def test_fused_evaluation_matches_single_operators(s):
+    """FusedEvaluation gives every operator's own values, from one JAX call, and uses the cache."""
+    from dimswe.ml.pointwise_operator import FusedEvaluation
+
+    F, _ = forms(s)
+    second = derivative(derivative(F, s.u, s.du), s.u, s.du2)
+    operators = sorted(extract_type(expand_derivatives(second), ExternalOperator), key=lambda op: op.count())
+    assert len(operators) == 3
+    fused = FusedEvaluation(operators)
+    values = fused.values()
+    for operator, got in zip(operators, values):
+        assert np.allclose(got, operator._compute_values(), rtol=1e-12, atol=1e-12)
+    cache = operator_cache(s.space)
+    hits = cache.hits
+    again = fused.values()
+    assert all(a is b for a, b in zip(again, values)) and cache.hits == hits + 3
+    write(s, "weights")
+    changed = fused.values()
+    assert all(a is not b for a, b in zip(changed, values))
+    for operator, got in zip(operators, changed):
+        assert np.allclose(got, operator._compute_values(), rtol=1e-12, atol=1e-12)
+
+
+def test_get_weights_is_cached_until_written(s, monkeypatch):
+    """get_weights gathers the weights once per write (the gather is a collective)."""
+    import dimswe.ml.weights as weights_module
+
+    calls = []
+    gather = weights_module._gather_weights
+    monkeypatch.setattr(weights_module, "_gather_weights", lambda func: calls.append(1) or gather(func))
+    first = weights_module.get_weights(s.theta)
+    assert np.allclose(weights_module.get_weights(s.theta), first) and len(calls) <= 1
+    set_weights(s.theta, 2.0 * THETA)
+    assert np.allclose(weights_module.get_weights(s.theta), 2.0 * THETA)
+    returned = weights_module.get_weights(s.theta)
+    returned[:] = 0.0  # a copy: the cached values are not changed
+    assert np.allclose(weights_module.get_weights(s.theta), 2.0 * THETA)

@@ -46,7 +46,7 @@ from .jax_setup import import_jax  # noqa: E402
 
 jax = import_jax()
 import jax.numpy as jnp  # noqa: E402
-from firedrake import Function, derivative, dot, replace  # noqa: E402
+from firedrake import Function, MixedFunctionSpace, derivative, dot, replace, split  # noqa: E402
 from firedrake.ml.jax.ml_operator import JaxOperator  # noqa: E402
 from mpi4py import MPI  # noqa: E402
 from ufl.algorithms import expand_derivatives  # noqa: E402
@@ -56,10 +56,11 @@ from ufl.core.external_operator import ExternalOperator  # noqa: E402
 from ufl.utils.sorting import sorted_by_count  # noqa: E402
 
 from ..assembly import PersistentAssembler  # noqa: E402
-from ..numpy_helpers import write_owned_values  # noqa: E402
+from ..numpy_helpers import component_dats, write_owned_values  # noqa: E402
 from ..profiling import region  # noqa: E402
 from .kernels import PointwiseKernels  # noqa: E402
-from .operator_cache import operator_cache  # noqa: E402
+from .operator_cache import (OperatorCache, changed_on_any_rank, check_hit, checking_enabled,  # noqa: E402
+                             operator_cache)
 from .weights import get_weights, is_real_function  # noqa: E402
 
 
@@ -206,7 +207,16 @@ class PointwiseJaxOperator(JaxOperator):
         expression (in_axes 0). Collective (see dimswe.ml.operator_cache).
         """
         z = self._cache.features(self.features).values()
-        n_points = z.shape[0]
+        vectors, in_axes = self.vector_inputs(z.shape[0])
+        return z, vectors, in_axes
+
+    @functools.cached_property
+    def vector_in_axes(self):
+        """The vmap in_axes of the vector operands: None for a Real Function, 0 for a per-point one."""
+        return tuple(None if function is None else 0 for function in self._vector_functions)
+
+    def vector_inputs(self, n_points):
+        """Return (vectors, in_axes) of the vector operands at this rank's points (see point_inputs)."""
         vectors, in_axes = [], []
         for function, vector in zip(self._vector_functions, self.vector_operands):
             if function is None:
@@ -217,7 +227,7 @@ class PointwiseJaxOperator(JaxOperator):
                     function.interpolate(vector)
                 vectors.append(np.asarray(function.dat.data_ro).reshape(n_points, -1))
                 in_axes.append(0)
-        return z, vectors, tuple(in_axes)
+        return vectors, tuple(in_axes)
 
     def _compute_values(self):
         """Evaluate the JAX batch at the current inputs (no cache)."""
@@ -298,6 +308,86 @@ class PointwiseJaxOperator(JaxOperator):
         return dot(jacobian, direction)
 
 
+class FusedEvaluation:
+    """Evaluate a fixed list of operators together: one cache check and one jitted JAX call.
+
+    The operators of a form (a network's value, its feature derivatives, its JVPs in the weights)
+    usually share their features and become stale together. Evaluating them one by one costs a
+    collective cache check, the JAX dispatch and the network's forward pass per operator. Here:
+
+    - the cache entries of all operators are checked with one collective (any stale operator on
+      any rank recomputes all of them, the same on every rank);
+    - the features of each distinct feature tuple are interpolated once (dimswe.ml.operator_cache);
+    - all operators are evaluated in one jitted function, one jax.vmap per operator, compiled once
+      per list. XLA can share common subexpressions, such as the network's forward pass, between
+      the outputs.
+
+    The values are stored in the cache entries, so other forms with the same operators reuse
+    them. Collective: every rank evaluates the same list in the same order.
+    """
+
+    def __init__(self, operators):
+        """Group the operators by their features; the JAX function is built on first use."""
+        self.operators = list(operators)
+        # one z per distinct (point space, features); each operator reads its group's z
+        groups, self.group_of = [], []
+        for operator in self.operators:
+            key = (operator.point_space, operator.features)
+            if key not in groups:
+                groups.append(key)
+            self.group_of.append(groups.index(key))
+        self.groups = groups
+        self._function = None
+
+    def _jax_function(self):
+        """The jitted function (zs, vectors) -> tuple of every operator's values at the points."""
+        if self._function is None:
+            specs = [(operator.kernels.pointwise, (0,) + operator.vector_in_axes, group)
+                     for operator, group in zip(self.operators, self.group_of)]
+
+            def fused(zs, vectors):
+                """All operators at the points, one vmap each."""
+                return tuple(jax.vmap(pointwise, in_axes=in_axes)(zs[group], *vector)
+                             for (pointwise, in_axes, group), vector in zip(specs, vectors))
+
+            self._function = jax.jit(fused)
+        return self._function
+
+    def compute(self):
+        """Evaluate every operator at the current inputs, without the cache (collective)."""
+        zs = [operator_cache(point_space).features(features).values() for point_space, features in self.groups]
+        vectors = []
+        for operator, group in zip(self.operators, self.group_of):
+            vector, _ = operator.vector_inputs(zs[group].shape[0])
+            vectors.append(tuple(jnp.asarray(v) for v in vector))
+        with region("jax operator evaluation"):
+            outputs = self._jax_function()(tuple(jnp.asarray(z) for z in zs), tuple(vectors))
+            return [np.asarray(output) for output in outputs]
+
+    def values(self):
+        """Return the values of every operator (read-only arrays), from the cache where possible."""
+        if not self.operators:
+            return []
+        caches = [operator._cache for operator in self.operators]
+        entries = [cache.entry(operator.kernels, operator.ufl_operands)
+                   for cache, operator in zip(caches, self.operators)]
+        states = [OperatorCache.local_state(entry) for entry in entries]
+        mesh = self.operators[0].point_space.mesh
+        if not changed_on_any_rank(mesh, any(stale for _, stale in states)):
+            for cache in caches:
+                cache.hits += 1
+            current = [entry.values for entry in entries]
+            if checking_enabled():
+                for operator, cached, fresh in zip(self.operators, current, self.compute()):
+                    check_hit(mesh, cached, fresh, "the operator " + operator.kernels.name)
+            return current
+        fresh = self.compute()
+        for cache in caches:
+            cache.misses += 1
+        return [OperatorCache.store(entry, version, values)
+                for entry, (version, _), values in zip(entries, states, fresh)]
+
+
 class FormOperatorValues:
     """A form with its pointwise operators replaced by value Functions that are refreshed on demand.
 
@@ -320,6 +410,7 @@ class FormOperatorValues:
         """Store the replaced form and its (operator, ValueFunction) pairs; use from_form."""
         self.form = form
         self.operators = operators
+        self.fused = FusedEvaluation([operator for operator, _ in operators])
 
     @classmethod
     def from_form(cls, form):
@@ -346,28 +437,31 @@ class FormOperatorValues:
         return cls(replaced, pairs)
 
     def refresh(self):
-        """Write the current operator values into the value Functions (collective)."""
-        for operator, value in self.operators:
-            value.update(operator.evaluate())
+        """Write the current operator values into the value Functions (collective; one fused evaluation)."""
+        for (_, value), values in zip(self.operators, self.fused.values()):
+            value.update(values)
 
 
 class ParameterGradient:
-    """Gradients of a 0-form with respect to weights Functions, by JAX vector-Jacobian products.
+    """Gradients of a 0-form with respect to weights Functions, by one JAX gradient per call.
 
     Built once for a form whose structure does not change (such as a time stepper's
     adjoint-weighted stage residuals, evaluated at every step with new state and adjoint
     values), so that the form analysis is not repeated:
 
-    - every PointwiseJaxOperator in the form is replaced by a persistent Function of its values;
-    - for each operator that has one of the weights as a vector operand, the cotangent form
-      d(form)/d(values) on its point space is built once.
+    - the PointwiseJaxOperators of the form are replaced by the components of one mixed Function
+      of their values (one point space per operator);
+    - the cotangent d(form)/d(values) is one 1-form on that mixed space, assembled by one
+      PersistentAssembler: one assembly per call, whatever the number of operators;
+    - the pullback of all cotangents to all weights is one jitted JAX function: the gradient of
+      sum_i <cotangent_i, N_i(z_i, ..., weights, ...)> with respect to the weights, with one
+      vmap per operator that has a weights operand.
 
-    compute() then evaluates the operators at the current values of everything they depend on
-    (through the point space's cache, so operators whose inputs have not changed since the stage
-    solves are not evaluated again), assembles the cotangents with persistent assemblers, and
-    pulls them back through the operators' kernels with jitted VJPs. Contributions are summed over
-    operators and ranks. The operators are kept in creation order (sorted by count), the same on
-    every rank, since evaluating them is collective.
+    compute() then evaluates the operators (FusedEvaluation, through the cache: operators whose
+    inputs have not changed since the stage solves are not evaluated again), assembles the
+    cotangents and runs the pullback. The result is summed over the ranks. The operators are kept
+    in creation order (sorted by count), the same on every rank, since evaluating them is
+    collective.
 
     The form must depend on the weights only through the operators, as Real-Function vector
     operands (Firedrake has no Argument on a vector Real space, so a UFL gradient is not
@@ -379,7 +473,7 @@ class ParameterGradient:
     """
 
     def __init__(self, form, weights_list):
-        """Analyse the form once: operators, value Functions and cotangent forms."""
+        """Analyse the form once: operators, the mixed value Function and the cotangent form."""
         form = expand_derivatives(form)
         if form.arguments():
             raise ValueError("parameter gradients need a 0-form (a functional)")
@@ -391,35 +485,78 @@ class ParameterGradient:
             for operand in operator.ufl_operands:
                 if extract_type(operand, ExternalOperator):
                     raise NotImplementedError("operators inside operator operands are not supported")
-        self.values = {operator: Function(operator.function_space()) for operator in self.operators}
-        replaced = replace(form, self.values)
-        coefficients = extract_coefficients(replaced)
-        for weights in self.weights_list:
-            if weights in coefficients:
-                raise ValueError("the weights appear outside the network operators; their gradient there is not "
-                                 "available (Firedrake has no Argument on a vector Real space)")
-        # (operator, cotangent assembler, [(index in weights_list, vector operand position), ...]);
-        # the cotangent d(form)/d(values) is an ordinary 1-form (no operators are left in it), so a
-        # PersistentAssembler avoids the per-call setup of a plain assemble
+        self.fused = FusedEvaluation(self.operators)
+        # (operator index, [(index in weights_list, vector operand position)]) for the operators
+        # that have a weights operand; only these contribute to the gradient
         self.terms = []
-        for operator in self.operators:
+        for index, operator in enumerate(self.operators):
             uses = [(w, k) for w, weights in enumerate(self.weights_list)
                     for k, vector in enumerate(operator.vector_operands) if vector == weights]
+            for _, k in uses:
+                if operator.vector_in_axes[k] is not None:
+                    raise NotImplementedError("gradients are only available for Real-Function vector operands")
             if uses:
-                cotangent = PersistentAssembler(derivative(replaced, self.values[operator]))
-                self.terms.append((operator, cotangent, uses))
+                self.terms.append((index, uses))
+        self.values = None
+        self.cotangent = None
+        if self.operators:
+            space = MixedFunctionSpace([operator.function_space() for operator in self.operators])
+            self.values = Function(space)
+            parts = split(self.values)
+            replaced = replace(form, {operator: part for operator, part in zip(self.operators, parts)})
+            coefficients = extract_coefficients(replaced)
+            for weights in self.weights_list:
+                if weights in coefficients:
+                    raise ValueError("the weights appear outside the network operators; their gradient there is "
+                                     "not available (Firedrake has no Argument on a vector Real space)")
+            if self.terms:
+                self.cotangent = PersistentAssembler(derivative(replaced, self.values))
+        self._pullback = None
+
+    def _pullback_function(self):
+        """The jitted gradient of sum_i <cotangent_i, N_i> with respect to every weights vector."""
+        if self._pullback is None:
+            specs = [(self.operators[index].kernels.pointwise, (0,) + self.operators[index].vector_in_axes, uses)
+                     for index, uses in self.terms]
+
+            def total(weights, data):
+                """sum over the terms of the cotangent-weighted operator values."""
+                result = 0.0
+                for (pointwise, in_axes, uses), (cotangent, z, vector) in zip(specs, data):
+                    vector = list(vector)
+                    for w, k in uses:
+                        vector[k] = weights[w]
+                    values = jax.vmap(pointwise, in_axes=in_axes)(z, *vector)
+                    result = result + jnp.sum(cotangent * values)
+                return result
+
+            self._pullback = jax.jit(jax.grad(total))
+        return self._pullback
 
     def compute(self):
         """Return [d(form)/d(weights) for each weights Function] as numpy arrays (same on all ranks)."""
         gradients = [np.zeros(int(np.prod(weights.ufl_shape, dtype=int))) for weights in self.weights_list]
         if self.terms:
             # every operator's current values (the cotangents depend on all of them)
-            for operator in self.operators:
-                write_owned_values(self.values[operator].dat, operator.evaluate())
-            for operator, assembler, uses in self.terms:
-                cotangent = assembler.assemble_flat()
-                for w, k in uses:
-                    gradients[w] += operator.vector_vjp(cotangent, k).reshape(-1)
+            values = self.fused.values()
+            for dat, operator_values in zip(component_dats(self.values), values):
+                write_owned_values(dat, operator_values)
+            flat = self.cotangent.assemble_flat()
+            # the cotangent of operator i is the i-th component's block of the flat array
+            offsets = np.cumsum([0] + [operator_values.size for operator_values in values])
+            data = []
+            for index, uses in self.terms:
+                operator = self.operators[index]
+                z = operator._cache.features(operator.features).values()
+                vector, _ = operator.vector_inputs(z.shape[0])
+                vector = [None if any(k == position for _, position in uses) else jnp.asarray(v)
+                          for k, v in enumerate(vector)]
+                cotangent = flat[offsets[index]:offsets[index + 1]].reshape(values[index].shape)
+                data.append((jnp.asarray(cotangent), jnp.asarray(z), tuple(vector)))
+            weights = tuple(jnp.asarray(get_weights(w)) for w in self.weights_list)
+            with region("jax operator vjp"):
+                pulled = self._pullback_function()(weights, tuple(data))
+                gradients = [np.asarray(gradient, dtype=float).reshape(-1) for gradient in pulled]
         if self.weights_list:
             comm = self.weights_list[0].function_space().mesh().comm
             gradients = [comm.allreduce(gradient, op=MPI.SUM) for gradient in gradients]

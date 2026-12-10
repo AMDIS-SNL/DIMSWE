@@ -34,12 +34,38 @@ def _size(func):
     return int(np.prod(func.ufl_shape, dtype=int))
 
 
+def _data_version(func):
+    """The data version of a Function (pyop3 dat_version), or None if it has none."""
+    try:
+        return int(func.dat.dat_version)
+    except (AttributeError, TypeError):
+        return None
+
+
 def get_weights(func):
     """Return the values of a vector Real Function as a 1-D numpy array, on every rank.
 
-    Uses dat.global_data (all owned values gathered on every rank). If the values turn out to be
-    replicated on every rank instead of owned by one, the first copy is returned.
+    Uses dat.global_data (all owned values gathered on every rank, a collective). If the values
+    turn out to be replicated on every rank instead of owned by one, the first copy is returned.
+
+    The values are remembered with the Function's data version and returned again, without the
+    collective, until the Function is written: the weights do not change during a gradient or a
+    Hessian-vector product, but every network evaluation reads them. Every write bumps the
+    version on every rank (set_weights takes the write access on all of them), so all ranks take
+    the same branch.
     """
+    version = _data_version(func)
+    cached = getattr(func, "_dimswe_weights", None)
+    if version is not None and cached is not None and cached[0] == version:
+        return cached[1].copy()
+    values = _gather_weights(func)
+    if version is not None:
+        func._dimswe_weights = (version, values.copy())
+    return values
+
+
+def _gather_weights(func):
+    """Gather the values of a vector Real Function on every rank (collective); see get_weights."""
     n = _size(func)
     values = np.asarray(func.dat.global_data, dtype=np.float64).reshape(-1)
     if values.size == n:

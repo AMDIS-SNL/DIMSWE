@@ -919,6 +919,21 @@ Asked for:
   - The features of one tuple are interpolated as one `as_vector` into a vector point space, by a
     `PersistentAssembler` (one kernel, no per-call setup), instead of one `interpolate()` per
     feature.
+  - Re-profiled (same job): steady obj 7.61 → 1.51 s, jac 37.0 → 5.56 s, hessp 102.7 → 17.65 s;
+    first-call setup 197 → 110 s in all. SOA stage self time 35.6 → 2.6 s, λ̇ increment
+    32.1 → 1.1 s; feature interpolation about 14 → 0.8 ms per call. Remaining in hessp: network
+    evaluations 4.8 s (3360 calls), weight VJPs 2.6 s (1120 calls), and 2.7 s of weight-increment
+    bookkeeping (about 28 cotangent assemblies per step).
+- *Third pass*:
+  - `FusedEvaluation`: the operators of a form (and of a `ParameterGradient`) are checked with one
+    collective and evaluated in one jitted function, one `vmap` per operator, compiled once per
+    operator list. Any stale operator recomputes all of them. XLA can share the network's forward
+    pass between the outputs.
+  - `ParameterGradient`: the operator values are the components of one mixed Function, so the
+    cotangents are one 1-form and one `PersistentAssembler` call. The pullback to all weights is
+    one jitted `jax.grad` of the cotangent-weighted sum.
+  - `get_weights` remembers the gathered values with the Function's data version, so the
+    collective gather runs once per write instead of once per evaluation.
   - Not yet re-profiled.
 - Not done yet: profile `optimize_nn_physics.cfg` with
   `workflows/profile_hvp.py`. If "jax operator evaluation" dominates, the next step is to

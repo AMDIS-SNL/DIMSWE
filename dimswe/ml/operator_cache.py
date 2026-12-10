@@ -84,7 +84,7 @@ def checking_enabled():
     return os.environ.get(CACHE_ENV, "1").strip().lower() == "check"
 
 
-def _check_hit(mesh, cached, fresh, what):
+def check_hit(mesh, cached, fresh, what):
     """Raise StaleCacheError on every rank if cached differs from fresh on any rank (collective)."""
     cached, fresh = np.asarray(cached), np.asarray(fresh)
     if cached.shape == fresh.shape:
@@ -179,7 +179,7 @@ class FeatureValues:
         stale = self._z is None or version is None or version != self._version
         if not changed_on_any_rank(self.mesh, stale):
             if checking_enabled():
-                _check_hit(self.mesh, self._z, self._interpolate(), "the features " + repr(self.features))
+                check_hit(self.mesh, self._z, self._interpolate(), "the features " + repr(self.features))
             return self._z
         z = self._interpolate()
         self.evaluations += 1
@@ -276,6 +276,33 @@ class OperatorCache:
         features = tuple(features)
         return self._lookup(self._features, features, lambda: FeatureValues(self.point_space, features))
 
+    def entry(self, kernels, operands):
+        """Return the cache entry of the operator (kernels, operands), created on first use (LRU)."""
+        operands = tuple(operands)
+
+        def make():
+            """A new entry, with the terminals of the operands (None if caching is disabled)."""
+            terminals = versioned_terminals(operands, self.point_space.mesh) if caching_enabled() else None
+            return _ValueEntry(terminals)
+
+        return self._lookup(self._values, (kernels, operands), make)
+
+    @staticmethod
+    def local_state(entry):
+        """Return (version, stale) of an entry on this rank: its current data version, and whether
+        its cached values are missing or older (local; combine over the ranks before acting)."""
+        version = data_versions(entry.terminals) if entry.terminals is not None else None
+        return version, entry.values is None or version is None or version != entry.version
+
+    @staticmethod
+    def store(entry, version, values):
+        """Keep freshly computed values in an entry (if they can be versioned); return them read-only."""
+        values = np.array(values)
+        values.setflags(write=False)
+        if version is not None:
+            entry.version, entry.values = version, values
+        return values
+
     def values(self, kernels, operands, compute):
         """Return the values of the operator (kernels, operands), calling compute() only if needed.
 
@@ -287,30 +314,19 @@ class OperatorCache:
         Returns:
             read-only numpy array; do not modify it.
 
-        Collective: every rank of the mesh communicator must call it, in the same order.
+        Collective: every rank of the mesh communicator must call it, in the same order. Groups of
+        operators are evaluated together by dimswe.ml.pointwise_operator.FusedEvaluation, with
+        entry, local_state and store.
         """
-        operands = tuple(operands)
-
-        def make():
-            """A new entry, with the terminals of the operands (None if caching is disabled)."""
-            terminals = versioned_terminals(operands, self.point_space.mesh) if caching_enabled() else None
-            return _ValueEntry(terminals)
-
-        entry = self._lookup(self._values, (kernels, operands), make)
-        version = data_versions(entry.terminals) if entry.terminals is not None else None
-        stale = entry.values is None or version is None or version != entry.version
+        entry = self.entry(kernels, operands)
+        version, stale = self.local_state(entry)
         if not changed_on_any_rank(self.point_space.mesh, stale):
             self.hits += 1
             if checking_enabled():
-                _check_hit(self.point_space.mesh, entry.values, np.array(compute()),
-                           "the operator " + kernels.name)
+                check_hit(self.point_space.mesh, entry.values, np.array(compute()), "the operator " + kernels.name)
             return entry.values
         self.misses += 1
-        values = np.array(compute())
-        values.setflags(write=False)
-        if version is not None:
-            entry.version, entry.values = version, values
-        return values
+        return self.store(entry, version, compute())
 
     def value_function(self, kernels, operands, space):
         """Return the ValueFunction of the operator (kernels, operands), created on first use.
