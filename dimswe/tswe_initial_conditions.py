@@ -250,7 +250,9 @@ class IsolatedVortices(ThermalShallowWaterIC):
     periodic box the sine-mapped coordinates leave an imbalance of order ``Ro (2πr/L)²`` (about 3.5%
     of ``f|u|`` within ``2R`` at the defaults). A buoyancy anomaly opposite in sign to the vorticity
     (``lambda < 1`` for a cyclone) drives the thermal instability; ``mode_amplitude`` seeds it with an
-    azimuthal mode ``mode_n`` on each vortex's depth anomaly (unbalanced).
+    azimuthal mode ``mode_n`` on each vortex's depth anomaly (unbalanced): ``-mode_amplitude λ Φ (r/R)^n
+    cos(nθ) / s∞``. It is written as ``Re((dx + i dy)^n) / R^n``, a polynomial in the signed periodic
+    offsets, so it is smooth at the vortex centre and at the antipode (``atan2`` is undefined there).
 
     The far-field depth is set so the domain-mean depth is ``H0``.
 
@@ -264,7 +266,7 @@ class IsolatedVortices(ThermalShallowWaterIC):
     ``radius``          0.1        ``R / Lx``
     ``lambda``          0.9        depth/buoyancy split
     ``mode_n``          3          azimuthal wavenumber of the perturbation
-    ``mode_amplitude``  0.0        relative amplitude of the perturbation of the depth anomaly
+    ``mode_amplitude``  0.0        relative amplitude of the perturbation (``Φ (r/R)^n cos nθ``)
     ==================  =========  ==========================================================
 
     Args:
@@ -334,12 +336,34 @@ class IsolatedVortices(ThermalShallowWaterIC):
             velocities.append(vortex_velocity(d, r2, R, V0))
             phi_mean = phi_mean + vortex_phi_mean(R, V0, self.f0, c, fr_bounds, fr.periodic)
             if not (is_number(self.mode_amplitude) and self.mode_amplitude == 0):
-                mode_terms.append(phi * ufl.cos(self.mode_n * ufl.atan2(d[1], d[0])))
+                mode_terms.append(phi * azimuthal_mode(d, self.mode_n, R))
         H_inf = self.H0 + lam * phi_mean / s_inf
         h, s = lambda_split(balanced_sum(phis), lam, H_inf, s_inf)
         if mode_terms:
             h = h - self.mode_amplitude * lam * balanced_sum(mode_terms) / s_inf
         return self.finish(xs, t, h, balanced_sum(velocities), s)
+
+
+def azimuthal_mode(offsets, n, R):
+    """Return ``(r/R)^n cos(nθ) = Re((dx + i dy)^n) / R^n`` for the offsets ``(dx, dy)`` from a centre.
+
+    The binomial expansion ``Σ_{k even} (-1)^{k/2} C(n, k) dx^{n-k} dy^k`` is a polynomial in the
+    offsets, so it is smooth everywhere; ``cos(n atan2(dy, dx))`` jumps at the centre and, with
+    periodic offsets, at the antipode.
+
+    Args:
+        offsets: ``(dx, dy)`` (UFL expressions).
+        n: azimuthal wavenumber (non-negative integer).
+        R: length scale (number or UFL value).
+
+    Returns:
+        UFL expression (the number 1.0 for ``n = 0``).
+    """
+    if n == 0:
+        return 1.0
+    dxr, dyr = offsets[0] / R, offsets[1] / R
+    return balanced_sum([(-1) ** (k // 2) * math.comb(n, k) * dxr ** (n - k) * dyr ** k
+                         for k in range(0, n + 1, 2)])
 
 
 # ===================================================================== galewsky
@@ -716,6 +740,10 @@ class VortexOverTopography(ThermalShallowWaterIC):
             (B, mean of B).
         """
         B0 = self.topography_height * self.H0
+        if is_number(B0) and B0 == 0:
+            # flat bottom: a plain 0 (as every other case), not the UFL Zero that 0.0 * exp(...)
+            # folds to, which has no mesh to be interpolated on
+            return 0.0, 0.0
         width = self.topography_width * self.Lx
         tc = self.point(frame, self.topography_x, self.topography_y)
         if self.topography == 'seamount':

@@ -109,7 +109,7 @@ The contract every 2D TSWE initial condition follows:
 
 ### 2.2 Periodic coordinates
 - `periodic_offset(x, c, L)` = `(L/2π) sin(2π(x - c)/L)`: a **signed** offset, equal to `x - c` near `c`,
-  smooth and `L`-periodic. Used wherever the sign matters (velocity directions, the `atan2` angle).
+  smooth and `L`-periodic. Used wherever the sign matters (velocity directions, the azimuthal mode).
 - `periodic_radius2(xs, center, (Lx, Ly))` = `Σ ((L/π) sin(π d/L))²`: a squared distance, smooth and
   `L`-periodic. `(L/π) sin(π d/L)` itself flips sign over one period, so it is only ever used squared
   (Phase 0, A). These factor out the `xprime`/`xprimeprime` terms of `DoubleVortex`. They are used only
@@ -211,7 +211,7 @@ Zeitlin (2021). The thermal instability needs a buoyancy anomaly opposite in sig
 | `Ro` | 0.3 | Rossby number `V0/(f0 R)` (V0 = 9.2 m/s) |
 | `radius` | 0.1 | `R` as a fraction of `Lx` (500 km, Burger number 7.8) |
 | `lambda` | 0.9 | depth / buoyancy split (1 = depth only, 0 = thermal only); `s/g - 1` stays within 2% |
-| `mode_n`, `mode_amplitude` | 3, 0.0 | optional azimuthal mode-n perturbation of each vortex's depth anomaly (`ufl.atan2`), to seed instability |
+| `mode_n`, `mode_amplitude` | 3, 0.0 | optional azimuthal mode-n perturbation `Φ (r/R)^n cos nθ` of each vortex's depth anomaly, to seed instability; written as `Re((dx + i dy)^n)/R^n`, which is smooth at the centre and the antipode (`cos(n atan2)` jumps there; found by the Phase 3 seam test) |
 
 - Defaults from Phase 0 (C): depth anomalies −53 m (cyclone) and +32 m (anticyclone), and centre-to-far
   `qsat` ratios 1.5 and 0.8. On the periodic box the balance is good to about 3.5% at this radius (§2.3).

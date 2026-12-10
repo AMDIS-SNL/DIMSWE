@@ -27,6 +27,7 @@ import numbers
 import warnings
 
 import ufl
+from ufl.domain import extract_domains
 
 #: ζ above this is no longer "slightly" subsaturated; it is accepted with a warning.
 SUBSATURATION_WARN_ABOVE = 0.1
@@ -264,17 +265,22 @@ def balanced_sum(terms):
 
 # --------------------------------------------------------------------------- balance
 def _grad_or_none(e):
-    """``ufl.grad(e)``, or None when ``e`` is a plain number.
+    """``ufl.grad(e)``, or None when ``e`` is constant: a plain number or a UFL value with no mesh.
 
-    ``ufl.grad`` cannot take a number that has no domain (Phase 0 finding); its gradient is zero.
+    ``ufl.grad`` cannot take an expression that has no domain (Phase 0 finding), and its gradient
+    is zero. Such values appear when a case folds to a constant, e.g. the flat depth ``h = H∞`` of a
+    purely thermal vortex (``lambda: 0``), which UFL simplifies to a ``FloatValue``.
     """
-    return None if is_number(e) else ufl.grad(e)
+    if is_number(e) or not extract_domains(ufl.as_ufl(e)):
+        return None
+    return ufl.grad(e)
 
 
 def thermal_pressure_force(h, s, B=0.0):
     """Return ``G = s ∇(h + B) + (h/2) ∇s``, the TSWE pressure force (momentum tendency ``-G``).
 
-    Terms whose gradient is zero because the field is a plain number are skipped.
+    Terms whose gradient is zero because the field is constant (a number, or a UFL value with no
+    mesh) are skipped; with both constant the force is the zero vector.
 
     Args:
         h: depth (UFL expression on a mesh).
@@ -285,9 +291,16 @@ def thermal_pressure_force(h, s, B=0.0):
         UFL 2-vector.
     """
     surface = h if (is_number(B) and B == 0) else h + B
-    G = s * ufl.grad(surface)
+    terms = []
+    grad_surface = _grad_or_none(surface)
+    if grad_surface is not None:
+        terms.append(s * grad_surface)
     grad_s = _grad_or_none(s)
-    return G if grad_s is None else G + h / 2. * grad_s
+    if grad_s is not None:
+        terms.append(h / 2. * grad_s)
+    if not terms:
+        return ufl.as_vector([0., 0.])  # uniform depth and buoyancy: no force (UFL Zero)
+    return terms[0] if len(terms) == 1 else terms[0] + terms[1]
 
 
 def thermogeostrophic_velocity(h, s, B, f):

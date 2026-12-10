@@ -1,0 +1,234 @@
+"""Integration tests: short runs of the thermal shallow-water initial conditions (plan §6, Phase 3).
+
+Through ``run_model``, on small meshes:
+
+- **example cfgs:** every example cfg of the plan (repository root) runs a few steps on an 8 x 8 mesh with
+  finite statistics; the dry metriplectic ones conserve energy to RK4 accuracy, and the moist vortex
+  over topography (``subsaturation: 0.01``) makes no cloud (check E: none in 20 steps on 50 x 50);
+- **case x model matrix:** each new case with ``tswe`` on CF, LP and H1, and with ``mtswe`` and
+  ``threewayphysics`` on CF (``subsaturation: 0.01``);
+- **spurious condensation** (plan §2.4): one physics step of the moist double vortex (the root
+  ``mtswe-cf-physics.cfg``, as in check E) makes no cloud at ``ζ = 0.01``; the cloud at ``ζ = 0`` is
+  recorded, not asserted. Later steps may condense physically (a gravity-wave front raises ``h`` by
+  more than 1%), so the other moist runs do not assert on clouds;
+- **discrete lake at rest** (plan §10): a flat lake stays at rest on CF and LP; the RMS speed
+  that a lake at rest over the seamount develops is recorded (the well-balancing phase reduces it);
+- **plane wave:** a small-amplitude run converges to the exact linear solution under mesh refinement
+  (CF and LP).
+"""
+import copy
+import math
+
+import numpy as np
+import pytest
+from firedrake import Constant, assemble, dx, inner
+
+from dimswe.initial_conditions import ADVDENS_INITCONDS
+from dimswe.parameters import get_parameters
+from run_model import run_model
+
+pytestmark = pytest.mark.integration
+
+#: example cfgs of the plan and the mesh they are shrunk to (nx, ny); None keeps the cfg's mesh (the moist
+#: vortex over topography, whose no-cloud check needs the 50 x 50 resolution check E measured it at)
+EXAMPLES = {'tswe-isolatedvortices.cfg': (8, 8), 'tswe-galewsky.cfg': (8, 4), 'tswe-galewsky-channel.cfg': (8, 4),
+            'tswe-gravitywave.cfg': (8, 8), 'tswe-gravitywave-planewave.cfg': (8, 8),
+            'tswe-geostrophicturbulence.cfg': (8, 8), 'mtswe-vortexovertopography-physics.cfg': None}
+#: model kinds of the matrix: (cfg, hamiltonian or None to keep the cfg's)
+KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tswe'),
+         'h1': ('tests/tswe_small.cfg', None), 'cf-physics': ('tests/mtswe-cf-physics.cfg', None)}
+NEW_CASES = ['isolatedvortices', 'galewsky', 'gravitywave', 'geostrophicturbulence', 'vortexovertopography']
+#: relative energy change allowed over a few RK4 steps (the semi-discrete energy is exact; check E
+#: measured at most 1.3e-10 over 20 steps)
+ENERGY_RTOL = 1e-6
+
+
+def with_run_sections(parameters, tmp_path, num_steps):
+    """Add the output/plot sections run_model needs (from tests/mtswe-cf.cfg where missing) and set the run length.
+
+    Args:
+        parameters: cfg dict, modified in place.
+        tmp_path: directory for the output files.
+        num_steps: number of time steps.
+
+    Returns:
+        parameters.
+    """
+    reference = get_parameters('tests/mtswe-cf.cfg')
+    for section in ('output', 'plot'):
+        parameters.setdefault(section, copy.deepcopy(reference[section]))
+    parameters['output']['outfile_name'] = str(tmp_path / 'sim')
+    parameters['output']['stat_freq'] = 1
+    parameters['output']['output_freq'] = 10 ** 6
+    parameters['timestepping']['num_steps'] = num_steps
+    return parameters
+
+
+def ic_section(name, **keys):
+    """An initial-conditions section without tracers."""
+    section = {'name': name, 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
+    section.update(keys)
+    return section
+
+
+def is_conservative(parameters):
+    """True for a metriplectic model without forcing terms, whose energy RK4 conserves to O(dt^5) per step."""
+    return parameters['model']['type'] == 'metriplectic' and not parameters['model'].get('forcing_terms')
+
+
+def check_run(model, parameters, expect_no_cloud=False):
+    """Assert finite statistics, energy conservation where it holds, and optionally that no cloud formed.
+
+    Args:
+        model: the model returned by run_model.
+        parameters: its cfg dict.
+        expect_no_cloud: assert that the total cloud water is zero (relative to the vapour) at the end.
+
+    Returns:
+        the statistics dict (numpy arrays).
+    """
+    stats = {key: np.asarray(value, dtype=float) for key, value in model.get_statistics().items()}
+    assert all(np.all(np.isfinite(value)) for value in stats.values())
+    if is_conservative(parameters):
+        energy = stats['total_energy']
+        assert abs(energy[-1] - energy[0]) <= ENERGY_RTOL * abs(energy[0]), energy
+    if expect_no_cloud:
+        assert abs(stats['total_Qc'][-1]) <= 1e-12 * abs(stats['total_Qv'][-1]), stats['total_Qc']
+    return stats
+
+
+# ----------------------------------------------------------------- example cfgs
+@pytest.mark.parametrize('cfg', sorted(EXAMPLES))
+def test_example_cfg_runs(cfg, tmp_path):
+    """Each example cfg runs 3 steps, on a small mesh where possible (its own CFL time step, walls and physics)."""
+    parameters = with_run_sections(get_parameters(cfg), tmp_path, 3)
+    if EXAMPLES[cfg] is not None:
+        parameters['mesh']['nx'], parameters['mesh']['ny'] = EXAMPLES[cfg]
+    model = run_model(parameters)
+    check_run(model, parameters, expect_no_cloud=cfg.startswith('mtswe-vortexovertopography'))
+
+
+# ----------------------------------------------------------------- case x model matrix
+@pytest.mark.parametrize('kind', sorted(KINDS))
+@pytest.mark.parametrize('case', NEW_CASES)
+def test_new_case_runs_on_each_model(case, kind, tmp_path):
+    """Each new case runs 3 CFL steps with tswe on CF, LP and H1, and with mtswe and threewayphysics on CF."""
+    cfg, hamiltonian = KINDS[kind]
+    parameters = with_run_sections(get_parameters(cfg), tmp_path, 3)
+    if hamiltonian is not None:
+        parameters['model']['hamiltonian'] = hamiltonian
+    moist = parameters['model']['hamiltonian'] == 'mtswe'
+    parameters['initial-conditions'] = ic_section(case, **({'subsaturation': 0.01} if moist else {}))
+    parameters['timestepping']['dt_type'] = 'cfl'
+    parameters['timestepping']['cfl_const'] = 0.5
+    model = run_model(parameters)
+    assert type(model.initcond) is ADVDENS_INITCONDS[case]
+    check_run(model, parameters)
+
+
+# ----------------------------------------------------------------- spurious condensation
+def condensation_run(tmp_path, zeta):
+    """One threewayphysics step of the moist double vortex (root mtswe-cf-physics.cfg, 50 x 50, dt 400 s)
+    at subsaturation zeta; returns (total Qc, total Qv) after the step."""
+    parameters = with_run_sections(get_parameters('mtswe-cf-physics.cfg'), tmp_path, 1)
+    parameters['initial-conditions']['subsaturation'] = zeta
+    stats = run_model(parameters).get_statistics()
+    return float(np.asarray(stats['total_Qc'])[-1]), float(np.asarray(stats['total_Qv'])[-1])
+
+
+def test_slight_subsaturation_avoids_spurious_condensation(tmp_path, record_property):
+    """ζ = 0.01: no cloud after the first physics step. ζ = 0: the cloud made by projection error
+    alone (check E: 5e8 in total) is recorded (plan §2.4), not asserted."""
+    qc_saturated, _ = condensation_run(tmp_path / 'saturated', 0.0)
+    qc, qv = condensation_run(tmp_path / 'subsaturated', 0.01)
+    record_property('total_Qc_at_zeta_0', qc_saturated)
+    print('total Qc after one step: zeta = 0:', qc_saturated, ' zeta = 0.01:', qc)
+    assert abs(qc) <= 1e-12 * abs(qv)
+
+
+# ----------------------------------------------------------------- discrete lake at rest
+def rms_speed(mesh, x_sub):
+    """RMS speed of a state: the CF velocity v, or m/h for LP."""
+    u = x_sub['v'] if 'v' in x_sub else x_sub['m'] / x_sub['h']
+    area = assemble(Constant(1.0) * dx(domain=mesh))
+    return math.sqrt(assemble(inner(u, u) * dx(domain=mesh)) / area)
+
+
+def lake_run(kind, tmp_path, initial_conditions, num_steps=5):
+    """Run a dry lake at rest on the CF or LP test model; return the RMS speed after num_steps CFL steps."""
+    cfg, hamiltonian = KINDS[kind]
+    parameters = with_run_sections(get_parameters(cfg), tmp_path, num_steps)
+    parameters['model']['hamiltonian'] = hamiltonian
+    parameters['initial-conditions'] = initial_conditions
+    parameters['timestepping']['dt_type'] = 'cfl'
+    parameters['timestepping']['cfl_const'] = 0.5
+    parameters['output']['output_freq'] = num_steps
+    speeds = {}
+
+    def record(model, xn, xn_sub, t, step, out):
+        """Keep the RMS speed of each output step (0 and num_steps)."""
+        speeds[step] = rms_speed(model.mesh, xn_sub)
+
+    run_model(parameters, output_callback=record)
+    assert speeds[0] == 0.0
+    return speeds[num_steps]
+
+
+@pytest.mark.parametrize('kind', ['cf', 'lp'])
+def test_flat_lake_stays_at_rest(kind, tmp_path):
+    """No topography, uniform h and s, u = 0: nothing moves, up to the projection solver's tolerance."""
+    flat = ic_section('vortexovertopography', Ro=0.0, topography_height=0.0)
+    assert lake_run(kind, tmp_path, flat) <= 1e-6
+
+
+@pytest.mark.parametrize('kind', ['cf', 'lp'])
+def test_lake_at_rest_over_seamount_records_imbalance(kind, tmp_path, record_property):
+    """A lake at rest over the default seamount (Ro = 0): the RMS speed after 5 steps measures the discrete
+    imbalance of the CG-interpolated B and the projected h (plan §10). Recorded, and only checked finite;
+    the well-balancing phase turns it into an assertion."""
+    speed = lake_run(kind, tmp_path, ic_section('vortexovertopography', Ro=0.0))
+    record_property('lake_at_rest_rms_speed_' + kind, speed)
+    print(kind, 'lake at rest over the seamount: RMS speed after 5 steps', speed, 'm/s')
+    assert math.isfinite(speed)
+
+
+# ----------------------------------------------------------------- plane wave convergence
+def plane_wave_error(kind, n, tmp_path, final_time=3600.0, steps_per_cell=0.5):
+    """Relative L2 error of h against the exact linear plane wave after final_time, on an n x n mesh.
+
+    The amplitude is 1e-6 H0, so the O(A²) nonlinear floor is far below the discretization error; the
+    step count grows with n (fixed Courant number), and RK4 keeps the time error negligible.
+    """
+    cfg, hamiltonian = KINDS[kind]
+    parameters = with_run_sections(get_parameters(cfg), tmp_path, max(int(round(steps_per_cell * n)), 1))
+    parameters['model']['hamiltonian'] = hamiltonian
+    parameters['mesh']['nx'] = parameters['mesh']['ny'] = n
+    parameters['initial-conditions'] = ic_section('gravitywave', mode='plane-wave', amplitude=1e-6,
+                                                  wave_numbers=[1, 1])
+    parameters['timestepping']['dt_type'] = 'direct'
+    parameters['timestepping']['dt'] = final_time / parameters['timestepping']['num_steps']
+    final = {}
+
+    def keep_final(model, xn, xn_sub, t, step, out):
+        """Remember the depth and time of the last output step."""
+        final['h'], final['t'] = xn_sub['h'], float(t)
+
+    parameters['output']['output_freq'] = parameters['timestepping']['num_steps']
+    model = run_model(parameters, output_callback=keep_final)
+    assert final['t'] == pytest.approx(final_time)
+    exact = model.initcond.get_value(model.mesh, Constant(final['t']))['h']
+    amplitude = 1e-6 * model.initcond.H0
+    area = assemble(Constant(1.0) * dx(domain=model.mesh))
+    error = math.sqrt(assemble(inner(final['h'] - exact, final['h'] - exact) * dx(degree=8)) / area)
+    return error / amplitude
+
+
+@pytest.mark.parametrize('kind', ['cf', 'lp'])
+def test_plane_wave_converges(kind, tmp_path):
+    """The error against the exact plane wave falls at second order or better from 10 x 10 to 20 x 20
+    (order-2 spaces; the depth is at least piecewise linear)."""
+    coarse = plane_wave_error(kind, 10, tmp_path / 'coarse')
+    fine = plane_wave_error(kind, 20, tmp_path / 'fine')
+    rate = math.log(coarse / fine, 2.0)
+    print(kind, 'plane-wave errors', coarse, fine, 'rate', rate)
+    assert fine < 0.1 and rate >= 1.5
