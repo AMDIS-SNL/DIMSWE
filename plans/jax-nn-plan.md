@@ -984,8 +984,26 @@ Asked for:
     7-10 s above steady in each sweep, `setup second order` 4.7 s, observation sources 2 s),
     even with warm TSFC caches. Reducing it further is a Firedrake/UFL-side question (form
     preprocessing and kernel loading per process), not a learned-component one.
-- Next: profile `optimize_nn_physics.cfg` with `workflows/profile_hvp.py`; it has three rate
-  operators per point space instead of two energy derivatives.
+- *Physics profiled* (2026-12-10, `optimize_nn_physics.cfg`, job `l-9`, 4 ranks, H1 model with
+  the LieSplit RK4(model) / Euler(hyperviscosity) / SSPRK43(dg1limiter) /
+  Euler(neuralthreewayphysics), 20 steps, MLP 7-16-16-3, shared and cached compilation in place):
+  - Steady state: obj 1.84 s, jac 7.33 s, hessp 10.6 s (hessp/jac 1.45, model 1). The learned
+    substep is 10% of obj, 14% of jac and 28% of hessp (3.0 s, of which the λ̇ increment is
+    1.7 s). JAX evaluations are 11% of hessp, VJPs 2%. The learned substep's tangent pass costs
+    3.5 forward passes, its λ̇ evaluations about 23 times its forward evaluation (about 80
+    operators: 3 rates × 21 second partials in the 6 state-dependent features, plus weight-JVPs of
+    the first partials).
+  - Joint derivatives checked again for this case (benchmark, 4000 points): the λ̇-like set of 81
+    operators takes 9.4 ms separately and 9.6 ms as joint tensors of the 3-output network. XLA
+    shares the network across the three rate operators too, so the per-rate scalar operators cost
+    nothing extra.
+  - First calls dominate: setup obj 58 s, jac 193 s, hessp 531 s (13 min, against 20 s of steady
+    work). It is not JAX: the analytic substeps' first stage passes take most of it (obj: RK4
+    model forward stages 20 s, SSPRK43 dg1limiter 22 s; hessp: their SOA stages 70 s and 104 s).
+    The learned substep's own first calls are large as well (hessp: λ̇ increment 57 s, weight
+    Hessian increments 54 s, from compiling the cotangent form of about 80 operators, one mixed
+    block each). Open: whether this is cold TSFC/kernel caches (first run of these adjoint and
+    second-order forms) or per-process work; a second run of the same profile decides.
 
 Asked for:
 
