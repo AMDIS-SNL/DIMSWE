@@ -1,7 +1,7 @@
 # Plan: the missing thermal shallow-water initial conditions, and adjustable saturation
 
 Status: drafted 2026-12-09; all open questions resolved in review the same day (§8). Phase 0 done
-on 2026-12-10 except the Firedrake run (results in `plans/thermal-sw-initial-conditions-phase0-results.md`,
+on 2026-12-10 (results in `plans/thermal-sw-initial-conditions-phase0-results.md`,
 spikes in `spikes/tswe_initial_conditions/`); its findings are folded in below. Phase 1 done on
 2026-12-10 (commit `9124331` and following). Phase 2 done on 2026-12-10 (commits `4a1822a`,
 `25eb3de`): the five cases, the example cfgs and the short-run script. Checks D and E ran on
@@ -607,7 +607,7 @@ Firedrake `main` (pyop3), serial and 2 ranks; the results are in
 - **D5, `ic-params`.** `d/du0` of the Galewsky velocity norm through `derivative` matches a central
   finite difference to 4e-10.
 - **E, short runs.** All seven example cfgs run 20 steps with finite statistics. The relative energy drift is
-  at most 1.3e-10 (the gravity-wave pulse), and 1e-11 or less for the others. The channel Galewsky
+  at most 1.3e-10 (the gravity-wave pulse), and at most 2.5e-11 for the others. The channel Galewsky
   with CF essential walls runs at the same time step as the periodic one. The moist vortex over
   topography (`ζ = 0.01`) makes no cloud.
 
