@@ -869,7 +869,7 @@ Asked for:
 
 ## 10. Performance follow-ups (after correctness)
 
-**Status: three passes implemented and profiled (steady hessp 102.7 → 9.9 s on 4 ranks); fourth pass (shared and cached compilation) implemented, not yet profiled.**
+**Status: three passes implemented and profiled (steady hessp 102.7 → 9.9 s on 4 ranks); fourth pass (shared and cached compilation) implemented and profiled (first-call setup 92 → 62 s).**
 
 - *Operator cache* (`dimswe/ml/operator_cache.py`). Each point space has an `OperatorCache` with
   two levels. Features are interpolated once per tuple of feature expressions, shared by every
@@ -971,8 +971,12 @@ Asked for:
     Entries are per rank-local shape, so a different mesh or rank count compiles again. Without
     `JAX_COMPILATION_CACHE_MAX_SIZE` (and `filelock`) JAX does not lock the directory; a rank that
     reads an entry being written warns and recompiles.
-  - Not yet re-profiled. What it can save is bounded by the first-call compilation share:
-    hessp's 67 s setup minus 4.6 s of form and solver construction (which also includes TSFC).
+  - Re-profiled (same Hamiltonian job, 2026-12-10, first run with the new code, so the disk
+    cache started empty): first-call setup obj 5.9 → 5.5 s, jac 18.7 → 13.5 s, hessp 67.1 →
+    42.9 s, 91.7 → 61.9 s in all, from compiling each shared function once per run. Steady state
+    unchanged within noise (obj 1.41, jac 4.55, hessp 10.17 s). Most of the remaining setup is
+    TSFC form compilation, plus 4.8 s of form and solver construction. A second run, which loads
+    the JAX programs from the disk cache, is not measured yet.
 - Next: profile `optimize_nn_physics.cfg` with `workflows/profile_hvp.py`; it has three rate
   operators per point space instead of two energy derivatives.
 
