@@ -2,7 +2,8 @@
 
 Status: drafted 2026-12-09; all open questions resolved in review the same day (§8). Phase 0 done
 on 2026-12-10 except the Firedrake run (results in `plans/thermal-sw-initial-conditions-phase0-results.md`,
-spikes in `spikes/tswe_initial_conditions/`); its findings are folded in below. Phase 1 in progress.
+spikes in `spikes/tswe_initial_conditions/`); its findings are folded in below. Phase 1 done on
+2026-12-10 (commit `9124331` and following).
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
 `jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
@@ -32,7 +33,9 @@ way, so this work can land independently of both.
 ## 0. Summary
 
 ```
-dimswe/tswe_initial_conditions.py   new: shared TSWE helpers (§2) and the five new IC classes (§3)
+dimswe/tswe_ic_helpers.py           new: shared TSWE helpers (§2.2–§2.4); a separate module so that
+                                    initial_conditions.py can use moist_fields without an import cycle
+dimswe/tswe_initial_conditions.py   new: ThermalShallowWaterIC (§2.1) and the five new IC classes (§3)
 dimswe/initial_conditions.py        existing TSWE classes moved onto the shared moisture helper (§2.4);
                                     the four stubs removed; ADVDENS_INITCONDS points at the new classes
 dimswe/optimize.py                  ParametricInitialCondition.default_bounds() (§4a)
@@ -133,6 +136,11 @@ The contract every 2D TSWE initial condition follows:
   - The velocity is `(V/r) perp(d)`, with `d` the signed periodic offsets and
     `V/r = (V0/R) e^{(1-ρ²)/2}`, which is smooth. Normalizing `perp(grad r̃)` instead would divide by
     zero at the centre and the antipode (Phase 0, B).
+  - **Exact in the plane; approximate on the periodic box** (Phase 1 finding). `∇r̃² = 2d` holds
+    exactly, but the sine-mapped `d` distorts the curvature term `(u·∇)u`, an imbalance of order
+    `Ro (2πr/L)²`: 3.5% of `f|u|` within `2R` at `R` = 500 km on the 5000 km box, 0.9% at 250 km. That
+    is still far closer to balance than `DoubleVortex`, which has no curvature term at all.
+    Exact balance of a non-radial field is not available in closed form.
 - `validate_positive(h, s)`, for Python-number parameters only, checks that `h > 0` and `s > 0`
   at the vortex centre. A strong anticyclone can violate this.
 
@@ -193,7 +201,7 @@ Zeitlin (2021). The thermal instability needs a buoyancy anomaly opposite in sig
 | `mode_n`, `mode_amplitude` | 3, 0.0 | optional azimuthal mode-n perturbation of each vortex's depth anomaly (`ufl.atan2`), to seed instability |
 
 - Defaults from Phase 0 (C): depth anomalies −53 m (cyclone) and +32 m (anticyclone), and centre-to-far
-  `qsat` ratios 1.5 and 0.8.
+  `qsat` ratios 1.5 and 0.8. On the periodic box the balance is good to about 3.5% at this radius (§2.3).
 - Anomalies are summed. The vortices are far apart (2500 km, overlap factor 4e-6), so the
   superposition is balanced to within exponentially small overlap terms.
 - Each Gaussian-profile vortex has zero net circulation, so it is compatible with a doubly periodic domain.
@@ -313,8 +321,9 @@ topographic β, as in the topography runs of Kurganov–Liu–Zeitlin (2021).
   balanced, a point the TC5 docs should also note.
 - **Vortex:** the §2.3 gradient-wind vortex (`Ro`, `radius`, `lambda`, sign), offset from the topography
   centre by `(ox, oy)`, is added to `h` and `s`.
-  - With `λ = 1` (the default) the balance is **exact at any offset**: `s` is uniform and
-    `h + B = H∞ - Φ/s∞`, so `G = -∇Φ` whatever `B` is (Phase 0, A and C).
+  - With `λ = 1` (the default) the balance is **exact at any offset** in the plane: `s` is uniform and
+    `h + B = H∞ - Φ/s∞`, so `G = -∇Φ` whatever `B` is (Phase 0, A and C). The periodic mapping adds
+    the §2.3 error, 0.9% at the default radius of 250 km.
   - With `λ < 1` it is exact only where the vortex and the topography don't overlap.
   - `balance: geostrophic` instead derives `u` from `thermogeostrophic_velocity(h, s, B, f0)`. That is
     exact geostrophic balance for any overlap, without the curvature term.
@@ -480,7 +489,7 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 | Phase | Work | Effort |
 |---|---|---|
 | 0. Spikes | Done except the Firedrake run (check D), see `plans/thermal-sw-initial-conditions-phase0-results.md`; the short runs (check E) move to Phase 2 | 1 d |
-| 1. Shared pieces | §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` on every existing TSWE IC; regression check at ζ = 0 | 1–1.5 d |
+| 1. Shared pieces | **Done.** §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` and `PARAMETER_BOUNDS` on every existing TSWE IC; unit tests; regression check at ζ = 0 against `main` | 1–1.5 d |
 | 2. New cases | §3.1 0.75 d, §3.2 0.75 d, §3.3 0.5 d (pulse and plane wave), §3.4 0.75 d, §3.5 0.5 d; short runs confirming the Phase 0 defaults (check E) | 3.25 d |
 | 3. Tests | §6, without the §4a tests | 1–1.5 d |
 | 4. Docs, examples | §5 | 0.5–1 d |

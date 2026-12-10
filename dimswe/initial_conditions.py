@@ -21,6 +21,14 @@ return the corresponding IC object.
 - ``TC2``/``TC5``: Williamson/Galewsky-style test cases on a flat-Earth beta-plane.
 - ``IsolatedVortices``, ``GeostrophicTurbulence``, ``GravityWave``, ``Galewsky``:
   additional 2D test cases (some currently incomplete).
+
+**Moisture.** Every thermal shallow-water IC (``gaussian``, ``densitywave``, ``doublevortex``,
+``TC2``, ``TC5``) sets ``Qv = (1 - subsaturation) h qsat``, ``Qc = Qr = 0`` for the moist models.
+``initial-conditions.subsaturation`` (default 0 = saturated, must be in [0, 1)) and
+``initial-conditions.q0`` (default: the case's own value) are read by
+``tswe_ic_helpers.read_moisture_parameters``; ``PARAMETER_BOUNDS`` gives their default bounds for
+the ``ic-params`` optimization target. ``tswe_initial_conditions.ThermalShallowWaterIC`` is the base
+class for new 2D TSWE cases.
 """
 from firedrake import as_vector, Constant, SpatialCoordinate, exp, pi, sin, cos, sqrt
 import ufl
