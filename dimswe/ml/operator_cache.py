@@ -16,6 +16,15 @@ So each PointSpace has one OperatorCache with two levels:
   array ``z`` of shape (npoints, n_features);
 - operator values, per (kernels, operands): the values at the points.
 
+The features of one tuple are interpolated together, as one vector-valued expression into a
+vector point space, by a PersistentAssembler: one kernel per evaluation, with no per-call setup,
+instead of one Firedrake interpolate() per feature.
+
+The cache also keeps one value Function per (kernels, operands) (value_function). DIMSWE's
+persistent assemblers put these in place of the operators in their forms
+(dimswe.ml.pointwise_operator.FormOperatorValues), so a form with learned operators assembles as
+an ordinary form, and the Functions are rewritten only when the operator values change.
+
 Both are recomputed only when the data they read have changed. That is checked with Firedrake's
 data versions (``dat.dat_version``; pyop3 increments a buffer's state on every write: data
 accessors with write intent, kernels that write the Dat, and PETSc Vec contexts) of every
@@ -47,11 +56,14 @@ import os
 import weakref
 
 import numpy as np
-from firedrake import Constant, Function
+from firedrake import Constant, Function, interpolate
 from mpi4py import MPI
+from ufl import as_vector
 from ufl.algorithms.analysis import extract_coefficients, extract_type
 from ufl.core.external_operator import ExternalOperator
 
+from ..assembly import PersistentAssembler
+from ..numpy_helpers import write_owned_values
 from ..profiling import region
 
 # environment variable that disables caching when set to 0/false/no/off
@@ -137,18 +149,21 @@ class FeatureValues:
 
     Attributes:
         features: the scalar feature expressions.
-        functions: one scalar point-space Function per feature (the interpolation targets).
         terminals: the versioned Functions and Constants the features read, or None if the
             values are recomputed on every call.
         evaluations: number of times the features were interpolated.
     """
 
     def __init__(self, point_space, features):
-        """Create the interpolation targets; nothing is interpolated before the first values() call."""
+        """Set up the interpolation; nothing is interpolated before the first values() call."""
         space = point_space.space()
         self.features = tuple(features)
         self.mesh = point_space.mesh
-        self.functions = [Function(space) for _ in self.features]
+        # all features at once, into a vector point space; None without features
+        self._assembler = None
+        if self.features:
+            target = point_space.space((len(self.features),))
+            self._assembler = PersistentAssembler(interpolate(as_vector(self.features), target))
         self.terminals = versioned_terminals(self.features, point_space.mesh) if caching_enabled() else None
         self.evaluations = 0
         self._n_points = int(np.asarray(Function(space).dat.data_ro).shape[0])
@@ -172,15 +187,42 @@ class FeatureValues:
         return z
 
     def _interpolate(self):
-        """Interpolate the features at the points; return z (read-only)."""
+        """Interpolate the features at the points; return z (read-only).
+
+        The owned values of the vector point-space Function are (npoints, n_features) in C order,
+        so its flattened copy reshapes to z directly.
+        """
         with region("jax operator inputs"):
-            columns = []
-            for function, feature in zip(self.functions, self.features):
-                function.interpolate(feature)
-                columns.append(np.array(function.dat.data_ro).reshape(-1))
-            z = np.stack(columns, axis=-1) if columns else np.zeros((self._n_points, 0))
+            if self._assembler is None:
+                z = np.zeros((self._n_points, 0))
+            else:
+                z = self._assembler.assemble_flat().reshape(self._n_points, len(self.features))
         z.setflags(write=False)
         return z
+
+
+class ValueFunction:
+    """A point-space Function holding an operator's values, rewritten only when they change.
+
+    Attributes:
+        function: the Function (it stands in for the operator in forms).
+        source: the values array last written (the cache returns the same array object until it
+            recomputes, so an identical object means the Function is up to date).
+    """
+
+    def __init__(self, function):
+        """Wrap a point-space Function; nothing is written yet."""
+        self.function = function
+        self.source = None
+
+    def update(self, values):
+        """Write values into the Function unless they are the array written last.
+
+        The decision is the same on every rank: the cache recomputes (a new array) collectively.
+        """
+        if values is not self.source:
+            write_owned_values(self.function.dat, values)
+            self.source = values
 
 
 class _ValueEntry:
@@ -208,6 +250,7 @@ class OperatorCache:
         self.misses = 0
         self._features = collections.OrderedDict()
         self._values = collections.OrderedDict()
+        self._functions = {}
         self._operator_data = {}
         _CACHES.add(self)
 
@@ -269,10 +312,26 @@ class OperatorCache:
             entry.version, entry.values = version, values
         return values
 
+    def value_function(self, kernels, operands, space):
+        """Return the ValueFunction of the operator (kernels, operands), created on first use.
+
+        One per operator, shared by every form that contains it, and never evicted, since forms
+        keep using their Functions (the number of distinct operators in a model's forms is fixed).
+
+        Args:
+            kernels: the operator's PointwiseKernels.
+            operands: the operator's operands.
+            space: the operator's point-space function space.
+        """
+        key = (kernels, tuple(operands))
+        if key not in self._functions:
+            self._functions[key] = ValueFunction(Function(space))
+        return self._functions[key]
+
     def statistics(self):
         """Return hits, misses and entry counts of this cache."""
         return {"hits": self.hits, "misses": self.misses, "operators": len(self._values),
-                "feature_sets": len(self._features),
+                "feature_sets": len(self._features), "value_functions": len(self._functions),
                 "feature_interpolations": sum(entry.evaluations for entry in self._features.values())}
 
 
@@ -287,7 +346,8 @@ def operator_cache(point_space):
 
 def cache_statistics():
     """Return the statistics of all live operator caches, summed (zeros if there are none)."""
-    total = {"hits": 0, "misses": 0, "operators": 0, "feature_sets": 0, "feature_interpolations": 0}
+    total = {"hits": 0, "misses": 0, "operators": 0, "feature_sets": 0, "value_functions": 0,
+             "feature_interpolations": 0}
     for cache in list(_CACHES):
         for name, value in cache.statistics().items():
             total[name] += value

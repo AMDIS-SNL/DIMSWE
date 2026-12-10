@@ -356,6 +356,44 @@ def test_persistent_assembler(s, which):
         scale = max(np.max(np.abs(expected), initial=0.0), 1.0)
         assert np.allclose(got, expected, rtol=RTOL, atol=RTOL * scale), (k, assembler.strategy)
     assert assembler.strategy == "get_assembler", assembler.strategy
+    # the learned operators were replaced by value Functions: an ordinary form
+    assert assembler._operator_values is not None
+    assert not extract_type(assembler.form, ExternalOperator)
+
+
+def test_replaced_operators_share_value_functions(s):
+    """Forms with the same operators share their value Functions, which are rewritten only on change."""
+    from dimswe.assembly import replace_learned_operators
+    from dimswe.ml.operator_cache import operator_cache
+
+    F, F_ref = residual_forms(s, 'scalar')
+    first, first_values = replace_learned_operators(F)
+    second, second_values = replace_learned_operators(2.0 * F)
+    assert first_values is not None and second_values is not None
+    (operator, value), = first_values.operators
+    assert second_values.operators[0][1] is value
+    first_values.refresh()
+    written = value.source
+    second_values.refresh()  # nothing changed: the same array, not written again
+    assert value.source is written
+    assert_same(first, F_ref)
+    set_weights(s.theta, 1.5 * THETA)
+    second_values.refresh()
+    assert value.source is not written
+    assert_same(second, 2.0 * F_ref)
+    assert operator_cache(operator.point_space).statistics()["value_functions"] >= 1
+
+
+def test_forms_without_learned_operators_are_unchanged(s):
+    """replace_learned_operators leaves analytic forms and non-Forms alone."""
+    from firedrake import interpolate
+
+    from dimswe.assembly import replace_learned_operators
+
+    analytic = s.u * s.u * dx
+    assert replace_learned_operators(analytic) == (analytic, None)
+    interpolation = interpolate(s.u, s.V)
+    assert replace_learned_operators(interpolation)[1] is None
 
 
 # ---------------------------------------------------------------------------------------------

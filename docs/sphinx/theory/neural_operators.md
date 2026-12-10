@@ -93,7 +93,15 @@ the three rates of the physics). Each point space therefore has a cache
 for all operators that use them, and an operator is not evaluated again while none of the Functions,
 Constants or weights it reads has changed. Changes are detected with Firedrake's data versions,
 and the decision to recompute is taken collectively over the ranks. `DIMSWE_JAX_OPERATOR_CACHE=0`
-turns the cache off.
+turns the cache off. The features of one tuple are interpolated together, as one vector-valued
+expression, with a persistent assembler.
+
+Forms that DIMSWE assembles repeatedly (stage residuals, projections, increments) do not go through
+Firedrake's external-operator assembly, which repeats symbolic work on every call: their
+derivatives are expanded once, each operator is replaced once by a value Function shared by all
+forms that contain it ({py:class}`~dimswe.ml.pointwise_operator.FormOperatorValues`), and those
+Functions are rewritten before an assembly only when the operator values changed. The forms are
+then assembled like analytic ones.
 
 (nn-linearization)=
 ### Symbolic linearization

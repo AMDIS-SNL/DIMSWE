@@ -298,6 +298,59 @@ class PointwiseJaxOperator(JaxOperator):
         return dot(jacobian, direction)
 
 
+class FormOperatorValues:
+    """A form with its pointwise operators replaced by value Functions that are refreshed on demand.
+
+    Firedrake assembles a form with external operators through its BaseFormAssembler, which on
+    every call evaluates the operators, builds a new form with their values substituted and
+    assembles that, repeating symbolic work that DIMSWE's persistent assemblers otherwise avoid.
+    Here the derivatives are expanded once (so the derived operators of the chain rule appear),
+    and each operator is replaced once by its point space cache's ValueFunction. The resulting
+    form is ordinary: it compiles to one kernel and is assembled like an analytic form.
+    refresh() brings the value Functions up to date before an assembly; operators whose inputs
+    have not changed cost a version check (dimswe.ml.operator_cache).
+
+    Attributes:
+        form: the replaced form.
+        operators: [(operator, ValueFunction)] in creation order (sorted by count, the same on
+            every rank, since evaluating operators is collective).
+    """
+
+    def __init__(self, form, operators):
+        """Store the replaced form and its (operator, ValueFunction) pairs; use from_form."""
+        self.form = form
+        self.operators = operators
+
+    @classmethod
+    def from_form(cls, form):
+        """Return the FormOperatorValues of a UFL Form, or None if the form must stay as it is.
+
+        None means: no external operators, or one that is not a PointwiseJaxOperator, or one with
+        an Argument or another external operator among its operands. Firedrake's own path then
+        assembles the form.
+        """
+        if not extract_type(form, ExternalOperator):
+            return None
+        expanded = expand_derivatives(form)
+        operators = sorted_by_count(extract_type(expanded, ExternalOperator))
+        for operator in operators:
+            if not isinstance(operator, PointwiseJaxOperator):
+                return None
+            for operand in operator.ufl_operands:
+                if extract_arguments(operand) or extract_type(operand, ExternalOperator):
+                    return None
+        pairs = [(operator, operator_cache(operator.point_space).value_function(
+                    operator.kernels, operator.ufl_operands, operator.function_space()))
+                 for operator in operators]
+        replaced = replace(expanded, {operator: value.function for operator, value in pairs})
+        return cls(replaced, pairs)
+
+    def refresh(self):
+        """Write the current operator values into the value Functions (collective)."""
+        for operator, value in self.operators:
+            value.update(operator.evaluate())
+
+
 class ParameterGradient:
     """Gradients of a 0-form with respect to weights Functions, by JAX vector-Jacobian products.
 

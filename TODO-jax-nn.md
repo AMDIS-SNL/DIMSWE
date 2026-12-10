@@ -869,7 +869,7 @@ Asked for:
 
 ## 10. Performance follow-ups (after correctness)
 
-**Status: first pass implemented; not yet profiled.**
+**Status: first pass implemented and profiled; second pass (operator replacement, vector feature interpolation) implemented, not yet re-profiled.**
 
 - *Operator cache* (`dimswe/ml/operator_cache.py`). Each point space has an `OperatorCache` with
   two levels. Features are interpolated once per tuple of feature expressions, shared by every
@@ -902,7 +902,25 @@ Asked for:
   `XLA_FLAGS=--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1` limits XLA's CPU
   threads (1.6 CPU s per wall s on 2 cores either way). CPU affinity does (`taskset -c 0`: one
   core). `getting_started.md` therefore recommends binding MPI ranks to cores.
-- Not done yet: profile `optimize_nn_hamiltonian.cfg` / `optimize_nn_physics.cfg` with
+- *Profiled* (2026-12-10, `optimize_nn_hamiltonian_newton_cg.cfg`, 4 ranks, steady state):
+  obj 7.6 s, jac 37.0 s, hessp 102.7 s. The learned-operator regions were 33% / 17% / 14% of
+  that, mostly feature interpolation (about 14 ms per call against 0.75-1.4 ms for the network).
+  The cache worked: one feature interpolation per stage, shared by the two derivative operators.
+  Most of the time was the self time of the stage and increment regions (SOA stage pass 5.4
+  forward passes, against 1.5-1.6 for analytic models; λ̇ increment 0.82 s per call). That points
+  at Firedrake's external-operator assembly, which repeats symbolic work on every call.
+- *Second pass* (after that profile):
+  - `PersistentAssembler` replaces learned operators once by value Functions
+    (`FormOperatorValues`, `dimswe.assembly.replace_learned_operators`). The derivatives are
+    expanded first, so the chain-rule operators are replaced too. Each `ValueFunction` is shared
+    per `(kernels, operands)` and rewritten only when the cached values are a new array. Forms
+    with other external operators, or operators with Arguments in their operands, keep
+    Firedrake's path.
+  - The features of one tuple are interpolated as one `as_vector` into a vector point space, by a
+    `PersistentAssembler` (one kernel, no per-call setup), instead of one `interpolate()` per
+    feature.
+  - Not yet re-profiled.
+- Not done yet: profile `optimize_nn_physics.cfg` with
   `workflows/profile_hvp.py`. If "jax operator evaluation" dominates, the next step is to
   evaluate all partial derivatives of one base function in a single JAX call (one forward pass,
   `jax.jacfwd`/`hessian` per point), with each operator reading its slice.
