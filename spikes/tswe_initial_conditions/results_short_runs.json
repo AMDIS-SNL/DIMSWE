@@ -1,0 +1,98 @@
+{
+  "steps": "20",
+  "cases": {
+    "tswe-isolatedvortices.cfg": {
+      "dt": 259.3900349662065,
+      "wall_s": 24.513575696008047,
+      "finite": true,
+      "drift": {
+        "total_energy": 3.275889432193095e-12
+      },
+      "clouds": {}
+    },
+    "tswe-gravitywave.cfg": {
+      "dt": 277.9479958390523,
+      "wall_s": 18.999758086982183,
+      "finite": true,
+      "drift": {
+        "total_energy": 1.2592096106606172e-10
+      },
+      "clouds": {}
+    },
+    "tswe-gravitywave-planewave.cfg": {
+      "dt": 291.03378795536656,
+      "wall_s": 18.770860135002295,
+      "finite": true,
+      "drift": {
+        "total_energy": 9.504906306288144e-15
+      },
+      "clouds": {}
+    },
+    "tswe-geostrophicturbulence.cfg": {
+      "dt": 242.67980783702708,
+      "wall_s": 23.093415971001377,
+      "finite": true,
+      "drift": {
+        "total_energy": 1.5299457804346952e-11
+      },
+      "clouds": {}
+    },
+    "tswe-galewsky.cfg": {
+      "dt": 137.25474624090145,
+      "wall_s": 36.27214446599828,
+      "finite": true,
+      "drift": {
+        "total_energy": 2.4812215569518843e-11
+      },
+      "clouds": {}
+    },
+    "tswe-galewsky-channel.cfg": {
+      "dt": 137.25474090411785,
+      "wall_s": 35.5874179660168,
+      "finite": true,
+      "drift": {
+        "total_energy": 1.3462959709563464e-11
+      },
+      "clouds": {}
+    },
+    "mtswe-vortexovertopography-physics.cfg": {
+      "dt": 278.1518214800262,
+      "wall_s": 49.81827830700786,
+      "finite": true,
+      "drift": {
+        "total_energy": 3.716495087722649e-12
+      },
+      "clouds": {
+        "total_Qc": 0.0,
+        "Qc_cellmean_min": 0.0,
+        "Qc_cellmean_max": 0.0,
+        "Qc_cellmin_min": 0.0,
+        "Qc_cellmin_max": 0.0
+      }
+    }
+  },
+  "condensation": {
+    "0.0": {
+      "dt": 400,
+      "finite": true,
+      "clouds": {
+        "total_Qc": 507443583.713216,
+        "Qc_cellmean_min": 0.0,
+        "Qc_cellmean_max": 0.0001659189957450715,
+        "Qc_cellmin_min": -2.4210645323941105e-06,
+        "Qc_cellmin_max": 0.00013776859059769298
+      }
+    },
+    "0.01": {
+      "dt": 400,
+      "finite": true,
+      "clouds": {
+        "total_Qc": 0.0,
+        "Qc_cellmean_min": 0.0,
+        "Qc_cellmean_max": 0.0,
+        "Qc_cellmin_min": 0.0,
+        "Qc_cellmin_max": 0.0
+      }
+    }
+  }
+}

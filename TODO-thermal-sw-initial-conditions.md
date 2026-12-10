@@ -4,8 +4,9 @@ Status: drafted 2026-12-09; all open questions resolved in review the same day (
 on 2026-12-10 except the Firedrake run (results in `plans/thermal-sw-initial-conditions-phase0-results.md`,
 spikes in `spikes/tswe_initial_conditions/`); its findings are folded in below. Phase 1 done on
 2026-12-10 (commit `9124331` and following). Phase 2 done on 2026-12-10 (commits `4a1822a`,
-`25eb3de`): the five cases, the example cfgs and the short-run script; the short runs (check E)
-and the Phase 0 Firedrake check D wait for the project's Firedrake environment.
+`25eb3de`): the five cases, the example cfgs and the short-run script. Checks D and E ran on
+Firedrake `main` (pyop3) on 2026-12-10, after a pyop3 compatibility port (`a171162`). Every case
+runs, and the findings are folded in below (summary in §10).
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
 `jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
@@ -170,6 +171,12 @@ The contract every 2D TSWE initial condition follows:
   wherever the projected `qv` overshoots (`Dqv = max(0, γ(qv - qsat)/τ)`), and a cloud appears in the
   first step from discretization error alone. A small `ζ` gives margin against that. The docs say so, and
   §6 tests it.
+- **Measured (checks D4, E).** At `ζ = 0`, the projected `Qv` (DQ1, 50 × 50) exceeds `h qsat` of the
+  projected `h`, `s` on 66–68% of the domain for the vortex pair and turbulence, and on 9% for the
+  vortex over topography. The excess is at most 9e-6 relative. `ζ = 1e-3` already removes it
+  everywhere. One `threewayphysics` step of the moist double vortex makes a cloud at `ζ = 0` (cell-mean `Qc` up to
+  1.7e-4, with cell minima down to -2.4e-6, so the condensation also produces slightly negative `Qc`), and none at
+  `ζ = 0.01`. The docs recommend `ζ ≥ 1e-3` for runs that should start cloud-free.
 - **Existing classes:** `DoubleVortex`, `TC2` and `TC5` read `subsaturation` (default 0) and `q0`
   (default their current value) and call `moist_fields`. Their output is identical at the defaults.
   `DensityWave` and `Gaussian` (1D) gain `H0` and `q0` attributes and moisture, so they can run moist
@@ -306,8 +313,9 @@ A random, balanced, deterministic (seeded) field that decays into geostrophic tu
   buoyancy modes, including the random one, through the `(h/2) grad s` term.
 - **Size:** the UFL expression has one term per mode, summed pairwise as a balanced tree: Python's
   `sum()` nests the additions and hits the recursion limit at 256 modes (Phase 0, B). With pairwise
-  summation, lowering stays linear (0.2 s at 512 modes). `max_modes` caps the count (64; check D
-  measures the compile time), and the shell is thinned at random above the cap. The field stays a UFL
+  summation, lowering stays linear (0.2 s at 512 modes). `max_modes` caps the count, and the shell is
+  thinned at random above the cap. Check D3 kept the default at 64: compile plus first projection
+  takes 2–3 s at 64 modes and 6–10 s at 256, and a repeat projection takes 0.6–0.9 s and 2–3 s. The field stays a UFL
   Fourier sum (decided in review, Q5), so it works with `ic-params`.
 
 | key | default | meaning |
@@ -459,7 +467,12 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
   - the fields project without NaN; `h > 0`, `s > 0`;
   - mean depth equals `H0` to rtol 1e-6 where promised.
 - **Balance**, by assembling the L2 norm of the momentum residual of the analytic expressions,
-  relative to the size of its terms:
+  relative to the size of its terms. Thresholds from check D2 (50 × 50, defaults): the default
+  `isolatedvortices` pair has 1.9e-2, from the pair superposition and the periodic mapping, so it is
+  tested at 3e-2. The strict gradient-wind test uses a single vortex with `radius: 0.02`, where the
+  periodic-mapping error (it scales as R², and is 0.9% at 0.05 in Phase 0) is about 1.5e-3, so it is tested at 3e-3 with
+  the quadrature degree fixed at 20. The vortex over topography has 4.4e-3, and turbulence has
+  round-off (2.4e-16; threshold 1e-12):
   - `f k×u + G` (geostrophic cases): `galewsky` with zero perturbations, `geostrophicturbulence` in all
     three buoyancy modes, `vortexovertopography` with `balance: geostrophic`;
   - `+ (u·∇)u` (gradient-wind cases): `isolatedvortices` with `λ ∈ {0, 0.8, 1}`, and the
@@ -489,6 +502,8 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
     a small projected gradient (a KKT check). `optimize_ic_params_newton_cg.cfg` still runs unbounded.
 - **Spurious condensation:** one `threewayphysics` step on the double vortex. `Qc` stays 0 with
   `ζ = 0.01`, and the test records (without asserting) the cloud produced at `ζ = 0`, which documents the §2.4 effect.
+- **Discrete lake at rest** (integration, recorded rather than asserted): `vortexovertopography` with `Ro: 0`
+  for a few steps; the maximum `|v|` measures the topography imbalance of §10.
 - **Short runs** (integration): each new case for a few steps with `tswe` (CF, LP, H1) and `mtswe`
   (CF with `threewayphysics`). No NaN, and energy is conserved to the usual tolerance for the
   conservative configurations. `galewsky` also runs on a channel mesh (`periodic_directions: [x]`) with
@@ -502,9 +517,9 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 
 | Phase | Work | Effort |
 |---|---|---|
-| 0. Spikes | Done except the Firedrake run (check D), see `plans/thermal-sw-initial-conditions-phase0-results.md`; the short runs (check E) move to Phase 2 | 1 d |
+| 0. Spikes | **Done.** See `plans/thermal-sw-initial-conditions-phase0-results.md`; check D ran on 2026-12-10 (§10) | 1 d |
 | 1. Shared pieces | **Done.** §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` and `PARAMETER_BOUNDS` on every existing TSWE IC; unit tests; regression check at ζ = 0 against `main` | 1–1.5 d |
-| 2. New cases | **Done** except running check E. §3.1–§3.5 in `dimswe/tswe_initial_conditions.py`; factory, stubs removed; `check_phase2.py` 60/60 without Firedrake; example cfgs and `spike_short_runs.py` (check E, needs Firedrake); the stale "incomplete" docs fixed | 3.25 d |
+| 2. New cases | **Done**; check E passed (§10). §3.1–§3.5 in `dimswe/tswe_initial_conditions.py`; factory, stubs removed; `check_phase2.py` 60/60 without Firedrake; example cfgs and `spike_short_runs.py` (check E, needs Firedrake); the stale "incomplete" docs fixed | 3.25 d |
 | 3. Tests | §6, without the §4a tests | 1–1.5 d |
 | 4. Docs, examples | §5. Already done in Phase 2: the example cfgs, `known_bugs.md`, the `configuration.md` key and domain rows, the API index. Left: the theory page, per-case key tables, `workflows/README.md`, the sweep example | 0.5–1 d |
 | 5. `ic-params` bounds | §4a: default bounds hook, workflow changes, shared start-point check, example, tests, doc corrections | 0.75–1 d |
@@ -520,6 +535,8 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
   set from the Phase 0 compile-time measurement. A numpy-evaluated field was considered and rejected (Q5).
 - *Balance is exact for the analytic fields only.* After projection, a residual of the size of the discretization error remains, so
   "balanced" means the adjustment is small, not that there is none. The tests compare residuals, not trajectories.
+  Check D2 measured it for DQ1 on 50 × 50: 7% for the vortex pair, 16% for turbulence, and 58% for the vortex over
+  topography, where it is dominated by the topography (§10).
 - *qsat's exponential sensitivity to `s`* (§2.4) can make moist runs with thermal anomalies very
   moist or very dry. The defaults keep anomalies small, and the docs warn.
 - *Anticyclone limits:* a strong anticyclone with `λ < 1` can make `s` or `h` negative. That is validated for numeric
@@ -572,3 +589,36 @@ velocity in the data).
   - a short run of a cyclone on a β-channel drifts north-west (a qualitative check, with the drift
     direction asserted).
 - **Docs:** the β-plane section of the theory page and the `beta` key in `configuration.md`.
+
+## 10. Firedrake results (checks D and E, 2026-12-10)
+
+Firedrake `main` (pyop3), serial and 2 ranks; the results are in
+`spikes/tswe_initial_conditions/results_*.json`. The 1- and 2-rank numbers agree to round-off.
+
+- **D1, quadrature.** Firedrake's estimated degree and a fixed degree 8 give projections that agree to
+  1e-11 or better, for every field of every case. No explicit quadrature degree is needed. Each
+  projection compiles and runs in under 2.6 s, and a repeat takes under 0.75 s.
+- **D2, balance.** The analytic residuals are 1.9e-2 (vortex pair, defaults), 4.4e-3 (vortex over
+  topography) and 2.4e-16 (turbulence), matching the Phase 0 predictions. §6 sets the test
+  thresholds from them. For the projected fields (DQ1, broken gradient) the residuals are 7%, 58% and 16%.
+- **D3, turbulence size.** See §3.4: `max_modes` stays 64.
+- **D4 and E, saturation.** See §2.4: `ζ = 1e-3` avoids projection-induced supersaturation, and
+  `ζ = 0.01` keeps the first physics step cloud-free.
+- **D5, `ic-params`.** `d/du0` of the Galewsky velocity norm through `derivative` matches a central
+  finite difference to 4e-10.
+- **E, short runs.** All seven example cfgs run 20 steps with finite statistics. The relative energy drift is
+  at most 1.3e-10 (the gravity-wave pulse), and 1e-11 or less for the others. The channel Galewsky
+  with CF essential walls runs at the same time step as the periodic one. The moist vortex over
+  topography (`ζ = 0.01`) makes no cloud.
+
+**Finding for a follow-up: the discrete lake at rest.** The models interpolate `bottom_topography`
+into the CG space (`dynamics.py:621`, `hamiltonians.py:247`), while `Variables.initialize`
+L2-projects `h`. So the discrete `h + B` of a lake at rest is not constant, and has an error the
+size of the projection error of `B`. In D2 that error, about `|∇(Π B − B)|`, is comparable to
+the 250 km vortex's own pressure gradient. The seamount's slope is about ten times larger.
+This explains most of the 58%. It affects every case with topography (TC5 too), not only
+`vortexovertopography`. Whether the dynamics stay at rest depends on how the discrete pressure
+gradient combines `h` and `B`. Phase 3 records the size of the effect (§6, "Discrete lake at rest").
+A well-balanced initialization, for example initializing `h` as the projection of `h + B` minus the
+discrete `B` when the `B` space lies in the `h` space, is a model change and outside this plan.
+

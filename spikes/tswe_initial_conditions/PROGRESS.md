@@ -48,3 +48,11 @@ PyOP2-only calls were ported, based on reading Firedrake `main` (1b4224e) and re
 
 The elliptic and harmonic modules still write `dat.data[bc.nodes]`. They are not on the TSWE path
 and are left for a separate port.
+
+## Checks D and E: done (2026-12-10, Firedrake main, serial and 2 ranks)
+
+Results: `results_firedrake_np1.json`, `results_firedrake_np2.json`, `results_short_runs.json`.
+Summary and consequences: plan §10. In brief, no explicit quadrature degree is needed;
+`max_modes` stays 64; `ζ ≥ 1e-3` avoids projection-induced supersaturation; the `ic-params`
+derivative matches finite differences to 4e-10; all seven example cfgs run with energy drift ≤
+1.3e-10; and there is a follow-up finding on the discrete lake at rest (CG-interpolated `B` vs L2-projected `h`).
