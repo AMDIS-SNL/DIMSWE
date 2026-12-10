@@ -296,6 +296,9 @@ class GeneralRK(TimeStepper):
         self.b = b
         self.c = c
         self.nstages = nstages
+        # stages with a nonzero weight b_i: only these enter the step update (zero-weight stages,
+        # as in the nested Kinnmark-Gray methods, only feed later stages)
+        self._weighted_stages = [i for i in range(nstages) if self.b[i] != 0]
 
         zero_diag = not np.any(np.diagonal(self.A))
         triangular = np.allclose(self.A, np.tril(self.A))
@@ -382,7 +385,10 @@ class GeneralRK(TimeStepper):
             residual_grad = inner(self.delta_grad, self.grad_test)*self.dx
         for i in range(nstages):
             residual_mu = inner(self.mui[i][0][0], xhat[0])*self.dx
-            residual_mu = residual_mu - self.dt * float(self.b[i])*inner(self.lambda_var, xhat[0])*self.dx
+            # a zero weight (the Kinnmark-Gray methods' nested stages) contributes no lambda term:
+            # 0.0*inner(...) simplifies to a UFL Zero, which cannot be integrated
+            if self.b[i] != 0:
+                residual_mu = residual_mu - self.dt * float(self.b[i])*inner(self.lambda_var, xhat[0])*self.dx
             residual_muaux = 0
 
             for j in range(nstages):
@@ -988,7 +994,7 @@ class GeneralRK(TimeStepper):
 #the general solution is to assign each variable separately using sub
 #this is maybe slower? probably not actually though...
         with region("update"):
-            xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
+            xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in self._weighted_stages))
 
 #this gives a good initial guess at least?
             if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
@@ -1086,9 +1092,9 @@ class GeneralRK(TimeStepper):
         if store_slot is not None:
             self._store_stage_kind(store_slot, 'tangent')
         with region("update"):
-            wnp1[0].assign(wn[0] + self.dt * sum(float(self.b[i]) * self.Fdoti[i][0][0] for i in range(self.nstages)))
+            wnp1[0].assign(wn[0] + self.dt * sum(float(self.b[i]) * self.Fdoti[i][0][0] for i in self._weighted_stages))
             if xnp1 is not None:
-                xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
+                xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in self._weighted_stages))
                 # same aux initial guess as take_forward_step
                 if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
                     xnp1[1].assign(self.Fi[-1][0][1])

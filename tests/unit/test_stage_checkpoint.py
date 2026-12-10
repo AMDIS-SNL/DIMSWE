@@ -132,8 +132,10 @@ def test_resolve_checkpoint_falls_back_to_states_without_support():
 
 
 @pytest.mark.parametrize("which", ["lie_split", "rk4", "kg52"])
-def test_checkpointed_gradient_and_hvps_equal_the_recomputed_ones(setup, rk_optimizer, kg_optimizer, which):
-    optimizer = {"lie_split": setup.optimizer, "rk4": rk_optimizer, "kg52": kg_optimizer}[which]
+def test_checkpointed_gradient_and_hvps_equal_the_recomputed_ones(setup, request, which):
+    # look the optimizer fixture up per case, so one integrator failing to build fails only its case
+    fixture = {"lie_split": None, "rk4": "rk_optimizer", "kg52": "kg_optimizer"}[which]
+    optimizer = setup.optimizer if fixture is None else request.getfixturevalue(fixture)
     coeffs, ics, coeffs_dir, ics_dir = point_and_direction(setup)
     rng = np.random.default_rng(51)
     second = (coeffs_dir * rng.standard_normal(coeffs_dir.size), ics_dir * rng.standard_normal(ics_dir.shape))

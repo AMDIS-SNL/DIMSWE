@@ -466,7 +466,11 @@ the current method table (`:60-66`).
 - **Additional tests:** `tests/unit/test_time_integrator_registry.py` holds the registry and rename
   tests, which need `dimswe.timestepping`. `tests/gradient_helpers.parameters_with_timesteppers`
   substitutes methods into the test LieSplit.
-- **§3, item 5 (skipping zero-weight terms):** not done; no timings yet.
+- **§3, item 5 (skipping zero-weight terms) is required, not optional:** `0.0 * inner(λ, x̂)` is a UFL
+  `Zero`, and `Zero * dx` raises "This integral is missing an integration domain", so every method with
+  a zero weight (`KG32`, `KG52`, `KG53`) failed to build. `GeneralRK` now leaves the λ term out of
+  `residual_mu` for b_i = 0 and sums the step updates over the stages with b_i ≠ 0 only
+  (`_weighted_stages`); methods without zero weights build exactly the same forms as before.
 - **Verified without Firedrake:** the tableau and registry tests (241 passed; the registry tests with the
   Firedrake stack mocked as in `docs/sphinx/conf.py`) and the Sphinx build with `-W`. The Firedrake
   Taylor, checkpoint and `run_model` tests have not been run.

@@ -8,7 +8,7 @@ Kinnmark-Gray hybrids) end to end, from the cfg name to the statistics:
   density is conserved (every Runge-Kutta method preserves linear invariants; the tolerance is that
   of the iterative stage solves), and the error against the exact solution matches RK4's, because
   the spatial error dominates at this step;
-- inside a LieSplit of the shallow-water test case;
+- inside a LieSplit of the H1 shallow-water test case;
 - and the renamed SSPRK3 stops with an error that names SSPRK33.
 """
 import numpy as np
@@ -54,11 +54,16 @@ def test_advection_runs_conserve_mass_and_match_rk4_accuracy(method, rk4_statist
 
 
 def test_kinnmark_gray_method_runs_inside_a_liesplit(tmp_path):
-    """A LieSplit with a Kinnmark-Gray dynamics substep runs on the shallow-water test case."""
-    parameters = get_parameters('tests/tswe_small.cfg')
-    parameters['output']['outfile_name'] = str(tmp_path / 'tswe_kg52')
-    parameters['timestepping']['timestepper_list'] = ['KG52', 'Euler']
-    parameters['timestepping']['num_steps'] = 2
+    """A LieSplit with a Kinnmark-Gray dynamics substep runs on the H1 shallow-water test case.
+
+    tests/mtswe-h1.cfg is the LieSplit [RK4, Euler, SSPRK43] (dynamics, hyperviscosity, DG1
+    transport) that test_run_model_cfl also runs; the dynamics substep becomes KG52.
+    """
+    parameters = get_parameters('tests/mtswe-h1.cfg')
+    parameters['output']['outfile_name'] = str(tmp_path / 'mtswe_h1_kg52')
+    assert parameters['timestepping']['method'] == 'LieSplit'
+    parameters['timestepping']['timestepper_list'][0] = 'KG52'
+    parameters['timestepping']['num_steps'] = 1
     model = run_model(parameters)
     statistics = model.get_statistics()
     assert all(np.all(np.isfinite(np.asarray(values))) for values in statistics.values())
