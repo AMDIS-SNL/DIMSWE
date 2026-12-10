@@ -4,9 +4,10 @@ Status: the TAO, PyROL and optax spikes ran on 2026-12-09 in a workspace **witho
 MPI**: serial PETSc/petsc4py 3.26.2 built from PyPI, `rol-python` 2026.11.09.dev1945, JAX 0.12.1,
 optax 0.2.9, `soap-jax` 0.2.2 (commit `a7c92f1`), Python 3.13. Shampoo was re-run on 2026-12-10
 with Google Research's optax Shampoo (commit `cd1487a`, flax 0.12.12, chex 0.1.92), replacing
-`optax-shampoo` 0.0.6. The raw output is in `results/*.json`. `spike_firedrake_shared.py` was run
-in the Firedrake `main` environment, serial and on 2 ranks (its output is quoted below). The
-2-rank TAO and PyROL runs are still to do (bottom of this file).
+`optax-shampoo` 0.0.6. In the Firedrake `main` environment, `spike_firedrake_shared.py`,
+`spike_tao.py` and `spike_pyrol.py` were then run serially and on 2 ranks. Their output is quoted
+below. **Every Phase 0 check has now been run.** The raw `results/*.json` files are local output
+and not committed.
 
 The test problem throughout is a 20-variable diagonal quadratic with condition number 100 (and a
 bounded variant with about a third of the bounds active), standing in for `ReducedProblem`. It
@@ -20,13 +21,15 @@ checks the APIs and the plumbing; it says little about performance on PDE-constr
 | TAO stopping | monitor from iteration 0; `tao_steptol` is the step tolerance; a too-tight `gatol` ends in `DIVERGED_LS_FAILURE` at the optimum | `xtol` → `tao_steptol`; report the final gradient norm with the reason |
 | TAO options | prefixed options override the defaults and are removed after the solve | none |
 | PyROL vector and bounds | vectorized vector passes `checkVector`; Python `Bounds` overrides are called; no per-entry fallbacks used; PETSc-backed vector works (serial) | none |
-| PyROL methods | `lbfgs`, `trust-region`, `cg` and unbounded `newton-krylov` work; **bounded `newton-krylov` does not converge** | bounded `newton-krylov` → not offered (raise) |
+| PyROL methods | `lbfgs`, `trust-region`, `cg` and unbounded `newton-krylov` work; **bounded `newton-krylov` doesn't converge here, and in the Firedrake environment costs 200× Lin-More's evaluations** | bounded `newton-krylov` → not offered (raise) |
+| PyROL across environments | same wheel version, same problem, but different iteration paths in the Firedrake environment; each environment reproduces itself | tests must not assert PyROL iteration counts |
 | PyROL settings | key paths take effect; `ParameterList.unused` is no use for validation | validate keys ourselves |
 | optax | float64, projected Adam, `partition`, `projection_box`, schedules all work; `lbfgs` works through the `pure_callback` wrapper | none |
 | SOAP | runs in float64, about 500× lower loss than Adam on a Kronecker-structured problem; first step is zero; `weight_decay` defaults to 0 | fix the plan's default; `xtol` must ignore the zero first step |
 | Shampoo (`optax-shampoo`) | broken on current JAX, and not a small patch | replaced by Google Research's code |
 | Shampoo (Google Research `scalable_shampoo/optax`) | fails under float64 as is; works after a mechanical patch (float32 state → `_state_dtype()`); with Kronecker factors and inverse square roots, more than 1e6× lower loss than SOAP | vendor the patched copy; DIMSWE's own Shampoo defaults |
 | Firedrake shared (R spaces, fields, memo) | all pass on 2 ranks; **R values are owned by rank 0** | none: section 3.6 holds, and `ReducedVecMap` can alias R values |
+| TAO and PyROL in the Firedrake environment | TAO identical to the PyPI build; section 3.6 layout passes on 2 ranks with TAO and with PyROL (Lin-More SPMD); PyROL prints on rank 0 only | none |
 
 ## TAO (`spike_tao.py`)
 
@@ -65,7 +68,8 @@ checks the APIs and the plumbing; it says little about performance on PDE-constr
 - **Item 1.** A vector class with vectorized numpy operations passes ROL's `checkVector` (13
   consistency checks, worst error 8.5e-16). A PETSc-backed version (the plan's
   `ReducedPetscVector`, section 5.1) on the section 3.6 layout also passes (4.8e-16) and solves a
-  bounded problem with Lin-More (error 5.2e-14). That run was serial; the SPMD run is still to do.
+  bounded problem with Lin-More (error 5.2e-14). On 2 ranks in the Firedrake environment it also
+  passes (below).
 - **Item 2: the Python `Bounds` overrides are called.** Lin-More called `project` 12 times and
   `pruneUpperActive`/`pruneLowerActive` 76 times each. L-Secant-B called `project` 349 times, the
   prune methods 523 times each and `isFeasible` 79 times. `projectInterior` was never called.
@@ -197,12 +201,43 @@ Run by the project in the Firedrake `main` environment, serial and with `mpiexec
   disagree (`[True, False]`, the deadlock hazard), and `allreduce(LAND)` makes them agree
   (`[False, False]`: every rank recomputes). The plan's collective memo works.
 
-## Still to run (in the Firedrake `main` environment)
+## TAO and PyROL in the Firedrake environment
 
-| what | command | answers |
-|---|---|---|
-| section 3.6 layout with TAO (`blmvm`, `bntr`) on 2 ranks | `mpiexec -n 2 python spike_tao.py` | TAO 3.6 |
-| PETSc-backed ROL vector, Lin-More SPMD on 2 ranks | `mpiexec -n 2 python spike_pyrol.py` | PyROL 1/4 in parallel |
-| TAO and PyROL with Firedrake's own PETSc | `python spike_tao.py`, `python spike_pyrol.py` | confirms the above |
+Run by the project in the Firedrake `main` environment (petsc4py/PETSc 3.26.2, `rol-python`
+2026.11.09.dev1945, mpi4py available), serially and with `mpiexec -n 2`.
 
-`bash run_spikes.sh mpi` runs all of these.
+- **TAO, serial: identical to the PyPI build.** Every type gives the same reason, iteration count
+  and error as above (`lmvm` 32 iterations, `bqnktr` the same failure at 500 iterations with error
+  5.7e-6, every Newton type including `tron` converging in 2–3 iterations). Monitor from
+  iteration 0, `tao_steptol`, infinite bounds and the options prefix behave the same. The tight
+  `gatol` case again ends in `DIVERGED_LS_FAILURE` at the answer.
+- **TAO 6** failed at first because Firedrake's petsc4py also exposes a method on the
+  `ConvergedReason` class, which the spike tried to sort with the codes. The spike now keeps only
+  the integer attributes. The codes are the ones listed above, plus `CONTINUE_ITERATING` =
+  `CONVERGED_ITERATING` = `ITERATING` = 0.
+- **TAO 3.6 on 2 ranks passes**: the replicated-on-rank-0 layout with distributed entries, with
+  `blmvm` and `bntr`.
+- **PyROL 1/4 on 2 ranks passes**: the PETSc-backed vector on the section 3.6 layout passes
+  `checkVector` (4.5e-16), and Lin-More converges (error 5.4e-13) with the same iteration count and
+  objective on both ranks. Rank 0 printed 6 lines and rank 1 none, so the silent `solve()` on
+  ranks other than 0 works under MPI.
+- **PyROL, serial: same conclusions, different iteration paths.** Every check passes, but the
+  algorithms take different paths than in the PyPI workspace, on the same problem (the final
+  objective agrees to 14 digits) and the same `rol-python` version. The PyPI workspace
+  reproduces its own numbers exactly on a re-run, so the difference comes from the environment
+  (wheel build, numpy or BLAS), not from randomness:
+
+  | method | PyPI workspace | Firedrake environment |
+  |---|---|---|
+  | `lbfgs`, no bounds | 70 iterations, 87 evaluations | 68, 87 |
+  | `lbfgs`, bounds (L-Secant-B) | 69, 104 | 79, 206 |
+  | `newton-krylov`, no bounds | 5 iterations, 20 evaluations, 68 HVPs | 5, 6, 70 |
+  | `newton-krylov`, bounds (Projected Newton) | 300 (limit), 3,069 evaluations: FAIL | 224, 2,071 evaluations, 550 HVPs: converges |
+  | `trust-region`, no bounds | 5 iterations, 58 HVPs | 11, 67 |
+  | `trust-region`, bounds (Lin-More) | 2 iterations, 3 evaluations, 24 HVPs | 9, 10, 83 |
+  | `cg` | 72 iterations, 227 evaluations | 75, 239 |
+
+  Two consequences. First, bounded `newton-krylov` stays out of PyROL's `bounded` set. It converges
+  in the Firedrake environment, but with about 200× Lin-More's evaluations, and not at all in the
+  other environment. Second, PyROL tests in Phase 3b must check the answer, the result fields and
+  the callbacks, not iteration or evaluation counts.

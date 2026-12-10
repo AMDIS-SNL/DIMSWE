@@ -216,8 +216,16 @@ def check_infinite_bounds():
 
 
 def check_reason_names():
-    """Item 6: the ConvergedReason names petsc4py exposes."""
-    names = {n: getattr(PETSc.TAO.ConvergedReason, n) for n in dir(PETSc.TAO.ConvergedReason) if not n.startswith("_")}
+    """Item 6: the ConvergedReason names petsc4py exposes.
+
+    Only integer-valued attributes are reason codes; some petsc4py builds (Firedrake's) also
+    expose methods on the class, which are skipped.
+    """
+    names = {}
+    for n in dir(PETSc.TAO.ConvergedReason):
+        value = getattr(PETSc.TAO.ConvergedReason, n)
+        if not n.startswith("_") and isinstance(value, int):
+            names[n] = int(value)
     return INFO, ", ".join(k + "=" + str(v) for k, v in sorted(names.items(), key=lambda kv: kv[1]))
 
 

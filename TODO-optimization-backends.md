@@ -1,9 +1,9 @@
 # Plan: optimization backends for DIMSWE (SciPy, TAO, PyROL, optax)
 
-Status: Phase 0 mostly done (2026-12-10). The TAO, PyROL and optax spikes ran outside Firedrake,
-and the Firedrake shared checks ran in the Firedrake `main` environment on 1 and 2 ranks. Results
-and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md`. The 2-rank TAO
-and PyROL runs are still to do (§9). Shampoo now comes from Google Research's
+Status: Phase 0 done (2026-12-10). The TAO, PyROL and optax spikes ran outside Firedrake, and the
+Firedrake shared, TAO and PyROL spikes ran in the Firedrake `main` environment on 1 and 2 ranks.
+Results and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md` (§9).
+Phase 1 waits for `jax_physics` to merge. Shampoo now comes from Google Research's
 `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). No backend code yet. Drafted 2026-12-09. This plan replaces
 `plans/tao-backend-plan.md` and `plans/pyrol-backend-plan.md`. The optax backend is new here;
 there was no earlier plan for it.
@@ -222,7 +222,7 @@ A frozen dataclass of capabilities per backend.
 | `known` | the 15 `minimize` methods | `lmvm, blmvm, bqnls, bqnkls, cg, bncg, nls, ntr, ntl, bnls, bntr, bntl, tron` (Phase 0: `bqnktr` dropped, `tron` works with a shell Hessian) | `lbfgs, newton-krylov, trust-region, cg` | `sgd, adam, adamw, rmsprop, lbfgs`, plus `shampoo`, `soap` when their packages import (§7.6) |
 | `hessp` | `NEWTON-CG, TRUST-NCG, TRUST-KRYLOV, TRUST-CONSTR` | `nls, ntr, ntl, bnls, bntr, bntl` (`tron`) | `newton-krylov, trust-region` | none |
 | `hessp_required` | `TRUST-NCG, TRUST-KRYLOV` | same as `hessp` | `newton-krylov` (`trust-region` falls back to a secant model) | none |
-| `bounded` | as `:664` | `blmvm, bqnls, bqnkls, bncg, bnls, bntr, bntl, tron` | `lbfgs, trust-region` (Phase 0: bounded `newton-krylov` doesn't converge) | `sgd, adam, adamw, rmsprop, shampoo, soap` (by projection, §7.3) |
+| `bounded` | as `:664` | `blmvm, bqnls, bqnkls, bncg, bnls, bntr, bntl, tron` | `lbfgs, trust-region` (Phase 0: bounded `newton-krylov` is 200× Lin-More's cost, or doesn't converge) | `sgd, adam, adamw, rmsprop, shampoo, soap` (by projection, §7.3) |
 | `gradient_required` | as `:666` | all | all | all |
 | `strict_bounds` | `False` (legacy: warn and ignore) | `True` | `True` | `True` |
 | `distributed` | `False` | `True` | `True` | `False` |
@@ -442,7 +442,7 @@ one parallel layout to test.
 | DIMSWE name | without bounds | with bounds | HVPs |
 |---|---|---|---|
 | `lbfgs` (default) | line search + LBFGS secant | L-Secant-B (or projected quasi-Newton) | no |
-| `newton-krylov` | line-search Newton-Krylov (CG) | — (error; Phase 0: ROL's Line-Search Projected Newton hit the iteration limit, so use `trust-region`) | required |
+| `newton-krylov` | line-search Newton-Krylov (CG) | — (error; Phase 0: ROL's Line-Search Projected Newton hit the iteration limit in one environment and needed about 200× Lin-More's evaluations in the other, so use `trust-region`) | required |
 | `trust-region` | truncated CG | Lin-More | yes, or a secant model when `use_hessp: false` |
 | `cg` | nonlinear CG | — (error) | no |
 
@@ -856,8 +856,10 @@ equally whatever its size, so the term depends on the mesh. As decided in review
 The spikes are in `spikes/optimization_backends/` (`bash run_spikes.sh mpi` runs them all), with
 the results in `RESULTS.md` there. Done outside Firedrake: TAO 1–6, PyROL 1–6 (serial), optax 1–6.
 Done in the Firedrake `main` environment, on 1 and 2 ranks: Shared 1–2 (all pass; R values are
-owned by rank 0). Still to run there: the 2-rank TAO and PyROL runs, and TAO/PyROL with
-Firedrake's own PETSc. For optax 6, `optax-shampoo` 0.0.6 doesn't run on current JAX, so Shampoo
+owned by rank 0), TAO (identical to the PyPI build; the §3.6 layout passes on 2 ranks) and PyROL
+(the PETSc-backed vector and Lin-More pass SPMD on 2 ranks, with output on rank 0 only). PyROL
+took different iteration paths there than in the PyPI workspace, with the same conclusions, so
+its tests must not assert iteration counts (§10). For optax 6, `optax-shampoo` 0.0.6 doesn't run on current JAX, so Shampoo
 comes from Google Research's `scalable_shampoo/optax` with a float64 patch
 (`patch_shampoo.py`); SOAP (`soap-jax` 0.2.2, commit `a7c92f1`) works in float64 as is.
 
@@ -916,7 +918,9 @@ comes from Google Research's `scalable_shampoo/optax` with a float64 patch
   (TAO, PyROL), and option overrides.
   - TAO: `lmvm, blmvm, cg, bncg, nls, ntr, bnls, bntr`.
   - PyROL (`importorskip("pyrol")`): every method, `checkVector`, the bounds against a numpy
-    reference.
+    reference. Assert the answer, the result fields and the callback rows, never iteration or
+    evaluation counts: Phase 0 found that these differ between environments with the same
+    `rol-python` build.
   - optax (`importorskip("optax")`): every method, partitioned learning rates, projection, best
     iterate, and `adamw` + `weight_decay` rejected.
   - Shampoo/SOAP (`importorskip("flax")` for Shampoo, `importorskip("soap_jax")` for SOAP), on a
