@@ -216,9 +216,9 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 | --- | --- | --- | --- |
 | `name` | string | *required* | The initial condition, which also fixes the domain size (table below). |
 | `ox`, `oy` | float | *required* (`doublevortex`) | Vortex offsets of the double vortex (also read, with defaults, by `isolatedvortices` and `vortexovertopography`). |
-| `subsaturation` | float | `0.0` | Thermal shallow-water cases: initial vapour `Qv = (1 - subsaturation) h qsat`, so the initial relative humidity is `1 - subsaturation`. Must be in [0, 1); above 0.1 a warning says it is no longer slightly subsaturated. A small value (0.001–0.02) avoids spurious condensation in the first step. |
-| `q0` | float | per case | Thermal shallow-water cases: reference saturation humidity of `qsat` (0.002 for most cases, 0.007 for `TC2`/`TC5`). |
-| other keys | | | `isolatedvortices`, `galewsky`, `gravitywave`, `geostrophicturbulence` and `vortexovertopography` take their own keys, listed in their class docstrings ({py:mod}`dimswe.tswe_initial_conditions`). |
+| `subsaturation` | float | `0.0` | Thermal shallow-water cases: initial vapour `Qv = (1 - subsaturation) h qsat`, so the initial relative humidity is `1 - subsaturation`. Must be in [0, 1); above 0.1 a warning says it is no longer slightly subsaturated. Use at least 0.001 for a cloud-free start: at 0 the projected vapour slightly exceeds saturation and the first physics step condenses ({ref}`tswe-saturation`). Default bounds [0, 1] for the `ic-params` target. |
+| `q0` | float | per case | Thermal shallow-water cases: reference saturation humidity of `qsat` (0.002 for most cases, 0.007 for `TC2`/`TC5`). Default bounds [0, inf) for the `ic-params` target. |
+| other keys | | | `isolatedvortices`, `galewsky`, `gravitywave`, `geostrophicturbulence` and `vortexovertopography` take their own keys ({ref}`cfg-tswe-ics`). |
 | `tracer_init_conds` | list of strings | *required* (with tracers) | One entry per `model.tracer_names`: `block` or `gaussian`. |
 | `dg_tracer_init_conds` | list of strings | *required* (with DG tracers) | One entry per `model.dg_tracer_names`: `block` or `gaussian`. |
 | `tracer_index_sets` | mapping | `{}` | For tracers of degree `0 < k < dim` (`model.tracer_degrees`): the directions of the constant form $dx^I$ that multiplies the profile, for example `{T1: [y]}`; defaults to the first `k` directions. 0-form tracers are the profile itself (not multiplied by `h`). |
@@ -231,11 +231,89 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 | `galewsky` | 2 | `Lx` × `Ly` from `initial-conditions` (default: the 45° latitude circle, 28 306 km, × half of it) |
 | `gaussian`, `RP1`, `RP2`, `RP3` | 1 | unit interval |
 
+(cfg-tswe-ics)=
+### Thermal shallow-water initial conditions
+
+The five cases of {py:mod}`dimswe.tswe_initial_conditions` read the keys below from `initial-conditions`,
+besides `subsaturation` and `q0`. Every key is optional; `null` means the default. Positions, offsets and
+sizes are fractions of the domain unless a unit is given, so a case works on the periodic box and on a
+channel (`mesh.periodic_directions: [x]`). Every numeric key can be swept and optimized with the
+`ic-params` target, except the integer and list settings marked *(not optimizable)*. The formulas and the
+balance they satisfy are on the theory page, {ref}`tswe-cases`.
+
+**`isolatedvortices`**: one or two vortices in gradient-wind balance ({ref}`tswe-vortex`).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `n_vortices` | `2` | 1 (at the centre plus the offset) or 2 (at the centre minus and plus the offset) *(not optimizable)*. |
+| `ox`, `oy` | `0.25`, `0.0` | Offsets, as for `doublevortex` (the default pair is 2500 km apart). |
+| `signs` | `[1, -1]` | `+1` cyclone, `-1` anticyclone, per vortex *(not optimizable)*. |
+| `Ro` | `0.3` | Rossby number $V_0/(f R)$ (9.2 m/s at the defaults). |
+| `radius` | `0.1` | $R / L_x$ (500 km). |
+| `lambda` | `0.9` | Depth/buoyancy split: 1 = depth anomaly only, 0 = buoyancy anomaly only. |
+| `mode_n`, `mode_amplitude` | `3`, `0.0` | Azimuthal mode $\Phi\,(r/R)^n \cos n\theta$ added to each depth anomaly, relative amplitude, to seed the instability (`mode_n` not optimizable). |
+
+**`galewsky`**: balanced Bickley jets with Galewsky's bump; two opposite jets on a periodic box, one in a
+channel.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `Lx`, `Ly` | 28 306 km, `Lx/2` | Domain (`Lx` = the 45° latitude circle; must be numbers). |
+| `H0`, `f0` | `1.0e4`, `1.0312e-4` | Mean depth (m) and Coriolis parameter ($f$ at 45°). |
+| `u0` | `80` | Jet maximum (m/s). |
+| `jet_width` | `657e3` | Bickley width $L_j$ (m); a warning appears below $L_y/L_j = 10$, where the two jets are no longer periodic. |
+| `c` | `0.05` | Buoyancy amplitude of the `TC2` construction; 0 gives a uniform buoyancy. |
+| `perturbation_height` | `120` | Depth bump (m), unbalanced, as in Galewsky. |
+| `perturbation_buoyancy` | `0.0` | Relative buoyancy bump (warning above 0.05). |
+| `perturbation_x` | `0.5` | Bump centre on the first jet, as a fraction of `Lx`. |
+| `perturbation_width_x`, `perturbation_width_y` | `1502e3`, `425e3` | Bump half-widths (m). |
+
+**`gravitywave`**: a pulse released from rest, or an exact linear plane wave.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `mode` | `pulse` | `pulse` or `plane-wave` *(not optimizable)*. |
+| `height_amplitude` | `0.1` | Pulse: depth amplitude relative to $H_0$. |
+| `buoyancy_amplitude` | `0.0` | Pulse: buoyancy amplitude relative to $g$ (warning above 0.05). |
+| `width`, `aspect` | `0.05`, `1.0` | Pulse: Gaussian width $\sigma / L_x$ and x/y aspect ratio. |
+| `wave_numbers` | `[1, 0]` | Plane wave: integer wave numbers $(n_x, n_y)$, not both 0 *(not optimizable)*. |
+| `amplitude` | `1e-3` | Plane wave: $A / H_0$. Keep it small for convergence studies (the error has an $O(A^2)$ nonlinear floor). |
+| `f0` | `6.147e-5` | Coriolis parameter (0 allowed). |
+
+**`geostrophicturbulence`**: a seeded, balanced random field. Needs a doubly periodic mesh.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `seed` | `0` | Random seed *(not optimizable)*. |
+| `U_rms` | `5.0` | RMS geostrophic speed of the depth field (m/s). |
+| `k_min`, `k0`, `k_max` | `2`, `3`, `6` | Shell of integer wave vectors and the spectral peak (52 modes) *(not optimizable)*. |
+| `max_modes` | `64` | Cap on the number of modes; above it the shell is thinned at random (seeded) *(not optimizable)*. |
+| `buoyancy` | `balanced` | `uniform` ($s = g$), `balanced` (the `TC2` construction) or `random` (an independent field) *(not optimizable)*. |
+| `c` | `0.05` | `balanced`: buoyancy amplitude. |
+| `buoyancy_amplitude` | `0.02` | `random`: maximum of $|s/g - 1|$. |
+
+**`vortexovertopography`**: a vortex next to a seamount or ridge, over a lake at rest.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `topography` | `seamount` | `seamount` or `ridge` (a diagonal ridge; needs `Lx = Ly`) *(not optimizable)*. |
+| `topography_height` | `0.1` | $B_0 / H_0$, in [0, 1). |
+| `topography_width` | `0.05` | Gaussian width $\sigma / L_x$ (250 km). |
+| `topography_x`, `topography_y` | `0.5`, `0.5` | Topography centre. |
+| `ox`, `oy` | `0.1`, `0.0` | Vortex offset from the topography centre (500 km). |
+| `Ro`, `radius` | `0.3`, `0.05` | Vortex Rossby number and $R / L_x$ (250 km); `Ro: 0` gives a lake at rest. |
+| `lambda`, `sign` | `1.0`, `1` | Depth/buoyancy split (1 is balanced at any offset); `+1` cyclone, `-1` anticyclone (`sign` not optimizable). |
+| `balance` | `gradient-wind` | `gradient-wind`, or `geostrophic` (exact thermo-geostrophic balance for any `lambda`, without the curvature term) *(not optimizable)*. |
+
+Example cfgs at the repository root: `tswe-isolatedvortices.cfg`, `tswe-galewsky.cfg`,
+`tswe-galewsky-channel.cfg`, `tswe-gravitywave.cfg`, `tswe-gravitywave-planewave.cfg`,
+`tswe-geostrophicturbulence.cfg` and `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`).
+
 (cfg-advection-ics)=
 ### Advection initial conditions
 
 The advection model (`model.type: advection`) has its own initial conditions
-({py:mod}`dimswe.advection_initial_conditions`, {ref}`adv-ics`). The domain is $[0, L_x]	imes[0, L_y]	imes[0, L_z]$
+({py:mod}`dimswe.advection_initial_conditions`, {ref}`adv-ics`). The domain is $[0, L_x]\times[0, L_y]\times[0, L_z]$
 for box meshes (centred at the origin for the disk, annulus and ball).
 
 | Key | Type | Default | Description |

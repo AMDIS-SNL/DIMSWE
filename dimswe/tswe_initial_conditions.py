@@ -693,16 +693,16 @@ class VortexOverTopography(ThermalShallowWaterIC):
 
     Keys (``initial-conditions``; positions, offsets and sizes as fractions of the domain):
 
-    ================================  =============  =====================================
-    ``topography``                    seamount       ``seamount`` or ``ridge``
-    ``topography_height``             0.1            ``B0 / H0``
-    ``topography_width``              0.05           ``σ / Lx`` (seamount) or ``w / Lx`` (ridge)
-    ``topography_x``, ``topography_y``  0.5, 0.5     topography centre
-    ``ox``, ``oy``                    0.1, 0.0       vortex offset from the topography centre
-    ``Ro``, ``radius``                0.3, 0.05      vortex Rossby number and ``R / Lx``
-    ``lambda``, ``sign``              1.0, 1         depth/buoyancy split; +1 cyclone, -1 anticyclone
-    ``balance``                       gradient-wind  ``gradient-wind`` or ``geostrophic``
-    ================================  =============  =====================================
+    ====================================  =============  =====================================
+    ``topography``                        seamount       ``seamount`` or ``ridge``
+    ``topography_height``                 0.1            ``B0 / H0``
+    ``topography_width``                  0.05           ``σ / Lx`` (seamount) or ``w / Lx`` (ridge)
+    ``topography_x``, ``topography_y``    0.5, 0.5       topography centre
+    ``ox``, ``oy``                        0.1, 0.0       vortex offset from the topography centre
+    ``Ro``, ``radius``                    0.3, 0.05      vortex Rossby number and ``R / Lx``
+    ``lambda``, ``sign``                  1.0, 1         depth/buoyancy split; +1 cyclone, -1 anticyclone
+    ``balance``                           gradient-wind  ``gradient-wind`` or ``geostrophic``
+    ====================================  =============  =====================================
 
     Args:
         params: the full cfg dict.
