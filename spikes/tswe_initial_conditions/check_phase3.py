@@ -45,7 +45,7 @@ def periodic_mesh():
     return MESH2
 
 
-def l2_ratio(fields, f, window, n=80):
+def l2_ratio(fields, f, window, n=40):
     """‖(u·∇)u + f k×u + G‖ / ‖G‖ over a midpoint grid on window ((x0, x1), (y0, y1))."""
     u, h, S, B = fields['v'], fields['h'], fields['S'], fields['bottom_topography']
     G = H.thermal_pressure_force(h, S / h, B)

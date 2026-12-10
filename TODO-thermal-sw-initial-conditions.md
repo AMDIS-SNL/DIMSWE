@@ -6,7 +6,10 @@ spikes in `spikes/tswe_initial_conditions/`); its findings are folded in below. 
 2026-12-10 (commit `9124331` and following). Phase 2 done on 2026-12-10 (commits `4a1822a`,
 `25eb3de`): the five cases, the example cfgs and the short-run script. Checks D and E ran on
 Firedrake `main` (pyop3) on 2026-12-10, after a pyop3 compatibility port (`a171162`). Every case
-runs, and the findings are folded in below (summary in §10).
+runs, and the findings are folded in below (summary in §10). Phase 3 (tests) written on 2026-12-10
+(commit `162e4aa`); it needs CI to run. Two phases added on 2026-12-10 at the user's request: Phase 6
+makes the CF and LP models well balanced for a lake at rest (§11), and Phase 7 adds the β-plane,
+promoted from the §9 follow-up.
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
 `jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
@@ -29,7 +32,8 @@ way, so this work can land independently of both.
 - The new case is called `vortexovertopography`, with a seamount by default and a ridge as an option.
 - `gravitywave` has both the localized pulse and the linear plane wave with an exact solution.
 - The `ic-params` target gets bounds support (§4a), so ζ can be kept in `[0, 1]` while it is optimized.
-- The β-plane is a follow-up (§9).
+- The β-plane is Phase 7 (§9), promoted from a follow-up on 2026-12-10.
+- The CF and LP models become well balanced for a lake at rest in Phase 6 (§11), added on 2026-12-10.
 
 ---
 
@@ -66,7 +70,8 @@ workflows/optimize_params.py        bounds for the ic-params target (§4a)
 - **All new ICs are pure UFL expressions**, like the existing ones. They keep working with
   `ParametricInitialCondition` (IC-parameter optimization), natural boundary data, the CFL wave
   speed (`AdvDensModel.get_max_wavespeed`, `models.py:375`) and MPI, with no special cases.
-- **Effort:** about 7.5–9 days (§7). The β-plane follow-up (§9) adds about 1.5 days.
+- **Effort:** about 7.5–9 days for Phases 0–5 (§7), plus about 1.5–2 days for well balancing (Phase 6,
+  §11) and 1.5 days for the β-plane (Phase 7, §9).
 
 ## 1. How initial conditions are consumed (constraints on the design)
 
@@ -520,15 +525,21 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 | 0. Spikes | **Done.** See `plans/thermal-sw-initial-conditions-phase0-results.md`; check D ran on 2026-12-10 (§10) | 1 d |
 | 1. Shared pieces | **Done.** §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` and `PARAMETER_BOUNDS` on every existing TSWE IC; unit tests; regression check at ζ = 0 against `main` | 1–1.5 d |
 | 2. New cases | **Done**; check E passed (§10). §3.1–§3.5 in `dimswe/tswe_initial_conditions.py`; factory, stubs removed; `check_phase2.py` 60/60 without Firedrake; example cfgs and `spike_short_runs.py` (check E, needs Firedrake); the stale "incomplete" docs fixed | 3.25 d |
-| 3. Tests | §6, without the §4a tests | 1–1.5 d |
+| 3. Tests | **Written** (`162e4aa`), to run in CI. §6, without the §4a tests: `tests/unit/test_tswe_initial_conditions.py`, `tests/unit/test_tswe_ic_params.py`, `tests/integration/test_tswe_initial_condition_runs.py`; thresholds pre-checked without Firedrake by `spikes/tswe_initial_conditions/check_phase3.py`. Found and fixed: the `isolatedvortices` mode perturbation jumped at the centre and the antipode (now a polynomial in the offsets); `thermal_pressure_force` failed on the constant depth of a λ = 0 vortex; a flat `vortexovertopography` bottom was a UFL `Zero` | 1–1.5 d |
 | 4. Docs, examples | §5. Already done in Phase 2: the example cfgs, `known_bugs.md`, the `configuration.md` key and domain rows, the API index. Left: the theory page, per-case key tables, `workflows/README.md`, the sweep example | 0.5–1 d |
 | 5. `ic-params` bounds | §4a: default bounds hook, workflow changes, shared start-point check, example, tests, doc corrections | 0.75–1 d |
+| 6. Well-balanced CF and LP | §11: topography before the state in `MetriplecticDynamics.initialize`; `well_balanced_init` (h from the free surface minus the discrete `b`, S from the discrete h); the same rule in the `ic-params` map; tests; theory and configuration docs; a spike on thermal rest states | 1.5–2 d |
+| 7. β-plane | §9: `beta` key, per-case balance, tests, docs | 1.5 d |
 
-**Total: about 7.5–9 days.**
+**Total: about 10.5–12.5 days** (7.5–9 for Phases 0–5).
 - Phases 1 → 2 → 3 in order. The five cases in Phase 2 are independent once Phase 1 lands. §3.3 and
   §3.1 can go first, since §3.5 reuses §3.1's vortex.
 - Phase 5 needs only Phase 1 (for `PARAMETER_BOUNDS` on the existing classes), so it can run
   alongside Phase 2. It should land before the `subsaturation` example of §5.
+- Phase 6 needs Phase 3's lake-at-rest tests (it turns the recorded speed into an assertion); it is
+  independent of Phases 4, 5 and 7, and touches model code (`dynamics.py`, `variables.py`,
+  `optimize.py`) rather than the initial conditions.
+- Phase 7 needs only Phase 2. It is independent of Phase 6: rest states do not involve `f`.
 
 **Risks**
 - *UFL `grad` of long expressions* (the turbulence sum) may compile slowly. That is mitigated by `max_modes`,
@@ -559,9 +570,9 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 7. ~~Gravity wave: pulse only, or also the linear plane wave?~~ Resolved: both (§3.3).
 8. ~~ζ in IC-parameter optimization: accept unbounded, or reparametrize?~~ Resolved: add bounds
    support to the `ic-params` target (§4a).
-9. ~~β-plane now or later?~~ Resolved: a follow-up (§9).
+9. ~~β-plane now or later?~~ Resolved: a follow-up (§9); promoted to Phase 7 on 2026-12-10.
 
-## 9. Follow-up: β-plane (not part of this plan's phases; about 1.5 d)
+## 9. Phase 7: β-plane (about 1.5 d; promoted from a follow-up on 2026-12-10)
 
 A β-plane, `f = f0 + β (y - y_mid)`, is not periodic in `y`, so it needs a mesh with bounded `y`
 (`periodic_directions: [x]`, walls on the `y` faces: CF essential, or CF/LP natural with no normal
@@ -589,6 +600,10 @@ velocity in the data).
   - a short run of a cyclone on a β-channel drifts north-west (a qualitative check, with the drift
     direction asserted).
 - **Docs:** the β-plane section of the theory page and the `beta` key in `configuration.md`.
+- **Example:** `tswe-isolatedvortices-betachannel.cfg`: one cyclone in a CF channel with essential
+  walls, `beta: 1.6e-11` (45°), to show the β drift.
+- **Order:** after Phase 2 (and Phase 3's test helpers); independent of Phases 5 and 6. Its docs join
+  the theory page of Phase 4, so if Phase 4 lands first, Phase 7 adds a section to it.
 
 ## 10. Firedrake results (checks D and E, 2026-12-10)
 
@@ -619,6 +634,80 @@ the 250 km vortex's own pressure gradient. The seamount's slope is about ten tim
 This explains most of the 58%. It affects every case with topography (TC5 too), not only
 `vortexovertopography`. Whether the dynamics stay at rest depends on how the discrete pressure
 gradient combines `h` and `B`. Phase 3 records the size of the effect (§6, "Discrete lake at rest").
-A well-balanced initialization, for example initializing `h` as the projection of `h + B` minus the
-discrete `B` when the `B` space lies in the `h` space, is a model change and outside this plan.
+Phase 6 (§11) makes the CF and LP models well balanced for the lake at rest.
+
+## 11. Phase 6: well-balanced CF and LP models (lake at rest; added 2026-12-10)
+
+**Goal.** A lake at rest (`u = 0`, uniform `s`, `h + B` constant) stays at rest in the CF and LP
+models to solver tolerance, over any topography, periodic or with essential walls. For other
+states the initialization stays as accurate as today. The H1 model (`advdens-cf-h1`, CG densities)
+is out of scope.
+
+**Why it is not well balanced today** (the §10 finding, analysed in Phase 3):
+- The active densities `h` and `S` are DG top forms (DQ of degree `order - 1`). Their functional derivatives
+  `B_h = P(|v|²/2 + S/2)` and `B_S = P(h/2 + b)` are projected into the same DG spaces
+  (`FormVariableSet.dfdx_spacelist`). The topography `b` is CG of degree `order`, interpolated by
+  `ThermalShallowWater_Hamiltonian_Base.initialize` (`hamiltonians.py:247-259`).
+- The densities enter the momentum equation only through their diamond terms `-(B_a, L_ŵ a)`
+  (`AdvectedQuantitiesBracket.transport_terms`), with `ŵ` the momentum test function (divided by the
+  total density in CF). The weak Lie derivative is linear in `a`, and its upwind trace depends only on
+  the transport velocity.
+- At rest (`v = 0`, so `F = 0`, and the Coriolis, vorticity and transport terms vanish) with
+  `S = s₀ h` holding discretely, the two diamond terms combine to `-(B_h + s₀ B_S, L_ŵ h)`, and
+  `B_h + s₀ B_S = s₀ P(h + b)`. Against a constant `c`, `(c, L_ŵ h) = 0` exactly: the single-valued
+  facet fluxes telescope, and `ŵ·n = 0` on essential walls. The same holds for LP (unscaled `ŵ`).
+- So the discrete lake at rest is exactly steady when (i) `P(h + b)` is constant and (ii) `S = s₀ h`.
+  Today `h = P(H - B) = H - P(B)`, so `P(h + b) = H + P(b - B)`: (ii) holds but (i) fails by the
+  interpolation error of `B`. That is the 58% residual of check D2 and the speed the Phase 3 lake test
+  records.
+
+**Design: a well-balanced initialization** (no change to the brackets or Hamiltonians).
+1. `MetriplecticDynamics.initialize` (`dynamics.py:926`) initializes the Hamiltonian (`b`) before the
+   variable set, so the discrete `b` exists when `h` is projected.
+2. New key `spatial-discretization.well_balanced_init` (default `true` for CF and LP; rejected for H1).
+   With a Hamiltonian that has a topography (`tswe`, `mtswe`):
+   - `h := P(h + B - b)`: the analytic free surface minus the discrete topography. For a lake at rest,
+     `h + P(b) = H` exactly. Otherwise `h` differs from today's `P(h)` by `P(B - b)`, the interpolation
+     error of `B`, so the accuracy is unchanged. With `B = 0` it is identical to today.
+   - `S := P(s h)`, with `s = S/h` of the analytic state and `h` the discrete depth. A uniform `s` gives
+     `S = s₀ h` exactly; otherwise `S` is an approximation of the same order as today.
+   - The momentum, the moisture and the tracers are unchanged.
+3. The rule lives in one helper of the variable set (`variables.py`), used by `FormVariableSet.initialize`
+   and by `ParametricInitialCondition` (`optimize.py:402-`) for its expressions and tangents. There `b` is
+   fixed model data, as `run_model` already treats it. So the `ic-params` map still equals
+   `Model.initialize` (`test_ic_params_forward_matches_model_initialize`, and its Phase 3 counterpart
+   for `vortexovertopography`).
+4. `B_h` and `B_S` are mass solves at every stage, so with iterative solvers the lake stays at rest only
+   to their tolerance. The tests use direct solves.
+
+**Alternative considered: the topography in the density space.** Projecting `b` into DG
+instead of interpolating it into CG would make (i) hold with today's initialization. But it lowers the
+topography's order by one, and it changes the energy `∫ S b`, the diagnostics and `ThreeWayPhysics`'
+`qsat(h + b)`, all of which would need new checks. It is rejected unless the initialization route
+fails the Phase 6 tests.
+
+**Beyond the lake at rest (a spike, not promised).** TSWE has other rest states. Without topography,
+any `s h²` constant is at rest (isobaric: the force is `∇(s h²/2)/h`); with topography, any state with
+`s ∇(h + b) + (h/2) ∇s = 0`. With `S ≠ s₀ h` the two diamond terms no longer combine, so the discrete
+operator is not exact for these. The spike measures the tendency of an isobaric state (`h = H0 (1 + A G)`,
+`s = s₀ (H0/h)²`) on CF and LP against its size, and the plan is updated with what it would take (a
+reconstruction of `B_S` or a different splitting of the diamond terms) if it is not small.
+
+**Tests.**
+- Unit (`tests/unit/test_well_balanced.py`), CF and LP, `vortexovertopography` with `Ro: 0` (seamount and
+  ridge; periodic, and a channel with essential walls):
+  - after `Model.initialize`, `h + P(b)` is constant and `S = s₀ h` to 1e-12;
+  - one forward step (direct solves) leaves the RMS speed at most 1e-10 m/s; with
+    `well_balanced_init: false` it is above 1e-6 m/s, which documents the old behaviour;
+  - with `B = 0` (double vortex) the initial state is identical with and without the option; with
+    topography and a vortex (`vortexovertopography`, TC5) the two differ by at most `‖P(B - b)‖`;
+  - `ParametricInitialCondition.forward` equals `Model.initialize` with the option on.
+- Integration: the Phase 3 lake-at-rest test becomes an assertion (at most 1e-10 m/s after 5 steps on CF
+  and LP), and energy is still conserved in the case × model matrix.
+- The spike above, recorded in `spikes/well_balancing/`.
+
+**Docs.** A "well-balanced initialization" section on the Phase 4 theory page (the argument above); the
+key in `configuration.md`; the §10 finding marked resolved.
+
+**Effort:** 1.5–2 days.
 

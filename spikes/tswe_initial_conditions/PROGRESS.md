@@ -56,3 +56,21 @@ Summary and consequences: plan §10. In brief, no explicit quadrature degree is 
 `max_modes` stays 64; `ζ ≥ 1e-3` avoids projection-induced supersaturation; the `ic-params`
 derivative matches finite differences to 4e-10; all seven example cfgs run with energy drift ≤
 1.3e-10; and there is a follow-up finding on the discrete lake at rest (CG-interpolated `B` vs L2-projected `h`).
+
+## Phase 3 (tests): written 2026-12-10, to run in CI
+
+- `tests/unit/test_tswe_initial_conditions.py`: contract (keys, finite projections, positivity, mean
+  depth), balance (geostrophic to round-off; gradient-wind thresholds from D2), lake at rest, periodic
+  seams, seed determinism, MPI projection (`mpiexec -n 2 pytest -m mpi`), plane-wave linear residual,
+  saturation (Qv fraction, range/warning, q0, rh diagnostic).
+- `tests/unit/test_tswe_ic_params.py`: ic-params Taylor tests (ζ on the double vortex; Ro and ζ on
+  vortexovertopography) and the parametric map vs Model.initialize.
+- `tests/integration/test_tswe_initial_condition_runs.py`: example cfgs, case × model matrix, spurious
+  condensation (root mtswe-cf-physics.cfg, as check E), discrete lake at rest (flat asserted, seamount
+  recorded), plane-wave convergence (CF, LP).
+- `check_phase3.py`: the gradient-wind thresholds evaluated without Firedrake (grid L2 norms).
+- Code fixes found while writing them: smooth azimuthal mode in `isolatedvortices`;
+  `thermal_pressure_force` with a constant depth; a flat `vortexovertopography` bottom is the number 0.
+
+Next: Phase 4 (docs), Phase 5 (ic-params bounds), Phase 6 (well-balanced CF/LP, plan §11), Phase 7
+(β-plane, plan §9).
