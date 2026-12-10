@@ -85,9 +85,9 @@ moist = setup_problem(2, obs_steps=[2], parameters=parameters('mtswe'))
 layout = blocks(moist)
 print('state layout:', [(name, b - a) for name, a, b in layout], flush=True)
 
-# A. truth trajectory
+# A. truth trajectory (each stored state is get_full_var's split pair [x, aux], like setup.x0)
 for k, state in enumerate(moist.objective.data_blocks[0]):
-    describe('A. truth state %d' % k, flat(state), layout)
+    describe('A. truth state %d' % k, flat(state[0]), layout)
 
 # B. full-state gradient of the moist model
 x0 = flat(moist.x0[0])
