@@ -3,7 +3,9 @@
 Status: drafted 2026-12-09; all open questions resolved in review the same day (§8). Phase 0 done
 on 2026-12-10 except the Firedrake run (results in `plans/thermal-sw-initial-conditions-phase0-results.md`,
 spikes in `spikes/tswe_initial_conditions/`); its findings are folded in below. Phase 1 done on
-2026-12-10 (commit `9124331` and following).
+2026-12-10 (commit `9124331` and following). Phase 2 done on 2026-12-10 (commits `4a1822a`,
+`25eb3de`): the five cases, the example cfgs and the short-run script; the short runs (check E)
+and the Phase 0 Firedrake check D wait for the project's Firedrake environment.
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
 `jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
@@ -132,7 +134,11 @@ The contract every 2D TSWE initial condition follows:
     - `s = 2P / h²`
   - `λ = 1` is the ordinary (depth) vortex with uniform `s`, `λ = 0` the purely thermal vortex
     with flat `h`, and anything in between is mixed. Every case is exact.
-  - `H∞` is set so the domain-mean depth is `H0`; `∫Φ dA` is a Gaussian integral, also closed form.
+  - `H∞` is set so the domain-mean depth is `H0`. The mean is exact on the domain, not only on the
+    infinite plane (`gaussian_mean`, `vortex_phi_mean`; Phase 2): the squared periodic distance
+    separates by direction, `∫_0^L exp(-β sin²(πx/L)) dx = L i0e(β/2)` on periodic directions, and
+    `erf` on bounded ones. The plane value was off by about 5e-5 of `H0` (4 cm) at the defaults.
+    A symbolic radius falls back to the plane value.
   - The velocity is `(V/r) perp(d)`, with `d` the signed periodic offsets and
     `V/r = (V0/R) e^{(1-ρ²)/2}`, which is smooth. Normalizing `perp(grad r̃)` instead would divide by
     zero at the centre and the antipode (Phase 0, B).
@@ -202,8 +208,10 @@ Zeitlin (2021). The thermal instability needs a buoyancy anomaly opposite in sig
 
 - Defaults from Phase 0 (C): depth anomalies −53 m (cyclone) and +32 m (anticyclone), and centre-to-far
   `qsat` ratios 1.5 and 0.8. On the periodic box the balance is good to about 3.5% at this radius (§2.3).
-- Anomalies are summed. The vortices are far apart (2500 km, overlap factor 4e-6), so the
-  superposition is balanced to within exponentially small overlap terms.
+- Anomalies are summed through their `Φ` (`lambda_split` of `Φ1 + Φ2`). The superposition is not
+  exact: `Φ` decays like `e^{-r²/(2R²)}`, so at `2R` from one vortex, `3R` from the other, the other's
+  tail is about `e^{-4.5}`. The pair's gradient-wind residual in the plane is about 1.1% of `f|u|`
+  within `2R` (Phase 2 finding), below the 3.5% periodic-mapping error. A single vortex is exact in the plane.
 - Each Gaussian-profile vortex has zero net circulation, so it is compatible with a doubly periodic domain.
 
 ### 3.2 `galewsky` (planar analogue)
@@ -225,8 +233,9 @@ thermal modification of Ricardo et al. 2024).
     the channel is supported (decided in review, Q4).
   - The IC reads which directions are periodic from `mesh.periodic_directions` in `get_value`.
 - **Buoyancy:** `s = g (1 + c H0² / h_bal²)`, the same trick as TC2, which leaves the force `g grad h` and
-  keeps the jet's `u` exact; `c = 0` gives uniform `s`. `u` comes from
-  `thermogeostrophic_velocity`, which reproduces the Bickley jet exactly.
+  keeps the jet's `u` exact; `c = 0` gives uniform `s`. The code writes the Bickley `u` directly, which
+  is identical to `thermogeostrophic_velocity(h_bal, s_bal)` (the harness checks it to 1e-16) and
+  cheaper to compile.
 - **Perturbations** (unbalanced, as in Galewsky): `h += A_h G(x, y)` and `s *= 1 + ε_b G(x, y)`, where `G` is a Gaussian
   centred on the first jet, periodic in `x`.
 
@@ -290,7 +299,9 @@ A random, balanced, deterministic (seeded) field that decays into geostrophic tu
 - **Buoyancy:**
   - `uniform` (`s = g`);
   - `balanced` (the TC2 trick, `s = g(1 + c H0²/h²)`);
-  - `random`: an independent second field, `s = g(1 + ε_b η_b/max|η_b|)` (seed + 1).
+  - `random`: an independent second field, `s = g(1 + ε_b η_b)` (seed + 1), with `η_b` normalized by
+    the sum of its weights, so `|s/g - 1| ≤ ε_b` exactly (the max of `η_b` has no closed form).
+- **Spectrum:** each mode's geostrophic speed is proportional to `exp(-(|n| - k0)²/2)`.
 - **Velocity:** `u = thermogeostrophic_velocity(h, s, 0, f0)`. It is balanced in all three
   buoyancy modes, including the random one, through the `(h/2) grad s` term.
 - **Size:** the UFL expression has one term per mode, summed pairwise as a balanced tree: Python's
@@ -316,6 +327,9 @@ topographic β, as in the topography runs of Kurganov–Liu–Zeitlin (2021).
   - `seamount` (default): `B = B0 exp(-r_B²/(2σ_B²))`;
   - `ridge`: the KLZ Gaussian ridge along a diagonal, `B = B0 exp(-2 d²/w²)`, with
     `d = (L/(π√2)) sin(π(y - x - c)/L)`. That is periodic on a square domain, so `ridge` requires `Lx = Ly`.
+    The square must be the `π` form: squaring the signed `2π` offset has period `L/2` and would put a
+    second ridge half-way across the domain (caught in review in Phase 2; the harness checks it).
+    Its mean is `i0e(β/2)`, `β = (L/π)²/w²`.
 - **Background:** a lake at rest, `h = H∞ - B`, with uniform `s∞`. Exactly steady, since `u = 0` from the
   helper. The TC2 trick is **not** used here: with `s = s(h)` and `B ≠ 0` the lake at rest is not
   balanced, a point the TC5 docs should also note.
@@ -490,9 +504,9 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 |---|---|---|
 | 0. Spikes | Done except the Firedrake run (check D), see `plans/thermal-sw-initial-conditions-phase0-results.md`; the short runs (check E) move to Phase 2 | 1 d |
 | 1. Shared pieces | **Done.** §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` and `PARAMETER_BOUNDS` on every existing TSWE IC; unit tests; regression check at ζ = 0 against `main` | 1–1.5 d |
-| 2. New cases | §3.1 0.75 d, §3.2 0.75 d, §3.3 0.5 d (pulse and plane wave), §3.4 0.75 d, §3.5 0.5 d; short runs confirming the Phase 0 defaults (check E) | 3.25 d |
+| 2. New cases | **Done** except running check E. §3.1–§3.5 in `dimswe/tswe_initial_conditions.py`; factory, stubs removed; `check_phase2.py` 60/60 without Firedrake; example cfgs and `spike_short_runs.py` (check E, needs Firedrake); the stale "incomplete" docs fixed | 3.25 d |
 | 3. Tests | §6, without the §4a tests | 1–1.5 d |
-| 4. Docs, examples | §5 | 0.5–1 d |
+| 4. Docs, examples | §5. Already done in Phase 2: the example cfgs, `known_bugs.md`, the `configuration.md` key and domain rows, the API index. Left: the theory page, per-case key tables, `workflows/README.md`, the sweep example | 0.5–1 d |
 | 5. `ic-params` bounds | §4a: default bounds hook, workflow changes, shared start-point check, example, tests, doc corrections | 0.75–1 d |
 
 **Total: about 7.5–9 days.**

@@ -22,4 +22,15 @@ Results: project doc `plans/thermal-sw-initial-conditions-phase0-results.md`.
 - Finding: on the periodic box the gradient-wind vortex is exact only up to O(Ro (2πr/L)²) from the
   sine-mapped coordinates (3.5% of f|u| within 2R at R = 500 km, 0.9% at 250 km); exact in the plane.
 
-Next: Phase 2 (§3, the five cases), when asked.
+## Phase 2 (§3, the five cases): done, except running check E
+
+- `dimswe/tswe_initial_conditions.py`: `IsolatedVortices`, `Galewsky`, `GravityWave`,
+  `GeostrophicTurbulence`, `VortexOverTopography`; stubs removed; factory updated.
+- `check_phase2.py` (with `ufl_harness.py`): 60/60 without Firedrake. `check_phase1.py` still 38/38.
+- Example cfgs at the repository root; `spike_short_runs.py` (check E) needs Firedrake:
+  `python spikes/tswe_initial_conditions/spike_short_runs.py [num_steps | full]`.
+- Findings: the vortex pair's superposition error is about 1.1% within 2R; mean depths are now
+  exact on the torus (Bessel `i0e`); the ridge needs the squared π form (no phantom ridge).
+
+Waiting on the project's Firedrake environment: `spike_firedrake.py` (check D) and
+`spike_short_runs.py` (check E). Next: Phase 3 (tests), Phase 4 (docs), Phase 5 (`ic-params` bounds).
