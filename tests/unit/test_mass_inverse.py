@@ -18,6 +18,7 @@ from firedrake import (Cofunction, Function, FunctionSpace, TestFunction, TestFu
 
 from dimswe.assembly import MassSolver  # noqa: E402
 from dimswe.meshes import gauss_lobatto_legendre_cube_rule  # noqa: E402
+from dimswe.numpy_helpers import component_dats  # noqa: E402
 
 DIRECT = {'ksp_type': 'preonly', 'pc_type': 'lu'}
 # the cheap inverses and LU solve the same system exactly, so they agree to round-off
@@ -55,8 +56,9 @@ def solve_and_compare(form, space, mode, seed):
     """Solve M x = b with a MassSolver in mode and with LU ('factor'); return (solver, relative difference)."""
     rng = np.random.default_rng(seed)
     b = Cofunction(space.dual())
-    for dat in b.dat.split:
-        dat.data[:] = rng.standard_normal(dat.data.shape)
+    for dat in component_dats(b):  # PyOP2 and pyop3 Firedrake alike
+        data = dat.data_wo
+        data[...] = rng.standard_normal(data.shape)
     solver = MassSolver(form, dict(DIRECT, mass_inverse=mode))
     reference = MassSolver(form, dict(DIRECT, mass_inverse='factor'))
     x, x_reference = Function(space), Function(space)

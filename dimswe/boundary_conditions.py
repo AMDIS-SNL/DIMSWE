@@ -293,11 +293,22 @@ def _coordinate_bounds(mesh, dim):
 
 
 def _boundary_markers(mesh):
-    """All exterior facet markers of the mesh (side facets on extruded meshes), or None."""
+    """All facet markers of the mesh (side facets on extruded meshes), or None.
+
+    Firedrake on pyop3 (``main`` from December 2026) has ``mesh.facet_markers``: the sorted unique
+    ids of the ``FACE_SETS`` label, gathered over all ranks. There ``mesh.exterior_facets`` is an
+    axis tree whose ``unique_markers`` raises ``TypeError``. PyOP2-era Firedrake has
+    ``mesh.exterior_facets.unique_markers`` instead. ``facet_markers`` may also list markers of
+    interior facets; ``detect_face_ids`` keeps only markers with non-zero boundary area, so those
+    drop out.
+    """
     try:
-        markers = mesh.exterior_facets.unique_markers
-    except AttributeError:
-        return None
+        markers = mesh.facet_markers
+    except (AttributeError, TypeError):
+        try:
+            markers = mesh.exterior_facets.unique_markers
+        except (AttributeError, TypeError):
+            return None
     return sorted(int(m) for m in markers)
 
 

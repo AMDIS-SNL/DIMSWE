@@ -26,7 +26,7 @@ from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
 from .metriplectic_bcs import build_boundary_data
-from .assembly import zero_bc_rows
+from .assembly import zero_bc_nodes, zero_bc_rows
 from .dg_forms import UpwindSwitch
 
 from firedrake import Constant, inner, assemble
@@ -322,11 +322,11 @@ class Model():
             return
         if isinstance(xn, dict):
             # the sub-function of the constrained variable shares its values with the mixed
-            # Function, and the BC nodes index into it (the BCs are homogeneous, so zeroing the
-            # nodes is the same as applying them)
+            # Function and lives on the space the BCs constrain (the BCs are homogeneous, so
+            # zeroing their nodes is the same as applying them)
             target = xn[self._essential_variable]
             for bc in bcs:
-                target.dat.data_with_halos[bc.nodes] = 0.0
+                zero_bc_nodes(target, bc)
         else:
             zero_bc_rows(xn[0], bcs)
 

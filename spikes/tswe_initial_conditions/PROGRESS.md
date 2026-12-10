@@ -34,3 +34,17 @@ Results: project doc `plans/thermal-sw-initial-conditions-phase0-results.md`.
 
 Waiting on the project's Firedrake environment: `spike_firedrake.py` (check D) and
 `spike_short_runs.py` (check E). Next: Phase 3 (tests), Phase 4 (docs), Phase 5 (`ic-params` bounds).
+
+## pyop3 (Firedrake main) compatibility
+
+The first check E run on Firedrake `main` failed at setup for every case, the unchanged
+double vortex included: `exterior_facets.unique_markers` raises `TypeError` under pyop3. These
+PyOP2-only calls were ported, based on reading Firedrake `main` (1b4224e) and release 2026.10.0:
+
+- `boundary_conditions._boundary_markers`: `mesh.facet_markers` (pyop3) → `exterior_facets.unique_markers` (PyOP2).
+- `numpy_helpers.component_dats`: block Dats via `func.subfunctions` (pyop3 has no `dat.split`, and a mixed `dat.data` is one array).
+- `assembly.zero_bc_nodes`: `target.zero(subset=bc.node_set)`, as Firedrake's own `bc.zero` does in both versions.
+- `assembly.bc_row_mask`: a probe instead of `dat.dataset.size`/`dat.cdim`/`bc.nodes`.
+
+The elliptic and harmonic modules still write `dat.data[bc.nodes]`. They are not on the TSWE path
+and are left for a separate port.

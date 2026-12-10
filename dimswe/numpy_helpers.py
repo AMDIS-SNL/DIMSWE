@@ -7,11 +7,32 @@ and coefficient vectors for scipy optimizers.
 """
 import numpy as np
 
+
+def component_dats(func):
+    """Return the Dat of every block of a (mixed) Function or Cofunction, in block order.
+
+    Works on both data layers of Firedrake. PyOP2 Firedrake splits a MixedDat with ``dat.split``,
+    and a mixed ``dat.data`` is a tuple of per-block arrays. pyop3 Firedrake (``main`` from
+    December 2026) has neither: ``dat.data`` is one array over all blocks. ``func.subfunctions``
+    exists in both and gives ``(func,)`` for a non-mixed space, so the Dats of the
+    sub-functions are used. In PyOP2 these are the same objects as ``dat.split``; in pyop3 they
+    are indexed views that write back into the parent Dat.
+
+    Args:
+        func: a Firedrake ``Function`` or ``Cofunction``, on a mixed or a plain function space.
+
+    Returns:
+        A tuple of the block Dats. Their ``data_ro``/``data_wo`` hold the owned values, with
+        shape ``(owned nodes,)`` or ``(owned nodes, *value shape)``.
+    """
+    return tuple(sub.dat for sub in func.subfunctions)
+
+
 def create_flattened_numpy_arr_from_mixed_function(func):
     """Return a 1-D NumPy array containing all owned DoF values of a mixed Function.
 
-    Each component of the mixed function's ``.dat`` is ravelled in C order and
-    the results are concatenated with ``np.hstack``.
+    The owned values of each block Dat (see ``component_dats``) are ravelled in C order
+    and the results are concatenated with ``np.hstack``.
 
     Args:
         func: a Firedrake ``Function`` on a mixed function space.
@@ -19,11 +40,7 @@ def create_flattened_numpy_arr_from_mixed_function(func):
     Returns:
         A 1-D ``numpy.ndarray`` of all owned DoF values, in component order.
     """
-    datablocks = func.dat.data
-    dataarr_list = []
-    for data in datablocks:
-        dataarr_list.append(np.ravel(data))
-    return np.hstack(dataarr_list)
+    return np.hstack([np.ravel(dat.data_ro) for dat in component_dats(func)])
 
 def set_mixed_function_from_flattened_array(func, arr):
     """Write values from a flat NumPy array back into a mixed Firedrake Function.
@@ -37,9 +54,10 @@ def set_mixed_function_from_flattened_array(func, arr):
             in ``func``.
     """
     off = 0
-    for data in func.dat.data:
-        #print(off, data, data.size, arr.shape)
-        data[:] = np.reshape(arr[off:off+data.size], data.shape)
+    for dat in component_dats(func):
+        # data_wo: every owned value is overwritten, and the halos are marked out of date
+        data = dat.data_wo
+        data[...] = np.reshape(arr[off:off + data.size], data.shape)
         off = off + data.size
 
 
@@ -50,8 +68,8 @@ def copy_function_values(source, target):
     assignment machinery, which cost about 0.3 ms per Function there; a numpy copy of each
     component's owned values does the same work in microseconds. Writing through data_wo marks
     the halos as out of date, so Firedrake updates them before the next kernel that reads them,
-    exactly as after an assign. Works for mixed and plain Functions (Dat.split is (dat,) for a
-    plain Dat).
+    exactly as after an assign. Works for mixed and plain Functions, on PyOP2 and pyop3
+    Firedrake (see ``component_dats``).
     """
-    for source_dat, target_dat in zip(source.dat.split, target.dat.split):
+    for source_dat, target_dat in zip(component_dats(source), component_dats(target)):
         target_dat.data_wo[...] = source_dat.data_ro

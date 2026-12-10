@@ -31,7 +31,7 @@ import itertools
 
 import numpy as np
 
-from .numpy_helpers import create_flattened_numpy_arr_from_mixed_function
+from .numpy_helpers import component_dats, create_flattened_numpy_arr_from_mixed_function
 
 # relative tolerance of the validation against a plain assemble (both run the same kernels, so
 # the results normally agree to round-off)
@@ -197,7 +197,7 @@ class PersistentAssembler():
 def _set_flat_values(func, arr):
     """Write a rank-local flattened array (as returned by assemble_flat) into a (mixed) Function or Cofunction."""
     offset = 0
-    for dat in func.dat.split:
+    for dat in component_dats(func):
         target = dat.data_wo
         target[...] = np.reshape(arr[offset:offset + target.size], target.shape)
         offset += target.size
@@ -248,18 +248,38 @@ def shared_mass_solver(cache, form, solver_parameters, options_prefix='erk-mass'
     return solver
 
 
-def _bc_dat(tensor, bc):
-    """The Dat of the block of tensor (a Function or Cofunction, possibly mixed) that bc constrains."""
+def _bc_target(tensor, bc):
+    """The block of tensor (a Function or Cofunction, possibly mixed) that bc constrains.
+
+    That is tensor itself for a non-mixed space or a BC on the whole space, else the sub-function
+    of the block given by the index of the BC's (sub)space. Sub-functions share their values with
+    tensor on PyOP2 and pyop3 Firedrake alike.
+    """
     index = getattr(bc.function_space(), 'index', None)
     if index is None or len(tensor.function_space()) == 1:
-        return tensor.dat
-    return tensor.dat[index]
+        return tensor
+    return tensor.subfunctions[index]
+
+
+def zero_bc_nodes(target, bc):
+    """Zero the values of target (a Function or Cofunction on the space bc constrains) at bc's nodes.
+
+    Owned and halo nodes are both zeroed. ``zero(subset=bc.node_set)`` is how Firedrake itself
+    zeroes BC nodes on pyop3 (``main`` from December 2026), where ``bc.nodes`` is not guaranteed
+    to index the array of a sub-function: the DoFs of mixed spaces may be interleaved in parallel.
+    Firedrake versions whose ``zero`` takes no ``subset`` (PyOP2 releases before it was added)
+    fall back to writing ``data_with_halos[bc.nodes]``, the PyOP2 layout.
+    """
+    try:
+        target.zero(subset=bc.node_set)
+    except TypeError:
+        target.dat.data_with_halos[bc.nodes] = 0.0
 
 
 def zero_bc_rows(tensor, bcs):
     """Zero the entries of tensor (a Function or Cofunction) at the nodes of the DirichletBCs bcs."""
     for bc in bcs or ():
-        _bc_dat(tensor, bc).data_with_halos[bc.nodes] = 0.0
+        zero_bc_nodes(_bc_target(tensor, bc), bc)
 
 
 def bc_row_mask(tensor, bcs):
@@ -267,22 +287,20 @@ def bc_row_mask(tensor, bcs):
 
     The flattened layout concatenates the owned values of every block; the mask marks the entries
     of the owned nodes of each DirichletBC (halo nodes are not part of the flattened array).
+
+    The mask is found with a probe rather than from ``bc.nodes``: a copy of tensor is set to one
+    on every owned entry, the BC nodes are zeroed with ``zero_bc_nodes``, and the zero entries of
+    its flattened values are the mask. This uses Firedrake's own node selection, so it does not
+    depend on how the data layer (PyOP2 or pyop3) numbers or interleaves the DoFs. It runs once
+    per solver (the mask is cached), so the extra copy is cheap.
     """
-    blocks = list(tensor.dat.split)
-    sizes = [np.size(dat.data_ro) for dat in blocks]
-    mask = np.zeros(sum(sizes), dtype=bool)
-    for bc in bcs or ():
-        dat = _bc_dat(tensor, bc)
-        position = [i for i, block in enumerate(blocks) if block is dat]
-        index = position[0] if position else 0
-        offset = sum(sizes[:index])
-        owned = dat.dataset.size
-        nodes = np.asarray(bc.nodes)
-        nodes = nodes[nodes < owned]
-        cdim = int(np.prod(dat.cdim)) if np.ndim(dat.cdim) else int(dat.cdim)
-        entries = (nodes[:, None] * cdim + np.arange(cdim)[None, :]).ravel()
-        mask[offset + entries] = True
-    return mask
+    if not bcs:
+        return np.zeros(np.size(create_flattened_numpy_arr_from_mixed_function(tensor)), dtype=bool)
+    probe = tensor.copy(deepcopy=True)
+    for dat in component_dats(probe):
+        dat.data_wo[...] = 1.0
+    zero_bc_rows(probe, bcs)
+    return create_flattened_numpy_arr_from_mixed_function(probe) == 0.0
 
 
 # distinct options prefixes for the MassSolvers of one process
