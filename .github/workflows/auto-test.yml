@@ -96,7 +96,7 @@ jobs:
         git -C /opt/firedrake log -1 --format='Firedrake main %H (%cd)' || true
         pip list 2>/dev/null | grep -iE '^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|jax|vtk) ' || true
         # The learned components must be supported here, or their tests would only skip.
-        python -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
+        python3 -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
 
     - name: Run pytest (${{ matrix.group }})
       env:
@@ -150,7 +150,7 @@ jobs:
         git -C /opt/firedrake log -1 --format='Firedrake main %H (%cd)' || true
         pip list 2>/dev/null | grep -iE '^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|jax|vtk) ' || true
         # The learned components must be supported here, or their tests would only skip.
-        python -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
+        python3 -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
 
     - name: Run MPI smoke tests
       env:
