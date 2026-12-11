@@ -169,4 +169,8 @@ jobs:
         else
           MPI_FLAGS=""
         fi
-        mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs
+        # -s (no output capture): the release image intermittently aborts here with PETSc error 59
+        # (caught signal) in test_elliptic_iterative_solvers.py::test_parallel_smoke, and PETSc's
+        # message saying which signal, and where, goes to stderr, which pytest would capture and
+        # lose when MPI_ABORT kills the ranks.
+        mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs -s
