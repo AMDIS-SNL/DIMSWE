@@ -73,16 +73,26 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v5
 
+    - name: Identify the CPU (kernel cache key)
+      id: cpu
+      run: |
+        # PyOP2 (release) and pyop3 (main) compile kernels with -march=native, but the cached kernel
+        # files are not named by CPU. A kernel compiled on a runner with newer instructions (AVX-512,
+        # say) and restored on an older one dies with SIGILL (PETSc error 59, "Caught signal number 4
+        # Illegal instruction"), which crashed jobs intermittently. Hosted runners vary in CPU, so the
+        # cache is keyed by a hash of the CPU's instruction-set flags.
+        echo "flags=$(grep -m1 '^flags' /proc/cpuinfo | md5sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
     - name: Restore compiled-kernel cache
       uses: actions/cache@v5
       with:
         path: .cache
-        # A new entry per run (the cache only grows); restore the newest one for this group.
-        # Release and main compile different kernels, so they keep separate caches (the release
-        # keys are unchanged, so its existing caches are still restored).
-        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-${{ github.run_id }}
+        # A new entry per run (the cache only grows); restore the newest one for this group and CPU.
+        # Release and main compile different kernels, so they keep separate caches. Entries from
+        # before the CPU hash was part of the key never match the restore prefix.
+        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-${{ steps.cpu.outputs.flags }}-${{ github.run_id }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-
+          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-${{ steps.cpu.outputs.flags }}-
 
     - name: Install test dependencies
       run: |
@@ -132,13 +142,19 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v5
 
+    - name: Identify the CPU (kernel cache key)
+      id: cpu
+      run: |
+        # see the tests job: compiled kernels are CPU specific (-march=native)
+        echo "flags=$(grep -m1 '^flags' /proc/cpuinfo | md5sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
     - name: Restore compiled-kernel cache
       uses: actions/cache@v5
       with:
         path: .cache
-        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ github.run_id }}
+        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ steps.cpu.outputs.flags }}-${{ github.run_id }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-
+          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ steps.cpu.outputs.flags }}-
 
     - name: Install test dependencies
       run: |
@@ -169,8 +185,6 @@ jobs:
         else
           MPI_FLAGS=""
         fi
-        # -s (no output capture): the release image intermittently aborts here with PETSc error 59
-        # (caught signal) in test_elliptic_iterative_solvers.py::test_parallel_smoke, and PETSc's
-        # message saying which signal, and where, goes to stderr, which pytest would capture and
-        # lose when MPI_ABORT kills the ranks.
+        # -s (no output capture): a PETSc abort (caught signal, error 59) reports the signal on
+        # stderr, which pytest would capture and lose when MPI_ABORT kills the ranks.
         mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs -s
