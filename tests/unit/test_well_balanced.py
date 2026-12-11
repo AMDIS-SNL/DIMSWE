@@ -140,7 +140,14 @@ def test_option_changes_nothing_without_topography(kind):
 @pytest.mark.parametrize('kind', ['cf', 'lp'])
 def test_depth_changes_by_the_projected_interpolation_error(kind):
     """With topography and a vortex the balanced depth differs from the plain projection P(h) by
-    P(B - b) (linearity of the projection), so the accuracy of the initialization is unchanged."""
+    P(B - b), so the accuracy of the initialization is unchanged.
+
+    The projection is linear for a fixed quadrature rule, but each right-hand side is integrated with
+    the degree estimated from its own expression: ``h + B - b`` (the model), ``h`` and ``B - b`` get
+    different rules, and the narrow seamount on 6 x 6 cells is not integrated exactly by them. The
+    identity therefore holds only to quadrature error, measured at 5e-5 of the change (CF and LP).
+    The balance itself does not depend on it (``test_balanced_lake_relations_hold_to_roundoff``).
+    """
     setup = build_model(parameters=lake_parameters(kind, Ro=0.3))
     model, mesh = setup.model, setup.model.mesh
     varexpr = model.get_initial_expressions(setup.parameters, model.get_t_var())
@@ -153,7 +160,9 @@ def test_depth_changes_by_the_projected_interpolation_error(kind):
     difference = rms(mesh, h_balanced - h_plain)
     print(kind, 'RMS depth change', difference, ' RMS P(B - b)', rms(mesh, error))
     assert difference > 0.0
-    assert rms(mesh, h_balanced - h_plain - error) <= 1e-8 * difference
+    residual = rms(mesh, h_balanced - h_plain - error)
+    print(kind, 'quadrature residual', residual, 'relative', residual / difference)
+    assert residual <= 1e-3 * difference
 
 
 def test_parametric_map_matches_balanced_initialize_lp():
