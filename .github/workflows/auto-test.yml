@@ -45,6 +45,10 @@ jobs:
     # keep their original names ("tests (unit)", ...), so required status checks still match.
     name: ${{ matrix.firedrake == 'main' && format('tests main ({0})', matrix.group) || format('tests ({0})', matrix.group) }}
     runs-on: ubuntu-latest
+    # The longest group (unit on Firedrake main) takes about an hour. Without a limit, a pytest
+    # worker that dies (a signal-killed Firedrake process) can leave pytest-xdist waiting until
+    # GitHub's 6-hour default.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -69,16 +73,26 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v5
 
+    - name: Identify the CPU (kernel cache key)
+      id: cpu
+      run: |
+        # PyOP2 (release) and pyop3 (main) compile kernels with -march=native, but the cached kernel
+        # files are not named by CPU. A kernel compiled on a runner with newer instructions (AVX-512,
+        # say) and restored on an older one dies with SIGILL (PETSc error 59, "Caught signal number 4
+        # Illegal instruction"), which crashed jobs intermittently. Hosted runners vary in CPU, so the
+        # cache is keyed by a hash of the CPU's instruction-set flags.
+        echo "flags=$(grep -m1 '^flags' /proc/cpuinfo | md5sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
     - name: Restore compiled-kernel cache
       uses: actions/cache@v5
       with:
         path: .cache
-        # A new entry per run (the cache only grows); restore the newest one for this group.
-        # Release and main compile different kernels, so they keep separate caches (the release
-        # keys are unchanged, so its existing caches are still restored).
-        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-${{ github.run_id }}
+        # A new entry per run (the cache only grows); restore the newest one for this group and CPU.
+        # Release and main compile different kernels, so they keep separate caches. Entries from
+        # before the CPU hash was part of the key never match the restore prefix.
+        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-${{ steps.cpu.outputs.flags }}-${{ github.run_id }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-
+          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-${{ steps.cpu.outputs.flags }}-
 
     - name: Install test dependencies
       run: |
@@ -105,14 +119,17 @@ jobs:
           unset PYOP2_CACHE_DIR
         fi
         # --dist loadfile keeps each file's tests on one worker, so module-level setup and the
-        # per-mesh caches are reused; -rfEs summarizes failures, errors and skips at the end.
-        pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" -n auto --dist loadfile -rfEs
+        # per-mesh caches are reused; -rfEs summarizes failures, errors and skips at the end, and
+        # --durations=20 lists the slowest tests, so a test that gets expensive shows in the log.
+        pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" -n auto --dist loadfile -rfEs --durations=20
 
   mpi:
     # The parallel smoke tests (marked mpi) need several MPI ranks, which pytest-xdist cannot
     # provide, so they run in their own job under mpiexec, against the release and main.
     name: ${{ matrix.firedrake == 'main' && 'tests main (mpi)' || 'tests (mpi)' }}
     runs-on: ubuntu-latest
+    # The MPI smoke tests take a minute or two; a hung rank should not hold the runner for hours.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -125,13 +142,19 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v5
 
+    - name: Identify the CPU (kernel cache key)
+      id: cpu
+      run: |
+        # see the tests job: compiled kernels are CPU specific (-march=native)
+        echo "flags=$(grep -m1 '^flags' /proc/cpuinfo | md5sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
     - name: Restore compiled-kernel cache
       uses: actions/cache@v5
       with:
         path: .cache
-        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ github.run_id }}
+        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ steps.cpu.outputs.flags }}-${{ github.run_id }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-
+          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ steps.cpu.outputs.flags }}-
 
     - name: Install test dependencies
       run: |
@@ -162,4 +185,6 @@ jobs:
         else
           MPI_FLAGS=""
         fi
-        mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs
+        # -s (no output capture): a PETSc abort (caught signal, error 59) reports the signal on
+        # stderr, which pytest would capture and lose when MPI_ABORT kills the ranks.
+        mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs -s
