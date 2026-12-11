@@ -284,41 +284,30 @@ def shared_mass_solver(cache, form, solver_parameters, options_prefix='erk-mass'
     return solver
 
 
-def _bc_dat(tensor, bc):
-    """The Dat of the block of tensor (a Function or Cofunction, possibly mixed) that bc constrains."""
-    index = getattr(bc.function_space(), 'index', None)
-    if index is None or len(tensor.function_space()) == 1:
-        return tensor.dat
-    return tensor.dat[index]
-
-
 def zero_bc_rows(tensor, bcs):
-    """Zero the entries of tensor (a Function or Cofunction) at the nodes of the DirichletBCs bcs."""
+    """Zero the entries of tensor (a Function or Cofunction, possibly mixed) at the nodes of the DirichletBCs bcs.
+
+    DirichletBC.zero selects the constrained component of a mixed tensor itself and zeroes the bc
+    nodes (owned and halo) eagerly, on Firedrake's PyOP2 (releases) and pyop3 (main) data layers.
+    Indexing a mixed Dat directly (tensor.dat[i]) is not portable: on pyop3 it indexes axis labels.
+    """
     for bc in bcs or ():
-        _bc_dat(tensor, bc).data_with_halos[bc.nodes] = 0.0
+        bc.zero(tensor)
 
 
 def bc_row_mask(tensor, bcs):
     """Boolean mask of the rank-local flattened entries of tensor (create_flattened_numpy_arr...) at bc nodes.
 
-    The flattened layout concatenates the owned values of every block; the mask marks the entries
-    of the owned nodes of each DirichletBC (halo nodes are not part of the flattened array).
+    The flattened layout concatenates the owned values of every block. The mask is found by
+    zeroing the bc rows of a probe filled with ones (zero_bc_rows), rather than from node numbers:
+    on pyop3, offsets into a component cannot be computed as node * block size (the DoFs of mixed
+    spaces may be interleaved), and this way the mask follows whatever layout the flattening uses.
     """
-    blocks = list(tensor.dat.split)
-    sizes = [np.size(dat.data_ro) for dat in blocks]
-    mask = np.zeros(sum(sizes), dtype=bool)
-    for bc in bcs or ():
-        dat = _bc_dat(tensor, bc)
-        position = [i for i, block in enumerate(blocks) if block is dat]
-        index = position[0] if position else 0
-        offset = sum(sizes[:index])
-        owned = dat.dataset.size
-        nodes = np.asarray(bc.nodes)
-        nodes = nodes[nodes < owned]
-        cdim = int(np.prod(dat.cdim)) if np.ndim(dat.cdim) else int(dat.cdim)
-        entries = (nodes[:, None] * cdim + np.arange(cdim)[None, :]).ravel()
-        mask[offset + entries] = True
-    return mask
+    probe = type(tensor)(tensor.function_space())
+    size = create_flattened_numpy_arr_from_mixed_function(probe).size
+    set_mixed_function_from_flattened_array(probe, np.ones(size))
+    zero_bc_rows(probe, bcs)
+    return create_flattened_numpy_arr_from_mixed_function(probe) == 0.0
 
 
 # distinct options prefixes for the MassSolvers of one process

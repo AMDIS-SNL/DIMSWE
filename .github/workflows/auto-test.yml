@@ -68,10 +68,10 @@ jobs:
 
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
 
     - name: Restore compiled-kernel cache
-      uses: actions/cache@v4
+      uses: actions/cache@v5
       with:
         path: .cache
         # A new entry per run (the cache only grows); restore the newest one for this group.
@@ -127,10 +127,10 @@ jobs:
 
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
 
     - name: Restore compiled-kernel cache
-      uses: actions/cache@v4
+      uses: actions/cache@v5
       with:
         path: .cache
         key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ github.run_id }}

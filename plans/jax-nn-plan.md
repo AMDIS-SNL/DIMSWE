@@ -1079,6 +1079,15 @@ Asked for:
     `test_raw_derivatives_give_the_analytic_flux_only`); `NeuralThreeWayPhysics.set_timestep`
     documents that the rates-mode `rate_scale` stays fixed when `dt_type: cfl` changes dt;
     `workflows/advection_convergence.sh` honours `DIMSWE_VENV`.
+  - Then `main` moved again (7 commits, PR #19: the Firedrake `main` / pyop3 port taken from
+    this branch, and CI on Node 24 actions), merged the same day. Conflicts: `firedrake_compat.py`
+    (the same helpers; this branch's docstring kept), `numpy_helpers.py` and `timestepping.py`
+    (this branch's global coefficient arrays kept: PR #19 did not take them, so on `main` the
+    scalar coefficients are still rank-local arrays, which breaks parallel optimization on
+    Firedrake `main`, as seen here with shapes (338,) and (337,)), and `auto-test.yml` (this
+    branch's JAX install and gate check kept, main's action versions taken, main's duplicate
+    version-report step dropped). main's portable `zero_bc_rows` / `bc_row_mask` came in
+    unchanged.
   - To check on Firedrake `main`: the full unit and MPI suites. With learned Hamiltonians,
     `dt_type: cfl` uses the analytic speed `|v| + sqrt(S)`: right for the `residual`
     architecture near its start; `mlp` and `icnn` energies would need a speed from the learned
