@@ -1052,3 +1052,20 @@ Asked for:
 - When a Firedrake release includes UFL's expression-level chain rule, the gate passes there by
   feature, with no code changes. Then switch CI to run the learned-component tests on the release
   image.
+- **Belongs in `main`, not in this branch:** the TSWE wavespeed / `dt_type: cfl` (section 4,
+  "Wavespeed") and the H1 dynamics not setting the Hamiltonian's topography (section 4,
+  "Topography fix"). Both are already fixed on `main` (ec4527a: `dimswe/wavespeeds.py`,
+  `max(|v| + sqrt(S))` of the initial condition, CFL spacing `dx / order`; a52b7a1: topography),
+  and arrive here by merging `main`. After that merge, check the learned Hamiltonian against
+  them: the analytic speed `sqrt(S)` is right for the `residual` architecture near its start,
+  but `mlp` and `icnn` energies would need a speed from the learned density's Hessian (section
+  4, "Max wavespeed / CFL"), or a safety factor. The H1 model keeps rejecting learned
+  Hamiltonians by design (section 4).
+- **Merging `main`** (34 commits ahead of the merge base 86a5b42 as of 2026-12-10, including the
+  differential-forms infrastructure for brackets and variable sets): 11 files conflict —
+  `dimswe/dynamics.py`, `meshes.py`, `models.py`, `timestepping.py`, `docs/sphinx/known_bugs.md`,
+  `theory/advdens_h1.md`, `theory/metriplectic.md`, `user_guide/configuration.md`,
+  `tests/gradient_helpers.py`, `tests/unit/test_meshes.py`, `workflows/README.md`. The PR
+  (jax_physics → main) needs this merge before it can land.
+- **Not run yet:** the L-BFGS-B vs Newton-CG / trust-constr comparison on the Hamiltonian twin
+  (section 8). Point spaces on extruded meshes are untested (section 2).
