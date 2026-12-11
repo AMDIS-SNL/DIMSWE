@@ -36,6 +36,7 @@ env:
 #   slepc4py from source, Firedrake main and UFL/FIAT/pyadjoint main, checked with
 #   firedrake-check (firedrake docker/Dockerfile.vanilla with BRANCH=main). Using it means CI
 #   never builds PETSc or Firedrake itself.
+# The learned (JAX) components need Firedrake main (plans/jax-nn-plan.md section 0) and skip on release.
 
 jobs:
   tests:
@@ -82,8 +83,9 @@ jobs:
 
     - name: Install test dependencies
       run: |
-        # The main image already has pytest, pytest-xdist, matplotlib and vtk (Firedrake's [docker] extra).
-        pip install pytest pytest-xdist pyyaml
+        # jax: the neural-network operator tests (marker jax, plans/jax-nn-plan.md). The main image
+        # already has pytest, pytest-xdist, matplotlib and vtk (Firedrake's [docker] extra).
+        pip install pytest pytest-xdist pyyaml jax
 
     - name: Report Firedrake versions (main)
       if: matrix.firedrake == 'main'
@@ -92,7 +94,9 @@ jobs:
       run: |
         # The developer image follows Firedrake main, so record what this run tested against.
         git -C /opt/firedrake log -1 --format='Firedrake main %H (%cd)' || true
-        pip list 2>/dev/null | grep -iE '^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|vtk) ' || true
+        pip list 2>/dev/null | grep -iE '^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|jax|vtk) ' || true
+        # The learned components must be supported here, or their tests would only skip.
+        python3 -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
 
     - name: Run pytest (${{ matrix.group }})
       env:
@@ -135,7 +139,7 @@ jobs:
 
     - name: Install test dependencies
       run: |
-        pip install pytest pyyaml
+        pip install pytest pyyaml jax
 
     - name: Report Firedrake versions (main)
       if: matrix.firedrake == 'main'
@@ -144,7 +148,9 @@ jobs:
       run: |
         # The developer image follows Firedrake main, so record what this run tested against.
         git -C /opt/firedrake log -1 --format='Firedrake main %H (%cd)' || true
-        pip list 2>/dev/null | grep -iE '^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|vtk) ' || true
+        pip list 2>/dev/null | grep -iE '^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|jax|vtk) ' || true
+        # The learned components must be supported here, or their tests would only skip.
+        python3 -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
 
     - name: Run MPI smoke tests
       env:

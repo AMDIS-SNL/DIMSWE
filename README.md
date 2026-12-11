@@ -34,6 +34,12 @@
 - Hessian-vector products are available for coefficients, initial states, both together, and analytic initial-condition parameters, with the explicit RK and LieSplit time steppers. The full Hessian matrix is never formed, so methods that need it (dogleg, trust-exact) are not supported
 - See `docs/hessian_vector_products.md` for the derivation and design, and `workflows/README.md` for how to choose a method in the optimization workflow and compare methods
 
+- Learned (JAX neural-network) components can replace parts of the thermal shallow water models (see the [neural operator notes](https://amdis-snl.github.io/DIMSWE/theory/neural_operators.html)):
+  - A learned internal or potential energy in the Hamiltonian (`tswe-nn`, `mtswe-nn`, CF and LP): energy is still conserved, since the brackets are unchanged
+  - Learned condensation, evaporation and autoconversion rates (`neuralthreewayphysics`): water is still conserved, since the rates only move water between species
+  - The networks are evaluated at the quadrature points through Firedrake's `JaxOperator`. Their weights are model coefficients with adjoint gradients and Hessian-vector products, so they are trained with the same optimization workflow (`workflows/README.md`, "Learned components")
+  - They need JAX and Firedrake and UFL from their `main` branches; in that environment install DIMSWE with `pip install --no-deps -e .` (plus `pip install matplotlib pyyaml`), since resolving its `firedrake` dependency can replace them by releases ([install notes](https://amdis-snl.github.io/DIMSWE/install_firedrake_main.html)); the analytic models need neither
+
 
 - Linear advection `d a/dt + L_u a = 0` of differential forms of every implemented degree (0-forms, Hcurl/Hdiv k-forms, densities and covector-valued top forms) by a prescribed, possibly time-dependent velocity can be run with `model.type: advection` (see `advection.cfg` and the [advection notes](https://amdis-snl.github.io/DIMSWE/theory/advection.html))
   - The same weak Lie derivatives as the CF and LP models, with exact solutions (translation; 2D/3D rotation, strain and shear, with time-dependent amplitudes and moving centres) for testing them
@@ -60,3 +66,4 @@
   `not slow and not mpi`), `slow` (the 3D and other `slow`-marked tests) and `mpi` (`mpiexec -n 2 pytest -m mpi`).
   The first three use `pytest -n auto --dist loadfile`, and every job keeps Firedrake's compiled-kernel cache between
   runs with `actions/cache`.
+- The `mpi` tests (`tests/integration/test_parallel_features.py`, `test_learned_components_mpi.py` and an elliptic smoke test) check what only goes wrong in parallel: coefficient and network-weight gradients and Hessian-vector products (Taylor tests, and the same values on every rank), the global coefficient arrays of the optimizer, and loading the truth runs of one batch together. Shared helpers are in `tests/mpi_helpers.py`. In parallel, compare rank-local arrays of two runs only if they share one mesh.

@@ -15,6 +15,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Learned (neural-network) components, dimswe/ml (plans/jax-nn-plan.md); they also need Firedrake main.
+# In a Firedrake main environment install DIMSWE with `pip install --no-deps -e .` instead
+# (docs/sphinx/install_firedrake_main.md): resolving "firedrake" there can pull in the releases.
+jax = [
+    "jax",
+]
 # Sphinx documentation build (docs/sphinx, see docs/Makefile).
 docs = [
     "sphinx>=7.2",
@@ -42,4 +48,5 @@ markers = [
     "integration: short integration tests that exercise multiple components",
     "slow: longer tests (e.g. 3D elliptic convergence); deselect with -m 'not slow'",
     "mpi: parallel smoke tests; run with `mpiexec -n 2 pytest -m mpi` (skipped in serial)",
+    "jax: tests of the JAX neural-network operators; skipped when jax is not installed",
 ]

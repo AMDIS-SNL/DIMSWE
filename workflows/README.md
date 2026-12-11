@@ -19,8 +19,10 @@ This directory contains helper scripts for generating simulation cfg files, runn
 - `optimizer_baseline.sh`: run the representative L-BFGS-B vs Newton-CG problem and save or check the optimizer regression baseline (see [Comparing optimizer methods](#comparing-optimizer-methods)).
 - `profile_hvp.sh`: profile the objective, gradient and Hessian-vector-product evaluations of one optimization job, with an optional PETSc flamegraph (see [Profiling evaluations](#profiling-evaluations)).
 - `verify_hessp.sh`: staged verification of the second-order (Hessian-vector-product) optimization support, from unit tests to an optional full workflow run (see [Checking gradients](#checking-gradients)).
-- `common.py`, `opt_helpers.py`, `losses.py`: shared helpers (pure-Python, Firedrake-side, and loss construction).
-- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `optimize_params.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`: thin Firedrake-environment wrappers for the Python scripts.
+- `pretrain_nn.py`: fit a learned component offline to the analytic model it replaces, on truth states, as a warm start (see [Learned components](#learned-components)).
+- `make_teacher_weights.py`: write "teacher" network weights, the truth of a learned-component twin experiment (see [Learned components](#learned-components)).
+- `common.py`, `opt_helpers.py`, `losses.py`, `learned.py`: shared helpers (pure-Python, Firedrake-side, loss construction, and learned components).
+- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `optimize_params.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`, `pretrain_nn.sh`, `make_teacher_weights.sh`: thin Firedrake-environment wrappers for the Python scripts. They activate `~/venv-firedrake`, or the environment in `DIMSWE_VENV` if it is set (for example `export DIMSWE_VENV=~/venv-firedrake-main` for learned components, which need Firedrake main).
 
 The Python entrypoints can also be called directly as scripts from the repository root, for example `python -I workflows/generate_cfgs.py ...`, which keeps imports isolated while still allowing the scripts to add the project root to `sys.path` explicitly.
 
@@ -231,6 +233,7 @@ Second-order counterparts solve the same problems with Hessian-vector products. 
 |---|---|---|---|
 | `examples/optimize_coeff.cfg` | `examples/optimize_coeff_trust_constr.cfg` | `trust-constr` (handles the coefficient bounds) | `coeffs` |
 | `examples/optimize_ic_params.cfg` | `examples/optimize_ic_params_newton_cg.cfg` | `Newton-CG` (no bounds) | `ic-params` |
+| `examples/optimize_nn_hamiltonian.cfg` | `examples/optimize_nn_hamiltonian_newton_cg.cfg`, `examples/optimize_nn_hamiltonian_trust_constr.cfg` | `Newton-CG` (`use_bounds: false`), `trust-constr` | `coeffs` with network weights ([learned components](#learned-components)) |
 
 ## Step 1: truth data
 
@@ -258,6 +261,7 @@ Things to keep in mind for truth runs:
 - Run the truth with `treat_as_coeffs: false`. The optimizer turns on `treat_as_coeffs` for the sections it optimizes; both settings give the same equations.
 - Use **short runs saved often**. The losses compare against saved outputs, so every observation step must be a multiple of `output.output_freq`. Each optimizer iteration integrates the training window forward and backward and holds every state of the window in memory.
 - Optimization and validation reuse the truth run's discretization, mesh and time step. Truth and optimization at different resolutions are not supported.
+- In parallel, truth runs that are optimized jointly (or loaded together, as `profile_hvp.py` does) must share one mesh layout. `run_batch.py` builds one mesh per distinct mesh configuration and reuses it for every run of the batch (`dimswe.meshes.reuse_meshes`), because two meshes built separately in one process need not be distributed over the ranks in the same way (the partitioner keeps a random state across calls). So produce such truth runs in one `run_batch.py` call, with the rank count used later. Truth runs written before this change, or by separate processes, can fail with "Truth runs do not share the same mesh layout"; rerun them together (delete their run directories, or run without `--skip-existing`).
 
 **Existing runs as truth.** Any run directory containing `run.cfg` and `sim.h5` (for example one written by `run_batch.py`) can be used as truth, either through a manifest or by listing it in the optimization spec:
 
@@ -365,7 +369,7 @@ The examples `examples/optimize_ic_params_newton_cg.cfg` and `examples/optimize_
 
 | Target | What is optimized | Gradient | MPI |
 |---|---|---|---|
-| `coeffs` | forcing-term coefficients (`hyperviscosity.{s,c0}`, `threewayphysics.{gamma_r,qprecip,L}`) | adjoint | any rank count |
+| `coeffs` | forcing-term coefficients (`hyperviscosity.{s,c0}`, `threewayphysics.{gamma_r,qprecip,L}`), and the network weights of [learned components](#learned-components) | adjoint (weights: JAX vector-Jacobian products) | any rank count |
 | `ic-params` | numeric `initial-conditions.*` parameters (for example `ox`, `oy`) | adjoint, then UFL derivative of the IC expressions | any rank count |
 | `ic-field` | the full discrete initial state, starting from the analytic IC with the listed parameter values | adjoint | **1 rank only** |
 
@@ -556,6 +560,75 @@ With `--sweep`, under `<optimization-root>/plots/`:
 
 Run `plot_validation.sh` on one process; it reads whole checkpoints.
 
+## Learned components
+
+Models with learned components (`dimswe.ml`, Firedrake main with JAX only) are trained with the same workflow and the `coeffs` target. The learned components are:
+
+- `neural_hamiltonian`: a learned internal or potential energy, selected by `model.hamiltonian: tswe-nn` or `mtswe-nn`;
+- `neuralthreewayphysics`: learned condensation, evaporation and autoconversion rates, listed in `model.forcing_terms`.
+
+Their parameter vector is the named coefficients followed by the network weights. Two spec sections describe them:
+
+```yaml
+model_changes:                 # applied to the truth cfg, for optimization AND validation
+  overrides: {model.forcing_terms: [hyperviscosity, dg1limiter, neuralthreewayphysics]}
+  blocks:                      # whole cfg blocks to add (or replace), before the overrides
+    neuralthreewayphysics: {mode: residual, hidden: [16, 16], gamma_r: 0.001, qprecip: 0.0001, L: 9.0, treat_as_coeffs: true}
+networks:                      # optional: every active network is trained by default
+  neuralthreewayphysics: {scale: 1.0}   # {fixed: true} keeps the weights
+optimizer:
+  weight_decay: 1.0e-4         # optional (lambda/2) ||theta - theta0||^2 on the trained weights
+```
+
+- `model_changes` turn the truth cfg into the model being trained. The spec's `overrides` still apply to the optimization only, as before. `model_changes` are recorded in `result.yaml` and applied again by `validate.py`, since the validation runs must use the trained model.
+- `parameters` can list the coefficients of a learned block (for example `neuralthreewayphysics.L`, or `neural_hamiltonian.residual_scale`) like any coefficient. With trained networks, `parameters` may be empty or all fixed.
+- Network weights are unbounded. `networks.<block>.scale` sets their optimizer scaling.
+- Initial-condition targets keep the networks fixed.
+- **Every optimizer method works**, second-order ones included: the Hessian-vector products cover the network weights. Their weight part is a JAX vector-Jacobian product of the directional derivative of the adjoint-weighted residual. Weight decay adds `λ v` to the weight part of each product. An HVP costs one forward tangent sweep and one combined adjoint sweep, as for coefficients, plus the networks' third derivatives for a learned energy.
+
+Outputs, in addition to the usual ones:
+
+- `weights/initial__<block>.npz` and `weights/optimal__<block>.npz`: the weights, saved with the network configuration.
+- `initial_guess.cfg` and `optimal.cfg` set `<block>.weights_file` to them.
+- `result.yaml`:
+  - a `networks` section per block with the number of weights, whether they were trained, the files, and the norms of the weights and of their change;
+  - `model_changes`;
+  - `initial_gradient.network_gradient_norm`.
+- `history.csv`: `<block>.weights_norm` and `<block>.weights_change` columns instead of one column per weight.
+- `summary.csv`: a `<block>__weights_change` column.
+
+Coefficients of a block added by `model_changes` have no true value.
+
+**Twin experiments.**
+
+*Learned Hamiltonian.* The truth is the learned model itself with "teacher" weights: the residual network of `tswe-nn.cfg` with a random last layer, written by `make_teacher_weights.py`. The trained model starts from the analytic energy and can represent the truth exactly:
+
+```bash
+export DIMSWE_VENV=~/venv-firedrake-main
+bash workflows/make_teacher_weights.sh tswe-nn.cfg --block neural_hamiltonian --seed 11 --scale 1.0 \
+    --output runs/teachers/tswe-energy.npz
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_nn_hamiltonian.cfg workflows/examples/optimize_nn_hamiltonian.cfg
+```
+
+*Learned physics.* `examples/optimize_nn_physics.cfg` fits the analytic `threewayphysics` truth sweep of `examples/truth_coeff_sweep.cfg` (L = 6, 9, 12). It uses `neuralthreewayphysics` in residual mode, training `L` together with a multiplicative correction of the rates:
+
+```bash
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_coeff_sweep.cfg workflows/examples/optimize_nn_physics.cfg
+```
+
+**Offline pretraining.** `pretrain_nn.py` fits a fully learned component to the analytic model it replaces, pointwise at the quadrature points of truth states. This gives a warm start before the PDE-constrained optimization:
+
+- an `mlp` or `icnn` energy against `hS/2` (or `hS/2 + S b`) and its `h`, `S` derivatives (never the kinetic energy);
+- `rates`-mode physics against the analytic rates.
+
+Residual networks already start at the analytic model, so they are rejected.
+
+```bash
+bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_nn_hamiltonian.cfg
+```
+
+This writes `runs/pretrain/<pretrain_name>/weights.npz`, to use as the block's `weights_file`, and `pretrain.yaml` with the loss before and after.
+
 ## Changes to the DIMSWE package used by the workflow
 
 - `dimswe.optimize.ObservationL2Objective` compares with data at any set of steps within each block, with optional per-variable weights. The adjoint sweep adds `M^{-1} r_n` to the adjoint at every observation step. `L2Objective` is unchanged and remains the final-state special case.
@@ -583,7 +656,6 @@ Run `plot_validation.sh` on one process; it reads whole checkpoints.
 
 - These scripts assume the Firedrake environment is activated through the provided shell wrappers.
 - The repository guidance says `runs/` holds generated data and should not be committed.
-<<<<<<< HEAD
 - The comparison workflow (`compare_runs.py`) is designed around comparing one quantity across multiple runs side-by-side; for truth-vs-optimized comparisons use `plot_validation.py`, which shares colour scales across panels.
 
 ## Elliptic convergence sweeps
@@ -693,6 +765,3 @@ losses:
 - Outputs per job are those of the time-dependent jobs (`optimize.cfg`, `history.csv`,
   `result.yaml`, `optimal.cfg`, `taylor-test.yaml` with `--check-gradient`), plus
   `optimal_coefficients.h5` when a field is optimized.
-=======
-- The comparison workflow (`compare_runs.py`) is designed around comparing one quantity across multiple runs side-by-side; for truth-vs-optimized comparisons use `plot_validation.py`.
->>>>>>> main
