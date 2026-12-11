@@ -40,8 +40,8 @@ def test_ic_gradient_taylor(nsteps):
 
 
 # methods substituted for both LieSplit stages of tests/tswe_small.cfg: a sparse Kinnmark-Gray
-# tableau with zero weights, an irrational SSP tableau and a generated hybrid
-OTHER_METHODS = ['KG52', 'SSPRK54', 'SSPKG53P']
+# tableau with zero weights and a dense generated hybrid (five stages each, to keep the run short)
+OTHER_METHODS = ['KG52', 'SSPKG53P']
 
 
 @pytest.mark.parametrize('method', OTHER_METHODS)

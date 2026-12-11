@@ -41,8 +41,9 @@ def test_coeff_gradient_taylor(nsteps):
 
 
 # methods substituted for both LieSplit stages of tests/tswe_small.cfg (the hyperviscosity
-# coefficients then enter through the new method too)
-OTHER_METHODS = ['KG52', 'SSPRK54', 'SSPKG53P']
+# coefficients then enter through the new method too): a sparse tableau with zero weights and a
+# dense generated one, five stages each
+OTHER_METHODS = ['KG52', 'SSPKG53P']
 
 
 @pytest.mark.parametrize('method', OTHER_METHODS)

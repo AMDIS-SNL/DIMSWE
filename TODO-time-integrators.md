@@ -357,6 +357,7 @@ is written.
 **Firedrake (run by the user; AGENTS.md says tests can't run in the agent environment):**
 - `test_timestepping_second_order.py`: extend `INTEGRATORS` (`:30`) with `kg53` (sparse), `sspkg64` and
   `ssprk104` (dense). The tangent and second-order-adjoint Taylor tests then cover the new forms.
+  (Implemented with `kg53` and `sspkg53p` instead; see §8.)
 - `test_timestepping_ic_gradients.py` and `test_timestepping_coeff_gradients.py`: one parametrization
   over `[KG52, SSPRK54, SSPKG53P]` for the gradient Taylor test.
 - `test_stage_checkpoint.py:123`: add `"kg52"` to `which`. It checks that checkpointed equals recomputed
@@ -471,6 +472,12 @@ the current method table (`:60-66`).
   a zero weight (`KG32`, `KG52`, `KG53`) failed to build. `GeneralRK` now leaves the λ term out of
   `residual_mu` for b_i = 0 and sums the step updates over the stages with b_i ≠ 0 only
   (`_weighted_stages`); methods without zero weights build exactly the same forms as before.
+- **Firedrake test cases are 5-stage only:** the planned second-order Taylor cases `sspkg64` and
+  `ssprk104` (and the gradient case `SSPRK54`) made the release unit group take 80 min instead of
+  about 7, and starved the Firedrake-main runner. The stage adjoint and second-order forms grow with the square of the
+  stage count. `kg53` (sparse, zero weights) and `sspkg53p` (dense, generated) cover the same code
+  paths; the gradient tests use `KG52` and `SSPKG53P`. The long methods are still run forward by the
+  `run_model` integration tests.
 - **Verified without Firedrake:** the tableau and registry tests (241 passed; the registry tests with the
   Firedrake stack mocked as in `docs/sphinx/conf.py`) and the Sphinx build with `-W`. The Firedrake
   Taylor, checkpoint and `run_model` tests have not been run.

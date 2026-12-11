@@ -10,9 +10,11 @@ These are the per-step building blocks of the forward-over-adjoint Hessian-vecto
 - and the first-order outputs of both steps must agree with the existing first-order steps.
 
 Each test runs for the timestepper of tests/tswe_small.cfg (a LieSplit of RK4 and Euler), for a
-plain RK4 GeneralRK, and for three other tableaux whose forms differ in shape: KG53 (a single
-sub-diagonal, zero weights), SSPKG64 (a dense generated tableau) and SSPRK104 (the longest, 10
-stages); and for directions perturbing the state, the coefficients, or both.
+plain RK4 GeneralRK, and for two other tableaux whose forms differ in shape: KG53 (a single
+sub-diagonal, zero weights) and SSPKG53P (dense, generated coefficients); and for directions
+perturbing the state, the coefficients, or both. Both have five stages: the stage adjoint and
+second-order forms grow with the square of the stage count, and the 6- and 10-stage dense methods
+(SSPKG64, SSPRK104) made this file take over an hour in CI without exercising any other code path.
 """
 
 import numpy as np
@@ -30,7 +32,7 @@ from tests.gradient_helpers import (
 
 EPS_LIST = list(1e-2 * 0.5 ** np.arange(0, 6))
 # 'cfg' is the cfg's LieSplit; every other kind is the method of that (lower-case) name on all terms
-INTEGRATORS = ['cfg', 'rk4', 'kg53', 'sspkg64', 'ssprk104']
+INTEGRATORS = ['cfg', 'rk4', 'kg53', 'sspkg53p']
 DIRECTION_CASES = ['state', 'coeff', 'all']
 
 
