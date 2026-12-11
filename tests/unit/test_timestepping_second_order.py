@@ -9,14 +9,18 @@ These are the per-step building blocks of the forward-over-adjoint Hessian-vecto
   the outputs of take_adjoint_step with respect to the start state, the coefficients and lambda,
 - and the first-order outputs of both steps must agree with the existing first-order steps.
 
-Each test runs for the timestepper of tests/tswe_small.cfg (a LieSplit of RK4 and Euler) and for a
-plain RK4 GeneralRK, and for directions perturbing the state, the coefficients, or both.
+Each test runs for the timestepper of tests/tswe_small.cfg (a LieSplit of RK4 and Euler), for a
+plain RK4 GeneralRK, and for two other tableaux whose forms differ in shape: KG53 (a single
+sub-diagonal, zero weights) and SSPKG53P (dense, generated coefficients); and for directions
+perturbing the state, the coefficients, or both. Both have five stages: the stage adjoint and
+second-order forms grow with the square of the stage count, and the 6- and 10-stage dense methods
+(SSPKG64, SSPRK104) made this file take over an hour in CI without exercising any other code path.
 """
 
 import numpy as np
 import pytest
 
-from dimswe.timestepping import RK4
+from dimswe.timestepping import INTEGRATORS as METHOD_CLASSES
 from tests.gradient_helpers import (
     SOLVER_PARAMETERS,
     assert_taylor_convergence,
@@ -27,15 +31,17 @@ from tests.gradient_helpers import (
 )
 
 EPS_LIST = list(1e-2 * 0.5 ** np.arange(0, 6))
-INTEGRATORS = ['cfg', 'rk4']
+# 'cfg' is the cfg's LieSplit; every other kind is the method of that (lower-case) name on all terms
+INTEGRATORS = ['cfg', 'rk4', 'kg53', 'sspkg53p']
 DIRECTION_CASES = ['state', 'coeff', 'all']
 
 
 def make_integrator(setup, kind):
-    """Return the cfg timestepper ('cfg') or a freshly built RK4 integrator ('rk4')."""
+    """Return the cfg timestepper ('cfg') or a freshly built integrator of the named method."""
     if kind == 'cfg':
         return setup.timestepper
-    integrator = RK4(setup.model, setup.logger, SOLVER_PARAMETERS)
+    method = {name.lower(): name for name in METHOD_CLASSES}[kind]
+    integrator = METHOD_CLASSES[method](setup.model, setup.logger, SOLVER_PARAMETERS)
     integrator.set_coeff(setup.coeff)
     return integrator
 

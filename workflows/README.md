@@ -19,6 +19,8 @@ This directory contains helper scripts for generating simulation cfg files, runn
 - `optimizer_baseline.sh`: run the representative L-BFGS-B vs Newton-CG problem and save or check the optimizer regression baseline (see [Comparing optimizer methods](#comparing-optimizer-methods)).
 - `profile_hvp.sh`: profile the objective, gradient and Hessian-vector-product evaluations of one optimization job, with an optional PETSc flamegraph (see [Profiling evaluations](#profiling-evaluations)).
 - `verify_hessp.sh`: staged verification of the second-order (Hessian-vector-product) optimization support, from unit tests to an optional full workflow run (see [Checking gradients](#checking-gradients)).
+- `rk_methods/stability_table.py`: regenerate the stability and SSP table of the Runge–Kutta methods in `docs/sphinx/theory/time_stepping.md` from `dimswe.rk_tableaux` (`--write`); a unit test checks that the committed table is current.
+- `rk_methods/optimize_sspkg.py`: provenance of the generated `KG64` and SSP Kinnmark–Gray (`SSPKG..`) coefficients in `dimswe/rk_tableaux.py` (seeded optimization; takes minutes, not run by the tests).
 - `common.py`, `opt_helpers.py`, `losses.py`: shared helpers (pure-Python, Firedrake-side, and loss construction).
 - `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `optimize_params.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`: thin Firedrake-environment wrappers for the Python scripts.
 

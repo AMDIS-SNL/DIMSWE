@@ -286,7 +286,7 @@ substeps, calling each sub-integrator's SOA step.
   `lambda_{n+1}` and stage adjoints `mu_i`, `nu_i` (recomputed in the same reverse sweep, so
   there is no extra storage).
 - Supported scope for the first implementation: explicit `GeneralRK` methods (`Euler`, `RK4`,
-  `SSPRK3`, `SSPRK43`) and `LieSplit` built from them. That is the same scope as `jac`.
+  `SSPRK33`, `SSPRK43`) and `LieSplit` built from them. That is the same scope as `jac`.
 
 ---
 

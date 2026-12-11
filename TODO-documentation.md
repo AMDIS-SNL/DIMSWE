@@ -135,7 +135,7 @@ docs/
        - the unknown-name error path reads `parameters['initial-condition']` (missing "s"), here and in `get_maxwell_initcond` (fixed);
        - `IsolatedVortices.get_value` uses unset attributes;
        - `GeostrophicTurbulence`, `GravityWave` and `Galewsky` have no `get_value`.
-     - `timestepping.py`: `KGRK2`, `KGRK3`, `SOMEDIRK` and `SOMEIMPLICITRK` assign the undefined `SOMETHING`.
+     - `timestepping.py`: `KGRK2`, `KGRK3`, `SOMEDIRK` and `SOMEIMPLICITRK` assign the undefined `SOMETHING`. (Fixed: the Kinnmark–Gray methods are implemented as `KG32`, `KG52`, `KG53`, `KG64`; the four placeholders are removed.)
      - `transport_operators.VVLieDerivative` returns the unassigned `expr`.
      - `entropies.EmptyEntropy.compute_total_entropy` has no `self`. (Fixed: it returns a zero entropy density.)
      - `models.Model.get_max_wavespeed` uses an undefined `name`, and the `advection` model type refers to an undefined class.

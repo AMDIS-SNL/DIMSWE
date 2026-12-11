@@ -145,12 +145,12 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `method` | string | *required* | `RK4`, `Euler`, `SSPRK3`, `SSPRK43` (explicit Runge–Kutta), or `LieSplit` (composition, configured by the three lists below). |
+| `method` | string | *required* | An explicit Runge–Kutta method — classical `Euler`, `RK4`; SSP `SSPRK22`, `SSPRK33`, `SSPRK43`, `SSPRK53`, `SSPRK63`, `SSPRK93`, `SSPRK54`, `SSPRK104`; Kinnmark–Gray `KG32`, `KG52`, `KG53`, `KG64`; SSP Kinnmark–Gray `SSPKG32`, `SSPKG32P`, `SSPKG52`, `SSPKG52P`, `SSPKG53`, `SSPKG53P`, `SSPKG64`, `SSPKG64P` (stability and SSP limits: {ref}`ts-stability`) — or `LieSplit` (composition, configured by the three lists below). `SSPRK3` was renamed `SSPRK33`; the old name is an error. |
 | `dt_type` | string | *required* | `direct`: use `dt`. `cfl` computes `dt = cfl_const * spacing / max wave speed` once, from the initial condition (see {ref}`cfg-cfl`). |
 | `dt` | float | *required* | Time step (also used by `threewayphysics` as its relaxation time). |
 | `num_steps` | int | *required* | Number of time steps. |
 | `cfl_const` | float | *required* (`cfl`) | CFL number (of the cells for `advection`, of the nodes for the shallow-water models; see {ref}`cfg-cfl`). |
-| `timestepper_list` | list of strings | *required* (`LieSplit`) | One Runge–Kutta method per split stage. |
+| `timestepper_list` | list of strings | *required* (`LieSplit`) | One Runge–Kutta method per split stage (any `method` name except `LieSplit`). |
 | `termlist` | list | *required* (`LieSplit`) | The terms each stage advances: `model` (the Hamiltonian dynamics) or forcing-term names, one name or a list per stage. |
 | `subcycle_list` | list of ints | *required* (`LieSplit`) | Substeps per stage within one step. |
 | `reuse_stages` | bool | `true` | `LieSplit`: keep stage values for the adjoint and second-order sweeps instead of solving them again. |

@@ -244,7 +244,7 @@ initial-conditions:
   translation_velocity: [0.0, 0.0]    # rotation only: moving centre c(t) = c0 + v t (§1.5)
 
 timestepping:                         # as for the other time-dependent models
-  method: SSPRK3
+  method: SSPRK33
   dt_type: direct
   dt: 0.002
   num_steps: 500
@@ -498,7 +498,7 @@ Per quantity `a`:
 ### 4.9 Example cfgs
 
 - **Root `advection.cfg`** (annotated, user-facing):
-  - 2D, `advection-deformation` on the periodic unit square, Q order 2, SSPRK3, with a commented
+  - 2D, `advection-deformation` on the periodic unit square, Q order 2, SSPRK33, with a commented
     alternative block for `advection-rotation` on a bounded square with natural faces;
   - one density, one 0-form, both 1-form complexes, one CV form;
   - `plot` block for `plot_model.py`;
