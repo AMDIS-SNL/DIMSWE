@@ -742,7 +742,8 @@ tendency relative to `RMS(s ∇h)` (isobaric) or `RMS(s₀ ∇b)` (unbalanced la
 | CF | 1.9e-3 / 9.4e-4 / 3.0e-4 | 1.1, 1.6 | 0.29 / 0.13 / 0.034 | 1.2, 1.9 |
 | LP | 1.6e-2 / 7.6e-3 / 4.4e-3 | 1.1, 0.8 | 0.28 / 0.12 / 0.021 | 1.2, 2.5 |
 
-The isobaric imbalance is discretization error: it converges, and it is 10–100 times smaller than the
-lake imbalance that the well-balanced initialization removes. So the reconstruction of `B_S` or a
-different splitting of the diamond terms is not needed. LP is about 10 times larger than CF and first
-order, consistent with its centred facet fluxes for gravity waves (the LP note in §10).
+The isobaric imbalance is discretization error: it converges, and it is smaller than the lake imbalance
+that the well-balanced initialization removes, by about 100 times on CF and 5–20 times on LP. So the
+reconstruction of `B_S` or a different splitting of the diamond terms is not needed. LP is 5–15 times
+larger than CF and about first order, consistent with its centred facet fluxes for gravity waves (the
+LP note in §10); since the unbalanced lake converges faster, the LP gap narrows with resolution.
