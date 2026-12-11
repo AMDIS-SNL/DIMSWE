@@ -11,6 +11,7 @@ import pytest
 from firedrake import Function, FunctionSpace, SpatialCoordinate, TestFunction, assemble, cos, dx, pi, sin
 
 from dimswe.bernstein import field_degree
+from dimswe.firedrake_compat import cell_node_array
 from dimswe.logger import EmptyLogger
 from dimswe.models import get_model
 from dimswe.parameters import get_parameters
@@ -45,13 +46,13 @@ def cell_samples(field, degree):
     mesh = field.function_space().mesh()
     fine = FunctionSpace(mesh, 'DG', degree + 2, variant='equispaced')
     values = Function(fine).interpolate(field).dat.data_ro
-    return values[fine.cell_node_map().values]
+    return values[cell_node_array(fine)]
 
 
 def cell_values(dg0_field):
     """Return the DG0 field value of every cell, in cell order."""
     space = dg0_field.function_space()
-    return dg0_field.dat.data_ro[space.cell_node_map().values[:, 0]]
+    return dg0_field.dat.data_ro[cell_node_array(space)[:, 0]]
 
 
 @pytest.mark.parametrize('cfg', CFGS)
