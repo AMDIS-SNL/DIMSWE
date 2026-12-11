@@ -219,6 +219,7 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 | `ox`, `oy` | float | *required* (`doublevortex`) | Vortex offsets of the double vortex (also read, with defaults, by `isolatedvortices` and `vortexovertopography`). |
 | `subsaturation` | float | `0.0` | Thermal shallow-water cases: initial vapour `Qv = (1 - subsaturation) h qsat`, so the initial relative humidity is `1 - subsaturation`. Must be in [0, 1); above 0.1 a warning says it is no longer slightly subsaturated. Use at least 0.001 for a cloud-free start: at 0 the projected vapour slightly exceeds saturation and the first physics step condenses ({ref}`tswe-saturation`). Default bounds [0, 1] for the `ic-params` target. |
 | `q0` | float | per case | Thermal shallow-water cases: reference saturation humidity of `qsat` (0.002 for most cases, 0.007 for `TC2`/`TC5`). Default bounds [0, inf) for the `ic-params` target. |
+| `beta` | float | `0.0` | The five cases of {py:mod}`dimswe.tswe_initial_conditions`: β-plane Coriolis parameter `f = f0 + beta (y - y_mid)` (m⁻¹ s⁻¹), with `y_mid` the middle of the domain. Needs walls in `y` (`mesh.periodic_directions: [x]`); `geostrophicturbulence` and the `gravitywave` plane wave refuse it. See {ref}`tswe-beta-plane`. |
 | other keys | | | `isolatedvortices`, `galewsky`, `gravitywave`, `geostrophicturbulence` and `vortexovertopography` take their own keys ({ref}`cfg-tswe-ics`). |
 | `tracer_init_conds` | list of strings | *required* (with tracers) | One entry per `model.tracer_names`: `block` or `gaussian`. |
 | `dg_tracer_init_conds` | list of strings | *required* (with DG tracers) | One entry per `model.dg_tracer_names`: `block` or `gaussian`. |
@@ -236,7 +237,7 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 ### Thermal shallow-water initial conditions
 
 The five cases of {py:mod}`dimswe.tswe_initial_conditions` read the keys below from `initial-conditions`,
-besides `subsaturation` and `q0`. Every key is optional; `null` means the default. Positions, offsets and
+besides `subsaturation`, `q0` and `beta`. Every key is optional; `null` means the default. Positions, offsets and
 sizes are fractions of the domain unless a unit is given, so a case works on the periodic box and on a
 channel (`mesh.periodic_directions: [x]`). Every numeric key can be swept and optimized with the
 `ic-params` target, except the integer and list settings marked *(not optimizable)*. The formulas and the
@@ -308,7 +309,8 @@ channel.
 
 Example cfgs at the repository root: `tswe-isolatedvortices.cfg`, `tswe-galewsky.cfg`,
 `tswe-galewsky-channel.cfg`, `tswe-gravitywave.cfg`, `tswe-gravitywave-planewave.cfg`,
-`tswe-geostrophicturbulence.cfg` and `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`).
+`tswe-geostrophicturbulence.cfg`, `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`)
+and `tswe-isolatedvortices-betachannel.cfg` (one cyclone in a CF channel on a β-plane).
 
 (cfg-advection-ics)=
 ### Advection initial conditions

@@ -10,8 +10,8 @@ runs, and the findings are folded in below (summary in §10). Phase 3 (tests) do
 (commit `162e4aa`; CI fixes up to `1ee1075`, all tests pass). Phases 5 (`d2c3015`) and 4 (`7545c08`) done
 on 2026-12-10. Two phases added on 2026-12-10 at the user's request: Phase 6
 makes the CF and LP models well balanced for a lake at rest (§11), and Phase 7 adds the β-plane,
-promoted from the §9 follow-up. Phase 6 done on 2026-12-11 (§11, "Implementation"; tests fixed in
-`05846eb`, spike run).
+promoted from the §9 follow-up. Phase 6 done on 2026-12-11 (§11; tests fixed in `05846eb`, spike run).
+Phase 7 implemented on 2026-12-11 (§9, "Implementation"); its Firedrake tests await CI.
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
 `jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
@@ -72,8 +72,7 @@ workflows/optimize_params.py        bounds for the ic-params target (§4a)
 - **All new ICs are pure UFL expressions**, like the existing ones. They keep working with
   `ParametricInitialCondition` (IC-parameter optimization), natural boundary data, the CFL wave
   speed (`AdvDensModel.get_max_wavespeed`, `models.py:375`) and MPI, with no special cases.
-- **Effort:** about 7.5–9 days for Phases 0–5 (§7), plus about 1.5–2 days for well balancing (Phase 6,
-  §11) and 1.5 days for the β-plane (Phase 7, §9).
+- **Effort:** about 7.5–9 days for Phases 0–5 (§7), plus 1.5–2 (Phase 6, §11) and 1.5 (Phase 7, §9).
 
 ## 1. How initial conditions are consumed (constraints on the design)
 
@@ -245,7 +244,6 @@ thermal modification of Ricardo et al. 2024).
   - **Bounded `y`** (`mesh.periodic_directions: [x]`): one jet at mid-channel. The walls work with CF
     essential and LP/CF natural faces, since the flow is zonal. The periodic box is the default, and
     the channel is supported (decided in review, Q4).
-  - The IC reads which directions are periodic from `mesh.periodic_directions` in `get_value`.
 - **Buoyancy:** `s = g (1 + c H0² / h_bal²)`, the same trick as TC2, which leaves the force `g grad h` and
   keeps the jet's `u` exact; `c = 0` gives uniform `s`. The code writes the Bickley `u` directly, which
   is identical to `thermogeostrophic_velocity(h_bal, s_bal)` (the harness checks it to 1e-16) and
@@ -529,11 +527,11 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 | 0. Spikes | **Done.** See `plans/thermal-sw-initial-conditions-phase0-results.md`; check D ran on 2026-12-10 (§10) | 1 d |
 | 1. Shared pieces | **Done.** §2: base class, parameter reading, periodic coordinates, balance helpers, `moist_fields`, `subsaturation`/`q0` and `PARAMETER_BOUNDS` on every existing TSWE IC; unit tests; regression check at ζ = 0 against `main` | 1–1.5 d |
 | 2. New cases | **Done**; check E passed (§10). §3.1–§3.5 in `dimswe/tswe_initial_conditions.py`; factory, stubs removed; `check_phase2.py` 60/60 without Firedrake; example cfgs and `spike_short_runs.py` (check E, needs Firedrake); the stale "incomplete" docs fixed | 3.25 d |
-| 3. Tests | **Done**; all tests pass in CI (`162e4aa` … `1ee1075`). §6, without the §4a tests: `tests/unit/test_tswe_initial_conditions.py`, `tests/unit/test_tswe_ic_params.py`, `tests/integration/test_tswe_initial_condition_runs.py`; thresholds pre-checked without Firedrake by `spikes/tswe_initial_conditions/check_phase3.py`. Found and fixed: the `isolatedvortices` mode perturbation jumped at the centre and the antipode (now a polynomial in the offsets); `thermal_pressure_force` failed on the constant depth of a λ = 0 vortex; a flat `vortexovertopography` bottom was a UFL `Zero`. First CI run (2026-12-10): test bugs fixed (`d044991`); and a **pre-existing NaN in every adjoint** with `|v·n| > 7.1 m/s`: UFL differentiates the default `tanh(v·n/1e-2)` upwind switch through `cosh`, which overflows. Fixed by clamping the argument to ±30, which leaves the forward model bit-identical (`fb6192a`, regression test in `test_dg_forms.py`). Second CI run: all pass except LP plane-wave convergence, which is first order (0.97). The test now expects that (see the LP note in §10) | 1–1.5 d |
+| 3. Tests | **Done**; all pass in CI (`162e4aa` … `1ee1075`). §6 without §4a; thresholds pre-checked by `check_phase3.py`. Fixed: the mode perturbation jumped at the centre and antipode; `thermal_pressure_force` failed on a constant depth; a flat bottom was a UFL `Zero`. CI found a **pre-existing NaN in every adjoint** with `|v·n| > 7.1 m/s` (UFL's `tanh` derivative overflows), fixed by clamping the argument to ±30, forward model bit-identical (`fb6192a`). LP plane-wave convergence is first order (§10) | 1–1.5 d |
 | 4. Docs, examples | **Done** (`7545c08`). §5: theory page `docs/sphinx/theory/tswe_test_cases.md`, the per-case key tables in `configuration.md`, the workflow README, the sweep example (with Phase 5). `sphinx-build -W` passes; it caught a malformed table in the `VortexOverTopography` docstring | 0.5–1 d |
 | 5. `ic-params` bounds | **Done** (`d2c3015`). §4a: `ParametricInitialCondition.default_bounds()`, workflow changes (`merge_ic_bounds`, `target_has_bounds` with the parameter specs, `check_initial_in_bounds`, `Job.ic_params_bounds`), examples, tests (the workflow logic runs without Firedrake and passes here), doc corrections. The moist root cfgs gain `subsaturation: 0.0`, since a strict sweep needs the key in its template | 0.75–1 d |
 | 6. Well-balanced CF and LP | **Done** (`0ee5212` … `b666023`); spike run, no follow-up needed; see §11, "Implementation" | 1.5–2 d |
-| 7. β-plane | §9: `beta` key, per-case balance, tests, docs | 1.5 d |
+| 7. β-plane | **Implemented**, awaiting CI; see §9, "Implementation" | 1.5 d |
 
 **Total: about 10.5–12.5 days** (7.5–9 for Phases 0–5).
 - Phases 1 → 2 → 3 in order. The five cases in Phase 2 are independent once Phase 1 lands. §3.3 and
@@ -582,9 +580,8 @@ A β-plane, `f = f0 + β (y - y_mid)`, is not periodic in `y`, so it needs a mes
 (`periodic_directions: [x]`, walls on the `y` faces: CF essential, or CF/LP natural with no normal
 velocity in the data).
 
-- **What already works:** `coriolis` is interpolated into a Function (`dynamics.py:658`,
-  `diagnostics.py:153`), so a spatially varying `f` needs no change outside the initial conditions.
-  `thermogeostrophic_velocity` (§2.3) already takes a variable `f`.
+- **What already works:** `coriolis` is interpolated into a Function (`dynamics.py:658`), and
+  `thermogeostrophic_velocity` (§2.3) takes a variable `f`.
 - **Key:** `beta` (default 0) on `ThermalShallowWaterIC`. A nonzero `beta` with periodic `y` raises,
   naming `periodic_directions`. `finish` sets `coriolis = f0 + beta (y - y_mid)`.
 - **Per case:**
@@ -598,16 +595,21 @@ velocity in the data).
     channel). The plane-wave mode is rejected with `beta != 0`, since it is not an exact solution there.
   - `geostrophicturbulence`: needs a `y`-bounded basis (sine modes in `y` satisfying the wall
     condition) and is left out of the follow-up unless asked for.
-- **Tests:**
-  - geostrophic residuals with variable `f`;
-  - `beta` with periodic `y` raises;
-  - a short run of a cyclone on a β-channel drifts north-west (a qualitative check, with the drift
-    direction asserted).
+- **Tests:** residuals with variable `f`; `beta` with periodic `y` raises; a cyclone drifts north-west.
 - **Docs:** the β-plane section of the theory page and the `beta` key in `configuration.md`.
 - **Example:** `tswe-isolatedvortices-betachannel.cfg`: one cyclone in a CF channel with essential
   walls, `beta: 1.6e-11` (45°), to show the β drift.
 - **Order:** after Phase 2 (and Phase 3's test helpers); independent of Phases 5 and 6. Its docs join
   the theory page of Phase 4, so if Phase 4 lands first, Phase 7 adds a section to it.
+
+**Implementation (2026-12-11).** As designed. `beta` is a shared key (`SHARED_DEFAULTS`);
+`coriolis(xs, frame)` gives `f` and raises on a periodic `y`; `local_coriolis(fy)` is the `f` at a vortex
+centre (`V0 = ±Ro f0 R` unchanged). The Galewsky mean uses `log_cosh_integral` (`Li2` by scipy, or a
+30-term series for UFL values). β is `2e-11` in the example and tests (the latitude of the double vortex's
+`f0`, about 25°N), not `1.6e-11`, so `f` stays positive across the 5000 km channel. Tests:
+`tests/unit/test_tswe_beta_plane.py`; the drift test asserts 50 km west and north in a day relative to an
+f-plane run (`β R²` suggests 430 km). `check_phase7.py` (no Firedrake, 17/17): jet and geostrophic vortex
+balanced to round-off; local-`f` vortex residual 0.067 (`β R/f0` = 0.081).
 
 ## 10. Firedrake results (checks D and E, 2026-12-10)
 
@@ -647,8 +649,8 @@ are both DG, so gravity waves couple through facet fluxes. These are upwinded by
 (`tanh(v·n/1e-2)`), which is about 1e-4 m/s in a small-amplitude wave, so they are effectively centred,
 and centred-flux DG of odd degree loses an order. Most likely a property of the LP discretization rather
 than a bug. A characteristic (wave-speed) penalty on the LP facet fluxes would be the usual way to
-recover the order, at the cost of energy dissipation. It is not part of any phase: flag it to the model
-owners.
+recover the order, at the cost of energy dissipation. It is not part of any phase; recorded for the model
+owners in `TODO.md`, with the Phase 6 spike's evidence.
 
 ## 11. Phase 6: well-balanced CF and LP models (lake at rest; added 2026-12-10)
 

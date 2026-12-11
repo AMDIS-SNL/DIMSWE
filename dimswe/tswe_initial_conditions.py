@@ -15,6 +15,10 @@ the initial state with respect to it (the ``ic-params`` optimization target). Ra
 Every TSWE initial condition exposes ``g``, ``H0`` and ``q0``, which ``ThreeWayPhysics`` and the moist
 diagnostics read, even when it is run with a dry model.
 
+Every case also reads ``beta``: with ``beta`` nonzero the Coriolis parameter is the β-plane
+``f = f0 + beta (y - y_mid)``, with ``y_mid`` the middle of the domain in ``y``. A β-plane is not
+periodic in ``y``, so it needs a mesh with walls there (``mesh.periodic_directions: [x]``); plan §9.
+
 The cases (plan §3):
 
 - ``IsolatedVortices`` (``isolatedvortices``): one or two well-separated vortices in gradient-wind
@@ -38,7 +42,7 @@ from firedrake import SpatialCoordinate
 
 from .initial_conditions import IC2D
 from .tswe_ic_helpers import (MOISTURE_PARAMETER_BOUNDS, balanced_sum, check_vortex_positive,
-                              gaussian_mean, is_number, lambda_split, log_cosh, moist_fields,
+                              gaussian_mean, is_number, lambda_split, log_cosh, log_cosh_integral, moist_fields,
                               periodic_distance2, periodic_offset, periodic_offset2, read_ic_parameters,
                               read_moisture_parameters, thermogeostrophic_velocity, vortex_phi,
                               vortex_phi_mean, vortex_velocity, warn_rank0)
@@ -68,11 +72,16 @@ class ThermalShallowWaterIC(IC2D):
       initial relative humidity is ``1 - ζ`` everywhere. ζ must be in [0, 1); above 0.1 a warning
       says it is no longer slightly subsaturated.
     - ``q0`` (default ``Q0_DEFAULT``).
+    - ``beta`` (default 0): the β-plane ``f = f0 + beta (y - y_mid)`` (``coriolis``). A nonzero
+      ``beta`` needs a mesh that is not periodic in ``y``. Cases whose balance uses ``f`` use the
+      variable ``f`` where it has a closed form, and the local ``f`` at a vortex centre otherwise.
 
     Args:
         params: the full cfg dict.
     """
     DEFAULTS = {}
+    #: keys every case reads, besides its ``DEFAULTS`` and the moisture keys
+    SHARED_DEFAULTS = {'beta': 0.0}
     Q0_DEFAULT = 0.002
     PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
     g = 9.80616
@@ -101,7 +110,7 @@ class ThermalShallowWaterIC(IC2D):
             params: the full cfg dict.
         """
         self.parameters = params
-        for key, value in read_ic_parameters(params, self.DEFAULTS).items():
+        for key, value in read_ic_parameters(params, dict(self.SHARED_DEFAULTS, **self.DEFAULTS)).items():
             setattr(self, key, value)
         self.subsaturation, self.q0 = read_moisture_parameters(params, self.Q0_DEFAULT)
         self.set_domain()
@@ -176,6 +185,48 @@ class ThermalShallowWaterIC(IC2D):
         """
         return (frame.x0 + fx * (frame.x1 - frame.x0), frame.y0 + fy * (frame.y1 - frame.y0))
 
+    # ----------------------------------------------------------------- Coriolis parameter
+    def has_beta(self):
+        """True unless ``beta`` is a plain 0 (a UFL ``beta`` from ``ParametricInitialCondition`` counts
+        as nonzero, since its value may change)."""
+        return not (is_number(self.beta) and self.beta == 0)
+
+    def coriolis(self, xs, frame):
+        """Return the Coriolis parameter: ``f0``, or the β-plane ``f0 + beta (y - y_mid)``.
+
+        Args:
+            xs: ``SpatialCoordinate`` of the mesh.
+            frame: from ``frame``.
+
+        Returns:
+            number or UFL expression.
+
+        Raises:
+            ValueError: ``beta`` is nonzero and the mesh is periodic in ``y`` (``f`` would jump at the
+                seam).
+        """
+        if not self.has_beta():
+            return self.f0
+        if frame.periodic[1]:
+            raise ValueError('initial-conditions.beta: a beta-plane is not periodic in y; use a mesh '
+                             'with walls in y (mesh.periodic_directions: [x])')
+        return self.f0 + self.beta * (xs[1] - 0.5 * (frame.y0 + frame.y1))
+
+    def local_coriolis(self, fy):
+        """Return the β-plane ``f`` at the fraction ``fy`` of the domain in ``y`` (``f0`` at the middle).
+
+        Used for the balance of a vortex centred there, and in ``validate`` (before the mesh exists).
+
+        Args:
+            fy: fraction of the domain in ``y`` (number or UFL value).
+
+        Returns:
+            number or UFL value.
+        """
+        if not self.has_beta():
+            return self.f0
+        return self.f0 + self.beta * (fy - 0.5) * self.Ly
+
     # ----------------------------------------------------------------- assembling the fields
     def finish(self, xs, t, h, u, s, B=0.0, f=None):
         """Assemble the full initial-condition dict from the case's primitive fields.
@@ -187,12 +238,18 @@ class ThermalShallowWaterIC(IC2D):
             u: velocity (UFL 2-vector).
             s: buoyancy ``S/h`` (UFL expression or number).
             B: bottom topography (UFL expression or number).
-            f: Coriolis parameter (number or UFL expression); defaults to ``self.f0``.
+            f: Coriolis parameter (number or UFL expression); defaults to ``self.f0``, which is only
+                allowed without ``beta`` (cases pass ``self.coriolis(xs, frame)``).
 
         Returns:
             dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, ``'coriolis'``, ``'bottom_topography'``,
             ``'Qv'``, ``'Qc'``, ``'Qr'``, plus any tracers.
+
+        Raises:
+            RuntimeError: ``beta`` is set and no ``f`` was given (a case that ignores the β-plane).
         """
+        if f is None and self.has_beta():
+            raise RuntimeError('%s does not support initial-conditions.beta' % type(self).__name__)
         initcond = {'h': h, 'v': u, 'm': h * u, 'S': h * s,
                     'coriolis': self.f0 if f is None else f, 'bottom_topography': B}
         initcond.update(moist_fields(h, s, B, self.subsaturation, self.q0, self.H0, self.g))
@@ -269,6 +326,10 @@ class IsolatedVortices(ThermalShallowWaterIC):
     ``mode_amplitude``  0.0        relative amplitude of the perturbation (``Φ (r/R)^n cos nθ``)
     ==================  =========  ==========================================================
 
+    On a β-plane (``beta``, walls in ``y``) each vortex is balanced with the local ``f`` at its centre
+    (``V0`` stays ``sign Ro f0 R``): the standard start of β-drift experiments, not an exact balance,
+    since ``f`` varies across the vortex. A cyclone then drifts north-west.
+
     Args:
         params: the full cfg dict.
     """
@@ -290,13 +351,24 @@ class IsolatedVortices(ThermalShallowWaterIC):
         if not (isinstance(self.mode_n, int) and self.mode_n >= 0):
             raise ValueError('initial-conditions.mode_n must be a non-negative integer, got %r'
                              % (self.mode_n,))
-        for k, sg in enumerate(signs[:self.n_vortices]):
+        for k, (sg, (fx, fy)) in enumerate(zip(signs[:self.n_vortices], self.centre_fractions())):
             R = self.radius * self.Lx
-            check_vortex_positive(R, sg * self.Ro * self.f0 * R, self.f0, getattr(self, 'lambda'),
+            check_vortex_positive(R, sg * self.Ro * self.f0 * R, self.local_coriolis(fy), getattr(self, 'lambda'),
                                   self.H0, self.g, name='isolatedvortices vortex %d' % (k + 1))
 
+    def centre_fractions(self):
+        """Return the vortex centres as fractions of the domain: centre + offset for one vortex,
+        centre ∓ offset for two.
+
+        Returns:
+            list of (fx, fy).
+        """
+        if self.n_vortices == 1:
+            return [(0.5 + self.ox, 0.5 + self.oy)]
+        return [(0.5 - self.ox, 0.5 - self.oy), (0.5 + self.ox, 0.5 + self.oy)]
+
     def centres(self, frame):
-        """Return the vortex centres: centre + offset for one vortex, centre ∓ offset for two.
+        """Return the vortex centres as points (``centre_fractions`` placed on the domain).
 
         Args:
             frame: from ``frame``.
@@ -304,9 +376,7 @@ class IsolatedVortices(ThermalShallowWaterIC):
         Returns:
             list of (x, y).
         """
-        if self.n_vortices == 1:
-            return [self.point(frame, 0.5 + self.ox, 0.5 + self.oy)]
-        return [self.point(frame, 0.5 - self.ox, 0.5 - self.oy), self.point(frame, 0.5 + self.ox, 0.5 + self.oy)]
+        return [self.point(frame, fx, fy) for fx, fy in self.centre_fractions()]
 
     def get_value(self, mesh, t):
         """Return the initial fields (see the class docstring).
@@ -326,22 +396,26 @@ class IsolatedVortices(ThermalShallowWaterIC):
         R = self.radius * self.Lx
         s_inf = self.g
         phis, mode_terms, velocities, phi_mean = [], [], [], 0.
-        for sg, c in zip(list(self.signs)[:self.n_vortices], self.centres(fr)):
+        f = self.coriolis(xs, fr)
+        for sg, (fx, fy) in zip(list(self.signs)[:self.n_vortices], self.centre_fractions()):
+            c = self.point(fr, fx, fy)
             V0 = sg * self.Ro * self.f0 * R
+            # gradient-wind balance with the f at the centre (f0 without beta)
+            f_c = self.local_coriolis(fy)
             d = (periodic_offset(xs[0], c[0], self.Lx, fr.periodic[0]),
                  periodic_offset(xs[1], c[1], self.Ly, fr.periodic[1]))
             r2 = periodic_distance2(xs, c, lengths, fr.periodic)
-            phi = vortex_phi(r2, R, V0, self.f0)
+            phi = vortex_phi(r2, R, V0, f_c)
             phis.append(phi)
             velocities.append(vortex_velocity(d, r2, R, V0))
-            phi_mean = phi_mean + vortex_phi_mean(R, V0, self.f0, c, fr_bounds, fr.periodic)
+            phi_mean = phi_mean + vortex_phi_mean(R, V0, f_c, c, fr_bounds, fr.periodic)
             if not (is_number(self.mode_amplitude) and self.mode_amplitude == 0):
                 mode_terms.append(phi * azimuthal_mode(d, self.mode_n, R))
         H_inf = self.H0 + lam * phi_mean / s_inf
         h, s = lambda_split(balanced_sum(phis), lam, H_inf, s_inf)
         if mode_terms:
             h = h - self.mode_amplitude * lam * balanced_sum(mode_terms) / s_inf
-        return self.finish(xs, t, h, balanced_sum(velocities), s)
+        return self.finish(xs, t, h, balanced_sum(velocities), s, f=f)
 
 
 def azimuthal_mode(offsets, n, R):
@@ -384,6 +458,12 @@ class Galewsky(ThermalShallowWaterIC):
     ``s = g``. A Gaussian bump on the (first) jet perturbs the depth by ``perturbation_height`` and
     the buoyancy by the relative ``perturbation_buoyancy`` (the thermal variant of Ricardo et al.
     2024); the velocity is not adjusted to it, as in Galewsky.
+
+    On a β-plane (``beta``; only in a channel) the jet stays in exact geostrophic balance with the
+    variable ``f = f0 + β z``, ``z = y - y_mid`` (the jet is at ``y_mid``): ``g ∂h/∂y = -f u`` integrates
+    to ``h_bal = H0 - (u0/g) (f0 Lj (tanh ξ - M) + β Lj² (ξ tanh ξ - ln cosh ξ - M_β))``, ``ξ = z/Lj``,
+    with ``M_β = ln cosh a - 2 I(a)/a`` its mean over the channel (``a = Ly/(2 Lj)``,
+    ``I = log_cosh_integral``), so the mean depth stays ``H0``.
 
     The defaults follow Galewsky's sphere values at 45°: ``Lx`` is the 45° latitude circle, ``Ly =
     Lx/2``, ``f0`` is ``f`` at 45°, and the jet width and bump widths match Galewsky's jet and
@@ -464,6 +544,9 @@ class Galewsky(ThermalShallowWaterIC):
         jets, mean = self.jets(fr)
         bracket = balanced_sum([sigma * ufl.tanh((xs[1] - yj) / Lj) for yj, sigma in jets])
         h_bal = self.H0 - self.f0 * self.u0 * Lj / self.g * (bracket - mean)
+        f = self.coriolis(xs, fr)  # raises for beta on a periodic y
+        if self.has_beta():
+            h_bal = h_bal - self.beta * self.u0 * Lj * Lj / self.g * self.beta_jet_term(xs, jets)
         s_bal = self.g * (1. + self.c * self.H0 * self.H0 / (h_bal * h_bal))
         u = balanced_sum([sigma * self.u0 / ufl.cosh((xs[1] - yj) / Lj) ** 2 for yj, sigma in jets])
         y1 = jets[0][0]
@@ -472,7 +555,29 @@ class Galewsky(ThermalShallowWaterIC):
                        - (xs[1] - y1) ** 2 / self.perturbation_width_y ** 2)
         h = h_bal + self.perturbation_height * bump
         s = s_bal * (1. + self.perturbation_buoyancy * bump)
-        return self.finish(xs, t, h, ufl.as_vector([u, 0.]), s)
+        return self.finish(xs, t, h, ufl.as_vector([u, 0.]), s, f=f)
+
+    def beta_jet_term(self, xs, jets):
+        """Return ``ξ tanh ξ - ln cosh ξ - M_β`` for the single channel jet (see the class docstring).
+
+        ``(f0 + β z) sech²(z/Lj)`` integrates to ``f0 Lj tanh ξ + β Lj² (ξ tanh ξ - ln cosh ξ)`` with
+        ``z = y - y_j``; the jet is at the middle of the channel, where ``f = f0``. ``M_β`` is the mean of
+        ``ξ tanh ξ - ln cosh ξ`` over ``ξ ∈ [-a, a]``, ``a = Ly/(2 Lj)``: by parts,
+        ``∫ ξ tanh ξ = [ξ ln cosh ξ] - ∫ ln cosh ξ``, so ``M_β = ln cosh a - 2 I(a)/a``.
+
+        Args:
+            xs: ``SpatialCoordinate``.
+            jets: from ``jets`` (one jet: ``beta`` needs bounded ``y``, which ``coriolis`` checks).
+
+        Returns:
+            UFL expression.
+        """
+        (yj, sigma), = jets
+        Lj = self.jet_width
+        xi = (xs[1] - yj) / Lj
+        a = 0.5 * self.Ly / Lj
+        mean = log_cosh(a) - 2. * log_cosh_integral(a) / a
+        return sigma * (xi * ufl.tanh(xi) - ufl.ln(ufl.cosh(xi)) - mean)
 
 
 # ===================================================================== gravitywave
@@ -502,6 +607,10 @@ class GravityWave(ThermalShallowWaterIC):
     ``f0``                  6.147e-5  Coriolis parameter (0 allowed)
     ======================  ========  ===============================================
 
+    With ``beta`` (walls in ``y``) the pulse adjusts on a β-plane; ``f0: 0`` with ``beta`` is the
+    equatorial adjustment problem (a pulse on the equator of a channel). The plane wave is not a
+    solution on a β-plane, so ``mode: plane-wave`` rejects ``beta``.
+
     Args:
         params: the full cfg dict.
     """
@@ -513,6 +622,9 @@ class GravityWave(ThermalShallowWaterIC):
         _check_choice('mode', self.mode, ('pulse', 'plane-wave'))
         _check_positive(self, 'width', 'aspect')
         _check_buoyancy_amplitude('buoyancy_amplitude', self.buoyancy_amplitude)
+        if self.mode == 'plane-wave' and self.has_beta():
+            raise ValueError('gravitywave: mode plane-wave is an exact solution only on an f-plane; '
+                             'it does not support initial-conditions.beta')
         n = list(self.wave_numbers)
         if len(n) != 2 or not all(isinstance(k, int) for k in n) or n == [0, 0]:
             raise ValueError('initial-conditions.wave_numbers must be two integers, not both 0, got %r'
@@ -537,7 +649,7 @@ class GravityWave(ThermalShallowWaterIC):
                                 + periodic_offset2(xs[1], c[1], self.Ly, fr.periodic[1]) / sigma ** 2))
             h = self.H0 * (1. + self.height_amplitude * G)
             s = self.g * (1. + self.buoyancy_amplitude * G)
-            return self.finish(xs, t, h, ufl.as_vector([0., 0.]), s)
+            return self.finish(xs, t, h, ufl.as_vector([0., 0.]), s, f=self.coriolis(xs, fr))
         kx = 2. * math.pi * self.wave_numbers[0] / self.Lx
         ky = 2. * math.pi * self.wave_numbers[1] / self.Ly
         kk = math.hypot(kx, ky)
@@ -566,7 +678,8 @@ class GeostrophicTurbulence(ThermalShallowWaterIC):
     The buoyancy is ``uniform`` (``s = g``), ``balanced`` (``s = g (1 + c H0²/h²)``, the TC2
     construction, so the velocity is that of ``η`` alone), or ``random``: ``s = g (1 + ε η_b)`` with an
     independent field ``η_b`` (seed + 1) normalized so ``|η_b| ≤ 1``. In every case the velocity is
-    ``thermogeostrophic_velocity(h, s)``, exactly balanced. Needs a doubly periodic mesh.
+    ``thermogeostrophic_velocity(h, s)``, exactly balanced. Needs a doubly periodic mesh, so it does
+    not support ``beta`` (a β-plane needs walls in ``y``, and a basis that satisfies them).
 
     Keys (``initial-conditions``):
 
@@ -598,6 +711,9 @@ class GeostrophicTurbulence(ThermalShallowWaterIC):
             _check_buoyancy_amplitude('buoyancy_amplitude', self.buoyancy_amplitude)
         if is_number(self.U_rms) and self.U_rms < 0:
             raise ValueError('initial-conditions.U_rms must be non-negative, got %r' % (self.U_rms,))
+        if self.has_beta():
+            raise ValueError('geostrophicturbulence needs a doubly periodic mesh, so it does not support '
+                             'initial-conditions.beta (a beta-plane needs walls in y)')
         self.modes()
 
     def modes(self):
@@ -689,7 +805,9 @@ class VortexOverTopography(ThermalShallowWaterIC):
     do not involve ``B``; with ``lambda < 1`` only where it does not overlap the topography.
     ``balance: geostrophic`` instead takes the velocity from ``thermogeostrophic_velocity`` (exact
     geostrophic balance for any overlap, without the curvature term). ``H∞`` keeps the mean depth
-    ``H0``. On an f-plane the vortex then moves under the topographic β of the flank.
+    ``H0``. On an f-plane the vortex then moves under the topographic β of the flank. On a β-plane
+    (``beta``, walls in ``y``) the gradient-wind vortex is balanced with the local ``f`` at its centre,
+    and ``balance: geostrophic`` uses the variable ``f`` (exact geostrophic balance).
 
     Keys (``initial-conditions``; positions, offsets and sizes as fractions of the domain):
 
@@ -724,7 +842,8 @@ class VortexOverTopography(ThermalShallowWaterIC):
             raise ValueError('initial-conditions.topography_height must be in [0, 1) (B0/H0), got %r'
                              % (self.topography_height,))
         R = self.radius * self.Lx
-        check_vortex_positive(R, self.sign * self.Ro * self.f0 * R, self.f0, getattr(self, 'lambda'),
+        check_vortex_positive(R, self.sign * self.Ro * self.f0 * R,
+                              self.local_coriolis(self.topography_y + self.oy), getattr(self, 'lambda'),
                               self.H0 * (1. - self.topography_height) if is_number(self.topography_height)
                               else self.H0, self.g, name='vortexovertopography')
 
@@ -780,17 +899,19 @@ class VortexOverTopography(ThermalShallowWaterIC):
         B, B_mean = self.topography_field(xs, fr)
         R = self.radius * self.Lx
         V0 = self.sign * self.Ro * self.f0 * R
+        f = self.coriolis(xs, fr)
+        f_c = self.local_coriolis(self.topography_y + self.oy)  # f at the vortex centre
         vc = self.point(fr, self.topography_x + self.ox, self.topography_y + self.oy)
         d = (periodic_offset(xs[0], vc[0], self.Lx, fr.periodic[0]),
              periodic_offset(xs[1], vc[1], self.Ly, fr.periodic[1]))
         r2 = periodic_distance2(xs, vc, (self.Lx, self.Ly), fr.periodic)
         s_inf = self.g
-        phi_mean = vortex_phi_mean(R, V0, self.f0, vc, ((fr.x0, fr.x1), (fr.y0, fr.y1)), fr.periodic)
+        phi_mean = vortex_phi_mean(R, V0, f_c, vc, ((fr.x0, fr.x1), (fr.y0, fr.y1)), fr.periodic)
         H_inf = self.H0 + B_mean + lam * phi_mean / s_inf
-        surface, s = lambda_split(vortex_phi(r2, R, V0, self.f0), lam, H_inf, s_inf)
+        surface, s = lambda_split(vortex_phi(r2, R, V0, f_c), lam, H_inf, s_inf)
         h = surface - B
         if self.balance == 'gradient-wind':
             u = vortex_velocity(d, r2, R, V0)
         else:
-            u = thermogeostrophic_velocity(h, s, B, self.f0)
-        return self.finish(xs, t, h, u, s, B=B)
+            u = thermogeostrophic_velocity(h, s, B, f)
+        return self.finish(xs, t, h, u, s, B=B, f=f)

@@ -24,7 +24,7 @@ import math
 
 import numpy as np
 import pytest
-from firedrake import Constant, assemble, dx, inner
+from firedrake import Constant, SpatialCoordinate, assemble, dx, inner, max_value
 
 from dimswe.initial_conditions import ADVDENS_INITCONDS
 from dimswe.parameters import get_parameters
@@ -35,6 +35,7 @@ pytestmark = pytest.mark.integration
 #: example cfgs of the plan and the mesh they are shrunk to (nx, ny); None keeps the cfg's mesh (the moist
 #: vortex over topography, whose no-cloud check needs the 50 x 50 resolution check E measured it at)
 EXAMPLES = {'tswe-isolatedvortices.cfg': (8, 8), 'tswe-galewsky.cfg': (8, 4), 'tswe-galewsky-channel.cfg': (8, 4),
+            'tswe-isolatedvortices-betachannel.cfg': (8, 8),
             'tswe-gravitywave.cfg': (8, 8), 'tswe-gravitywave-planewave.cfg': (8, 8),
             'tswe-geostrophicturbulence.cfg': (8, 8), 'mtswe-vortexovertopography-physics.cfg': None}
 #: model kinds of the matrix: (cfg, hamiltonian or None to keep the cfg's)
@@ -263,3 +264,70 @@ def test_plane_wave_converges(kind, tmp_path):
     rate = math.log(coarse / fine, 2.0)
     print(kind, 'plane-wave errors', coarse, fine, 'rate', rate)
     assert fine < 0.1 and rate >= PLANE_WAVE_RATE[kind]
+
+
+# ----------------------------------------------------------------- beta drift (plan §9)
+#: the drift run: the beta-channel example on 20 x 20 cells for one day
+DRIFT_MESH, DRIFT_DAYS = 20, 1.0
+
+
+def cyclone_centroid(mesh, h, H_ref):
+    """Centroid of the cyclone's depth deficit, weighted by ``max(H_ref - h, 0)²`` (the square favours the
+    core over the adjustment waves).
+
+    Args:
+        mesh: the mesh.
+        h: depth Function.
+        H_ref: reference depth (the initial domain mean).
+
+    Returns:
+        (x, y).
+    """
+    xs = SpatialCoordinate(mesh)
+    w = max_value(H_ref - h, 0.0) ** 2
+    total = assemble(w * dx(domain=mesh))
+    return (assemble(xs[0] * w * dx(domain=mesh)) / total, assemble(xs[1] * w * dx(domain=mesh)) / total)
+
+
+def drift_run(tmp_path, beta):
+    """Run the beta-channel cyclone for DRIFT_DAYS; return its centroid displacement (dx, dy) in metres."""
+    parameters = with_run_sections(get_parameters('tswe-isolatedvortices-betachannel.cfg'), tmp_path, 1)
+    parameters['mesh']['nx'] = parameters['mesh']['ny'] = DRIFT_MESH
+    parameters['initial-conditions']['beta'] = beta
+    # a fixed step close to the CFL step of this mesh (order 2, 250 km cells, c = 86 m/s): 720 s
+    parameters['timestepping']['dt_type'] = 'direct'
+    parameters['timestepping']['dt'] = 720.0
+    num_steps = int(round(DRIFT_DAYS * 86400.0 / 720.0))
+    parameters['timestepping']['num_steps'] = num_steps
+    parameters['output']['output_freq'] = num_steps
+    centroids = {}
+
+    def record(model, xn, xn_sub, t, step, out):
+        """Keep the cyclone centroid at steps 0 and num_steps."""
+        h = xn_sub['h']
+        if step == 0:
+            centroids['H_ref'] = assemble(h * dx(domain=model.mesh)) / assemble(1.0 * dx(domain=model.mesh))
+        centroids[step] = cyclone_centroid(model.mesh, h, centroids['H_ref'])
+
+    run_model(parameters, output_callback=record)
+    (x0, y0), (x1, y1) = centroids[0], centroids[num_steps]
+    return x1 - x0, y1 - y0
+
+
+def test_cyclone_drifts_north_west_on_the_beta_plane(tmp_path, record_property):
+    """A cyclone in a CF channel on the beta-plane drifts north-west (beta drift, about beta R² = 5 m/s).
+
+    The displacement is taken relative to the same run on an f-plane (beta = 0), which removes any drift
+    from the discretization or the walls. Asserted: west and north, by at least 50 km in a day (a
+    tenth of the beta R² estimate of 430 km).
+    """
+    dx_beta, dy_beta = drift_run(tmp_path / 'beta', 2.0e-11)
+    dx_f, dy_f = drift_run(tmp_path / 'fplane', 0.0)
+    west, north = -(dx_beta - dx_f), dy_beta - dy_f
+    record_property('beta_drift_west_km', west / 1e3)
+    record_property('beta_drift_north_km', north / 1e3)
+    print('beta drift in %.1f day: %.0f km west, %.0f km north (f-plane run moved %.0f km, %.0f km)'
+          % (DRIFT_DAYS, west / 1e3, north / 1e3, dx_f / 1e3, dy_f / 1e3))
+    assert west > 50e3
+    assert north > 50e3
+

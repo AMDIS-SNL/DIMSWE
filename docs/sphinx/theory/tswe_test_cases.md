@@ -184,6 +184,40 @@ in {ref}`cfg-tswe-ics`.
 The existing cases `doublevortex`, `TC2`, `TC5`, `densitywave` and the 1D `gaussian` share the saturation
 setting below.
 
+(tswe-beta-plane)=
+### The β-plane
+
+With `initial-conditions.beta` the Coriolis parameter is the β-plane $f = f_0 + \beta\,(y - y_m)$, with
+$y_m$ the middle of the domain in $y$. It is interpolated once into the model's `coriolis` field, like the
+topography. A β-plane is not periodic in $y$, so it needs walls there (`mesh.periodic_directions: [x]`,
+CF essential walls or natural faces); every case refuses `beta` on a mesh periodic in $y$. How each case
+balances with a variable $f$:
+
+- `galewsky` (channel): the jet stays in exact geostrophic balance. With $z = y - y_m$ and the jet at
+  $y_m$, $g\,\partial_y h = -f u$ integrates in closed form,
+
+  $$
+  \int (f_0 + \beta z)\,\mathrm{sech}^2\frac{z}{L_j}\,dz = f_0 L_j \tanh\xi
+  + \beta L_j^2\,(\xi\tanh\xi - \ln\cosh\xi), \qquad \xi = \frac{z}{L_j},
+  $$
+
+  and the mean of the $\beta$ term over the channel, $\ln\cosh a - 2 I(a)/a$ with $a = L_y/(2L_j)$ and
+  $I(a) = \int_0^a \ln\cosh z\,dz = a^2/2 - a\ln 2 + (\pi^2/12 + \mathrm{Li}_2(-e^{-2a}))/2$, is removed so
+  the mean depth stays $H_0$ ({py:func}`~dimswe.tswe_ic_helpers.log_cosh_integral`).
+- `isolatedvortices`, `vortexovertopography`: the gradient-wind vortex is balanced with the local $f$ at its
+  centre ($V_0 = \pm Ro\,f_0 R$ is unchanged). This is the usual start of β-drift experiments, not an
+  exact balance: the residual is of order $\beta R / f_0$. A cyclone then drifts north-west, at roughly
+  $\beta R^2$. `balance: geostrophic` (`vortexovertopography`) is exact geostrophic balance with the
+  variable $f$.
+- `gravitywave`: the pulse adjusts on the β-plane; $f_0 = 0$ with `beta` is the equatorial adjustment
+  problem of Kurganov, Liu and Zeitlin. The plane wave solves the linear equations only on an $f$-plane, so
+  `mode: plane-wave` refuses `beta`.
+- `geostrophicturbulence`: its Fourier basis needs a doubly periodic mesh, so it refuses `beta`.
+
+The existing cases (`doublevortex`, `TC2`, `TC5`, `densitywave`) do not read `beta`. The example
+`tswe-isolatedvortices-betachannel.cfg` runs one cyclone in a CF channel with $\beta = 2\times10^{-11}$
+m⁻¹ s⁻¹ (the latitude of the double vortex's $f_0$, about 25°N).
+
 (tswe-saturation)=
 ## Initial saturation
 

@@ -39,6 +39,7 @@ from run_model import run_model  # noqa: E402
 
 CASES = ['tswe-isolatedvortices.cfg', 'tswe-gravitywave.cfg', 'tswe-gravitywave-planewave.cfg',
          'tswe-geostrophicturbulence.cfg', 'tswe-galewsky.cfg', 'tswe-galewsky-channel.cfg',
+         'tswe-isolatedvortices-betachannel.cfg',
          'mtswe-vortexovertopography-physics.cfg']
 CONSERVED = ('energy', 'mass', 'entropy')
 

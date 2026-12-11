@@ -505,6 +505,37 @@ def log_cosh(a):
     return ufl.ln(ufl.cosh(a))
 
 
+#: terms of the dilogarithm series in log_cosh_integral for UFL arguments: Li2(-x) to x^31/31², below
+#: 1e-16 for x = e^{-2a} at a >= 0.6, i.e. for every channel with Ly/jet_width >= 1.2
+_LI2_TERMS = 30
+
+
+def log_cosh_integral(a):
+    """``I(a) = ∫_0^a ln cosh z dz`` in closed form (for the mean depth of the β-plane Galewsky jet).
+
+    With ``ln cosh z = z - ln 2 + ln(1 + e^{-2z})`` and ``∫_0^a ln(1 + e^{-2z}) dz =
+    (π²/12 + Li2(-e^{-2a}))/2``:
+
+    ``I(a) = a²/2 - a ln 2 + (π²/12 + Li2(-e^{-2a}))/2``, which is 0 at ``a = 0`` (``Li2(-1) = -π²/12``).
+
+    For numbers ``Li2`` is ``scipy.special.spence(1 + x)``; for UFL values (``jet_width`` or ``Ly`` as
+    ``ic-params``) it is the alternating series ``Σ_k (-x)^k / k²`` to ``_LI2_TERMS`` terms.
+
+    Args:
+        a: non-negative number or UFL expression.
+
+    Returns:
+        number or UFL expression.
+    """
+    if is_number(a):
+        from scipy.special import spence
+        x = math.exp(-2. * a)
+        return 0.5 * a * a - a * math.log(2.) + 0.5 * (math.pi ** 2 / 12. + float(spence(1. + x)))
+    x = ufl.exp(-2. * a)
+    li2 = balanced_sum([(-1.) ** k * x ** k / float(k * k) for k in range(1, _LI2_TERMS + 1)])
+    return 0.5 * a * a - a * math.log(2.) + 0.5 * (math.pi ** 2 / 12. + li2)
+
+
 def check_vortex_positive(R, V0, f, lam, H_inf, s_inf, name='vortex'):
     """Check that a gradient-wind vortex has positive depth and buoyancy at its centre.
 
