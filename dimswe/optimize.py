@@ -427,6 +427,8 @@ class ParametricInitialCondition():
         for name, func in zip(self.param_names, self.param_funcs):
             symbolic_parameters['initial-conditions'][name] = func
         varexpr = model.get_initial_expressions(symbolic_parameters, model.get_t_var())
+        # the same (well-balanced) expressions Model.initialize projects; b is fixed model data
+        varexpr = model.initial_state_expressions(varexpr)
 
         self.x_var_list = list(model.get_x_var_list())
         self.exprs = {}

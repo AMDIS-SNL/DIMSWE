@@ -11,8 +11,10 @@ Through ``run_model``, on small meshes:
   ``mtswe-cf-physics.cfg``, as in check E) makes no cloud at ``ζ = 0.01``; the cloud at ``ζ = 0`` is
   recorded, not asserted. Later steps may condense physically (a gravity-wave front raises ``h`` by
   more than 1%), so the other moist runs do not assert on clouds;
-- **discrete lake at rest** (plan §10): a flat lake stays at rest on CF and LP; the RMS speed
-  that a lake at rest over the seamount develops is recorded (the well-balancing phase reduces it);
+- **discrete lake at rest** (plan §10, §11): a flat lake stays at rest on CF and LP, and so does a
+  lake over the seamount with the default well-balanced initialization, to the tolerance of the
+  default iterative auxiliary solves; without it (``well_balanced_init: false``) the seamount lake
+  moves (recorded; the round-off check with direct solves is ``tests/unit/test_well_balanced.py``);
 - **plane wave:** a small-amplitude run converges to the exact linear solution under mesh refinement:
   at second order on CF, and at first order on LP, whose DG-DG wave coupling has effectively centred
   fluxes at this amplitude (``PLANE_WAVE_RATE``).
@@ -159,11 +161,16 @@ def rms_speed(mesh, x_sub):
     return math.sqrt(assemble(inner(u, u) * dx(domain=mesh)) / area)
 
 
-def lake_run(kind, tmp_path, initial_conditions, num_steps=5):
-    """Run a dry lake at rest on the CF or LP test model; return the RMS speed after num_steps CFL steps."""
+def lake_run(kind, tmp_path, initial_conditions, num_steps=5, well_balanced=None):
+    """Run a dry lake at rest on the CF or LP test model; return the RMS speed after num_steps CFL steps.
+
+    well_balanced sets ``spatial-discretization.well_balanced_init`` (None keeps the default, true).
+    """
     cfg, hamiltonian = KINDS[kind]
     parameters = with_run_sections(get_parameters(cfg), tmp_path, num_steps)
     parameters['model']['hamiltonian'] = hamiltonian
+    if well_balanced is not None:
+        parameters['spatial-discretization']['well_balanced_init'] = well_balanced
     parameters['initial-conditions'] = initial_conditions
     parameters['timestepping']['dt_type'] = 'cfl'
     parameters['timestepping']['cfl_const'] = 0.5
@@ -187,14 +194,24 @@ def test_flat_lake_stays_at_rest(kind, tmp_path):
 
 
 @pytest.mark.parametrize('kind', ['cf', 'lp'])
-def test_lake_at_rest_over_seamount_records_imbalance(kind, tmp_path, record_property):
-    """A lake at rest over the default seamount (Ro = 0): the RMS speed after 5 steps measures the discrete
-    imbalance of the CG-interpolated B and the projected h (plan §10). Recorded, and only checked finite;
-    the well-balancing phase turns it into an assertion."""
-    speed = lake_run(kind, tmp_path, ic_section('vortexovertopography', Ro=0.0))
-    record_property('lake_at_rest_rms_speed_' + kind, speed)
-    print(kind, 'lake at rest over the seamount: RMS speed after 5 steps', speed, 'm/s')
-    assert math.isfinite(speed)
+def test_lake_at_rest_over_seamount_stays_at_rest(kind, tmp_path, record_property):
+    """A lake at rest over the default seamount (Ro = 0), through run_model with the default solvers.
+
+    With the default well-balanced initialization (plan §11) it stays at rest as well as the flat lake
+    does (the iterative aux solves set the floor). Without it the RMS speed after 5 steps measures the
+    imbalance of the CG-interpolated B and the projected h (plan §10): recorded, and asserted to be far
+    larger.
+    """
+    lake = ic_section('vortexovertopography', Ro=0.0)
+    balanced = lake_run(kind, tmp_path / 'balanced', lake)
+    unbalanced = lake_run(kind, tmp_path / 'unbalanced', lake, well_balanced=False)
+    record_property('lake_at_rest_rms_speed_' + kind, balanced)
+    record_property('lake_at_rest_rms_speed_unbalanced_' + kind, unbalanced)
+    print(kind, 'lake at rest over the seamount: RMS speed after 5 steps', balanced,
+          'm/s balanced,', unbalanced, 'm/s unbalanced')
+    assert math.isfinite(unbalanced)
+    assert balanced <= 1e-6
+    assert balanced <= 1e-2 * unbalanced
 
 
 # ----------------------------------------------------------------- plane wave convergence

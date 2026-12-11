@@ -10,7 +10,8 @@ runs, and the findings are folded in below (summary in §10). Phase 3 (tests) do
 (commit `162e4aa`; CI fixes up to `1ee1075`, all tests pass). Phases 5 (`d2c3015`) and 4 (`7545c08`) done
 on 2026-12-10. Two phases added on 2026-12-10 at the user's request: Phase 6
 makes the CF and LP models well balanced for a lake at rest (§11), and Phase 7 adds the β-plane,
-promoted from the §9 follow-up.
+promoted from the §9 follow-up. Phase 6 implemented on 2026-12-11 (§11, "Implementation"); its tests
+and spike await a Firedrake run.
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
 `jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
@@ -637,7 +638,8 @@ the 250 km vortex's own pressure gradient. The seamount's slope is about ten tim
 This explains most of the 58%. It affects every case with topography (TC5 too), not only
 `vortexovertopography`. Whether the dynamics stay at rest depends on how the discrete pressure
 gradient combines `h` and `B`. Phase 3 records the size of the effect (§6, "Discrete lake at rest").
-Phase 6 (§11) makes the CF and LP models well balanced for the lake at rest.
+Phase 6 (§11) makes the CF and LP models well balanced for the lake at rest. **Resolved** for CF and
+LP by the well-balanced initialization (§11); the H1 model is unchanged.
 
 **Observation (Phase 3, LP accuracy for gravity waves).** The plane wave converges at second order on
 CF but at first order on LP (rate 0.97 from 10 × 10 to 20 × 20, order 2). In LP the momentum and depth
@@ -722,4 +724,29 @@ reconstruction of `B_S` or a different splitting of the diamond terms) if it is 
 key in `configuration.md`; the §10 finding marked resolved.
 
 **Effort:** 1.5–2 days.
+
+**Implementation (2026-12-11).** As designed, with these details and deviations:
+- `variables.well_balanced_expressions(varexpr, b)` returns the rebalanced expressions, and
+  `changes_with_balancing(varexpr)` says whether there is anything to rebalance (a depth and a
+  topography that is not a plain 0). Without topography nothing changes, solvers included.
+- `MetriplecticDynamics` reads the key (`well_balanced_init_enabled`, default true; a non-bool is an
+  error), initializes the Hamiltonian first, and projects the rebalanced expressions with direct solves
+  for `h` and the rescaled densities (`initial_expressions`, `initial_projection_parameters`;
+  `VariablesBase.initialize` takes per-variable solver options). It applies when the Hamiltonian has a
+  topography and the variables include `h` and `S`. `AdvDensH1Model` rejects `well_balanced_init: true`.
+- **Deviation:** the moisture densities `Qv`, `Qc`, `Qr` are rescaled like `S` (`WELL_BALANCED_DENSITIES`),
+  so uniform mixing ratios stay uniform and a saturated lake does not condense from the `O(P(B - b))`
+  depth change. Velocity, momentum and passive tracers are unchanged.
+- `Model.initial_state_expressions` and `Model.initial_projection_parameters` expose the rule to
+  `ParametricInitialCondition` (after `get_initial_expressions`) and to
+  `workflows/opt_helpers.project_initial_state`. They need the model initialized first (the Hamiltonian's
+  `topography_initialized` flag; otherwise a `RuntimeError`).
+- Tests: `tests/unit/test_well_balanced.py` as listed, with the thresholds relative where the plan had
+  absolute ones: balance relations to 1e-11 relative to the depth; after one direct-solve step the
+  balanced RMS speed is below 1e-6 of the unbalanced one; the depth change equals `P(B - b)` to 1e-8.
+  The integration lake test (`run_model`, default iterative aux solves) asserts at most 1e-6 m/s after 5
+  steps (as the flat lake) and at most 1e-2 of the unbalanced speed, which it records.
+- Spike: `spikes/well_balancing/spike_isobaric.py` measures the relative tendency of an isobaric rest
+  state (and of the unbalanced lake, for comparison) on CF and LP at 6, 12, 24 cells. Its results are
+  not in yet.
 

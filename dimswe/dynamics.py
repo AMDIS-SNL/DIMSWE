@@ -22,6 +22,8 @@ auxiliary space.  ``linear_rhs`` raises ``NotImplementedError``.
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF
 from firedrake import Function, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
 from .ufl_helpers import skewgrad, curl2D, rot2D
+from .variables import (WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
+                        well_balanced_expressions)
 
 import numpy as np
 import scipy as sp
@@ -861,6 +863,7 @@ class MetriplecticDynamics(Dynamics):
         self.entropy = entropy
         self.logger = logger
         self.forcing_terms = forcing_terms
+        self.well_balanced_init = well_balanced_init_enabled(parameters, default=True)
 
         self.coeffspacelist = []
         self.coefflist = []
@@ -923,19 +926,67 @@ class MetriplecticDynamics(Dynamics):
     # (dimswe.models.AdvDensModel for the shallow-water Hamiltonians), not by these generic
     # dynamics; the former placeholder here returned the speed of light.
 
+    def uses_well_balanced_init(self):
+        """True if the state is initialized well balanced (``spatial-discretization.well_balanced_init``).
+
+        It applies to Hamiltonians with a bottom topography (``tswe``, ``mtswe``) whose variable set
+        has the densities ``h`` and ``S``; other models are initialized as before.
+        """
+        varlist = self.vars.get_varlist()
+        return (self.well_balanced_init and hasattr(self.hamiltonian, 'bottom_topography')
+                and 'h' in varlist and 'S' in varlist)
+
+    def initial_expressions(self, varexpr):
+        """The expressions the state is projected from: ``well_balanced_expressions`` when enabled.
+
+        The Hamiltonian's topography must be initialized first (``initialize`` does that), since
+        the balanced depth refers to it. ``ParametricInitialCondition`` and the workflows'
+        initial-state projections use the same expressions, so they match ``Model.initialize``.
+
+        Args:
+            varexpr: dict of initial-condition expressions.
+
+        Returns:
+            dict of expressions.
+        """
+        if not self.uses_well_balanced_init():
+            return varexpr
+        if not getattr(self.hamiltonian, 'topography_initialized', False):
+            raise RuntimeError("the well-balanced initial state refers to the model's discrete "
+                               "topography: call Model.initialize first")
+        return well_balanced_expressions(varexpr, self.hamiltonian.bottom_topography)
+
+    def initial_projection_parameters(self, varexpr):
+        """PETSc options per state variable for its initial projection: direct for h and the
+        rescaled densities (S, Qv, Qc, Qr) when the initialization of varexpr is rebalanced (their
+        balance must hold to round-off), else none (the default solvers, as before).
+
+        Args:
+            varexpr: dict of initial-condition expressions (before ``initial_expressions``).
+        """
+        if not (self.uses_well_balanced_init() and changes_with_balancing(varexpr)):
+            return {}
+        varlist = self.vars.get_varlist()
+        return {name: WELL_BALANCED_PROJECTION for name in ('h',) + WELL_BALANCED_DENSITIES if name in varlist}
+
     def initialize(self, x, varexpr):
-        """Initialize the variable set, the Hamiltonian, all brackets, and all forcing terms.
+        """Initialize the Hamiltonian, the variable set, all brackets, and all forcing terms.
+
+        The Hamiltonian goes first: its bottom topography b is fixed model data, and the
+        well-balanced initialization of h and S refers to the discrete b (``initial_expressions``,
+        TODO-thermal-sw-initial-conditions.md §11).
 
         Args:
             x: dict of Firedrake Functions for the state variables.
-            varexpr: dict of UFL initialization expressions passed to
-                ``vars.initialize``, the Hamiltonian's ``initialize`` (bottom topography),
-                each bracket's ``initialize``, and each forcing term's ``initialize``.
+            varexpr: dict of UFL initialization expressions passed to the Hamiltonian's
+                ``initialize`` (bottom topography), ``vars.initialize`` (through
+                ``initial_expressions``), each bracket's ``initialize``, and each forcing term's
+                ``initialize``.
         """
-
-        self.vars.initialize(varexpr, x)
         # the Hamiltonian's bottom topography (in H and B_S); it used to be left at zero
         self.hamiltonian.initialize(varexpr)
+        self.vars.initialize(self.initial_expressions(varexpr), x,
+                             solver_parameters=self.initial_projection_parameters(varexpr))
         for bracket in self.poisson_brackets:
             bracket.initialize(varexpr)
         for metric_bracket in self.metric_brackets:
@@ -1109,3 +1160,25 @@ class MetriplecticDynamics(Dynamics):
 #                 linear_rhs = linear_rhs + term.linear_rhs(const_state, xstar, xhats)
 #         self.logger.output('computed linear rhs', 1)
 #         return linear_rhs
+
+
+def well_balanced_init_enabled(parameters, default):
+    """Read ``spatial-discretization.well_balanced_init`` (a bool; ``null`` or absent = default).
+
+    Args:
+        parameters: the cfg dict.
+        default: the model's default (true for the CF and LP models).
+
+    Returns:
+        bool.
+
+    Raises:
+        ValueError: the value is not a bool or null.
+    """
+    value = ((parameters or {}).get("spatial-discretization") or {}).get("well_balanced_init")
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError("spatial-discretization.well_balanced_init must be true, false or null, got " + repr(value))
+    return value
+

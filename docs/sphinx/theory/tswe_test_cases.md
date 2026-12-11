@@ -231,8 +231,50 @@ means that the adjustment is small, not that there is none.
 
 Over topography the residual is larger (58% for `vortexovertopography`), because the models interpolate
 $B$ into a CG space while they project $h$, so even a lake at rest starts with a discrete $h + B$ that is
-not constant. Phase 6 of the plan makes the CF and LP models well balanced for the lake at rest, by
-initializing $h$ from the free surface minus the discrete topography.
+not constant. The CF and LP models therefore initialize the lake at rest in a well-balanced way
+({ref}`tswe-well-balanced`).
+
+(tswe-well-balanced)=
+### Well-balanced initialization of the lake at rest
+
+In the CF and LP models the depth $h$ and the buoyancy density $S = s h$ are DG top forms, the topography
+$b$ is the CG interpolant of $B$, and the functional derivatives $B_h = P(|v|^2/2 + S/2)$ and
+$B_S = P(h/2 + b)$ are projected into the densities' DG space ($P$ is the $L^2$ projection). The densities
+enter the momentum equation only through their diamond terms $-(B_h, L_{\hat w} h) - (B_S, L_{\hat w} S)$,
+whose weak Lie derivative $L_{\hat w}$ is linear in the density. At rest the velocity terms vanish, and if
+$S = s_0 h$ holds discretely the two terms combine into
+
+$$
+-(B_h + s_0 B_S,\ L_{\hat w} h) = -(s_0\, (h + P(b)),\ L_{\hat w} h),
+$$
+
+since $P(h) = h$. Tested with a constant the weak Lie derivative vanishes (the single-valued facet fluxes
+telescope, and $\hat w \cdot n = 0$ on essential walls). So a discrete lake at rest is exactly steady when
+
+1. $h + P(b)$ is constant, and
+2. $S = s_0 h$.
+
+Projecting the analytic $h = H - B$ gives $h + P(b) = H + P(b - B)$, which misses 1 by the interpolation
+error of $B$. With `spatial-discretization.well_balanced_init` (the default on CF and LP;
+{ref}`cfg-spatial-discretization`) the models project instead
+
+$$
+h \leftarrow P(h + B - b), \qquad S \leftarrow P\Big(\frac{S}{h}\,(h + B - b)\Big),
+$$
+
+with $h$, $S$ and $B$ the analytic fields ({py:func}`~dimswe.variables.well_balanced_expressions`). For a
+lake at rest $h + P(b) = H$ and $S = s_0 h$ to round-off. Otherwise $h$ changes by $P(B - b)$, so the
+initialization is as accurate as before; without topography nothing changes. The moisture densities
+`Qv`, `Qc` and `Qr` of `mtswe` are rescaled like $S$, which keeps uniform mixing ratios uniform. The
+projections of these densities use direct solves; $b$ is fixed model data, also in the `ic-params` map
+({py:class}`~dimswe.optimize.ParametricInitialCondition`), which projects the same expressions.
+
+$B_h$ and $B_S$ are mass solves at every stage. With the default iterative auxiliary solvers the lake
+stays at rest to their tolerance, and with direct solves to round-off
+(`tests/unit/test_well_balanced.py`). Other rest states, such as an isobaric state with $s h^2$ constant
+on a flat bottom, have $S \neq s_0 h$, so the two diamond terms do not combine and these states are
+steady only up to the discretization error (`spikes/well_balancing/spike_isobaric.py` measures it). The
+H1 model (`advdens-cf-h1`), with continuous densities, is not covered.
 
 (tswe-references)=
 ## References

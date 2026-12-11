@@ -245,6 +245,8 @@ class ThermalShallowWater_Hamiltonian_Base(Hamiltonian_Base):
         Hamiltonian_Base.__init__(self, vars, spaces)
         if not spaces is None:
             self.bottom_topography = Function(vars.spaces.CG, name='topo')
+        # set by initialize; the well-balanced initial state refers to the discrete topography
+        self.topography_initialized = False
 
     def initialize(self, varexpr):
         """Interpolate the bottom topography b (in H and B_S = h/2 + b) from ``varexpr``.
@@ -257,6 +259,7 @@ class ThermalShallowWater_Hamiltonian_Base(Hamiltonian_Base):
                 to 0 when absent (the 1D initial conditions do not set it).
         """
         self.bottom_topography.interpolate(varexpr.get('bottom_topography', 0.0))
+        self.topography_initialized = True
 
 class ThermalShallowWater_Hamiltonian_LP(ThermalShallowWater_Hamiltonian_Base):
     """Lie-Poisson Hamiltonian for the thermal shallow-water equations.
