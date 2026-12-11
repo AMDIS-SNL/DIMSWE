@@ -10,8 +10,8 @@ runs, and the findings are folded in below (summary in §10). Phase 3 (tests) do
 (commit `162e4aa`; CI fixes up to `1ee1075`, all tests pass). Phases 5 (`d2c3015`) and 4 (`7545c08`) done
 on 2026-12-10. Two phases added on 2026-12-10 at the user's request: Phase 6
 makes the CF and LP models well balanced for a lake at rest (§11), and Phase 7 adds the β-plane,
-promoted from the §9 follow-up. Phase 6 implemented on 2026-12-11 (§11, "Implementation"); its tests
-and spike await a Firedrake run.
+promoted from the §9 follow-up. Phase 6 done on 2026-12-11 (§11, "Implementation"; tests fixed in
+`05846eb`, spike run).
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
 `jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
@@ -532,7 +532,7 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 | 3. Tests | **Done**; all tests pass in CI (`162e4aa` … `1ee1075`). §6, without the §4a tests: `tests/unit/test_tswe_initial_conditions.py`, `tests/unit/test_tswe_ic_params.py`, `tests/integration/test_tswe_initial_condition_runs.py`; thresholds pre-checked without Firedrake by `spikes/tswe_initial_conditions/check_phase3.py`. Found and fixed: the `isolatedvortices` mode perturbation jumped at the centre and the antipode (now a polynomial in the offsets); `thermal_pressure_force` failed on the constant depth of a λ = 0 vortex; a flat `vortexovertopography` bottom was a UFL `Zero`. First CI run (2026-12-10): test bugs fixed (`d044991`); and a **pre-existing NaN in every adjoint** with `|v·n| > 7.1 m/s`: UFL differentiates the default `tanh(v·n/1e-2)` upwind switch through `cosh`, which overflows. Fixed by clamping the argument to ±30, which leaves the forward model bit-identical (`fb6192a`, regression test in `test_dg_forms.py`). Second CI run: all pass except LP plane-wave convergence, which is first order (0.97). The test now expects that (see the LP note in §10) | 1–1.5 d |
 | 4. Docs, examples | **Done** (`7545c08`). §5: theory page `docs/sphinx/theory/tswe_test_cases.md`, the per-case key tables in `configuration.md`, the workflow README, the sweep example (with Phase 5). `sphinx-build -W` passes; it caught a malformed table in the `VortexOverTopography` docstring | 0.5–1 d |
 | 5. `ic-params` bounds | **Done** (`d2c3015`). §4a: `ParametricInitialCondition.default_bounds()`, workflow changes (`merge_ic_bounds`, `target_has_bounds` with the parameter specs, `check_initial_in_bounds`, `Job.ic_params_bounds`), examples, tests (the workflow logic runs without Firedrake and passes here), doc corrections. The moist root cfgs gain `subsaturation: 0.0`, since a strict sweep needs the key in its template | 0.75–1 d |
-| 6. Well-balanced CF and LP | **Implemented** (`0ee5212`), awaiting CI and the spike; see §11, "Implementation" | 1.5–2 d |
+| 6. Well-balanced CF and LP | **Done** (`0ee5212` … `b666023`); spike run, no follow-up needed; see §11, "Implementation" | 1.5–2 d |
 | 7. β-plane | §9: `beta` key, per-case balance, tests, docs | 1.5 d |
 
 **Total: about 10.5–12.5 days** (7.5–9 for Phases 0–5).
@@ -731,4 +731,18 @@ key in `configuration.md`; the §10 finding marked resolved.
 expressions change). Deviation: `Qv`, `Qc`, `Qr` are rescaled like `S`, so uniform mixing ratios stay
 uniform. Test thresholds are relative: balance to 1e-11 of the depth; balanced speed after one LU step
 below 1e-6 of the unbalanced one; through `run_model` (iterative aux solves) at most 1e-6 m/s and 1e-2
-of the unbalanced speed. The isobaric spike (`spikes/well_balancing/spike_isobaric.py`) has not run yet.
+of the unbalanced speed. The depth-change identity holds only to quadrature error (5e-5 of the change),
+since each projection estimates its own quadrature degree; the test allows 1e-3 (`05846eb`).
+
+**Spike results (2026-12-11, `spikes/well_balancing/results_isobaric.json`).** One direct-solve step;
+tendency relative to `RMS(s ∇h)` (isobaric) or `RMS(s₀ ∇b)` (unbalanced lake), at 6 / 12 / 24 cells:
+
+| model | isobaric state | order | unbalanced lake | order |
+|---|---|---|---|---|
+| CF | 1.9e-3 / 9.4e-4 / 3.0e-4 | 1.1, 1.6 | 0.29 / 0.13 / 0.034 | 1.2, 1.9 |
+| LP | 1.6e-2 / 7.6e-3 / 4.4e-3 | 1.1, 0.8 | 0.28 / 0.12 / 0.021 | 1.2, 2.5 |
+
+The isobaric imbalance is discretization error: it converges, and it is 10–100 times smaller than the
+lake imbalance that the well-balanced initialization removes. So the reconstruction of `B_S` or a
+different splitting of the diamond terms is not needed. LP is about 10 times larger than CF and first
+order, consistent with its centred facet fluxes for gravity waves (the LP note in §10).
