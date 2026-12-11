@@ -56,6 +56,15 @@ def rms(mesh, expr):
     return math.sqrt(assemble(inner(expr, expr) * dx(domain=mesh)) / area)
 
 
+def mean_buoyancy(x_sub):
+    """Ratio of the domain integrals of S and h, as a Python float.
+
+    assemble returns a numpy scalar, and numpy scalar * UFL vector iterates over the vector's
+    components (a list of products UFL cannot convert), so the ratio is cast to float.
+    """
+    return float(assemble(x_sub['S'] * dx)) / float(assemble(x_sub['h'] * dx))
+
+
 def velocity(x_sub):
     """The CF velocity v, or m/h for LP."""
     return x_sub['v'] if 'v' in x_sub else x_sub['m'] / x_sub['h']
@@ -73,7 +82,7 @@ def isobaric_ratio(kind, n):
     """Relative imbalance of the isobaric rest state: tendency / RMS(s ∇h)."""
     setup = build_model(parameters=parameters_for(kind, n, topography_height=0.0))
     mesh, ic, x0_sub = setup.model.mesh, setup.model.initcond, setup.x0_sub
-    s0 = assemble(x0_sub['S'] * dx) / assemble(x0_sub['h'] * dx)
+    s0 = mean_buoyancy(x0_sub)
     xs = SpatialCoordinate(mesh)
     radius2 = (xs[0] - ic.xc) ** 2 + (xs[1] - ic.yc) ** 2
     h = ic.H0 * (1.0 + AMPLITUDE * exp(-radius2 / (2.0 * (WIDTH * ic.Lx) ** 2)))
@@ -94,7 +103,7 @@ def lake_ratio(kind, n):
     parameters['spatial-discretization']['well_balanced_init'] = False
     setup = build_model(parameters=parameters)
     mesh, x0_sub = setup.model.mesh, setup.x0_sub
-    s0 = assemble(x0_sub['S'] * dx) / assemble(x0_sub['h'] * dx)
+    s0 = mean_buoyancy(x0_sub)
     b = setup.model.dynamics.hamiltonian.bottom_topography
     return tendency(setup) / rms(mesh, s0 * grad(b))
 

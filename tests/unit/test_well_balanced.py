@@ -61,8 +61,9 @@ def lake_parameters(kind, well_balanced=None, hamiltonian=None, **ic):
 
 
 def domain_mean(mesh, expr):
-    """Mean of expr over the mesh."""
-    return assemble(expr * dx(domain=mesh)) / assemble(Constant(1.0) * dx(domain=mesh))
+    """Mean of expr over the mesh, as a Python float (a numpy scalar times a UFL vector would iterate
+    over the vector's components)."""
+    return float(assemble(expr * dx(domain=mesh))) / float(assemble(Constant(1.0) * dx(domain=mesh)))
 
 
 def rms(mesh, expr):
