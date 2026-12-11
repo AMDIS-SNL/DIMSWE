@@ -13,6 +13,22 @@ import numpy as np
 # colormap for fields drawn centred on zero (negative values of positivity diagnostics stand out)
 DIVERGING_CMAP = "RdBu_r"
 
+# names of the vector-valued fields of the shallow-water models (models without
+# get_vector_variable_names, see vector_variable_names)
+DEFAULT_VECTOR_VARIABLES = ('m', 'v', 'u', 'F')
+
+
+def vector_variable_names(model):
+    """The names of a model's vector-valued fields (quiver plots), from the model if it knows them.
+
+    Models with vector proxies of their own (the advection model's k-forms, velocity) provide
+    get_vector_variable_names(); the shallow-water models use DEFAULT_VECTOR_VARIABLES.
+    """
+    getter = getattr(model, 'get_vector_variable_names', None)
+    if getter is not None:
+        return list(getter())
+    return list(DEFAULT_VECTOR_VARIABLES)
+
 
 def centred_color_kwargs(values):
     """Return tripcolor colour arguments: a zero-centred diverging scale if values has negative entries.

@@ -41,6 +41,9 @@
   - They need JAX and Firedrake and UFL from their `main` branches; in that environment install DIMSWE with `pip install --no-deps -e .` (plus `pip install matplotlib pyyaml`), since resolving its `firedrake` dependency can replace them by releases ([install notes](https://amdis-snl.github.io/DIMSWE/install_firedrake_main.html)); the analytic models need neither
 
 
+- Linear advection `d a/dt + L_u a = 0` of differential forms of every implemented degree (0-forms, Hcurl/Hdiv k-forms, densities and covector-valued top forms) by a prescribed, possibly time-dependent velocity can be run with `model.type: advection` (see `advection.cfg` and the [advection notes](https://amdis-snl.github.io/DIMSWE/theory/advection.html))
+  - The same weak Lie derivatives as the CF and LP models, with exact solutions (translation; 2D/3D rotation, strain and shear, with time-dependent amplitudes and moving centres) for testing them
+  - Statistics: energy norm, totals and min/max of scalars and densities, L2 errors, boundary fluxes; convergence sweeps with `workflows/advection_convergence.py`
 - Elliptic Hodge Laplacian problems `(d delta + delta d) u = f` for k-forms in 1D/2D/3D can be solved with `model.type: elliptic` (see `elliptic.cfg` and the [Hodge Laplacian notes](https://amdis-snl.github.io/DIMSWE/theory/hodge_laplacian.html))
   - Mixed FEEC formulation with essential, natural, periodic or mixed per-face boundary conditions and harmonic forms (Lagrange multipliers or a PETSc nullspace)
   - FEEC families `Q` (tensor product), `P-`/`P+` (simplicial) and `S` (serendipity, 2D) via `spatial-discretization.family` (`S-` is defined but rejected: the installed FIAT cannot assemble trimmed serendipity elements)

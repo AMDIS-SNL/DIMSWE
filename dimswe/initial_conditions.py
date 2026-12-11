@@ -24,27 +24,49 @@ return the corresponding IC object.
 """
 from firedrake import as_vector, Constant, SpatialCoordinate, exp, pi, sin, cos, sqrt
 import ufl
+from .differential_forms import constant_form_proxy
 from .physics import qsat
 import scipy as sp
 
 #WE SHOULD REALLY SPLIT THIS INTO INITIAL CONDITION ROUTINES FOR VARIOUS "MODELS"
 #AND ACTUALLY CREATE VARIOUS MODELS CLASSES IE MAXWELL, ADV DENS, EULER MAXWELL, ETC.
 #THIS WOULD SIMPLIFY HOW DYNAMICS WORKS...
+def _make_initcond(parameters, classes):
+    """Construct the IC class that ``initial-conditions.name`` selects from a name -> class table.
+
+    Every IC constructor takes the full cfg dict, so the table holds the classes themselves.
+
+    Args:
+        parameters: the full cfg dict; reads ``parameters['initial-conditions']['name']``.
+        classes: dict mapping cfg names to IC classes.
+
+    Returns:
+        An instance of the selected IC class.
+
+    Raises:
+        ValueError: the name is not in the table (the message lists the valid names).
+    """
+    name = parameters['initial-conditions']['name']
+    if name not in classes:
+        raise ValueError("unknown initial condition " + repr(name) + "; known initial conditions: "
+                         + ", ".join(sorted(classes)))
+    return classes[name](parameters)
+
+
 def get_advdens_initcond(parameters):
     """Return the advected-density IC object for the given configuration.
 
-    Dispatches on ``parameters['initial-conditions']['name']`` and constructs the
-    appropriate IC class.  The following names are recognised:
+    Dispatches on ``parameters['initial-conditions']['name']`` via ``ADVDENS_INITCONDS``:
 
-    - ``'gaussian'``, ``'doublevortex'``, ``'TC2'``, ``'TC5'``, ``'galewsky'``,
-      ``'densitywave'``, ``'isolatedvortices'``, ``'geostrophicturbulence'``,
-      ``'gravitywave'``: pass ``parameters`` to the class constructor.
-    - ``'RP1'``, ``'RP2'``, ``'RP3'``: 1D Riemann problems, also pass ``parameters``.
-    - ``'ModifiedSod'``, ``'ToroTest3'``, ``'StationaryContact'``, ``'SlowShock'``,
-      ``'PeakProblem'``, ``'LeBlanc'``, ``'StreamCollision'``, ``'RCVCR'``,
-      ``'VaccumExpansionRight'``, ``'VaccumExpansionLeft'``, ``'ToroTest4'``: these
-      branches reference the undefined name ``params`` instead of ``parameters`` and
-      will raise ``NameError`` if reached.
+    - ``'gaussian'`` (1D), ``'doublevortex'``, ``'TC2'``, ``'TC5'``, ``'densitywave'`` (2D):
+      thermal shallow-water fields.
+    - ``'galewsky'``, ``'isolatedvortices'``, ``'geostrophicturbulence'``, ``'gravitywave'``:
+      constructed, but their ``get_value`` is incomplete (see docs/sphinx/known_bugs.md).
+    - ``'RP1'``, ``'RP2'``, ``'RP3'``, ``'ModifiedSod'``, ``'ToroTest3'``, ``'ToroTest4'``,
+      ``'StationaryContact'``, ``'SlowShock'``, ``'PeakProblem'``, ``'LeBlanc'``,
+      ``'StreamCollision'``, ``'RCVCR'``, ``'VaccumExpansionLeft'``, ``'VaccumExpansionRight'``:
+      1D compressible-Euler Riemann problems (``rho``, ``v``, ``m``, ``S``); they need the
+      compressible-Euler (``ce``) Hamiltonian, which no model implements yet.
 
     Args:
         parameters: the full cfg dict; reads ``parameters['initial-conditions']['name']``.
@@ -53,45 +75,15 @@ def get_advdens_initcond(parameters):
         An IC instance whose ``get_value`` method returns the initial condition fields.
 
     Raises:
-        ValueError: if the name is not recognised (note: the error message reads
-            ``parameters['initial-condition']['name']``, which is a typo and will itself
-            raise ``KeyError``).
+        ValueError: if the name is not recognised (the message lists the known names).
     """
-    if parameters['initial-conditions']['name'] == 'gaussian': return Gaussian(parameters)
-    elif parameters['initial-conditions']['name'] == 'doublevortex': return DoubleVortex(parameters)
-    elif parameters['initial-conditions']['name'] == 'TC2': return TC2(parameters)
-    elif parameters['initial-conditions']['name'] == 'TC5': return TC5(parameters)
-    elif parameters['initial-conditions']['name'] == 'galewsky': return Galewsky(parameters)
-    elif parameters['initial-conditions']['name'] == 'densitywave': return DensityWave(parameters)
-    elif parameters['initial-conditions']['name'] == 'isolatedvortices': return IsolatedVortices(parameters)
-    elif parameters['initial-conditions']['name'] == 'geostrophicturbulence': return GeostrophicTurbulence(parameters)
-    elif parameters['initial-conditions']['name'] == 'gravitywave': return GravityWave(parameters)
-
-#ADD LOTS HERE!!!
-    elif parameters['initial-conditions']['name'] == 'RP1': return RiemannProblem1(parameters)
-    elif parameters['initial-conditions']['name'] == 'RP2': return RiemannProblem2(parameters)
-    elif parameters['initial-conditions']['name'] == 'RP3': return RiemannProblem3(parameters)
-    elif parameters['initial-conditions']['name'] == 'ModifiedSod': return ModifiedSod(params)
-    elif parameters['initial-conditions']['name'] == 'ToroTest3': return ToroTest3(params)
-    elif parameters['initial-conditions']['name'] == 'StationaryContact': return StationaryContact(params)
-    elif parameters['initial-conditions']['name'] == 'SlowShock': return SlowShock(params)
-    elif parameters['initial-conditions']['name'] == 'PeakProblem': return PeakProblem(params)
-    elif parameters['initial-conditions']['name'] == 'LeBlanc': return LeBlanc(params)
-    elif parameters['initial-conditions']['name'] == 'StreamCollision': return StreamCollision(params)
-    elif parameters['initial-conditions']['name'] == 'RCVCR': return RCVCR(params)
-    elif parameters['initial-conditions']['name'] == 'VaccumExpansionRight': return VaccumExpansionRight(params)
-    elif parameters['initial-conditions']['name'] == 'VaccumExpansionLeft': return VaccumExpansionLeft(params)
-    elif parameters['initial-conditions']['name'] == 'ToroTest4': return ToroTest4(params)
-
-    else:
-        raise ValueError('unknown initial condition ' + parameters['initial-condition']['name'])
-    return None
+    return _make_initcond(parameters, ADVDENS_INITCONDS)
 
 def get_maxwell_initcond(parameters):
     """Return the Maxwell IC object for the given configuration.
 
-    Dispatches on ``parameters['initial-conditions']['name']``.  Currently only
-    ``'planewave'`` is supported.
+    Dispatches on ``parameters['initial-conditions']['name']`` via ``MAXWELL_INITCONDS``.
+    Currently only ``'planewave'`` is supported.
 
     Args:
         parameters: the full cfg dict; reads ``parameters['initial-conditions']['name']``.
@@ -100,14 +92,9 @@ def get_maxwell_initcond(parameters):
         A ``PlaneWave`` instance.
 
     Raises:
-        ValueError: if the name is not ``'planewave'`` (note: the error message reads
-            ``parameters['initial-condition']['name']``, which is a typo and will itself
-            raise ``KeyError``).
+        ValueError: if the name is not ``'planewave'`` (the message lists the known names).
     """
-    if parameters['initial-conditions']['name'] == 'planewave': return PlaneWave(parameters)
-    else:
-        raise ValueError('unknown initial condition ' + parameters['initial-condition']['name'])
-    return None
+    return _make_initcond(parameters, MAXWELL_INITCONDS)
 
 
 
@@ -191,6 +178,66 @@ class PlaneWave(IC):
         initcond['B'] = as_vector([-Ey,Ex,Ez]) / self.c
         return initcond
 
+# 2D complex of the tracers when model.tracer_complexes does not set one (as in dimswe.variables).
+DEFAULT_TRACER_COMPLEX = 'curl-div'
+
+
+def tracer_form_value(make_profile, h, k, dim, complex, index_set=None):
+    """Initial value of a tracer that is a k-form, from a profile function (TODO-diff-forms §4.9).
+
+    Args:
+        make_profile: callable h -> tracer field proportional to h (gaussian_tracer or square_tracer
+            with the coordinates and time bound).
+        h: UFL expression of the fluid depth.
+        k: form degree of the tracer; dim (the default of the cfg) is a density.
+        dim: spatial dimension.
+        complex: 2D complex of a 1-form tracer ('curl-div' | 'grad-curl'); ignored otherwise.
+        index_set: directions of the constant form dx^I that shapes a 0 < k < dim tracer
+            (initial-conditions.tracer_index_sets); defaults to the first k directions.
+
+    Returns:
+        h * profile for densities (k = dim, unchanged from before), the profile itself for 0-forms
+        (a scalar, not a density), and profile * dx^I (constant_form_proxy) otherwise.
+    """
+    if k == dim:
+        return make_profile(h)
+    profile = make_profile(1.0)
+    if k == 0:
+        return profile
+    if index_set is None:
+        index_set = tuple(range(k))
+    return profile * constant_form_proxy(tuple(index_set), k, dim, complex)
+
+
+def set_form_tracers(ic, x, t, initcond, dim):
+    """Add the model.tracer_names and model.dg_tracer_names fields to initcond (shared by IC1D/IC2D).
+
+    Tracers are densities (h times the block or gaussian profile) unless model.tracer_degrees gives
+    them another form degree; see tracer_form_value. DG tracers (H1 model) are always densities.
+
+    Raises:
+        ValueError: if a tracer init-cond name is not 'block' or 'gaussian'.
+    """
+    model = ic.parameters['model']
+    ics = ic.parameters['initial-conditions']
+    degrees = model.get('tracer_degrees') or {}
+    complexes = model.get('tracer_complexes') or {}
+    index_sets = ics.get('tracer_index_sets') or {}
+    profiles = {'block': ic.square_tracer, 'gaussian': ic.gaussian_tracer}
+    for i, name in enumerate(model['tracer_names']):
+        kind = ics['tracer_init_conds'][i]
+        if kind not in profiles:
+            raise ValueError('unknown tracer initial condition ' + kind)
+        initcond[name] = tracer_form_value(lambda h, f=profiles[kind]: f(h, x, t), initcond['h'],
+                                           degrees.get(name, dim), dim,
+                                           complexes.get(name, DEFAULT_TRACER_COMPLEX), index_sets.get(name))
+    for i, name in enumerate(model['dg_tracer_names']):
+        kind = ics['dg_tracer_init_conds'][i]
+        if kind not in profiles:
+            raise ValueError('unknown dg tracer initial condition ' + kind)
+        initcond[name] = profiles[kind](initcond['h'], x, t)
+
+
 class IC1D(IC):
     """Base class for 1D initial conditions with tracer support.
 
@@ -237,7 +284,8 @@ class IC1D(IC):
 
         Reads ``parameters['model']['tracer_names']`` and ``parameters['model']['dg_tracer_names']``
         and their corresponding ``initial-conditions`` init-cond keys (``'block'`` or
-        ``'gaussian'``), then adds each tracer field to ``initcond``.
+        ``'gaussian'``), then adds each tracer field to ``initcond`` (via ``set_form_tracers``,
+        which also applies ``model.tracer_degrees``).
 
         Args:
             x: tuple of spatial coordinates from ``SpatialCoordinate``.
@@ -248,21 +296,7 @@ class IC1D(IC):
         Raises:
             ValueError: if a tracer init-cond name is not ``'block'`` or ``'gaussian'``.
         """
-        for i,name in enumerate(self.parameters['model']['tracer_names']):
-            if self.parameters['initial-conditions']['tracer_init_conds'][i] == 'block':
-                initcond[name] = self.square_tracer(initcond['h'], x, t)
-            elif self.parameters['initial-conditions']['tracer_init_conds'][i] == 'gaussian':
-                initcond[name] = self.gaussian_tracer(initcond['h'], x, t)
-            else:
-                raise ValueError('unknown tracer initial condition ' + self.parameters['initial-conditions']['tracer_init_conds'][i])
-
-        for i,name in enumerate(self.parameters['model']['dg_tracer_names']):
-            if self.parameters['initial-conditions']['dg_tracer_init_conds'][i] == 'block':
-                initcond[name] = self.square_tracer(initcond['h'], x, t)
-            elif self.parameters['initial-conditions']['dg_tracer_init_conds'][i] == 'gaussian':
-                initcond[name] = self.gaussian_tracer(initcond['h'], x, t)
-            else:
-                raise ValueError('unknown dg tracer initial condition ' + self.parameters['initial-conditions']['dg_tracer_init_conds'][i])
+        set_form_tracers(self, x, t, initcond, 1)
 
 
 class RiemannProblem(IC1D):
@@ -765,7 +799,8 @@ class IC2D(IC):
 
         Reads ``parameters['model']['tracer_names']`` and ``parameters['model']['dg_tracer_names']``
         and adds each tracer field to ``initcond`` using the type specified in
-        ``initial-conditions.tracer_init_conds`` / ``dg_tracer_init_conds``.
+        ``initial-conditions.tracer_init_conds`` / ``dg_tracer_init_conds`` (via
+        ``set_form_tracers``, which also applies ``model.tracer_degrees``).
 
         Args:
             x: tuple of spatial coordinates from ``SpatialCoordinate``.
@@ -776,21 +811,7 @@ class IC2D(IC):
         Raises:
             ValueError: if a tracer init-cond name is not ``'block'`` or ``'gaussian'``.
         """
-        for i,name in enumerate(self.parameters['model']['tracer_names']):
-            if self.parameters['initial-conditions']['tracer_init_conds'][i] == 'block':
-                initcond[name] = self.square_tracer(initcond['h'], x, t)
-            elif self.parameters['initial-conditions']['tracer_init_conds'][i] == 'gaussian':
-                initcond[name] = self.gaussian_tracer(initcond['h'], x, t)
-            else:
-                raise ValueError('unknown tracer initial condition ' + self.parameters['initial-conditions']['tracer_init_conds'][i])
-
-        for i,name in enumerate(self.parameters['model']['dg_tracer_names']):
-            if self.parameters['initial-conditions']['dg_tracer_init_conds'][i] == 'block':
-                initcond[name] = self.square_tracer(initcond['h'], x, t)
-            elif self.parameters['initial-conditions']['dg_tracer_init_conds'][i] == 'gaussian':
-                initcond[name] = self.gaussian_tracer(initcond['h'], x, t)
-            else:
-                raise ValueError('unknown dg tracer initial condition ' + self.parameters['initial-conditions']['dg_tracer_init_conds'][i])
+        set_form_tracers(self, x, t, initcond, 2)
 
 
 class DensityWave(IC2D):
@@ -1190,3 +1211,40 @@ class Galewsky(IC2D):
             params: the full cfg dict.
         """
         IC2D.__init__(self, params)
+
+
+# Name -> class tables of the factories above (defined here, after every class). Every class takes
+# the full cfg dict. Keep the docstring of get_advdens_initcond and the initial-condition list of
+# docs/sphinx/user_guide/configuration.md in sync with ADVDENS_INITCONDS.
+ADVDENS_INITCONDS = {
+    # thermal shallow water (1D and 2D)
+    'gaussian': Gaussian,
+    'doublevortex': DoubleVortex,
+    'TC2': TC2,
+    'TC5': TC5,
+    'densitywave': DensityWave,
+    # 2D test cases whose get_value is still incomplete (future work)
+    'galewsky': Galewsky,
+    'isolatedvortices': IsolatedVortices,
+    'geostrophicturbulence': GeostrophicTurbulence,
+    'gravitywave': GravityWave,
+    # 1D compressible-Euler Riemann problems (need the ce Hamiltonian)
+    'RP1': RiemannProblem1,
+    'RP2': RiemannProblem2,
+    'RP3': RiemannProblem3,
+    'ModifiedSod': ModifiedSod,
+    'ToroTest3': ToroTest3,
+    'ToroTest4': ToroTest4,
+    'StationaryContact': StationaryContact,
+    'SlowShock': SlowShock,
+    'PeakProblem': PeakProblem,
+    'LeBlanc': LeBlanc,
+    'StreamCollision': StreamCollision,
+    'RCVCR': RCVCR,
+    'VaccumExpansionLeft': VaccumExpansionLeft,
+    'VaccumExpansionRight': VaccumExpansionRight,
+}
+
+MAXWELL_INITCONDS = {
+    'planewave': PlaneWave,
+}

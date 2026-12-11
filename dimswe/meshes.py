@@ -17,7 +17,7 @@ as the truth runs of one joint optimization, must therefore share one mesh.
 import contextlib
 import json
 from firedrake import IntervalMesh, PeriodicIntervalMesh, RectangleMesh, PeriodicRectangleMesh, BoxMesh, PeriodicBoxMesh, Mesh, FacetNormal
-from firedrake import FunctionSpace, VectorFunctionSpace, dx, ds, dS, ExtrudedMesh
+from firedrake import FunctionSpace, VectorFunctionSpace, dx, ds, dS, ds_b, ds_t, ds_v, dS_h, dS_v, ExtrudedMesh
 from firedrake import Function, CellDiameter
 import finat
 import FIAT
@@ -931,15 +931,28 @@ class DeRhamComplex():
         tests/unit/test_energy_conservation.py). The degree is
         spatial-discretization.quadrature_degree, default 3 * order (exact for the cubic
         polynomial terms such as h|v|^2/2, its projections and the mass matrices).
+
+        On extruded meshes (the 3D Q boxes) Firedrake splits the facets into horizontal and vertical
+        ones, so dS is dS_h + dS_v (all interior facets) and ds is ds_v + ds_t + ds_b (all exterior
+        facets). Both are UFL measure sums: multiply an integrand by them, do not call them.
         """
+        extruded = self.cell.startswith('extruded')
         if parameters['spatial-discretization'].get('lump_mass', False):
             gll_rule = gauss_lobatto_legendre_cube_rule(dimension=parameters['mesh']['dim'], degree=ufl_attribute(self.CG.ufl_element(), 'degree'))
             gll_surf_rule = gauss_lobatto_legendre_cube_rule(dimension=parameters['mesh']['dim']-1, degree=ufl_attribute(self.CG.ufl_element(), 'degree'))
             self.dx = dx(scheme=gll_rule)
-            self.dS = dS(scheme=gll_surf_rule)
-            self.ds = ds(scheme=gll_surf_rule)
+            if extruded:
+                self.dS = dS_h(scheme=gll_surf_rule) + dS_v(scheme=gll_surf_rule)
+                self.ds = ds_v(scheme=gll_surf_rule) + ds_t(scheme=gll_surf_rule) + ds_b(scheme=gll_surf_rule)
+            else:
+                self.dS = dS(scheme=gll_surf_rule)
+                self.ds = ds(scheme=gll_surf_rule)
         else:
             degree = quadrature_degree(parameters)
             self.dx = dx(degree=degree)
-            self.dS = dS(degree=degree)
-            self.ds = ds(degree=degree)
+            if extruded:
+                self.dS = dS_h(degree=degree) + dS_v(degree=degree)
+                self.ds = ds_v(degree=degree) + ds_t(degree=degree) + ds_b(degree=degree)
+            else:
+                self.dS = dS(degree=degree)
+                self.ds = ds(degree=degree)

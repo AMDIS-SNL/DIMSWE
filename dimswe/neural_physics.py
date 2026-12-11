@@ -194,6 +194,20 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
         """True when the mode's scalar coefficients are optimizable."""
         return self.treat_as_coeffs
 
+    def set_timestep(self, dt):
+        """Use the time step actually taken (dt_type: cfl) for the relaxation times and the caps.
+
+        As in ThreeWayPhysics, tau_v, tau_r and the positivity caps (qv/dt, qc/dt) follow dt; the
+        rhs forms are built later, so they see it. The rates-mode ``rate_scale`` does not: it is
+        part of the network's definition (its outputs are rates in units of rate_scale), fixed
+        when the network was built, so that a weights file means the same rates whatever step a
+        later run takes.
+
+        Args:
+            dt: the time step (a positive float).
+        """
+        super().set_timestep(dt)
+
     def get_coeff(self):
         """[name, R space] for each coefficient of the mode (gamma_r, qprecip, L or L)."""
         if not self.treat_as_coeffs:

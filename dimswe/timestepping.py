@@ -163,16 +163,17 @@ def get_timestepper(parameters, model, logger, solver_parameters):
     return get_time_integrator(parameters['timestepping']['method'], parameters, solver_parameters)(model, logger, solver_parameters)
 
 
-def create_linear_solver_from_residual(residual, var, trialvar, constant_jacobian=False, solver_parameters={}, options_prefix=''):
+def create_linear_solver_from_residual(residual, var, trialvar, constant_jacobian=False, solver_parameters={}, options_prefix='',
+                                       bcs=None):
     """Create a Firedrake LinearVariationalSolver for residual(var) = 0.
 
     The bilinear form a is ``derivative(residual, var, trialvar)`` and the linear form L is
     ``action(a, var) - residual``, so the solve finds the update to var that zeroes the
-    residual. Returns (solver, a, L).
+    residual. bcs are (homogeneous) DirichletBCs imposed on var. Returns (solver, a, L).
     """
     a = derivative(residual, var, trialvar)
     L = action(a, var) - residual
-    problem = LinearVariationalProblem(a, L, var, constant_jacobian=constant_jacobian)
+    problem = LinearVariationalProblem(a, L, var, bcs=bcs, constant_jacobian=constant_jacobian)
     solver = LinearVariationalSolver(problem, solver_parameters=solver_parameters, options_prefix=options_prefix)
     return solver, a, L
 
@@ -362,6 +363,13 @@ class GeneralRK(TimeStepper):
         self.is_dirk = triangular and (not zero_diag)
 
         self.aux_var_list = self.model.get_aux_var_list(terms=terms)
+        # Homogeneous DirichletBCs of the essential walls (empty lists without them): v . n = 0 on
+        # the x space and F . n = 0 on the aux space (TODO-diff-forms step 8). They constrain the
+        # stage increments F_i and the aux values W_i and, as the discrete adjoint of that, the
+        # stage adjoints mu_i, nu_i and the tangent / second-order stages. The lambda increments
+        # and the step update need none: the constrained entries of x_n are carried unchanged.
+        self.x_bcs = list(getattr(self.model, 'get_essential_bcs', list)())
+        self.aux_bcs = list(getattr(self.model, 'get_essential_aux_bcs', list)())
 
         self.xk, self.xk_sub, self.xk_split = self.model.get_full_var('xk', split_x_and_aux=self.is_explicit)
 
@@ -432,9 +440,10 @@ class GeneralRK(TimeStepper):
 #THIS MIGHT NEED TO MODIFIED FOR DIRK/IRK?
         if model.has_coeff():
             residual_grad = inner(self.delta_grad, self.grad_test)*self.dx
-        # the network-weight gradient is d/dtheta of sum_i <mu_i, rhs_Fi> + <muaux_i, rhs_Wi>, the
-        # functional whose coefficient derivative is -residual_grad (L_delta_grad); the weights
-        # have no Argument (vector Real spaces), so it is differentiated by JAX VJPs instead
+        # the network-weight gradient is d/dtheta of sum_i <mu_i, rhs_Fi> - <muaux_i, R_W^i>, with
+        # R_W^i = lhs_W^i - rhs_W^i the full aux residual: the functional whose coefficient
+        # derivative is -residual_grad (L_delta_grad); the weights have no Argument (vector Real
+        # spaces), so it is differentiated by JAX VJPs instead
         weight_terms = []
         for i in range(nstages):
             residual_mu = inner(self.mui[i][0][0], xhat[0])*self.dx
@@ -447,16 +456,13 @@ class GeneralRK(TimeStepper):
                 derivT_Fj_Fi = adjoint(derivative(rhs_Fj, self.Fi[i][0][0], xtrial[0]))
                 if not derivT_Fj_Fi.empty():
                     residual_mu = residual_mu - action(derivT_Fj_Fi, self.mui[j][0][0])
-                if model.has_aux():
-                    aux_expressions = self.model.compute_aux_expressions(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=terms)
-                    rhs_Wj = 0
-                    for var in self.model.get_aux_var_list(terms=terms):
-                        rhs_Wj = rhs_Wj + aux_expressions[var][1]
-                    if not (rhs_Wj == 0):
-                        rhs_Wj = replace(rhs_Wj, xi_splits[j])
-                        derivT_Wj_Fi = adjoint(derivative(rhs_Wj, self.Fi[i][0][0], xtrial[0]))
-                        if not derivT_Wj_Fi.empty():
-                            residual_mu = residual_mu - action(derivT_Wj_Fi, self.mui[j][0][1])
+                # the aux equations R_W^j = lhs_W^j - rhs_W^j of stage j enter through their
+                # full residual, so a state-dependent left-hand side (the (qhat, rho q) of the
+                # CF q variant) is differentiated as well: + (dR_W^j/dF_i)^T nu_j
+                if model.has_aux() and not is_zero_form(residuals_aux[j]):
+                    derivT_Wj_Fi = adjoint(derivative(residuals_aux[j], self.Fi[i][0][0], xtrial[0]))
+                    if not derivT_Wj_Fi.empty():
+                        residual_mu = residual_mu + action(derivT_Wj_Fi, self.mui[j][0][1])
 
             rhs_Fi = -model.rhs(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=terms)
             rhs_Fi = replace(rhs_Fi, xi_splits[i])
@@ -464,27 +470,28 @@ class GeneralRK(TimeStepper):
             derivT_Fi_xk = adjoint(derivative(rhs_Fi, self.xk[0], xtrial[0]))
             if not derivT_Fi_xk.empty():
                 residual_xk = residual_xk -  action(derivT_Fi_xk, self.mui[i][0][0])
-            if model.has_aux():
-                aux_expressions = self.model.compute_aux_expressions(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=terms)
-                rhs_Wi = 0
-                for var in self.model.get_aux_var_list(terms=terms):
-                    rhs_Wi = rhs_Wi + aux_expressions[var][1]
-                if not (rhs_Wi == 0):
-                    rhs_Wi = replace(rhs_Wi, xi_splits[i])
-                    weight_terms.append(action(rhs_Wi, self.mui[i][0][1]))
-                    derivT_Wi_xk = adjoint(derivative(rhs_Wi, self.xk[0], xtrial[0]))
-                    if not derivT_Wi_xk.empty():
-                        residual_xk = residual_xk -  action(derivT_Wi_xk, self.mui[i][0][1])
-    #THIS IS ASSUMING THAT LHS W IS LINEAR IN W
-#IF THERE IS STATE DEPENDENCE THEN IT MUST BE CHANGED!!!
-                    residual_muaux = inner(self.mui[i][0][1], xhat[1])*self.dx
-                    derivT_Fi_wi = adjoint(derivative(rhs_Fi, self.Fi[i][0][1], xtrial[1]))
-                    if not derivT_Fi_wi.empty():
-                        residual_muaux = residual_muaux - action(derivT_Fi_wi, self.mui[i][0][0])
-                    if model.has_coeff():
-                        derivT_Wi_theta = adjoint(derivative(rhs_Wi, self.coeff, self.grad_trial))
-                        if not derivT_Wi_theta.empty():
-                            residual_grad = residual_grad - action(derivT_Wi_theta, self.mui[i][0][1])
+            if model.has_aux() and not is_zero_form(residuals_aux[i]):
+                # (dR_W^i/dx_k)^T nu_i with the full aux residual (see residual_mu above)
+                derivT_Wi_xk = adjoint(derivative(residuals_aux[i], self.xk[0], xtrial[0]))
+                if not derivT_Wi_xk.empty():
+                    residual_xk = residual_xk + action(derivT_Wi_xk, self.mui[i][0][1])
+                # aux adjoint: A_i^T nu_i = (d rhs_F^i/dW_i)^T mu_i, with the transpose of the aux
+                # operator A_i = d(lhs_W^i)/dW_i (W_i only appears in stage i, and rhs_W must not
+                # depend on W_i). A_i may depend on the state (the q variant), on W_i itself
+                # (a nonlinear left-hand side) and on the coefficients; directional derivatives
+                # of this residual (the second-order adjoint) then differentiate it too.
+                # the weight functional gets -<R_W^i, nu_i> = <rhs_W^i - lhs_W^i, nu_i>, whose
+                # coefficient derivative is the aux part of -residual_grad (see weight_terms)
+                weight_terms.append(-action(residuals_aux[i], self.mui[i][0][1]))
+                aux_operator = expand_derivatives(derivative(aux_lhss[i], self.Fi[i][0][1], xtrial[1]))
+                residual_muaux = action(adjoint(aux_operator), self.mui[i][0][1])
+                derivT_Fi_wi = adjoint(derivative(rhs_Fi, self.Fi[i][0][1], xtrial[1]))
+                if not derivT_Fi_wi.empty():
+                    residual_muaux = residual_muaux - action(derivT_Fi_wi, self.mui[i][0][0])
+                if model.has_coeff():
+                    derivT_Wi_theta = adjoint(derivative(residuals_aux[i], self.coeff, self.grad_trial))
+                    if not derivT_Wi_theta.empty():
+                        residual_grad = residual_grad + action(derivT_Wi_theta, self.mui[i][0][1])
             if model.has_coeff():
                 derivT_Fi_theta = adjoint(derivative(rhs_Fi, self.coeff, self.grad_trial))
                 if not derivT_Fi_theta.empty():
@@ -538,8 +545,9 @@ class GeneralRK(TimeStepper):
             # inner(var, xhat[0])*dx plus terms without var; the aux residuals are lhs_W(W_i)
             # plus terms without W_i, and the aux adjoints inner(nu_i, xhat[1])*dx plus the rest
             self.mass_x = inner(xtrial[0], xhat[0])*self.dx
+            # aux operators A_i = d(lhs_W^i)/dW_i and their transposes (the aux adjoint operators)
             self.mass_aux = []
-            self.mass_muaux = inner(xtrial[1], xhat[1])*self.dx if self.model.has_aux() else None
+            self.mass_muaux = []
             self.Fsolvers = []
             self.auxsolvers = []
             self.musolvers = []
@@ -548,19 +556,24 @@ class GeneralRK(TimeStepper):
                 #print('creating solvers', i)
                 if (not self.model.has_aux()) or is_zero_form(residuals_aux[i]):
                     self.mass_aux.append(None)
+                    self.mass_muaux.append(None)
                     self.auxsolvers.append(DummySolver())
                     self.muauxsolvers.append(DummySolver())
                 else:
-#THIS IS GOING TO FAIL WHEN AUXILIARY VARIABLES HAVE NON-CONSTANT JACOBIANS
-#CAN/SHOULD MAYBE SPLIT THESE INTO SEPARATE SOLVERS FOR EACH AUX VAR?
-#THIS WILL BE A MESS FOR COMPUTING ADJOINT STUFF, BUT MANAGEABLE!
-                    # a small form: only the left-hand side is differentiated
+                    # a small form: only the left-hand side is differentiated (rhs_W must not
+                    # depend on W_i). With a state-dependent left-hand side (the CF q variant) the
+                    # operator changes with the stage values and is reassembled on every solve
+                    # (_affine_solver, operator_is_constant); a left-hand side that is nonlinear
+                    # in W_i would need a Newton solve and is not supported.
                     self.mass_aux.append(expand_derivatives(derivative(aux_lhss[i], self.Fi[i][0][1], xtrial[1])))
-                    self.auxsolvers.append(self._affine_solver('aux'+str(i), residuals_aux[i], self.Fi[i][0][1], self.mass_aux[i], xtrial[1], 'erkstage-aux', 'erk-aux'))
-                    self.muauxsolvers.append(self._affine_solver('muaux'+str(i), residuals_muaux[i], self.mui[i][0][1], self.mass_muaux, xtrial[1], 'erkstage-muaux', 'erk-muaux'))
+                    self.mass_muaux.append(adjoint(self.mass_aux[i]))
+                    if depends_on(self.mass_aux[i], self.Fi[i][0][1]):
+                        raise NotImplementedError('auxiliary variables with a left-hand side that is nonlinear in them are not supported')
+                    self.auxsolvers.append(self._affine_solver('aux'+str(i), residuals_aux[i], self.Fi[i][0][1], self.mass_aux[i], xtrial[1], 'erkstage-aux', 'erk-aux', bcs=self.aux_bcs))
+                    self.muauxsolvers.append(self._affine_solver('muaux'+str(i), residuals_muaux[i], self.mui[i][0][1], self.mass_muaux[i], xtrial[1], 'erkstage-muaux', 'erk-muaux', bcs=self.aux_bcs))
 
-                self.Fsolvers.append(self._affine_solver('F'+str(i), residuals_F[i], self.Fi[i][0][0], self.mass_x, xtrial[0], 'erkstage-f', 'erk-f'))
-                self.musolvers.append(self._affine_solver('mu'+str(i), residuals_mu[i], self.mui[i][0][0], self.mass_x, xtrial[0], 'erkstage-mu', 'erk-mu'))
+                self.Fsolvers.append(self._affine_solver('F'+str(i), residuals_F[i], self.Fi[i][0][0], self.mass_x, xtrial[0], 'erkstage-f', 'erk-f', bcs=self.x_bcs))
+                self.musolvers.append(self._affine_solver('mu'+str(i), residuals_mu[i], self.mui[i][0][0], self.mass_x, xtrial[0], 'erkstage-mu', 'erk-mu', bcs=self.x_bcs))
             self._increment_solvers['L_delta_lambda'] = self._affine_solver(None, residual_xk, self.delta_lambda_var, self.mass_x, xtrial[0], 'erk-dlambda', 'erk-lambda', returns_rhs=True)
             if model.has_coeff():
                 # delta_grad is never solved for and stays zero, so the old right-hand side
@@ -800,8 +813,8 @@ class GeneralRK(TimeStepper):
         all_pairs = forward_pairs + self._adjoint_pairs()
 
         # Each residual below is affine in its unknown with the operator of the corresponding
-        # first-order solve (mass_x, mass_aux[i], mass_muaux), so they all share the first-order
-        # factorizations (_affine_solver). Only the directional derivatives themselves are built
+        # first-order solve (mass_x, mass_aux[i], mass_muaux[i]), so they all share the first-order
+        # factorizations (_affine_solver; state-dependent aux operators are reassembled instead). Only the directional derivatives themselves are built
         # here; no action() expansions or LinearVariationalSolvers, which were most of this setup.
 
         # tangent-linear stage solvers, M_W Wdot_i = ... and M Fdot_i = ...
@@ -812,22 +825,22 @@ class GeneralRK(TimeStepper):
                 self.tlm_auxsolvers.append(DummySolver())
             else:
                 residual = directional_derivative(self.residuals_aux[i], forward_pairs)
-                self.tlm_auxsolvers.append(self._affine_solver('tlm_aux'+str(i), residual, self.Fdoti[i][0][1], self.mass_aux[i], self.xtrial[1], 'erkstage-aux', 'erk-tlm-aux'))
+                self.tlm_auxsolvers.append(self._affine_solver('tlm_aux'+str(i), residual, self.Fdoti[i][0][1], self.mass_aux[i], self.xtrial[1], 'erkstage-aux', 'erk-tlm-aux', bcs=self.aux_bcs))
             residual = directional_derivative(self.residuals_F[i], forward_pairs)
-            self.tlm_Fsolvers.append(self._affine_solver('tlm_F'+str(i), residual, self.Fdoti[i][0][0], self.mass_x, self.xtrial[0], 'erkstage-f', 'erk-tlm-f'))
+            self.tlm_Fsolvers.append(self._affine_solver('tlm_F'+str(i), residual, self.Fdoti[i][0][0], self.mass_x, self.xtrial[0], 'erkstage-f', 'erk-tlm-f', bcs=self.x_bcs))
 
         # second-order adjoint stage solvers, M mu_dot_i = ... and M_W nu_dot_i = ...
         self.soa_musolvers = []
         self.soa_muauxsolvers = []
         for i in range(self.nstages):
             residual = directional_derivative(self.residuals_mu[i], all_pairs)
-            self.soa_musolvers.append(self._affine_solver('soa_mu'+str(i), residual, self.mudoti[i][0][0], self.mass_x, self.xtrial[0], 'erkstage-mu', 'erk-soa-mu'))
+            self.soa_musolvers.append(self._affine_solver('soa_mu'+str(i), residual, self.mudoti[i][0][0], self.mass_x, self.xtrial[0], 'erkstage-mu', 'erk-soa-mu', bcs=self.x_bcs))
             # mirror the first-order muauxsolvers, which exist exactly when the aux residual does
             if (not has_aux) or is_zero_form(self.residuals_aux[i]) or is_zero_form(self.residuals_muaux[i]):
                 self.soa_muauxsolvers.append(DummySolver())
             else:
                 residual = directional_derivative(self.residuals_muaux[i], all_pairs)
-                self.soa_muauxsolvers.append(self._affine_solver('soa_muaux'+str(i), residual, self.mudoti[i][0][1], self.mass_muaux, self.xtrial[1], 'erkstage-muaux', 'erk-soa-muaux'))
+                self.soa_muauxsolvers.append(self._affine_solver('soa_muaux'+str(i), residual, self.mudoti[i][0][1], self.mass_muaux[i], self.xtrial[1], 'erkstage-muaux', 'erk-soa-muaux', bcs=self.aux_bcs))
 
         # second-order lambda increment: M delta_lambda_dot = rdot^lam, where the returned
         # rdot^lam is the old right-hand side L_delta_lambda_dot
@@ -850,7 +863,26 @@ class GeneralRK(TimeStepper):
             self.weights_functional_dot = directional_derivative(self.weights_functional, all_pairs)
         self._weights_hvp = None
 
-    def _affine_solver(self, name, residual, var, mass_form, trial, parameters_key, options_prefix, returns_rhs=False):
+    def _operator_is_constant(self, form):
+        """Return True if the operator form does not change during a run.
+
+        An operator is constant unless it depends on a forward quantity that changes between
+        solves: the step start state xk, a stage value F_j or W_j, the coefficients, or the time
+        and step size Constants. Only those can be factored once and shared (MassSolver); the aux
+        operator (qhat, rho q) of the CF q variant depends on the stage densities.
+        """
+        # (t and dt are coefficients in older Firedrake versions and constants in newer ones)
+        dynamic = [self.xk[0], self.coeff, self.t, self.dt]
+        for i in range(self.nstages):
+            dynamic.extend(self.Fi[i][0])
+        present = {id(coefficient) for coefficient in extract_coefficients(form)}
+        if any(func is not None and id(func) in present for func in dynamic):
+            return False
+        constants = {id(constant) for constant in getattr(form, 'constants', lambda: ())()}
+        return not (id(self.t) in constants or id(self.dt) in constants)
+
+    def _affine_solver(self, name, residual, var, mass_form, trial, parameters_key, options_prefix, returns_rhs=False,
+                       bcs=None):
         """Return an AffineSolver for residual(var) = 0, registered in _stage_solvers under name (if given).
 
         residual is affine in var with operator mass_form, so the solve is one assembly of the
@@ -859,19 +891,30 @@ class GeneralRK(TimeStepper):
         check of the first solves fails, it uses the old LinearVariationalSolver, which is only
         built then. returns_rhs: solve() returns the flattened dual increment (the old
         right-hand side L = action(a, var) - residual at any var), as the increments need.
+
+        A mass_form that changes during the run (_operator_is_constant is False: the
+        state-dependent aux operators of the CF q variant) is not factored once: the solve then
+        always uses the LinearVariationalSolver, which reassembles its operator on every solve.
+
+        bcs: homogeneous DirichletBCs on var (the essential walls, see GeneralRK.__init__); the
+        operator is then constrained and var vanishes on the constrained nodes.
         """
         solver_parameters = self.solver_parameters[parameters_key]
+        constant = self._operator_is_constant(mass_form)
 
         def make_reference():
-            """The previous solver of this equation (the fallback)."""
-            return create_linear_solver_from_residual(residual, var, trial, constant_jacobian=True,
+            """The previous solver of this equation (the fallback, and the path of changing operators)."""
+            return create_linear_solver_from_residual(residual, var, trial, constant_jacobian=constant,
                                                       solver_parameters=petsc_solver_parameters(solver_parameters),
-                                                      options_prefix=options_prefix)[0]
+                                                      options_prefix=options_prefix, bcs=bcs or None)[0]
 
         mass_solver = None
-        if is_direct_solver(solver_parameters):
-            mass_solver = shared_mass_solver(self._mass_solvers, mass_form, solver_parameters)
-        solver = AffineSolver(residual, var, mass_solver, make_reference, returns_rhs=returns_rhs)
+        if constant and is_direct_solver(solver_parameters):
+            mass_solver = shared_mass_solver(self._mass_solvers, mass_form, solver_parameters, bcs=bcs)
+        solver = AffineSolver(residual, var, mass_solver, make_reference, returns_rhs=returns_rhs, bcs=bcs)
+        if not constant:
+            solver.fallback_reason = 'state-dependent operator (reassembled on every solve)'
+
         if name is not None:
             self._stage_solvers[name] = solver
         return solver
@@ -1018,7 +1061,8 @@ class GeneralRK(TimeStepper):
         self.dt.assign(dt)
         self.xk[0].assign(xn[0])
 #NEED SOME WAY OF DOING THIS FOR FULL SPACE, SINCE AUX INITIAL GUESS SHOULD GO IN FI...
-        if len(self.xk) > 1:
+        # (models without aux variables have xk = [x, None]: nothing to copy)
+        if len(self.xk) > 1 and self.xk[1] is not None and xn[1] is not None:
             self.Fi[0][0][1].assign(xn[1])
         # the same stage solves, in the same order, as every recompute of the stages
         self._solve_forward_stages()
@@ -1037,7 +1081,7 @@ class GeneralRK(TimeStepper):
             xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
 
 #this gives a good initial guess at least?
-            if len(xnp1) > 1:
+            if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
                 xnp1[1].assign(self.Fi[-1][0][1])
 
         #print('xnp1', self.model.norm(xnp1[0]))
@@ -1177,7 +1221,7 @@ class GeneralRK(TimeStepper):
             if xnp1 is not None:
                 xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
                 # same aux initial guess as take_forward_step
-                if len(xnp1) > 1 and xnp1[1] is not None:
+                if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
                     xnp1[1].assign(self.Fi[-1][0][1])
 
     def take_second_order_adjoint_step(self, delta_lambda, delta_lambda_dot, lambda_np1, lambda_dot_np1, xn, wn, tnp1, dt, stages_slot=None,

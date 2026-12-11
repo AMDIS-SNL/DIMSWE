@@ -45,6 +45,7 @@ user_guide/workflows
 :caption: Theory
 
 theory/metriplectic
+theory/advection
 theory/advdens_h1
 theory/time_stepping
 theory/optimization

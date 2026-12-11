@@ -8,7 +8,23 @@ from firedrake.petsc import PETSc
 from firedrake import Constant
 
 def calculate_timestep(cfl_const, mindx, wavespeed):
+    """The time step cfl_const * mindx / wavespeed of dt_type: cfl."""
     return cfl_const * mindx / wavespeed
+
+
+def minimum_cell_spacing(mesh):
+    """The smallest uniform cell spacing (mesh.dx, mesh.dy, mesh.dz) set by DIMSWE, or the smallest cell diameter.
+
+    The spacings are only set on uniform periodic box meshes (dimswe.meshes.set_mesh_spacing), and
+    not every direction exists in 1D/2D; otherwise the smallest cell diameter is used.
+    """
+    spacings = [getattr(mesh, name) for name in ('dx', 'dy', 'dz') if isinstance(getattr(mesh, name, None), (int, float))]
+    if spacings:
+        return min(spacings)
+    from firedrake import CellDiameter, Function, FunctionSpace
+    diameter = Function(FunctionSpace(mesh, 'DG', 0)).interpolate(CellDiameter(mesh))
+    with diameter.dat.vec_ro as values:
+        return values.min()[1]
 
 
 def run_elliptic(model, parameters, logger, output_callback=None):
@@ -75,13 +91,19 @@ def run_model(parameters, mesh=None, initial_state=None, output_callback=None):
             raise ValueError("initial_state does not apply to time-invariant models")
         return run_elliptic(model, parameters, logger, output_callback=output_callback)
 
-#SUPER HACKY RIGHT NOW
-#THIS IS A HORRIBLE HACK FOR MAXWELL IN A BOX USING LOWEST ORDER SPACES
+    # dt_type: cfl. The model supplies the maximum wave speed and the CFL length scale: the
+    # cell spacing for the advection model, and the node spacing (cell spacing / order) with the
+    # speed |v| + sqrt(S) of the initial condition for the shallow-water models (dimswe.wavespeeds).
     if parameters['timestepping']['dt_type'] == 'cfl':
-        min_dx = min(min(model.mesh.dx, model.mesh.dy), model.mesh.dz)
+        min_dx = minimum_cell_spacing(model.mesh)
+        spacing = model.get_cfl_spacing(min_dx) if hasattr(model, 'get_cfl_spacing') else min_dx
         wavespeed = model.get_max_wavespeed()
-        parameters['timestepping']['dt'] = calculate_timestep(parameters['timestepping']['cfl_const'], min_dx, wavespeed)
-        logger.output('calculated cfl-based dt as ' + str(parameters['timestepping']['dt']), 0)
+        parameters['timestepping']['dt'] = calculate_timestep(parameters['timestepping']['cfl_const'], spacing, wavespeed)
+        logger.output('calculated cfl-based dt as ' + str(parameters['timestepping']['dt'])
+                      + ' (spacing ' + str(spacing) + ', max wave speed ' + str(wavespeed) + ')', 0)
+        # forcing terms built with the cfg's dt (ThreeWayPhysics) must use the computed one
+        if hasattr(model, 'set_timestep'):
+            model.set_timestep(parameters['timestepping']['dt'])
 
     coeff, coeff_sub, coeff_split = model.get_coeff_var('coeff')
     t = model.get_t_var()

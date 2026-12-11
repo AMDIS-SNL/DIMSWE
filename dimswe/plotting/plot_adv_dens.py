@@ -8,7 +8,7 @@ from ..models import get_model
 from ..logger import Logger
 
 from ..meshes import set_dimension
-from .plotting import plot_mesh, plot_scalar2D, plot_scalar1D, plot_vector2D_mag, plot_vector2D_quiver, plot_variable, plot_statistic, plot_positivity_statistics, animate_scalar2D
+from .plotting import plot_mesh, plot_scalar2D, plot_scalar1D, plot_vector2D_mag, plot_vector2D_quiver, plot_variable, plot_statistic, plot_positivity_statistics, animate_scalar2D, vector_variable_names
 from firedrake import CheckpointFile
 import numpy as np
 
@@ -33,9 +33,9 @@ def plot_adv_dens(parameters):
 
     model = get_model(parameters, logger)
 
-    #EVETUALLY TIE THIS TO A VARIABLE TYPE THAT DYNAMICS KNOWS
-    #ie scalar or vector
-    vector_list = ['m', 'v', 'u', 'F']
+    # vector-valued fields (quiver plots): from the model if it knows them, else the
+    # shallow-water names (m, v, u, F)
+    vector_list = vector_variable_names(model)
 
     with CheckpointFile(parameters['output']['outfile_name'] + '.h5', 'r') as chkpoint_file:
 

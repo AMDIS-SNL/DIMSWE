@@ -62,11 +62,13 @@ def test_docs_build_without_warnings(tmp_path):
         capture_output=True, text=True, env=env, cwd=root)
     assert result.returncode == 0, 'sphinx-build failed:\n' + result.stdout + result.stderr
 
-    for page in ('index.html', 'api/index.html', 'theory/metriplectic.html', 'known_bugs.html'):
+    for page in ('index.html', 'api/index.html', 'theory/metriplectic.html', 'theory/advection.html', 'known_bugs.html'):
         assert (out / page).is_file(), page
     # Module pages must contain autodoc entries: an empty page means the autosummary template
     # (docs/sphinx/_templates/autosummary/module.rst) was not used.
     for module, name in (('dimswe.elliptic', 'EllipticProblem'), ('dimswe.timestepping', 'GeneralRK'),
-                         ('dimswe.plotting.plot_elliptic', 'plot_elliptic')):
+                         ('dimswe.plotting.plot_elliptic', 'plot_elliptic'), ('dimswe.advection', 'AdvectionModel'),
+                         ('dimswe.advection_initial_conditions', 'AffineFlow'),
+                         ('dimswe.plotting.plot_advection', 'plot_advection')):
         html = (out / 'api' / 'generated' / (module + '.html')).read_text()
         assert 'sig-object' in html and name in html, module

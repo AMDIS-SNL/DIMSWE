@@ -336,9 +336,17 @@ class _NeuralThermalShallowWaterHamiltonian:
         expressions['B_S'] = [inner(B_S_hat, xvars['B_S']) * dx, B_S_rhs]
 
     def compute_raw_dfdx_expressions(self, xvars, t, coeff, expressions):
-        """Not available: the learned B parts live at quadrature points and must be projected."""
-        raise NotImplementedError("the learned Hamiltonian needs projected functional derivatives "
-                                  "(model.type metriplectic); raw B expressions cannot be differentiated")
+        """Store the raw flux (CF ``F = h v``) or velocity (LP ``u = m / h``) only.
+
+        The kinetic energy is never learned, so the momentum derivative is the analytic one and
+        is available pointwise; the natural boundary conditions of dimswe.metriplectic_bcs read
+        only this entry. ``B_h`` and ``B_S`` are not stored: their learned parts live at
+        quadrature points and exist only as projections (compute_dfdx_expressions), so a caller
+        that needs raw density derivatives gets a KeyError for them; the H1 model, which needs
+        them, rejects learned Hamiltonians when it is built.
+        """
+        flux_name, flux, _ = self._kinetic_derivatives(xvars)
+        expressions[flux_name] = flux
 
 
 class NeuralThermalShallowWater_Hamiltonian_CF(_NeuralThermalShallowWaterHamiltonian, ThermalShallowWater_Hamiltonian_CF):

@@ -32,6 +32,7 @@ if __package__ is None or __package__ == "":
 from workflows.common import (
     find_job_dirs,
     dump_yaml,
+    is_fixed_field,
     load_yaml,
     relative_error,
     root_print,
@@ -42,8 +43,9 @@ from workflows.common import (
 )
 
 CASES = ("optimal", "initial-guess")
-# fields that never change during a run: comparing them only adds zero (or NaN) error columns
-FIXED_FIELDS = ("coriolis", "bottom_topography")
+# Fields that never change during a run (workflows.common.FIXED_FIELDS: the Coriolis and topography
+# fields, the advection velocity) only add zero (or NaN) error columns, and the advection model's
+# *_exact / *_error diagnostics are references; is_fixed_field excludes all of them.
 # per-unit-mass forms of the moisture densities, and moisture diagnostics
 MOISTURE_PROGNOSTICS = ("Qv", "Qc", "Qr")
 ERROR_METRICS = ("l2", "rel_l2", "linf", "rel_linf")
@@ -148,7 +150,7 @@ class ErrorRecorder:
         available = {var: xn_sub[var] for var in model.get_x_var_list()}
         available.update(model.get_diagnostics())
         if self.requested_fields is None:
-            return {name: field for name, field in available.items() if name not in FIXED_FIELDS}
+            return {name: field for name, field in available.items() if not is_fixed_field(name)}
         missing = [name for name in self.requested_fields if name not in available]
         if missing:
             raise ValueError(f"Unknown field quantities {missing}; available: {sorted(available)}")
@@ -405,7 +407,8 @@ def main() -> None:
             summary = load_yaml(summary_path)
         else:
             summary = run_case(job_dir, result, plan, args)
-        fields = sorted({column.split("__")[0] for column in summary["errors"] if column.endswith("__rel_l2")} - set(FIXED_FIELDS))
+        fields = sorted(name for name in {column.split("__")[0] for column in summary["errors"] if column.endswith("__rel_l2")}
+                        if not is_fixed_field(name))
         rows_by_root.setdefault(job_dir.parent, []).append(summary_row(result, plan, summary, fields))
 
     if MPI.COMM_WORLD.Get_rank() == 0:

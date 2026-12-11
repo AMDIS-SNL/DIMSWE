@@ -69,6 +69,8 @@ The repository root contains example cfgs:
 | `mtswe-cf.cfg`, `mtswe-cf-physics.cfg` | Moist thermal shallow water, CF formulation, without / with three-way physics |
 | `mtswe-lp.cfg`, `mtswe-lp-physics.cfg` | Moist thermal shallow water, LP formulation, without / with three-way physics |
 | `mtswe-h1.cfg`, `mtswe-h1-physics.cfg` | Moist thermal shallow water, H1 formulation, without / with three-way physics |
+| `advection.cfg` | Advection of differential forms by a prescribed velocity (the deformation flow) |
+| `advection-rotation-3d.cfg`, `advection-reversing.cfg` | Advection: 3D rotation of every form degree; a reversing shear flow (exact solutions) |
 | `elliptic.cfg` | Hodge Laplacian problem for a k-form |
 | `elliptic-eigen.cfg` | Hodge Laplacian eigenproblem |
 
@@ -89,8 +91,8 @@ python plot_model.py mtswe-cf.cfg
 ```
 
 The plots (PNG images and WEBP movies) are written to the current directory. `plot_model.py` also accepts
-the `summary.yaml` of an elliptic convergence sweep (`workflows/elliptic_convergence.py`) and plots the
-observed convergence rates. Sweeps, batch runs, comparison plots and parameter optimization are covered in
+the `summary.yaml` of an elliptic or advection convergence sweep (`workflows/elliptic_convergence.py`,
+`workflows/advection_convergence.py`) and plots the observed convergence rates. Sweeps, batch runs, comparison plots and parameter optimization are covered in
 {doc}`user_guide/workflows`.
 
 ## Running the tests

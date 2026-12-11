@@ -29,7 +29,7 @@ import yaml
 
 pytest.importorskip("firedrake")
 
-from firedrake import Function, SpatialCoordinate, TestFunction, assemble, cos, derivative, pi, sin  # noqa: E402
+from firedrake import Function, SpatialCoordinate, TestFunction, assemble, cos, derivative, inner, pi, sin  # noqa: E402
 from ufl.algorithms.analysis import extract_type  # noqa: E402
 from ufl.core.external_operator import ExternalOperator  # noqa: E402
 
@@ -187,6 +187,27 @@ def standalone_state(setup):
             copy_function_values(setup.x0_sub[name], state[name])
         xhats[name] = TestFunction(space)
     return state, xhats
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket", ["cf", "lp"])
+def test_raw_derivatives_give_the_analytic_flux_only(tmp_path, bracket):
+    """Raw functional derivatives give the analytic F (CF) or u (LP), used by the boundary data, and no B."""
+    setup = build_model(write_cfg(tmp_path, bracket, block=block()))
+    hamiltonian = setup.model.dynamics.hamiltonian
+    randomize_weights(hamiltonian)
+    state, _ = standalone_state(setup)
+    raw = {}
+    hamiltonian.compute_raw_dfdx_expressions(state, None, None, raw)
+    analytic = {}
+    analytic_class = ThermalShallowWater_Hamiltonian_CF if bracket == 'cf' else ThermalShallowWater_Hamiltonian_LP
+    analytic_class.compute_raw_dfdx_expressions(hamiltonian, state, None, None, analytic)
+    flux_name = 'F' if bracket == 'cf' else 'u'
+    assert set(raw) == {flux_name}
+    difference = raw[flux_name] - analytic[flux_name]
+    scale = assemble(inner(analytic[flux_name], analytic[flux_name]) * setup.model.spaces.dx)
+    assert assemble(inner(difference, difference) * setup.model.spaces.dx) <= 1e-24 * scale
 
 
 @needs_learned_components

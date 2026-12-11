@@ -411,12 +411,14 @@ analytic TSWE energy density in `hamiltonians.py` splits into three parts:
   by `residual`.
 - *Topography fix.* `MetriplecticDynamics.initialize` now calls `hamiltonian.initialize`, so
   the Hamiltonian's `b` is set (it was always 0 before; see docs/known_bugs). The H1 dynamics
-  still does not set it (H1 is unchanged).
-- *Wavespeed.* There is no TSWE wavespeed estimate to adapt: `get_max_wavespeed` is a Maxwell
-  placeholder, and `dt_type: cfl` fails (known bug). So nothing changes here until a TSWE
-  estimate exists.
-- *`compute_total_energy` / `compute_raw_dfdx_expressions`* raise: the energy lives on two
-  measures, so use `total_energy_form`.
+  did not set it either; `main` fixed that, merged 2026-12-11 (see Open questions).
+- *Wavespeed.* When written there was no TSWE wavespeed estimate to adapt (`get_max_wavespeed`
+  was a Maxwell placeholder). `main` added one (`AdvDensModel.get_max_wavespeed`, analytic
+  `|v| + sqrt(S)`), merged 2026-12-11; learned energies use it unchanged (see Open questions).
+- *`compute_total_energy`* raises: the energy lives on two measures, so use
+  `total_energy_form`. *`compute_raw_dfdx_expressions`* gives only the analytic flux (CF `F`) or
+  velocity (LP `u`), which main's natural boundary conditions (`dimswe/metriplectic_bcs.py`) read;
+  the learned `B_h`, `B_S` exist only as projections (changed in the merge of `main`, below).
 - *Tests.* `tests/unit/test_neural_hamiltonian.py`:
   - On any Firedrake: config errors and defaults, name handling, the H1 rejection, and an
     analytic metriplectic CF/LP initial-state gradient Taylor test. That last one is the
@@ -1052,20 +1054,35 @@ Asked for:
 - When a Firedrake release includes UFL's expression-level chain rule, the gate passes there by
   feature, with no code changes. Then switch CI to run the learned-component tests on the release
   image.
-- **Belongs in `main`, not in this branch:** the TSWE wavespeed / `dt_type: cfl` (section 4,
-  "Wavespeed") and the H1 dynamics not setting the Hamiltonian's topography (section 4,
-  "Topography fix"). Both are already fixed on `main` (ec4527a: `dimswe/wavespeeds.py`,
-  `max(|v| + sqrt(S))` of the initial condition, CFL spacing `dx / order`; a52b7a1: topography),
-  and arrive here by merging `main`. After that merge, check the learned Hamiltonian against
-  them: the analytic speed `sqrt(S)` is right for the `residual` architecture near its start,
-  but `mlp` and `icnn` energies would need a speed from the learned density's Hessian (section
-  4, "Max wavespeed / CFL"), or a safety factor. The H1 model keeps rejecting learned
-  Hamiltonians by design (section 4).
-- **Merging `main`** (34 commits ahead of the merge base 86a5b42 as of 2026-12-10, including the
-  differential-forms infrastructure for brackets and variable sets): 11 files conflict —
-  `dimswe/dynamics.py`, `meshes.py`, `models.py`, `timestepping.py`, `docs/sphinx/known_bugs.md`,
-  `theory/advdens_h1.md`, `theory/metriplectic.md`, `user_guide/configuration.md`,
-  `tests/gradient_helpers.py`, `tests/unit/test_meshes.py`, `workflows/README.md`. The PR
-  (jax_physics → main) needs this merge before it can land.
+- **Merged `main` (2026-12-11)**, 34 commits including the differential-forms infrastructure,
+  natural and essential boundary conditions, the advection model, the TSWE CFL wavespeed
+  (ec4527a) and the topography fix (a52b7a1). 11 files conflicted; resolutions:
+  - `meshes.py`: main's extruded facet measures (`dS_h + dS_v`, `ds_v + ds_t + ds_b`) with this
+    branch's fixed quadrature degree on every part.
+  - `dynamics.py`: main's unconditional `hamiltonian.initialize` (its `initialize` defaults b
+    to 0), so the H1 dynamics now set the topography too.
+  - `timestepping.py`: main's adjoint of the full aux residual `R_W = lhs_W - rhs_W` (signs
+    flipped, operator `d lhs_W / dW`); the weight functional's aux term follows it,
+    `-<nu_i, R_W^i>` instead of `<nu_i, rhs_W^i>` (the same when `lhs_W` has no weights). Main's
+    essential-BC `_affine_solver(..., bcs=)` kept alongside `weights_functional_dot`.
+  - `models.py`: the network-weight methods stay on `Model`; main's `AdvDensModel` (CFL
+    wavespeed) is the base of both shallow-water models; the CF/LP construction uses main's
+    tracer forms and boundary data with the learned-Hamiltonian factory; the H1 model keeps both
+    its own and main's rejections.
+  - tests: `build_model(cfg, mesh=None, parameters=None)`, `setup_problem(..., prepare=None,
+    parameters=None)`; both new mesh tests kept.
+  - docs: main's `known_bugs.md` (both H1 entries fixed); the learned-Hamiltonian note in
+    `advdens_h1.md` and the learned section in `metriplectic.md` kept; main's 4-column block
+    table with the learned blocks added.
+  - Follow-ups found in the merge: the learned Hamiltonian's raw derivatives now return the
+    analytic flux / velocity, which main's boundary data needs (it raised before; new test
+    `test_raw_derivatives_give_the_analytic_flux_only`); `NeuralThreeWayPhysics.set_timestep`
+    documents that the rates-mode `rate_scale` stays fixed when `dt_type: cfl` changes dt;
+    `workflows/advection_convergence.sh` honours `DIMSWE_VENV`.
+  - To check on Firedrake `main`: the full unit and MPI suites. With learned Hamiltonians,
+    `dt_type: cfl` uses the analytic speed `|v| + sqrt(S)`: right for the `residual`
+    architecture near its start; `mlp` and `icnn` energies would need a speed from the learned
+    density's Hessian (section 4, "Max wavespeed / CFL"), or a smaller `cfl_const`. Learned
+    components on non-periodic meshes (walls) are untested.
 - **Not run yet:** the L-BFGS-B vs Newton-CG / trust-constr comparison on the Hamiltonian twin
   (section 8). Point spaces on extruded meshes are untested (section 2).

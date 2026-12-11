@@ -208,11 +208,15 @@ class Hamiltonian_Base(FunctionalBase):
     def get_spacelist(self):
         """Return the spaces of the functional derivatives dH/dx (one per get_aux_vars_list entry).
 
-        dH/dx of each variable lives in that variable's space, and the derivatives are listed for
-        the leading variables (the momentum or velocity, then the active densities), so the spaces
-        are the first len(dhdx_var_list) variable spaces. Returning all variable spaces would add
-        aux blocks without equations (singular aux systems, for example with LU solvers).
+        dH/dx of each variable lives in that variable's space. Variable sets built from
+        differential forms (dimswe.variables.FormVariableSet, the CF and LP models) list these
+        spaces explicitly (dfdx_spacelist). For the other variable sets (the H1 model) the
+        derivatives belong to the leading variables (the velocity, then the active densities), so
+        the spaces are the first len(dhdx_var_list) variable spaces. Returning all variable spaces
+        would add aux blocks without equations (singular aux systems, for example with LU solvers).
         """
+        if hasattr(self.vars, 'dfdx_spacelist'):
+            return self.vars.dfdx_spacelist()
         return self.vars.get_spacelist()[:len(self.vars.get_dhdx_var_list())]
 
     def get_aux_vars_list(self):
@@ -244,6 +248,12 @@ class Hamiltonian_Base(FunctionalBase):
 class ThermalShallowWater_Hamiltonian_Base(Hamiltonian_Base):
     """Shared base for the thermal shallow-water Hamiltonian.
 
+    The energy and its derivatives are written in the stored proxies (h v . v, m . m / h, ...).
+    This is correct because the proxies of the CF/LP variables are the physical fields: the
+    velocity and momentum components, and the densities themselves (the interior product of
+    dimswe.differential_forms keeps rho u as the flux of a density proxy rho in both 2D
+    complexes, TODO-diff-forms §1.2).
+
     Extends ``Hamiltonian_Base`` with a CG bottom-topography field that is
     interpolated during ``initialize``.  Subclasses provide formulation-specific
     energy expressions and functional derivatives.
@@ -260,12 +270,16 @@ class ThermalShallowWater_Hamiltonian_Base(Hamiltonian_Base):
             self.bottom_topography = Function(vars.spaces.CG, name='topo')
 
     def initialize(self, varexpr):
-        """Interpolate the bottom topography from ``varexpr``.
+        """Interpolate the bottom topography b (in H and B_S = h/2 + b) from ``varexpr``.
+
+        Called by the dynamics' ``initialize`` (``MetriplecticDynamics``, ``AdvDensCF_H1_Dynamics``),
+        so Model.initialize sets it from the model's initial condition.
 
         Args:
-            varexpr: dict of UFL expressions; reads ``varexpr['bottom_topography']``.
+            varexpr: dict of UFL expressions; reads ``varexpr['bottom_topography']``, which defaults
+                to 0 when absent (the 1D initial conditions do not set it).
         """
-        self.bottom_topography.interpolate(varexpr['bottom_topography'])
+        self.bottom_topography.interpolate(varexpr.get('bottom_topography', 0.0))
 
 class ThermalShallowWater_Hamiltonian_LP(ThermalShallowWater_Hamiltonian_Base):
     """Lie-Poisson Hamiltonian for the thermal shallow-water equations.

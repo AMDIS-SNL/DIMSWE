@@ -47,17 +47,21 @@ def flat(function):
     return create_flattened_numpy_arr_from_mixed_function(function).copy()
 
 
-def build_model(cfg=DEFAULT_CFG, mesh=None):
+def build_model(cfg=DEFAULT_CFG, mesh=None, parameters=None):
     """Build a model and timestepper from a cfg file and initialize the state and coefficients.
 
     mesh: optional mesh to build the model on instead of a new one (get_model's mesh). Runs that
     are compared rank by rank in parallel must share one: two meshes built from the same cfg
     need not be distributed over the ranks in the same way.
 
+    parameters, if given, is used instead of reading cfg (for parameter dictionaries built in a
+    test, such as tests/conftest.make_advection_parameters).
+
     Returns a namespace with parameters, logger, model, timestepper, dt, the coefficient Function
     (coeff, coeff_sub), and the initial state and time (x0, x0_sub, t0).
     """
-    parameters = get_parameters(cfg)
+    if parameters is None:
+        parameters = get_parameters(cfg)
     logger = EmptyLogger()
     model = get_model(parameters, logger, has_dynamics_statistics=False, mesh=mesh)
     coeff, coeff_sub, _ = model.get_coeff_var('coeff')
@@ -81,7 +85,7 @@ def build_model(cfg=DEFAULT_CFG, mesh=None):
     )
 
 
-def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG, prepare=None):
+def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG, prepare=None, parameters=None):
     """Build an adjoint optimization problem whose truth is the unperturbed model trajectory.
 
     The truth is integrated for nsteps from the cfg's initial condition and coefficients. With
@@ -90,11 +94,11 @@ def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG, pre
 
     prepare(setup), if given, is called on the build_model namespace before the truth is
     integrated, for example to replace the initial state (setup.x0_sub) by one away from the
-    kinks of the moist physics.
+    kinks of the moist physics. parameters, if given, replaces the cfg file (see build_model).
 
     Returns the build_model namespace extended with objective and optimizer.
     """
-    setup = build_model(cfg)
+    setup = build_model(cfg, parameters=parameters)
     if prepare is not None:
         prepare(setup)
     xns, xn_subs, tns = create_states(setup.model, nsteps)
@@ -273,9 +277,25 @@ def assert_repeatable(run_test):
     returned by hessian_taylor_test, are passed through. Repeating the test catches state that
     leaks between forward, adjoint or second-order evaluations (for example timestepper internal
     variables, or a stale coefficient direction).
+
+    When the test also returns the change (hessian_taylor_test) and every remainder of both runs is
+    at round-off relative to it (an exact derivative of a linear map, see
+    assert_taylor_convergence), the rates are ratios of round-off noise, which is not bit-identical
+    between runs (the solvers switch to their validated fast path after the first solves); only
+    the remainders are compared then.
     """
     first = run_test()
     second = run_test()
     assert np.allclose(first[1], second[1]), f'remainders differ between runs: {first[1]} vs {second[1]}'
-    assert np.allclose(first[2], second[2], equal_nan=True)
+    if len(first) > 3 and _at_round_off(first[1], first[3]) and _at_round_off(second[1], second[3]):
+        return first
+    assert np.allclose(first[2], second[2], equal_nan=True), f'rates differ between runs: {first[2]} vs {second[2]}'
     return first
+
+
+def _at_round_off(remainders, change, linear_tol=1e-10):
+    """True if every Taylor remainder is at round-off relative to change (the derivative is exact)."""
+    remainders = np.asarray(remainders)
+    if change == 0:
+        return np.max(remainders) == 0
+    return np.max(remainders) <= linear_tol * change

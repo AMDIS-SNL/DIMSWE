@@ -248,34 +248,77 @@ def is_direct_solver(solver_parameters):
     return solver_parameters.get('ksp_type') == 'preonly' and solver_parameters.get('pc_type') in ('lu', 'cholesky')
 
 
-def mass_solver_key(form, solver_parameters):
+def bcs_key(bcs):
+    """Hashable description of a list of (homogeneous) DirichletBCs: their spaces and sub-domains."""
+    return tuple((id(bc.function_space()), repr(bc.sub_domain)) for bc in (bcs or ()))
+
+
+def mass_solver_key(form, solver_parameters, bcs=None):
     """Return a hashable key under which equal mass matrices share one MassSolver.
 
     Two operator forms get the same matrix when they have the same signature (structure and
     elements), the same coefficients and constants (the signature renumbers them, so they are
-    compared by count), the same argument spaces (compared by identity) and the same solver
-    parameters.
+    compared by count), the same argument spaces (compared by identity), the same solver
+    parameters and the same essential boundary conditions (bcs_key).
     """
     coefficients = tuple(c.count() for c in form.coefficients())
     constants = tuple(c.count() for c in getattr(form, 'constants', lambda: ())())
     spaces = tuple(id(argument.function_space()) for argument in form.arguments())
     parameters = tuple(sorted((key, repr(value)) for key, value in solver_parameters.items()))
-    return (form.signature(), coefficients, constants, spaces, parameters)
+    return (form.signature(), coefficients, constants, spaces, parameters, bcs_key(bcs))
 
 
-def shared_mass_solver(cache, form, solver_parameters, options_prefix='erk-mass'):
+def shared_mass_solver(cache, form, solver_parameters, options_prefix='erk-mass', bcs=None):
     """Return the MassSolver for the operator form from cache (a dict), creating it on first use.
 
     The cache is shared by every sub-integrator of a model (GeneralRK keeps it on the model), so
     all the stage, adjoint, tangent, second-order adjoint and increment solves of one space use
-    a single assembled and factored matrix.
+    a single assembled and factored matrix. bcs (homogeneous DirichletBCs) give a separate,
+    constrained operator (see MassSolver).
     """
-    key = mass_solver_key(form, solver_parameters)
+    key = mass_solver_key(form, solver_parameters, bcs)
     solver = cache.get(key)
     if solver is None:
-        solver = MassSolver(form, solver_parameters, options_prefix=options_prefix)
+        solver = MassSolver(form, solver_parameters, options_prefix=options_prefix, bcs=bcs)
         cache[key] = solver
     return solver
+
+
+def _bc_dat(tensor, bc):
+    """The Dat of the block of tensor (a Function or Cofunction, possibly mixed) that bc constrains."""
+    index = getattr(bc.function_space(), 'index', None)
+    if index is None or len(tensor.function_space()) == 1:
+        return tensor.dat
+    return tensor.dat[index]
+
+
+def zero_bc_rows(tensor, bcs):
+    """Zero the entries of tensor (a Function or Cofunction) at the nodes of the DirichletBCs bcs."""
+    for bc in bcs or ():
+        _bc_dat(tensor, bc).data_with_halos[bc.nodes] = 0.0
+
+
+def bc_row_mask(tensor, bcs):
+    """Boolean mask of the rank-local flattened entries of tensor (create_flattened_numpy_arr...) at bc nodes.
+
+    The flattened layout concatenates the owned values of every block; the mask marks the entries
+    of the owned nodes of each DirichletBC (halo nodes are not part of the flattened array).
+    """
+    blocks = list(tensor.dat.split)
+    sizes = [np.size(dat.data_ro) for dat in blocks]
+    mask = np.zeros(sum(sizes), dtype=bool)
+    for bc in bcs or ():
+        dat = _bc_dat(tensor, bc)
+        position = [i for i, block in enumerate(blocks) if block is dat]
+        index = position[0] if position else 0
+        offset = sum(sizes[:index])
+        owned = dat.dataset.size
+        nodes = np.asarray(bc.nodes)
+        nodes = nodes[nodes < owned]
+        cdim = int(np.prod(dat.cdim)) if np.ndim(dat.cdim) else int(dat.cdim)
+        entries = (nodes[:, None] * cdim + np.arange(cdim)[None, :]).ravel()
+        mask[offset + entries] = True
+    return mask
 
 
 # distinct options prefixes for the MassSolvers of one process
@@ -360,13 +403,18 @@ class MassSolver():
     'cellwise', 'fieldsplit(diagonal, cellwise, ksp)', 'ksp' or 'linear_solver').
     """
 
-    def __init__(self, form, solver_parameters, options_prefix='erk-mass', petscmat=None):
+    def __init__(self, form, solver_parameters, options_prefix='erk-mass', petscmat=None, bcs=None):
         """form: the operator form (for one field of a mixed operator possibly None);
         solver_parameters: direct solver parameters, optionally with mass_inverse;
         petscmat: an already assembled PETSc matrix to invert instead of assembling form (the
-        diagonal block of one field, see _try_fieldsplit).
+        diagonal block of one field, see _try_fieldsplit);
+        bcs: homogeneous DirichletBCs (essential walls). The matrix is then assembled with their
+        rows and columns eliminated (identity on the constrained nodes), and solve zeroes the
+        constrained rows of the right-hand side, so the solution vanishes there and the other
+        rows are those of the unconstrained operator.
         """
         self.form = form
+        self.bcs = list(bcs or [])
         self._given_petscmat = petscmat
         self.solver_parameters = dict(solver_parameters)
         self.options_prefix = options_prefix
@@ -409,7 +457,10 @@ class MassSolver():
         """Assemble the operator once, as a monolithic matrix (also for mixed spaces), which LU needs."""
         if self.matrix is None:
             from firedrake import assemble
-            self.matrix = assemble(self.form, mat_type=self._parameters()[0])
+            if self.bcs:
+                self.matrix = assemble(self.form, mat_type=self._parameters()[0], bcs=self.bcs)
+            else:
+                self.matrix = assemble(self.form, mat_type=self._parameters()[0])
         return self.matrix
 
     def _petscmat(self):
@@ -697,10 +748,13 @@ class MassSolver():
     def solve(self, x, b, scale=1.0):
         """Solve M x = b and then multiply x by scale (-1 solves M x = -b without negating b).
 
-        b is an assembled right-hand side (a Cofunction, read only) and x a Function. The inverse
-        is chosen on the first call (see the class doc). If the bare KSP fails on its setup or
-        first solve, Firedrake's LinearSolver is used from then on.
+        b is an assembled right-hand side (a Cofunction) and x a Function. The inverse is chosen
+        on the first call (see the class doc). If the bare KSP fails on its setup or first solve,
+        Firedrake's LinearSolver is used from then on. With bcs, the constrained rows of b are
+        zeroed (in place) first, so x vanishes on the constrained nodes.
         """
+        if self.bcs:
+            zero_bc_rows(b, self.bcs)
         if self.kind is None:
             self._setup()
         if self.kind != 'linear_solver':
@@ -758,7 +812,7 @@ class AffineSolver():
     """
 
     def __init__(self, residual, var, mass_solver, make_reference, validate_calls=2, returns_rhs=False,
-                 backend=None, make_assembler=None, make_rhs=None):
+                 backend=None, make_assembler=None, make_rhs=None, bcs=None):
         """residual: the UFL residual form (affine in var); var: the unknown Function;
         mass_solver: a MassSolver for the operator, or None to use the reference solver only;
         make_reference: returns the fallback solver (an object with solve());
@@ -766,8 +820,13 @@ class AffineSolver():
         reference path. make_assembler(form, validate_calls) and make_rhs() (the right-hand side
         buffer passed to the mass solve) default to PersistentAssembler and a copy of the
         assembled residual; tests replace them, and backend, which provides any_rank and global_max.
+        bcs: homogeneous DirichletBCs of the equation (essential walls). The mass solver must be
+        built with the same bcs (constrained operator); the residual check then only compares
+        the unconstrained rows, and the reference solver (make_reference) must impose them too.
         """
         self.residual = residual
+        self.bcs = list(bcs or [])
+        self._mask = None
         self.var = var
         self.mass_solver = mass_solver
         self.make_reference = make_reference
@@ -787,6 +846,14 @@ class AffineSolver():
         # why the mass path was dropped (None while it is in use, or with iterative parameters)
         self.fallback_reason = None if mass_solver is not None else 'iterative solver parameters'
         self._error = None
+
+    def _unconstrained(self, flat):
+        """flat with the entries of the essential-BC rows set to zero (flat itself without bcs)."""
+        if not self.bcs:
+            return flat
+        if self._mask is None:
+            self._mask = bc_row_mask(self.var, self.bcs)
+        return np.where(self._mask, 0.0, flat)
 
     def _get_assembler(self):
         """Return the residual's PersistentAssembler, created on first use.
@@ -854,15 +921,18 @@ class AffineSolver():
         # which can be large against |r0| when r0 is a sum of cancelling terms, does not matter.
         failed = self.backend.any_rank(self.var, not solved)
         scale = 0.0
+        # with essential BCs, M x = -r0 holds on the unconstrained rows only (the constrained
+        # entries of x are zero), so only those rows are compared
+        check_rhs = self._unconstrained(rhs_flat)
         if failed:
             reason = 'mass solve raised: ' + (self._error or 'on another rank')
         else:
-            scale = self.backend.global_max(self.var, np.max(np.abs(rhs_flat), initial=0.0))
+            scale = self.backend.global_max(self.var, np.max(np.abs(check_rhs), initial=0.0))
             if scale > 0.0:
                 self.backend.scale(self.var, PROBE_SCALE)
-                probe = self._get_assembler().assemble_flat()
+                probe = self._unconstrained(self._get_assembler().assemble_flat())
                 self.backend.scale(self.var, 1.0 / PROBE_SCALE)
-                error = self.backend.global_max(self.var, np.max(np.abs(probe - (PROBE_SCALE - 1.0) * rhs_flat), initial=0.0))
+                error = self.backend.global_max(self.var, np.max(np.abs(probe - (PROBE_SCALE - 1.0) * check_rhs), initial=0.0))
                 failed = error > VALIDATION_RTOL * PROBE_SCALE * scale
                 reason = 'residual check: relative error {:.3e} (tolerance {:.0e})'.format(error / (PROBE_SCALE * scale), VALIDATION_RTOL)
         if failed:

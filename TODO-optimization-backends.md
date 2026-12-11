@@ -1,0 +1,1020 @@
+# Plan: optimization backends for DIMSWE (SciPy, TAO, PyROL, optax)
+
+Status: plan only, no code written yet. Drafted 2026-12-09. This plan replaces
+`plans/tao-backend-plan.md` and `plans/pyrol-backend-plan.md`. The optax backend is new here;
+there was no earlier plan for it.
+
+**Baseline.** `AMDIS-SNL/DIMSWE` main @ `dfbe6e3` with the JAX NN work on `jax_physics` @
+`c2e6191` (`TODO-jax-nn.md` §0–9) **assumed merged**. All line references are to `jax_physics`
+@ `c2e6191` and will move slightly when it lands.
+
+**What was asked**
+- One plan covering TAO, rol-python (PyROL) and optax backends.
+- Backend-agnostic code in `dimswe/optimize_common.py`, plus one `dimswe/optimize_<backend>.py`
+  per backend: SciPy, TAO, PyROL and optax.
+- Support optimizing (1) initial conditions, (2) model coefficients and (3) NN parameters.
+- TAO and PyROL run in parallel. SciPy and optax can stay serial.
+
+**Decisions so far** (from the two earlier plans and from review)
+- Flat module names, as asked. PyROL's proposed package `dimswe/optimize/` is dropped (it was
+  PyROL open question 1).
+- PyROL uses Sandia's `rol-python` package (module `pyrol`), not the legacy `pyroltrilinos`.
+- No `dimswe/optimize.py` compatibility shim (decided in review).
+- Each backend accepts only its own native method names, with no SciPy aliases (decided in review).
+- On TAO, PyROL and optax, a bounded problem with an unbounded method raises an error rather than
+  switching to a bounded variant (`strict_bounds`, decided in review).
+- Inner product: `l2` everywhere in the first version, then L2 on field segments in Phase 5
+  (§3.7, decided in review).
+- TAO and PyROL stop on their own gradient and step tests; `ftol` is not emulated for them (decided
+  in review).
+- The default backend stays `scipy` (decided in review).
+- Multi-stage runs (for example optax Adam, then TAO `bntr`) are a workflow feature (§8.1, decided
+  in review).
+- `rol-python` and `optax` are installed only in dedicated CI jobs (§10, decided in review).
+- The `ic-field` target gets bounds on IC components, for example h ≥ 0 (§8.2, decided in review).
+- optax defaults to `adam` (decided in review).
+- optax also offers Shampoo (`optax-shampoo`) and SOAP (`SOAP_JAX`) for the network weights, as
+  optional, experimental methods (§7.6, requested in review).
+- A new workflow target, `coeffs+ic-field`, trains an IC field together with model coefficients and
+  NN weights (§8.3, decided in review).
+- The steady Tikhonov term uses an L2 norm on DG0 field coefficients (§8.4, decided in review).
+- TAO and PyROL share one reduced-vector layout on a PETSc `Vec` (§3). PyROL therefore needs
+  neither a Firedrake-`Function`-backed vector class nor `PartitionedVector` (a change from the
+  PyROL plan, explained in §5.1).
+- **What "serial" means for SciPy and optax.** Neither backend supports *distributed* controls on
+  more than one rank. Both keep working on N ranks when every control is replicated: model
+  coefficients, NN weights, IC parameters and steady R constants. In that case every rank runs
+  the same optimizer redundantly while the PDE solves stay domain-decomposed, which is exactly
+  what SciPy does today.
+
+---
+
+## 0. Summary
+
+```
+dimswe/optimize_common.py   new: everything backend-neutral (moved out of optimize.py), plus the shared pieces of §3
+dimswe/optimize_scipy.py    git mv of optimize.py, trimmed to the SciPy layer
+dimswe/optimize_tao.py      new: PETSc TAO              (parallel; no new dependency)
+dimswe/optimize_pyrol.py    new: rol-python / PyROL     (parallel; optional extra `pyrol`)
+dimswe/optimize_optax.py    new: optax                  (serial; optional extra `optax`, needs JAX)
+```
+
+- **Most of `optimize.py` is not SciPy code.** Of its 1,645 lines, the SciPy-specific parts are the
+  method tables and `resolve_hessp_use` through `scipy_options` (`:659-760`), `run_scipy_minimize`
+  (`:815-884`) and `ReducedProblem.scipy_bounds` (`:363-371`). Everything else is the
+  backend-neutral adjoint layer: trajectories, objectives, `ReducedProblem`,
+  `ParametricInitialCondition`, `taylor_test` (`:761`), the checkpoint logic (`:794-813`), and the
+  time-dependent and steady drivers.
+- **Which controls each backend can run on N > 1 ranks:**
+
+| control | storage after the JAX NN work | layout | SciPy | optax | TAO | PyROL |
+|---|---|---|---|---|---|---|
+| (2) model coefficients (`coeffs`) | scalar R components of the mixed `coeff` space | replicated | yes | yes | yes | yes |
+| (3) NN weights (`coeffs`, network blocks) | one `VectorFunctionSpace(mesh,'R',0,dim=nθ)` Function per network (`dimswe/ml/weights.py`) | replicated; gradient summed over ranks by `ParameterGradient` | yes | yes | yes | yes |
+| (1a) IC parameters (`ic-params`) | R-space Functions (`ParametricInitialCondition`) | replicated | yes | yes | yes | yes |
+| (1b) IC field (`ic-field` / `ics`) | `(nblocks, local_x_size)` rank-local arrays | **distributed** | serial only | serial only | **yes** | **yes** |
+| steady R constants | R | replicated | yes | yes | yes | yes |
+| steady DG0 fields | DG0 Function | **distributed** | serial only | serial only | **yes** | **yes** |
+| combinations, e.g. `coeffs+ics` | concatenated | mixed | serial only | serial only | **yes** | **yes** |
+
+  The parallel speed-up is in the PDE solves, which use about 0.85, 2.1 and 2.8 s per forward,
+  adjoint and HVP call (`TODO-hvp.md:63`); optimizer linear algebra is negligible. What TAO and
+  PyROL add is that jobs with field controls, including an IC field trained together with NN
+  weights, can use those parallel solves at all.
+- **What each new backend brings:**
+  - **TAO:** no new dependency (PETSc ships with Firedrake). Bounded Newton methods that use HVPs
+    (BNLS, BNTR, BNTL); in SciPy only trust-constr combines bounds with HVPs.
+  - **PyROL:** Lin-More (bounds plus HVPs), L-Secant-B, Newton-Krylov, and later a mass-weighted
+    inner product (§3.7).
+  - **optax:** the standard first-order NN training methods (Adam, AdamW, RMSProp, SGD with
+    momentum), learning-rate schedules, gradient clipping, and different optimizers per
+    parameter group (for example Adam on the weights and a smaller rate on the scalar
+    coefficients), plus an L-BFGS with a zoom line search. Optionally it also brings the
+    Kronecker-factored preconditioned methods Shampoo (`optax-shampoo`) and SOAP (`SOAP_JAX`) for
+    the network weights (§7.6).
+- **HVPs everywhere they are consumed.** Since `TODO-jax-nn.md` §8, `reduced_problem` always passes
+  `full_hessp`, network weights included (`optimize.py:993-998`). TAO's and PyROL's Newton methods
+  can therefore train network weights. optax uses no HVPs, Shampoo and SOAP included.
+- **Not verified here.** Firedrake isn't installed in this workspace, so nothing has been run. I
+  read the sources on `jax_physics` and the APIs from these references:
+  - petsc4py 3.26 (TAO);
+  - the `rol-python` `2026.11.9.dev1945` wheel (checked when the PyROL plan was drafted);
+  - the optax documentation (latest);
+  - the `optax-shampoo` PyPI page and the `SOAP_JAX` README.
+
+  Every runtime assumption is collected in the Phase 0 spikes (§9).
+
+## 1. Baseline: the optimizer after the JAX NN work
+
+```
+driver.optimize(...)                    _ODEConstrainedOptimization.optimize :1000-1030
+                                        SteadyStateConstrainedOptimization.optimize :1631-1645
+  └─ run_scipy_minimize(problem, ...)   :815-884
+       ├─ problem.scipy_bounds()                      :363-371
+       ├─ resolve_hessp_use(method, ...)              :679, using HESSP_METHODS etc. :659-666
+       ├─ report() closure: cached_fun/cached_jac → callback(it, x_full, f, gnorm)   :834-852
+       ├─ scipy_options(method, ...)                  :728
+       ├─ sp.optimize.minimize(problem.fun, z0, jac=, hessp=, bounds=, callback=)
+       └─ res.problem_nfev/njev/nhvp, res.hessp_used; prints (every rank); problem.to_full(res.x)
+```
+
+**Reduced problem.** `ReducedProblem` (`:257-370`) maps the optimizer vector to the full vector,
+z = x[free]/scale[free], with the reduced Hessian `S Pᵀ H P S`. Its `fun`/`jac` memo compares
+points with `np.array_equal` (`:306,315,353,359`). That check is **per rank**, which can deadlock
+once controls are distributed (§3.3).
+
+**`reduced_problem(opt_type=...)`** (`:954-998`):
+- `coeffs`: the parameter vector `[scalar coefficients, network weights]`
+  (`model.get_coeff_size()`, then `get_network_weights()` / `get_network_weight_names()`,
+  `dynamics.py:458-570`). The weights are unbounded with scale 1.
+- `ics`: all blocks' initial states.
+- `coeffs+ics`: both.
+- `ic-params`: through `ic_map`.
+
+**Steady state** (`:1492-1645`): elliptic coefficients, as R constants or DG0 fields. The steady
+memo is at `:1585-1586`.
+
+**Workflow** (`workflows/optimize_params.py`):
+
+| what | where |
+|---|---|
+| `DEFAULT_OPTIMIZER` (includes `weight_decay`) | `:59-` |
+| mirror tables | `:108-116` |
+| `validate_optimizer_spec` | `:179` |
+| `append_network_weights` | `:612` |
+| `initial_gradient_report` (per-network norms) | `:659` |
+| `optimizer_gtol`: relative = `gtol * grad_max` | `:701-709` |
+| `optimizer_summary` | `:733` |
+| `run_job` | `:757`; ic-field serial guard `:762-765` |
+| `write_network_weights` | `:897` |
+
+- Steady: `workflows/steady_state.py`, with the serial guard at `:272-276`.
+- `workflows/learned.check_learned_optimizer` (`:149`) now only checks `weight_decay`. The
+  weight-decay wrapper sits around the full-space functions of the `ReducedProblem`, so it is
+  backend-neutral.
+
+**The three targets asked for, as the workflow exposes them today:**
+1. **Initial conditions:** `ic-field` (opt_type `ics`, distributed) and `ic-params` (replicated).
+2. **Model coefficients:** `coeffs`, the named coefficients in `parameters:`.
+3. **NN parameters:** also `coeffs`. The trained networks' weights follow the named coefficients,
+   `networks.<block>.fixed` freezes a network through `free_mask`, and a weights-only job (no named
+   coefficients) is allowed.
+
+The plan keeps these targets and adds `coeffs+ic-field`, which trains all three together (§8.3).
+It also adds bounds on IC components for the IC-field targets (§8.2). Underneath, the backend layer
+now knows the parts of the vector by kind (`coeffs`, `weights:<block>`, `ic:<block>`, `ic-params`,
+`steady-R`, `steady-field`), so every backend can lay them out, report on them and, for optax,
+optimize them differently (§3.2).
+
+## 2. Rename and extract (Phase 1, no behaviour change)
+
+1. `git mv dimswe/optimize.py dimswe/optimize_scipy.py`, so history follows the SciPy layer.
+2. Move everything except `:659-760`, `:815-884` and `scipy_bounds` into
+   `dimswe/optimize_common.py`. Blame survives with `git blame -C -C`. `taylor_test` and the
+   checkpoint helpers (`:761-813`) sit between the SciPy blocks but are neutral, so they move too.
+3. `optimize_scipy.py` imports what it needs from `optimize_common`. The drivers in
+   `optimize_common` reach the backends through a lazy dispatcher (§3.5), so there is no import
+   cycle.
+4. Update the import sites. There is **no** `optimize.py` shim (decided in review, open question 1).
+   - `dimswe/__init__.py:29`: `from .optimize import *` → `from .optimize_common import *` and
+     `from .optimize_scipy import *`. The other backends are never imported at package import
+     time.
+   - `workflows/optimize_params.py`, `workflows/steady_state.py`, `workflows/losses.py`,
+     `workflows/README.md`, `dimswe/models.py`.
+   - Tests, all found by `git grep -l "dimswe.optimize\b\|from dimswe.optimize"` on `jax_physics`:
+     - `tests/gradient_helpers.py`;
+     - integration: `test_elliptic_coefficients_solve.py`, `test_learned_components_mpi.py`,
+       `test_optimization_workflows.py`, `test_optimizer_end_to_end.py`, `test_profile_hvp.py`;
+     - unit: `test_ic_map_cache.py`, `test_neural_hamiltonian.py`, `test_neural_physics.py`,
+       `test_optimize_gradients.py`, `test_optimize_hvp.py`, `test_optimize_hvp_storage.py`,
+       `test_optimize_without_coefficients.py`, `test_optimizer_methods.py`,
+       `test_parameter_plumbing.py`, `test_persistent_assembly.py`,
+       `test_persistent_projection.py`, `test_reduced_problem_hvp.py`, `test_stage_checkpoint.py`,
+       `test_workflow_optimizer_tables.py`.
+   - The text test `tests/integration/test_optimization_workflows.py:208` reads
+     `dimswe/optimize.py`. Point it at `optimize_common.py`.
+   - Docstring and comment paths: `numpy_helpers.py`, `advection_initial_conditions.py`,
+     `workflows/opt_helpers.py`, `README.md`, `docs/hessian_vector_products.md` (including §29,
+     network weights), `docs/hvp_performance_plan.md`, `docs/sphinx/theory/neural_operators.md`,
+     `HANDOFF-hvp-opt.md`, `TODO-*.md`.
+   - `docs/sphinx/api/index.rst`: list the five modules.
+   - Leave `ode_adjoint/ode_optimize.py` alone; it is a legacy copy.
+5. Run the full suite on both CI images (release and Firedrake `main`). It must pass unchanged
+   before any new code is written.
+
+## 3. Shared pieces in `optimize_common.py` (Phase 2)
+
+Each piece is used by at least two backends. The SciPy backend is re-expressed on top of them, and
+its existing tests confirm nothing changed.
+
+### 3.1 `MethodTable`
+A frozen dataclass of capabilities per backend.
+
+| field | `SCIPY_METHODS` | `TAO_METHODS` | `PYROL_METHODS` | `OPTAX_METHODS` |
+|---|---|---|---|---|
+| `backend` | `'scipy'` | `'tao'` | `'pyrol'` | `'optax'` |
+| `normalize` | `str.upper` | `str.lower` | `str.lower` | `str.lower` |
+| `known` | the 15 `minimize` methods | `lmvm, blmvm, bqnls, bqnkls, bqnktr, cg, bncg, nls, ntr, ntl, bnls, bntr, bntl` (+ `tron` if Phase 0 passes) | `lbfgs, newton-krylov, trust-region, cg` | `sgd, adam, adamw, rmsprop, lbfgs`, plus `shampoo`, `soap` when their packages import (§7.6) |
+| `hessp` | `NEWTON-CG, TRUST-NCG, TRUST-KRYLOV, TRUST-CONSTR` | `nls, ntr, ntl, bnls, bntr, bntl` (`tron`) | `newton-krylov, trust-region` | none |
+| `hessp_required` | `TRUST-NCG, TRUST-KRYLOV` | same as `hessp` | `newton-krylov` (`trust-region` falls back to a secant model) | none |
+| `bounded` | as `:664` | `blmvm, bqnls, bqnkls, bqnktr, bncg, bnls, bntr, bntl` (`tron`) | `lbfgs, newton-krylov, trust-region` | `sgd, adam, adamw, rmsprop, shampoo, soap` (by projection, §7.3) |
+| `gradient_required` | as `:666` | all | all | all |
+| `strict_bounds` | `False` (legacy: warn and ignore) | `True` | `True` | `True` |
+| `distributed` | `False` | `True` | `True` | `False` |
+| `gtol_norm` | `'max'` (L-BFGS-B's projected max-norm) | `'l2'` | `'l2'` | `'l2'` |
+| `default_method(bounded)` | `L-BFGS-B` | `blmvm` / `lmvm` | `lbfgs` | `adam` (decided in review) |
+
+- `strict_bounds`: a bounded problem with an unbounded method raises, because the solver would
+  otherwise ignore the bounds silently.
+- `resolve_hessp_use(method, use_hessp, use_jacobian, has_hessp, has_bounds, table=SCIPY_METHODS)`
+  keeps its body, reads the sets from `table`, and adds the `strict_bounds` branch. The same
+  `table=` argument goes on `method_uses_hessp` and `method_supports_bounds`.
+- `optimize_scipy` keeps its module constants (`HESSP_METHODS`, `BOUNDED_METHODS`, ...), derived
+  from `SCIPY_METHODS`, because tests import them.
+
+### 3.2 Vector layout: `Segment`s and global reductions in `ReducedProblem`
+
+- New constructor arguments:
+  - `comm`, the mesh communicator (default `COMM_SELF`);
+  - `segments`, a list of `Segment(name, kind, local_size, distributed)` in full-vector order.
+    The default is one replicated segment, which is today's behaviour.
+- `reduced_problem` (`:954-998`) sets the segments from the model:
+
+| opt_type | segments |
+|---|---|
+| `coeffs` | `coeffs` (size `get_coeff_size()`, replicated, omitted if 0), then one `weights:<name>` per network (replicated) |
+| `ics` | one `ic:<b>` per block (`local_x_size`, distributed) |
+| `coeffs+ics` | both, in that order |
+| `ic-params` | `ic-params` (replicated) |
+
+  Steady `reduced_problem` (`:1619`) gets one segment per coefficient block, in
+  `coefficients.flatten` order: R constants replicated, DG0 fields distributed.
+- The problem derives per-segment free counts (`free_mask` is rank-local for distributed segments).
+  From them it offers:
+  - `global_dot`, `global_norm` and `global_max_abs`: replicated parts are counted once,
+    distributed parts are summed with `allreduce`;
+  - `segment_slices(z)` and `segment_norms(g)`, which give the History and
+    `initial_gradient_report` their per-network norms without index bookkeeping in the workflow.
+- `reduced_bounds()` returns `(lb, ub)` in reduced variables, or None. `optimize_scipy.scipy_bounds`
+  wraps it in `sp.optimize.Bounds`; TAO, PyROL and optax consume the arrays.
+- `require_layout_supported(problem, table)` raises a clear error when `table.distributed` is
+  False, a segment is distributed and `comm.size > 1`. This moves the workflow's serial guards into
+  the library (§8).
+- `check_replicated(z)` is a debug check: an `allreduce(MAX)` of the differences in the replicated
+  parts. It is enabled in the MPI tests and by `DIMSWE_CHECK_REPLICATED=1`, and catches a missed
+  reduction (for example a weight gradient that isn't summed).
+- `taylor_test` (`:761`) uses `problem.global_dot`.
+
+### 3.3 Collective memo
+`fun`, `jac`, `cached_fun` and `cached_jac` compare points with `np.array_equal`
+(`:306,315,353,359`). When any segment is distributed and `comm.size > 1`, that check is reduced
+with `allreduce(LAND)`, as `_checkpoint_matches` (`:1082-1097`) already does. Otherwise ranks could
+disagree on a cache hit, and some would enter a collective forward solve while others skip it,
+which deadlocks. Apply the same fix to the steady memo (`:1585-1586`).
+
+Add a two-slot variant as an option: the accepted point plus the latest trial. PyROL's
+`update(type=Revert)` and TAO's line-search backtracking then avoid a repeated forward solve.
+Measure the gain in Phase 3b.
+
+### 3.4 `IterationReporter` and `finish_result`
+- `IterationReporter(problem, callback)` is the `report` closure of `run_scipy_minimize`
+  (`:834-852`) as a class.
+  - `report(iteration, z, f=None, gnorm=None)` uses `cached_fun`/`cached_jac` when they hit, and
+    otherwise the backend's own `f`/`gnorm`.
+  - gnorm is `problem.global_norm(g)`.
+  - It drops a repeated iteration number, so a backend that reports iteration 0 itself doesn't
+    produce a duplicate row.
+- `finish_result(res, problem, backend, hessp_used, verbose)`:
+  - attaches `problem_nfev/njev/nhvp`, `hessp_used` and the new `backend`;
+  - prints the summary block (`:872-879`) on **rank 0 only**; today it prints on every rank.
+  - Guard the rank-local `verbose` prints in `jac`/`hessp` (`:1222-1231, 1443, 1464`) the same
+    way, and make them print global norms.
+
+### 3.5 `run_minimize` and the backend registry
+- `BACKENDS = {'scipy': ..., 'tao': ..., 'pyrol': ..., 'optax': ...}` maps each name to a
+  `(module, function, MethodTable)` triple, imported lazily. `available_backends()` reports which
+  optional imports work.
+- `run_minimize(problem, backend='scipy', **kwargs)` checks `require_layout_supported`, then
+  dispatches.
+- Both drivers' `optimize()` gain `backend='scipy'` and `backend_options=None`, and call
+  `run_minimize`. `test_optimizer_methods.py`'s stand-in `self` keeps working, because only
+  `self.verbose` is read.
+- Every `run_<backend>_minimize` has **the same signature** and returns `(x_full, OptimizeResult)`:
+
+  `(problem, method, use_jacobian, gtol, ftol, maxiter, callback, return_result, verbose, use_hessp, use_bounds, xtol, backend_options)`
+
+### 3.6 `ReducedVecMap`: the reduced vector as a PETSc `Vec` (TAO and PyROL)
+This was `TaoVectorMap` in the TAO plan. It lives in common because PyROL uses it too; petsc4py is
+always present with Firedrake.
+
+- The `Vec` lives on `problem.comm`. Its local part on each rank holds the free entries of the
+  distributed segments, and **on rank 0 only**, the free entries of the replicated segments
+  (coefficients, NN weights, IC parameters). A replicated entry then counts once in every PETSc
+  dot product and norm.
+  - Distributed `dat.data` holds owned dofs only (`numpy_helpers.py`), so the local sizes add up to
+    the true global size.
+- Precomputed index arrays give three operations:
+  - `to_vec(z, vec)`;
+  - `from_vec(vec) -> z`: distributed parts are copied locally, and the replicated parts are
+    broadcast from rank 0 with `comm.Bcast`. With nθ ≈ 10³–10⁴ that is at most tens of kB per
+    evaluation, negligible next to a PDE solve.
+  - `bounds_vecs(lb, ub)`: ±inf become `±PETSc.INFINITY`.
+- Serial runs, and runs with replicated segments only, use the same code: rank 0 holds the whole
+  `Vec`.
+- Every TAO and PyROL callback is collective, so all ranks enter `fun`/`jac`/`hessp` together.
+
+### 3.7 `RieszMap` (Phase 5, optional)
+An inner product per segment, on the reduced `Vec`:
+- l2 (identity) for replicated segments, which are scalars and network weights;
+- optionally L2 (the mass matrix) for distributed field segments that have no free mask and a
+  uniform scale. `ic-field` has neither, by validation. The inverse reuses
+  `assembly.shared_mass_solver` (`MassSolver`).
+
+PyROL uses it in `dot`/`dual()`. TAO uses it through `setGradientNorm` and `setLMVMH0`. The first
+version uses `l2` everywhere, which matches SciPy; L2 on field segments comes in Phase 5 (decided in
+review, open question 4).
+
+### 3.8 Stopping helpers
+- `ftol_reached(f_prev, f, ftol)` is L-BFGS-B's rule, (f_prev − f)/max(|f_prev|, |f|, 1) ≤ ftol.
+  Only optax uses it (`lbfgs`, through `stalled` with patience 1). TAO and PyROL don't emulate
+  `ftol`; they stop on their own gradient and step tests (decided in review, open question 5).
+- `stalled(history, ftol, patience)` is for non-monotone methods (optax's first-order methods): it
+  stops when the best f hasn't improved by relative `ftol` for `patience` iterations.
+- `projected_gradient_norm(z, g, lb, ub)` = `‖z − P(z − g)‖`, used where the backend doesn't report
+  one (optax).
+
+## 4. TAO backend (`optimize_tao.py`, Phase 3a; parallel)
+
+### 4.1 Callbacks
+- `tao.setObjective(obj)` and `tao.setObjectiveGradient(objgrad)`, where `objgrad(tao, x, g)` =
+  `z = vmap.from_vec(x)`; `f = problem.fun(z)`; `to_vec(problem.jac(z), g)`; `return f`.
+- **Hessian:** a shell Mat, `PETSc.Mat().createPython(((nloc, N), (nloc, N)), ReducedHessian(problem, vmap), comm)`.
+  - `setHessian` stores the current z; `mult(mat, p, y)` = `to_vec(problem.hessp(z, from_vec(p)), y)`.
+  - It is set only when `resolve_hessp_use(..., table=TAO_METHODS)` returns True. Each Krylov
+    iteration costs one HVP, so `nhvp` keeps its meaning.
+  - The Newton KSP gets no matrix-based PC. TAO's default LMVM preconditioner for the BNK family
+    needs no matrix entries (Phase 0).
+- **Bounds:** `tao.setVariableBounds(vmap.bounds_vecs(*problem.reduced_bounds()))` when `use_bounds`.
+- **Initial point:** `tao.setSolution(to_vec(problem.z0))`.
+
+### 4.2 Options
+- `tao.setType(method)`, then DIMSWE's defaults: `setTolerances(gatol=gtol, grtol=0, gttol=0)` and
+  `setMaximumIterations(maxiter)`.
+- Then `backend_options['options']`: a nested dict flattened with
+  `assembly.flatten_solver_parameters`, inserted under a unique prefix `dimswe_tao_<n>_` and read
+  with `setFromOptions()`, so user options override the defaults. This is how to set things like
+  `tao_bnk_ksp_type`, `tao_ls_type` or `tao_lmvm_mat_lmvm_num_vecs`.
+  - Remove the inserted options after the solve, as `MassSolver` does with its prefixes.
+- With `verbose`, add `tao_monitor`. PETSc prints on rank 0 only.
+
+### 4.3 Monitor, stopping and result
+- `tao.setMonitor(monitor)`: read `its, f, gnorm, cnorm, xdiff, reason = tao.getSolutionStatus()`,
+  then call `reporter.report(its, from_vec(tao.getSolution()), f, gnorm)`.
+  - Phase 0: check that TAO calls the monitor at `its = 0`. If it doesn't, pre-report as SciPy
+    does.
+- **ftol:** not used. TAO stops on its own gradient and step tests only, so the monitor only
+  reports and never sets a converged reason. A non-default `ftol` gets a rank-0 warning (§8).
+- **xtol:** TAO's own step tolerance (`steptol`, `TAO_CONVERGED_STEPTOL`), accepted for every type
+  and set through the options prefix. Check the option key in Phase 0.
+- **gtol:** `gatol` tests the 2-norm of the (projected) gradient (`gtol_norm = 'l2'`, §8).
+- **Result:** `OptimizeResult(x, fun, nit, success=reason>0, status=int(reason), message=<ConvergedReason name>)`,
+  plus `tao_type` and `tao_reason`, then `finish_result(..., backend='tao')`.
+- Destroy the Tao, the Vecs and the shell Mat at the end.
+
+### 4.4 Methods
+
+| TAO type | bounds | HVPs | closest SciPy method |
+|---|---|---|---|
+| `lmvm` | no | no | BFGS / L-BFGS-B without bounds |
+| `blmvm` | yes | no | L-BFGS-B (**default when bounded**) |
+| `bqnls`, `bqnkls`, `bqnktr` | yes | no (LMVM model) | — |
+| `cg` / `bncg` | no / yes | no | CG |
+| `nls` | no | required | Newton-CG |
+| `ntr`, `ntl` | no | required | trust-ncg / trust-krylov |
+| `bnls`, `bntr`, `bntl` | yes | required | trust-constr (but bounds-native) |
+| `tron` | yes | required | — (only if Phase 0 shows it works with a shell Hessian) |
+
+Left out: derivative-free and least-squares types (`nm`, `pounders`, `brgn`), constrained types
+(`almm`, `ipm`, `pdipm`), `gpcg` and `owlqn`.
+
+## 5. PyROL backend (`optimize_pyrol.py`, Phase 3b; parallel)
+
+### 5.1 Vector: `ReducedPetscVector(pyrol.Vector)` on the shared `ReducedVecMap`
+The PyROL plan wrapped Firedrake `Function`s, with a `PartitionedVector` for composite controls. It
+never said how free masks and scaling apply: the free subset of an R space isn't a `Function`.
+Building PyROL on the same reduced `Vec` as TAO avoids that, removes `PartitionedVector`, and leaves
+one parallel layout to test.
+
+| method | implementation | communication |
+|---|---|---|
+| `plus`, `axpy`, `scale`, `set`, `zero`, `setScalar` | PETSc Vec operations | none |
+| `clone` | `vec.duplicate()` | none |
+| `dot`, `norm` | `VecDot` / `VecNorm` (l2), or through the `RieszMap` (§3.7) | allreduce |
+| `dual()` | self (l2), or the cached Riesz image | none |
+| `dimension`, `basis` | global size; `setValue` on the owning rank | collective |
+| `applyUnary`, `applyBinary` | numpy on `getArray()` | none |
+| `reduce` | numpy on the local part, then `allreduce` with the matching op | allreduce |
+| `randomize` | seeded per rank | none |
+
+- **`ReducedVecBounds(pyrol.Bounds)`** overrides `project`, `projectInterior`, both
+  `prune{Upper,Lower}Active` overloads and `isFeasible`, with numpy on the local arrays.
+  `Elementwise::Min/Max` are not bound to Python, so stock `Bounds` would fall back to a per-entry
+  Python loop.
+
+### 5.2 Objective adapter
+`PyROLObjective(pyrol.Objective)` wraps `ReducedProblem`:
+- `value`, `gradient` and `hessVec` go through `vmap.from_vec` / `to_vec`;
+- `update(x, type, iter)` drives the two-slot memo (§3.3);
+- `tol` is ignored, since derivatives are exact.
+
+### 5.3 Methods and `ParameterList`
+
+| DIMSWE name | without bounds | with bounds | HVPs |
+|---|---|---|---|
+| `lbfgs` (default) | line search + LBFGS secant | L-Secant-B (or projected quasi-Newton) | no |
+| `newton-krylov` | line-search Newton-Krylov (CG) | TypeB Newton-Krylov | required |
+| `trust-region` | truncated CG | Lin-More | yes, or a secant model when `use_hessp: false` |
+| `cg` | nonlinear CG | — (error) | no |
+
+How the existing options map:
+- `maxiter` → `Status Test/Iteration Limit`
+- `gtol` → `Gradient Tolerance`. Relative tolerances are pre-multiplied by `grad_norm` in the
+  workflow, as for TAO (§8), so `Use Relative Tolerances` stays false and the two parallel
+  backends mean the same thing by `gtol`.
+- `xtol` → `Step Tolerance`
+- `ftol` → not used; ROL stops on its gradient and step tests (warning as for TAO, §8)
+- L-BFGS memory → `General/Secant/Maximum Storage: 10`
+- anything else → `backend_options['parameters']` (a nested dict) or `parameter_file` (YAML),
+  merged on top
+
+Check the key paths in Phase 0.
+
+### 5.4 Run, callback and result
+1. Build a `pyrol.Problem`, with `ReducedVecBounds` when bounded. Optionally run `problem.check`
+   (collective; rank 0 prints).
+2. A `CallbackStatusTest(pyrol.StatusTest)` calls `reporter.report` before each iteration and
+   defers to ROL's own status test for stopping.
+3. `solve(getCout(), status, True)` on rank 0, and the stream-less overload on the other ranks.
+4. Build an `OptimizeResult` from `getAlgorithmState()`, add `backend='pyrol'` and the counters,
+   then call `finish_result`.
+
+ROL runs SPMD: every reduction goes through the vector's global `dot`/`norm`/`reduce`, so every
+rank sees identical scalars and takes the same branch. Results are reproducible at a fixed rank
+count; serial and N-rank runs agree only to round-off.
+
+## 6. Where NN weights need care (all backends)
+
+- **Size and layout.** nθ is about 10³ (the plumbing tests) and grows with `hidden`. The weights are
+  replicated (`get_weights` reads `dat.global_data` on every rank), and `ParameterGradient` sums the
+  gradient over ranks. So they are just one more replicated segment per network: on rank 0 in the
+  TAO/PyROL `Vec`, and identical on every rank for SciPy and optax. `check_replicated` (§3.2) guards
+  that invariant in the MPI tests.
+- **Scaling.** The weights have scale 1 and no bounds. They are in the same reduced vector as
+  coefficients, which have per-coefficient scales, so quasi-Newton methods see one vector with
+  mixed scaling. optax can treat the two groups separately (§7.2). For the others, the existing
+  `parameters.<name>.scale` is the knob.
+- **Weight decay.** `optimizer.weight_decay` (λ/2 ‖θ − θ0‖², `workflows/learned.py`) wraps the
+  full-space functions, so it works unchanged on every backend. optax's `adamw` decoupled decay is
+  a different regularizer: it pulls towards 0 in scaled variables, not towards θ0. Validation
+  rejects `adamw` with a nonzero `optimizer.weight_decay`, and the docs explain the difference.
+- **HVPs.** Available for weights since `TODO-jax-nn.md` §8, so TAO `bnls/bntr/nls/ntr` and PyROL
+  `newton-krylov/trust-region` train networks. Cost grows with nθ (`TODO-jax-nn.md` §10).
+- **Outputs.** History's `<block>.weights_norm` / `.weights_change` columns, the per-network
+  initial-gradient norms and `write_network_weights` all read `x_full` from the callback and the
+  result. They don't depend on the backend, and they can use `segment_norms` in place of
+  hand-computed slices.
+- **JAX threads.** XLA's CPU threads against MPI ranks (`XLA_FLAGS`, `getting_started.md`). This
+  matters most for TAO/PyROL runs on many ranks, and for optax, which uses JAX in the optimizer
+  itself.
+
+## 7. optax backend (`optimize_optax.py`, Phase 3c; serial)
+
+### 7.1 Imports and precision
+- optax is imported lazily. The import enables `jax_enable_x64`, as `dimswe.ml.jax_setup.import_jax`
+  does; x64 is process-global and is already on whenever learned components are loaded.
+- Use a separate import check with its own message naming the `optax` extra. Don't reuse
+  `import_jax`: its error is about Firedrake `main` and the learned-component gate, which the optax
+  backend doesn't need. It runs on analytic models on the Firedrake release too.
+- `require_layout_supported` refuses distributed segments on more than one rank.
+
+### 7.2 Parameters as a pytree
+- z is presented to optax as a dict keyed by segment name: `{'coeffs': ..., 'weights:<block>': ...,
+  'ic:<b>': ..., 'ic-params': ...}`, built from the segment layout (one `jnp.asarray` slice per
+  segment; float64).
+- With `backend_options['partition']` set, the optimizer is
+  `optax.partition({label: transform, ...}, param_labels)`, where each segment's label is its kind
+  (`coeffs`, `weights`, `ic`, `ic-params`) or its name. For example: Adam with `1e-3` on the
+  weights, and Adam with `1e-4` on the scalar coefficients. Fixed entries are already removed by
+  `free_mask`, so nothing needs to be frozen inside optax.
+- Optional chain pieces: `clip_by_global_norm(clip_norm)` before the method, and a learning-rate
+  schedule from `optax.schedules` (`{name, kwargs}`).
+
+### 7.3 Loop
+```
+z ← z0 (projected onto the bounds if bounded); state ← opt.init(tree(z))
+for k = 0 … maxiter:
+    f, g = problem.fun(z), problem.jac(z)         # memoized; one forward + one adjoint
+    reporter.report(k, z, f, ‖g‖)
+    stop if projected_gradient_norm ≤ gtol, or stalled(…, ftol, patience), or step norm ≤ xtol
+    updates, state = opt.update(tree(g), state, tree(z), **extra)
+    z ← apply_updates(z, updates); if bounded: z ← projection_box(z, lb, ub)
+```
+- **Bounds:** `sgd/adam/adamw/rmsprop` use `optax.projections.projection_box` after every step
+  (projected gradient methods). `lbfgs` with bounds raises (`strict_bounds`); use SciPy L-BFGS-B or
+  TAO `blmvm`. Like Newton-CG today, the `coeffs` target therefore needs `use_bounds: false` with
+  optax `lbfgs`.
+- **Stopping:** `gtol` on the (projected) gradient 2-norm. `ftol` through `stalled` with
+  `patience` (default 20 for first-order methods, 1 for `lbfgs`, where it reduces to
+  `ftol_reached`), because Adam and SGD aren't monotone.
+- **Result:** first-order methods return the **best** iterate seen (lowest f), and the last iterate
+  is recorded as `x_last`. `lbfgs` returns the last. The result gets `nit`, `success`, a
+  stop-reason `message` and `optax_method`, then `finish_result(..., backend='optax',
+  hessp_used=False)`.
+
+### 7.4 `lbfgs`: the objective as a JAX function
+optax's `lbfgs` and `scale_by_zoom_linesearch` need `value`, `grad` and `value_fn` in
+`update(...)`. `optax.value_and_grad_from_state` expects `value_fn` to be differentiable with
+`jax.value_and_grad`. The Firedrake objective isn't, so wrap it:
+- `jax_objective(problem)` is a `jax.custom_vjp` function. Its primal is
+  `jax.pure_callback(problem.fun, ShapeDtypeStruct((), float64), z)`, and its backward pass is
+  `pure_callback(problem.jac)` times the cotangent.
+- The memo makes repeated calls at the same point free, which matters because `pure_callback`
+  may be called more than once per point. The objective is deterministic in z, so it qualifies as
+  "pure".
+- Reuse the value and gradient from the line-search state with `value_and_grad_from_state`.
+- Phase 0 checks that this works eagerly and inside the line search's loop, and counts
+  forward/adjoint evaluations per iteration against SciPy L-BFGS-B on the quadratic problem. If it
+  doesn't work, drop `lbfgs` from the optax table; SciPy and TAO already cover L-BFGS.
+
+### 7.5 Methods
+
+| name | optax | bounds | notes |
+|---|---|---|---|
+| `adam` (default) | `optax.adam(lr, b1, b2, eps)` | projection | standard NN training |
+| `adamw` | `optax.adamw(lr, ..., weight_decay)` | projection | not with `optimizer.weight_decay` (§6) |
+| `rmsprop` | `optax.rmsprop(lr, ...)` | projection | |
+| `sgd` | `optax.sgd(lr, momentum, nesterov)` | projection | |
+| `lbfgs` | `optax.lbfgs(memory_size=10)` with the zoom line search | no | needs §7.4 |
+| `shampoo` | distributed Shampoo from `optax-shampoo`, on the weights | projection | optional, §7.6 |
+| `soap` | `soap_jax.soap`, on the weights | projection | optional, §7.6 |
+
+Method keyword arguments come from `backend_options['kwargs']`. The learning rate is in **reduced,
+scaled variables** (z = x/scale); the docs and the examples say so.
+
+### 7.6 Shampoo and SOAP (optional, for network weights)
+Both keep running statistics of the gradient as Kronecker factors, one pair per weight matrix, and
+precondition with them. SOAP runs Adam in the eigenbasis of Shampoo's preconditioner. They are
+"second order" only in that loose sense: they use no Hessian and no HVPs, so `hessp` stays empty for
+optax, and they cost one forward and one adjoint per iteration, like Adam.
+
+- **Packages.** Both are lazy, optional imports behind a new extra, separate from `optax`:
+  - **Shampoo:** `optax-shampoo` on PyPI. It is the Google Research distributed Shampoo (Apache-2.0),
+    and its last release is 0.0.6 from October 2022, marked alpha, with one maintainer.
+  - **SOAP:** `SOAP_JAX` (MIT), an unofficial port of the PyTorch reference implementation. It is not
+    on PyPI, so it is installed from git, pinned to a commit. Its 2026-01-09 update changed the
+    optimizer's results (a fix to stale EMA updates), so pin a commit after that fix and record it.
+  - Neither page documents the full API, so Phase 0 confirms the import names, the signatures, and
+    that each returns an optax `GradientTransformation`.
+  - `pyproject.toml`: `optax-precond = ["optax-shampoo==0.0.6", "soap-jax @ git+https://github.com/haydn-jones/SOAP_JAX@<commit>"]`.
+    A direct git reference can't go into a package published on PyPI. If DIMSWE is published, SOAP
+    moves to a vendored copy (below).
+  - If a package doesn't import, its method is missing from `OPTAX_METHODS.known`, and validation
+    names the extra to install.
+- **Weights in their layer shapes.** Kronecker factors need the weight *matrices*. On a flat 1-D
+  vector, Shampoo reduces to a diagonal method, and SOAP (with `precondition_1d: false`) to plain
+  Adam. So for these two methods, each `weights:<block>` segment of the pytree (§7.2) is unflattened
+  into the network's own parameter pytree (layer matrices and biases). That needs two small additions
+  to the JAX NN code:
+  - a public `PointwiseNetwork.unravel` (today the private `_unravel`, `dimswe/ml/networks.py:105`);
+  - `Dynamics.get_networks()`, in the same order as `get_network_weights()`.
+
+  This works because a network segment is all-or-nothing in `free_mask` (`networks.<block>.fixed`)
+  and has scale 1, so the free reduced entries are θ itself. A partially fixed network is rejected
+  for these methods.
+- **Other segments.** Coefficients, IC parameters and IC fields have no matrix structure, and a dense
+  Kronecker factor of an IC field would be n² in size. By default, these two methods therefore apply
+  only to `weights` labels, through `optax.partition`, and every other segment gets `adam` with the
+  same learning rate. `backend_options['partition']` overrides that as usual. A job with no trained
+  network is rejected for `shampoo`/`soap`.
+- **Defaults and options.**
+  - SOAP's `weight_decay` defaults to **0** in DIMSWE (the package default is 0.01). A nonzero value
+    is decoupled decay towards 0, with the same rule as `adamw`: it can't be combined with
+    `optimizer.weight_decay` (§6).
+  - Shampoo's preconditioner settings (block size, preconditioning steps, grafting, statistics
+    precision) go through `backend_options['kwargs']`, along with SOAP's `precondition_frequency` and
+    `precondition_1d`.
+  - Both packages are written for float32/bfloat16 training at scale. Under DIMSWE's x64, Phase 0
+    checks that they run in float64, with no silent downcast in the matrix root or the
+    eigendecomposition.
+- **Stopping and result.** As for the other first-order optax methods: projected-gradient `gtol`,
+  `stalled` with patience, the best iterate returned.
+- **Cost.** The networks are small (for example `hidden: [32, 32]`), so the factors are at most a few
+  32×32 matrices per layer. Optimizer cost stays negligible next to a PDE solve.
+- **Expectations.** Both methods were tuned for stochastic mini-batch training of large models.
+  DIMSWE's losses are deterministic and full-batch, and their benefit there is unknown. They are
+  added as experimental methods and judged by a `compare_optimizers.py` run on the NN Hamiltonian twin
+  against `adam`, L-BFGS-B and TAO `bntr`.
+- **Fallback.** If `optax-shampoo` doesn't import with current JAX/optax (it is from 2022 and may
+  pull old `flax`/`chex` APIs), vendor a pinned copy of the upstream `distributed_shampoo.py` under
+  `dimswe/third_party/` with its license and a note of the upstream commit, or drop `shampoo` and keep
+  `soap`.
+
+## 8. Workflows and config (Phase 4)
+
+- **`DEFAULT_OPTIMIZER`** (`optimize_params.py:59`) gains:
+
+  ```yaml
+  backend: scipy            # scipy | tao | pyrol | optax
+  method: null              # resolved per backend by default_method, then written to optimize.cfg/result.yaml
+  inner_product: l2         # tao/pyrol: l2 | auto (L2 on field segments, Phase 5)
+  tao:   {options: {}}
+  pyrol: {parameters: {}, parameter_file: null, check: false}
+  optax: {learning_rate: 1.0e-3, schedule: null, clip_norm: null, kwargs: {}, partition: null, patience: null}
+  ```
+  Existing configs that name no backend still record `L-BFGS-B`.
+- **Mirror tables** (`:108-116`): restructure into `METHOD_TABLES = {"scipy": ..., "tao": ...,
+  "pyrol": ..., "optax": ...}`, including `distributed` and `gtol_norm`. They still can't import
+  `dimswe` without Firedrake, so they stay a mirror. `tests/unit/test_workflow_optimizer_tables.py`
+  checks all four against the runtime tables (skipping the ones whose import fails).
+- **`validate_optimizer_spec`** (`:179`):
+  - checks `backend`;
+  - validates `method`, `use_hessp`, bounds and `xtol` against that backend's table, with strict
+    bounds for the new backends;
+  - warns (rank 0) when `ftol` differs from the default under `tao` or `pyrol`, which stop on their
+    gradient and step tests only, and records `ftol: null` in `result.yaml` for them;
+  - rejects a non-empty section for a backend other than the selected one, `adamw` with
+    `weight_decay`, `optax.partition` labels that match no segment, and unknown schedule names.
+  - The agreement test (`test_workflow_validation_agrees_with_runtime_checks`) loops over every
+    backend.
+- **`optimizer_gtol`** (`:701-709`) becomes backend-aware. With `tolerance: relative`, it multiplies
+  `gtol` by `grad_max` when `gtol_norm == 'max'` (SciPy, as today) and by `grad_norm` (the global
+  2-norm) otherwise. `initial_gradient_report` (`:659`) computes both through
+  `problem.global_norm` / `global_max_abs`, and the per-network norms through `segment_norms`.
+- **Serial guards:** `run_job :762-765` and `steady_state.py:272-276` become
+  `if not METHOD_TABLES[backend]["distributed"] and ...`, with a message naming `tao`/`pyrol`. The
+  library check (§3.2) backs them up. Also:
+  - update the text test `test_ic_field_target_is_guarded_to_serial`;
+  - `run_taylor_test` (`:641`) drops its "ic-field only runs in serial" note;
+  - `SteadyStateJob.summarize_values` (`steady_state.py:250`) reports global min/mean/max;
+  - check that `optimal_ic.h5` and `optimal_coefficients.h5` are written collectively.
+- **Pass-through:** `run_job` and `run_steady_job` pass `backend` and `backend_options`.
+  `result.yaml` records `backend` and the resolved method.
+- **`compare_optimizers.py`:** a `backend` column; labels `<optimization>/<backend>:<method>`.
+- **New examples** in `workflows/examples/`, one per target and backend family:
+
+| target | file | backend / method |
+|---|---|---|
+| coefficients | `optimize_coeff_tao.cfg` | tao `blmvm` |
+| coefficients | `optimize_coeff_pyrol_linmore.cfg` | pyrol `trust-region` (Lin-More) |
+| IC field (parallel) | `optimize_ic_field_tao.cfg`, `optimize_ic_field_pyrol.cfg` | `lmvm` / `lbfgs`, run with `bash workflows/optimize_params.sh 4 ...` |
+| NN weights | `optimize_nn_hamiltonian_optax_adam.cfg` | optax `adam`, partitioned rates for weights vs `residual_scale` |
+| NN weights | `optimize_nn_hamiltonian_tao_bntr.cfg` | tao `bntr` (bounded Newton with HVPs in the weights) |
+| steady | `optimize_elliptic_tao_bntr.cfg` | tao `bntr` |
+
+  The NN examples differ from `optimize_nn_hamiltonian.cfg` only in name and optimizer section, so
+  `compare_optimizers.sh` can run all of them.
+- **`pyproject.toml`:** `pyrol = ["rol-python==<tested dev version>"]`,
+  `optax = ["jax", "optax>=<tested>"]` and `optax-precond` (§7.6). TAO needs nothing.
+- **Example:** `optimize_nn_hamiltonian_optax_soap.cfg` (SOAP on the weights, Adam on
+  `residual_scale`), for the `compare_optimizers.sh` run of §7.6.
+
+### 8.1 Multi-stage runs (Phase 4b)
+A job can chain optimizers on the same problem, for example an optax Adam warm-up on the network
+weights followed by TAO `bntr` to polish (decided in review, open question 11).
+
+```yaml
+optimizer:
+  gtol: 1.0e-6              # top-level keys are the defaults for every stage
+  tolerance: relative
+  stages:
+    - {backend: optax, method: adam, maxiter: 200, optax: {learning_rate: 1.0e-3}}
+    - {backend: tao, method: bntr, maxiter: 50}
+```
+
+- **Semantics.** Each stage is a full optimizer spec: the top-level `optimizer` keys merged with the
+  stage's own. Stages run in order on **one** `ReducedProblem`, and each starts where the previous
+  one stopped. Without `stages`, a job is a single stage, exactly as today.
+- **Library.** `run_minimize_stages(problem, stages, callback, ...)` in `optimize_common` loops over
+  `run_minimize`. Between stages it calls `problem.restart(z)`, which sets `z0` and keeps the memo,
+  so the first evaluation of the next stage is free. It returns `(x_full, OptimizeResult)`, where
+  the result describes the last stage and adds `stages`: one entry per stage with backend, method,
+  `nit`, success, message, wall time, and the stage's increments of `nfev/njev/nhvp`.
+  `problem_nfev/njev/nhvp` are the totals.
+- **Callback and History.** Iteration numbers continue across stages, so History has one row
+  sequence plus a `stage` column. Each stage's iteration 0 is the previous stage's last point, and
+  is not repeated (the `IterationReporter` drops it).
+- **Tolerances.** A relative `gtol` refers to the job's initial gradient (`initial_gradient_report`),
+  converted per stage with that stage's `gtol_norm`. So "relative to the start" means the same thing
+  in every stage. Every stage runs even if an earlier one converged; a converged later stage stops
+  after one memoized evaluation.
+- **Validation.** Each merged stage goes through `validate_optimizer_spec` for its own backend.
+  Rejected:
+  - an empty `stages` list, nested `stages`, or unknown keys in a stage;
+  - a stage whose backend can't take the problem's layout (for example an optax stage in an
+    `ic-field` job on more than one rank). This is checked for every stage before the job starts,
+    so a run never fails halfway.
+- **Outputs.** `result.yaml` gets a `stages` list. Network weights are also written after each stage
+  (`weights/stage<k>__<block>.npz`), next to the initial and optimal files.
+  `compare_optimizers.py` labels chained runs `<optimization>/<backend>:<method>+<backend>:<method>`.
+- **Example:** `optimize_nn_hamiltonian_adam_then_bntr.cfg` (optax `adam`, then TAO `bntr`), next to
+  the single-stage NN examples, so `compare_optimizers.sh` compares chained and single-optimizer runs.
+
+### 8.2 Bounds on initial-condition components (Phase 4c)
+Bounded solves now run in parallel (TAO, PyROL), so the IC-field targets get bounds per state
+component, for example a nonnegative depth or nonnegative moisture (decided in review, open
+question 8).
+
+```yaml
+target: ic-field            # or coeffs+ic-field (§8.3)
+ic_bounds:
+  h:  [0.0, null]           # [lower, upper] per state variable; null = unbounded
+  Qv: [0.0, null]
+```
+
+- **Building the bounds.** A helper `ic_component_slices(model)` in `optimize_common` gives each state
+  variable's dof range in the flattened rank-local IC array, in the order
+  `create_flattened_numpy_arr_from_mixed_function` uses (the `subfunctions` order). The workflow turns
+  `ic_bounds` into full-length `(lb, ub)` arrays, repeated for every data block, and passes them to
+  `reduced_problem(..., opt_type='ics' | 'coeffs+ics', bounds=...)`. Components that aren't listed
+  are unbounded.
+- **What a dof bound guarantees.** The bounds act on dofs. That bounds the field pointwise only where
+  the basis is positive: P0, P1/Q1 Lagrange, and Bernstein coefficients. For higher-order nodal
+  spaces, the dofs can be nonnegative while the function dips below zero between nodes. The docs say
+  so. After the optimization, the job reports the existing `<dens>_cellmin` diagnostic
+  (`dimswe/positivity.py`) for each bounded density, so a violation shows up.
+- **Method rules.** With `ic_bounds`, the IC-field targets count as bounded (`target_has_bounds`), so
+  the usual rules apply:
+  - SciPy L-BFGS-B / trust-constr, in serial;
+  - TAO `blmvm`, `bnls`, `bntr`, ..., and PyROL `lbfgs` / `trust-region`, in parallel;
+  - optax first-order methods, by projection;
+  - unbounded methods raise (`strict_bounds`).
+- **Feasible start.** A guess outside the bounds is projected onto them, with a rank-0 warning that
+  gives the number of dofs moved. `result.yaml` records that number.
+- **Validation:**
+  - names must be state variables of the model;
+  - `lower < upper`;
+  - the key is only allowed with `ic-field` and `coeffs+ic-field`. `ic-params` still rejects bounds;
+    use `scale` there, as today.
+- **Example:** `optimize_ic_field_tao_bounded.cfg` (TAO `blmvm`, h ≥ 0, run on 4 ranks).
+
+### 8.3 `coeffs+ic-field` target: initial state, coefficients and NN weights together (Phase 4d)
+A new workflow target on the existing opt_type `coeffs+ics` (decided in review, open question 10).
+The reduced vector is `[coefficients, network weights, IC blocks]`, which is exactly the segment
+order of §3.2. It is the main parallel use case for TAO and PyROL.
+
+- **Spec.**
+  - `parameters:` takes both kinds of entries. Coefficient paths are optimized as in `coeffs` (bounds,
+    scale, fixed). `initial-conditions.*` paths only seed the IC guess, as in `ic-field` (no
+    bounds/scale/fixed).
+  - `networks.<block>` works as in `coeffs`: trained by default, `fixed: true` to freeze.
+  - `ic_bounds` (§8.2) applies to the IC part.
+  - `window.start_index` must be 0, as for the other IC targets.
+  - At least one free coefficient or trained network is required; otherwise use `ic-field`.
+- **Problem.** `build_problem` concatenates the `coeffs` arrays, including `append_network_weights`,
+  with the `ic-field` arrays (initial values, scale, free mask, bounds). It calls
+  `reduced_problem(initial, opt_type='coeffs+ics', bounds=..., scaling_factors=..., free_mask=...)`.
+  The gradient and `full_hessp('coeffs+ics')` already split at `get_parameter_size()`
+  (`TODO-jax-nn.md` §8), so the optimizer layer needs no changes beyond the segments.
+- **Backends.** The vector has a distributed part, so SciPy and optax are serial only here (the
+  layout check of §3.2). TAO and PyROL run it on any number of ranks. optax `partition` labels can
+  give the IC field, the weights and the coefficients separate learning rates. Multi-stage runs
+  (§8.1) work unchanged.
+- **Outputs.**
+  - the `coeffs` outputs: optimal coefficients, History columns, `weights/` files and
+    `<block>.weights_file` in the cfgs;
+  - the `ic-field` outputs: `optimal_ic.h5`, and the IC parameters that seeded the guess;
+  - `validate.py` re-applies both: the optimal coefficients and weights, and `optimal_ic.h5` as the
+    initial state.
+  - `initial_gradient_report` gives the norms per segment (coefficients, each network, IC field)
+    through `segment_norms`.
+- **Validation.** `validate_target_and_losses`, `normalize_parameter_specs`, `check_spec_against_truth`
+  and `target_has_bounds` learn the new target. The serial guard covers it like `ic-field`.
+- **Example:** `optimize_nn_hamiltonian_ic_field_tao.cfg`, the NN Hamiltonian teacher twin with a
+  perturbed initial state, TAO `blmvm`, run with `bash workflows/optimize_params.sh 4 ...`.
+
+### 8.4 Steady Tikhonov term: L2 norm on DG0 fields (part of Phase 4)
+Today the steady regularization is `0.5 · regularization · ‖m − m_ref‖²` over the raw dof vector
+(`SteadyStateConstrainedOptimization._regularization_value`, `optimize.py:1558-1563`, with matching
+gradient and HVP terms in `jac`/`hessp`). For DG0 field coefficients that weights every cell
+equally whatever its size, so the term depends on the mesh. As decided in review (open question 12):
+
+- DG0 field blocks use `0.5 · regularization · ∫ (m − m_ref)² dx`. The DG0 mass is diagonal: the
+  cell volumes, assembled once as `assemble(TestFunction(V_DG0) * dx)`. The value is then a weighted
+  local sum plus one `allreduce`, the gradient is `regularization · M (m − m_ref)`, and the HVP is
+  `regularization · M v`.
+- R-constant blocks keep the plain l2 term, so scalar-coefficient jobs don't change.
+- The blocks come from the steady segments of §3.2 (R replicated, DG0 distributed), in
+  `coefficients.flatten` order.
+- **Behaviour change:** steady jobs with DG0 fields and nonzero `regularization` give different
+  results. The docs and `workflows/README.md` say so; the affected steady tests update their
+  expected values, and a new test checks that the term converges under mesh refinement.
+
+## 9. Phase 0 spikes (in the project's Firedrake `main` environment)
+
+**TAO**
+1. The petsc4py version, and that the listed types exist.
+2. A shell Hessian with `nls`, `ntr`, `bnls`, `bntr`, and whether BNK/TRON need
+   `-tao_subset_type` with a shell Mat.
+3. Whether the monitor is called at `its = 0`.
+4. The option key for TAO's step tolerance (`steptol`), and that it stops the solve.
+5. How infinite bounds are represented.
+6. The ConvergedReason names.
+
+**PyROL**
+1. `checkVector` on `ReducedPetscVector` (serial and 2 ranks).
+2. The overridden `Bounds` methods are called from Lin-More and L-Secant-B.
+3. The ParameterList key paths.
+4. The silent solve on ranks other than 0.
+5. The `AlgorithmState` attributes.
+6. Any per-entry elementwise hot spots that remain.
+
+**optax**
+1. Imports with x64.
+2. `adam` and `lbfgs` on the quadratic `ReducedProblem` from `test_optimizer_methods.py`.
+3. The `pure_callback` + `custom_vjp` objective inside the zoom line search, with evaluation counts
+   (§7.4).
+4. `optax.partition` on the segment dict.
+5. `projection_box` with ±inf.
+6. `optax-shampoo` and `SOAP_JAX` with the project's JAX/optax: their import names and signatures,
+   that each returns a `GradientTransformation`, float64 throughout, and a run on a two-layer MLP
+   pytree.
+
+**Shared**
+1. R-space `dat.data` (coefficients) and vector-R `dat.global_data` (weights) are replicated on
+   every rank.
+2. The collective memo with a point that differs on one rank only.
+
+## 10. Testing
+
+- **Refactor safety net (Phases 1–2):** the existing suite passes with only import-path edits, on
+  both CI images.
+- **Shared unit tests:**
+  - `MethodTable` and `resolve_hessp_use` over all four tables, including the strict-bounds errors;
+  - segments, global reductions, `segment_norms` and `check_replicated` with fake comms;
+  - `ReducedVecMap` round trips for replicated, distributed and mixed segments with free masks;
+  - `IterationReporter` with no duplicate rows;
+  - `ftol_reached` / `stalled`.
+- **Per backend, on the quadratic problem** (with and without bounds and scaling): x* to 1e-8
+  (optax first-order methods: to the stopping tolerance), `hessp_used`, counters, result fields,
+  callback rows from iteration 0, ftol stopping (SciPy, optax) or ftol ignored with a warning
+  (TAO, PyROL), and option overrides.
+  - TAO: `lmvm, blmvm, cg, bncg, nls, ntr, bnls, bntr`.
+  - PyROL (`importorskip("pyrol")`): every method, `checkVector`, the bounds against a numpy
+    reference.
+  - optax (`importorskip("optax")`): every method, partitioned learning rates, projection, best
+    iterate, and `adamw` + `weight_decay` rejected.
+  - Shampoo/SOAP (`importorskip` on each package), on a quadratic in a two-layer MLP parameter
+    pytree: convergence; layer shapes restored from the flat segment; non-weight segments routed to
+    `adam`; SOAP `weight_decay` defaults to 0; rejected with no trained network or a partially fixed
+    one; a missing package gives an error naming `optax-precond`.
+- **Targets × backends (integration, through `optimize_params`):**
+
+| target | SciPy | TAO | PyROL | optax |
+|---|---|---|---|---|
+| coefficients (`coeffs`) | existing | `blmvm` vs L-BFGS-B: same optimum | `lbfgs` | `adam` (bounded, projection) |
+| NN weights (teacher twin, weights only) | existing | `lmvm` and `bntr` (`nhvp > 0`) | `trust-region` | `adam`, `soap`, `shampoo`, and `lbfgs` if Phase 0 passes |
+| coefficients + weights (`residual_scale`, weights) | existing | `blmvm` | `lbfgs` | partitioned `adam` |
+| `ic-params` | existing | `nls` vs Newton-CG | `newton-krylov` | `adam` |
+| `ic-field` | existing | `lmvm` | `lbfgs` | `adam` |
+| steady | existing | `bntr` vs trust-constr | `trust-region` | — |
+
+  Parity is by final loss and optimum to the optimizer tolerance, not iteration by iteration: the
+  stopping rules differ (2-norm vs max-norm `gtol`, no `ftol` test on TAO/PyROL).
+- **Multi-stage runs (§8.1):**
+  - unit, on the quadratic problem: optax `adam` then SciPy L-BFGS-B, and `adam` then TAO `lmvm`,
+    reach x*; iteration numbers continue with no repeated row; the per-stage counter increments add
+    up to the totals; `restart` keeps the memo (no extra evaluation at a stage boundary);
+  - validation: an empty list, nested stages, unknown stage keys, and a stage whose backend can't
+    take the layout are all rejected before the job starts;
+  - integration: the NN teacher twin with `adam` then `bntr` (`nhvp > 0` in the second stage only),
+    with `result.yaml` `stages` and per-stage weights files;
+  - MPI: `adam` then `bntr` on NN weights on 2 ranks, with identical weights on every rank.
+- **IC bounds (§8.2):**
+  - unit: `ic_component_slices` against the mixed-space layout, with several blocks; bounds arrays
+    from `ic_bounds`; projection of an infeasible guess; validation errors;
+  - integration: an `ic-field` twin with a lower bound set above the truth on one component, so
+    the bound is active. Every bounded dof stays within bounds, and the projected gradient is small
+    (a KKT check). Run with SciPy L-BFGS-B (serial) and TAO `blmvm`;
+  - MPI: the same with TAO and PyROL on 2 ranks against a serial reference.
+- **`coeffs+ic-field` (§8.3):**
+  - unit: spec validation for the mixed parameter kinds and the new target; array concatenation
+    and the segment order;
+  - integration: the NN teacher twin with a perturbed initial state. The loss decreases, and the
+    coefficients, the weights and the IC field all change. Outputs as listed in §8.3, and
+    `validate.py` reproduces the optimal run;
+  - MPI: TAO and PyROL on 2 ranks against a serial SciPy reference (final loss rtol about 1e-6),
+    and SciPy/optax on 2 ranks raise the layout error.
+- **Steady Tikhonov (§8.4):** gradient and HVP Taylor tests with the L2 term on a DG0 field; the
+  regularization value converges under mesh refinement; R-constant jobs are unchanged.
+- **MPI** (`@pytest.mark.mpi`, `mpiexec -n 2 pytest -m mpi`, `OPENBLAS_NUM_THREADS=1`):
+  - `ic-field` with TAO and with PyROL on 2 ranks against a serial reference: final loss rtol
+    about 1e-6, and the field's global L2 difference;
+  - NN weights with TAO and PyROL on 2 ranks (extending `test_learned_components_mpi.py`):
+    identical weights and loss on every rank, and `check_replicated` passes;
+  - coefficients with every backend, including SciPy and optax running redundantly: identical x on
+    every rank;
+  - a steady DG0 field with TAO;
+  - SciPy and optax with `ic-field` on 2 ranks raise the layout error;
+  - the collective-memo test with a point that differs on one rank only.
+- **CI:** TAO tests run in every job. `rol-python` and `optax` (with `optax-precond` in the optax
+  job) are installed only in **dedicated**
+  Firedrake-`main` jobs, one per backend, each running that backend's unit, integration and MPI
+  tests (decided in review, open question 7). Every other job has neither installed and skips
+  those tests through `importorskip`, which also checks that the skips work.
+
+## 11. Docs
+- `docs/sphinx/theory/optimization.md`: a "Backends" section covering:
+  - the capability table (§0);
+  - the stopping-rule differences (2-norm vs max-norm `gtol`, no `ftol` on TAO/PyROL so `gtol` and
+    `maxiter` do the stopping there, best iterate for optax);
+  - parallel field controls with TAO/PyROL;
+  - optax learning rates in scaled variables, and partitioning;
+  - a rewritten "Parallel runs" section.
+- `docs/sphinx/theory/neural_operators.md` (training section): which backend to use for networks
+  (optax Adam for warm starts and many weights, L-BFGS for polishing, TAO/PyROL Newton with
+  weight HVPs), weight decay vs `adamw`, and chaining them with `stages` (§8.1).
+- `docs/sphinx/api/index.rst`: the five modules, plus `pyrol` and `optax` in
+  `autodoc_mock_imports`. Change "with ``scipy.optimize``" to name all four backends.
+- `workflows/README.md`: the `coeffs+ic-field` target, `ic_bounds` (and what dof bounds guarantee),
+  and the steady L2 regularization change.
+- `README.md`, `workflows/README.md` (the `backend` key, `stages`, the MPI column, the new examples), and the
+  path references listed in §2.
+
+## 12. Phases and effort
+
+| Phase | Work | Effort |
+|---|---|---|
+| 0. Spikes | §9, all three backends plus the shared checks | 1.5–2 d |
+| 1. Rename + extract | §2; suite passes on both images | 1 d |
+| 2. Shared pieces | §3.1–3.6 and 3.8; SciPy re-expressed on them | 2 d |
+| 3a. TAO | §4; quadratic tests | 2 d |
+| 3b. PyROL | §5 (vector on the shared map, bounds, adapter, ParameterList, status test); quadratic tests | 2–3 d |
+| 3c. optax | §7.1–7.5; quadratic tests | 1.5–2 d |
+| 3d. Shampoo and SOAP | §7.6: optional imports, layer-shaped weights, default partition, tests, comparison example | 1 d |
+| 4. Workflows | §8 for all backends; examples; integration matrix | 2 d |
+| 4b. Multi-stage runs | §8.1: `run_minimize_stages`, `restart`, validation, History/result.yaml, example, tests | 1 d |
+| 4c. IC bounds | §8.2: `ic_component_slices`, `ic_bounds`, projection, cellmin report, example, tests | 1 d |
+| 4d. `coeffs+ic-field` target | §8.3: spec, problem assembly, outputs, `validate.py`, example, tests | 1.5 d |
+| 4e. Steady Tikhonov L2 | §8.4, including updated steady tests | 0.5 d |
+| 5. Riesz map (optional) | §3.7 for TAO and PyROL; mesh-independence check on `ic-field` | 1 d |
+| 6. MPI tests, CI, docs | §10 MPI and CI, §11 | 1.5–2 d |
+
+**Total: about 18.5–21 days** (19.5–22 with Phase 5). For comparison, the two earlier plans came to
+14.5–20 days for TAO and PyROL alone, with the shared refactor counted twice and without optax,
+multi-stage runs, IC bounds, the combined target, the steady L2 term or Shampoo/SOAP.
+
+- Phases 4b–4e need Phase 4, but not each other. 4c should land before 4d, so the combined target
+  gets IC bounds from the start.
+- Phases 3a, 3b and 3c are independent once Phase 2 is done, and can be worked on in parallel. 3d
+  follows 3c.
+- **Recommended order:** TAO first. It has no new dependency, and it establishes the parallel
+  layout and the MPI tests that PyROL then reuses. optax next, because it is small and
+  self-contained. PyROL last, because its dependency is a dev release.
+
+**Risks**
+- *Shell-Hessian support in TAO's bounded Newton types.* Mitigated by the spike; `tron` stays
+  optional.
+- *PyROL.* PyPI has only `.dev` releases and the bound API is generated, so it may change (pin the
+  version tested). Overriding overloaded C++ virtuals from Python is fragile. ROL prints on every
+  rank unless silenced.
+- *optax `lbfgs`* depends on the `pure_callback` wrapper inside the line search. It is optional:
+  the table can drop it.
+- *Shampoo/SOAP packages.* `optax-shampoo` has had no release since 2022, and `SOAP_JAX` is an
+  unofficial git-only port whose results changed in January 2026. Both are pinned, optional, and
+  have a fallback (vendoring, or dropping the method). Their benefit on full-batch PDE-constrained
+  losses is unproven, so they stay experimental until the comparison run shows otherwise.
+- *Stopping behaviour differs* between backends, so iteration counts won't match. Documented, and
+  compared by final loss.
+- *Deadlocks* from any rank-local check left in the problem layer. Mitigated by the collective
+  memo, `check_replicated` and the MPI tests.
+- *Option leakage* between TAO solves. Mitigated by unique prefixes, removed after each solve.
+- *Thread oversubscription* from OpenBLAS and XLA against MPI ranks. Documented with environment
+  variables, and set in CI.
+
+## Open questions (all resolved in review)
+1. ~~Keep a temporary `dimswe/optimize.py` shim that re-exports from the new modules, for scripts
+   outside the repo?~~ Resolved in review: no shim.
+2. ~~Native method names only, per backend, or also SciPy aliases (`L-BFGS-B` → `blmvm` / `lbfgs`,
+   `Newton-CG` → `nls` / `newton-krylov`)?~~ Resolved in review: native method names only, with no
+   aliases.
+3. ~~A bounded problem with an unbounded method on TAO/PyROL/optax: raise an error, or switch to
+   the bounded variant automatically?~~ Resolved in review: raise an error (`strict_bounds`, §3.1).
+4. ~~Inner product: `l2` everywhere in the first version, with L2 on field segments in Phase 5? Or
+   make `auto` the default for PyROL, as its plan proposed?~~ Resolved in review: `l2` everywhere
+   at first, then L2 on field segments in Phase 5.
+5. ~~Emulate `ftol` on TAO and PyROL, or rely on their gradient and step tests only?~~ Resolved in
+   review: rely on their own gradient and step tests; no `ftol` emulation.
+6. ~~Should the default backend stay `scipy`?~~ Resolved in review: yes.
+7. ~~CI: install `rol-python` and `optax` in every Firedrake-`main` job, or only in dedicated
+   jobs?~~ Resolved in review: dedicated jobs only (§10).
+8. ~~Add IC bounds (for example h ≥ 0) now that bounded parallel solves are possible?~~ Resolved in
+   review: yes (§8.2).
+9. ~~optax default method: `adam` or `lbfgs`?~~ Resolved in review: `adam`.
+10. ~~Add a workflow target that trains an IC field together with model coefficients and NN
+    weights (opt_type `coeffs+ics` exists, but no workflow target uses it)?~~ Resolved in review:
+    yes, the `coeffs+ic-field` target (§8.3).
+11. ~~Multi-stage runs (for example optax Adam warm-up, then TAO `bntr`) as a workflow feature, or
+    leave that to chaining jobs through `weights_file`?~~ Resolved in review: a workflow feature
+    (§8.1).
+12. ~~Move the steady Tikhonov term to an L2 norm for DG0 fields (from the PyROL plan)?~~ Resolved
+    in review: yes (§8.4).
