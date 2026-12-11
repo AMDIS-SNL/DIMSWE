@@ -511,8 +511,8 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
     a small projected gradient (a KKT check). `optimize_ic_params_newton_cg.cfg` still runs unbounded.
 - **Spurious condensation:** one `threewayphysics` step on the double vortex. `Qc` stays 0 with
   `ζ = 0.01`, and the test records (without asserting) the cloud produced at `ζ = 0`, which documents the §2.4 effect.
-- **Discrete lake at rest** (integration, recorded rather than asserted): `vortexovertopography` with `Ro: 0`
-  for a few steps; the maximum `|v|` measures the topography imbalance of §10.
+- **Discrete lake at rest** (integration): `vortexovertopography` with `Ro: 0` for a few steps; asserted
+  since Phase 6 (§11).
 - **Short runs** (integration): each new case for a few steps with `tswe` (CF, LP, H1) and `mtswe`
   (CF with `threewayphysics`). No NaN, and energy is conserved to the usual tolerance for the
   conservative configurations. `galewsky` also runs on a channel mesh (`periodic_directions: [x]`) with
@@ -532,7 +532,7 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 | 3. Tests | **Done**; all tests pass in CI (`162e4aa` … `1ee1075`). §6, without the §4a tests: `tests/unit/test_tswe_initial_conditions.py`, `tests/unit/test_tswe_ic_params.py`, `tests/integration/test_tswe_initial_condition_runs.py`; thresholds pre-checked without Firedrake by `spikes/tswe_initial_conditions/check_phase3.py`. Found and fixed: the `isolatedvortices` mode perturbation jumped at the centre and the antipode (now a polynomial in the offsets); `thermal_pressure_force` failed on the constant depth of a λ = 0 vortex; a flat `vortexovertopography` bottom was a UFL `Zero`. First CI run (2026-12-10): test bugs fixed (`d044991`); and a **pre-existing NaN in every adjoint** with `|v·n| > 7.1 m/s`: UFL differentiates the default `tanh(v·n/1e-2)` upwind switch through `cosh`, which overflows. Fixed by clamping the argument to ±30, which leaves the forward model bit-identical (`fb6192a`, regression test in `test_dg_forms.py`). Second CI run: all pass except LP plane-wave convergence, which is first order (0.97). The test now expects that (see the LP note in §10) | 1–1.5 d |
 | 4. Docs, examples | **Done** (`7545c08`). §5: theory page `docs/sphinx/theory/tswe_test_cases.md`, the per-case key tables in `configuration.md`, the workflow README, the sweep example (with Phase 5). `sphinx-build -W` passes; it caught a malformed table in the `VortexOverTopography` docstring | 0.5–1 d |
 | 5. `ic-params` bounds | **Done** (`d2c3015`). §4a: `ParametricInitialCondition.default_bounds()`, workflow changes (`merge_ic_bounds`, `target_has_bounds` with the parameter specs, `check_initial_in_bounds`, `Job.ic_params_bounds`), examples, tests (the workflow logic runs without Firedrake and passes here), doc corrections. The moist root cfgs gain `subsaturation: 0.0`, since a strict sweep needs the key in its template | 0.75–1 d |
-| 6. Well-balanced CF and LP | **Implemented** (`0ee5212`), awaiting CI and the spike run; details in §11, "Implementation". §11: topography before the state in `MetriplecticDynamics.initialize`; `well_balanced_init` (h from the free surface minus the discrete `b`, S from the discrete h); the same rule in the `ic-params` map; tests; theory and configuration docs; a spike on thermal rest states | 1.5–2 d |
+| 6. Well-balanced CF and LP | **Implemented** (`0ee5212`), awaiting CI and the spike; see §11, "Implementation" | 1.5–2 d |
 | 7. β-plane | §9: `beta` key, per-case balance, tests, docs | 1.5 d |
 
 **Total: about 10.5–12.5 days** (7.5–9 for Phases 0–5).
@@ -725,28 +725,10 @@ key in `configuration.md`; the §10 finding marked resolved.
 
 **Effort:** 1.5–2 days.
 
-**Implementation (2026-12-11).** As designed, with these details and deviations:
-- `variables.well_balanced_expressions(varexpr, b)` returns the rebalanced expressions, and
-  `changes_with_balancing(varexpr)` says whether there is anything to rebalance (a depth and a
-  topography that is not a plain 0). Without topography nothing changes, solvers included.
-- `MetriplecticDynamics` reads the key (`well_balanced_init_enabled`, default true; a non-bool is an
-  error), initializes the Hamiltonian first, and projects the rebalanced expressions with direct solves
-  for `h` and the rescaled densities (`initial_expressions`, `initial_projection_parameters`;
-  `VariablesBase.initialize` takes per-variable solver options). It applies when the Hamiltonian has a
-  topography and the variables include `h` and `S`. `AdvDensH1Model` rejects `well_balanced_init: true`.
-- **Deviation:** the moisture densities `Qv`, `Qc`, `Qr` are rescaled like `S` (`WELL_BALANCED_DENSITIES`),
-  so uniform mixing ratios stay uniform and a saturated lake does not condense from the `O(P(B - b))`
-  depth change. Velocity, momentum and passive tracers are unchanged.
-- `Model.initial_state_expressions` and `Model.initial_projection_parameters` expose the rule to
-  `ParametricInitialCondition` (after `get_initial_expressions`) and to
-  `workflows/opt_helpers.project_initial_state`. They need the model initialized first (the Hamiltonian's
-  `topography_initialized` flag; otherwise a `RuntimeError`).
-- Tests: `tests/unit/test_well_balanced.py` as listed, with the thresholds relative where the plan had
-  absolute ones: balance relations to 1e-11 relative to the depth; after one direct-solve step the
-  balanced RMS speed is below 1e-6 of the unbalanced one; the depth change equals `P(B - b)` to 1e-8.
-  The integration lake test (`run_model`, default iterative aux solves) asserts at most 1e-6 m/s after 5
-  steps (as the flat lake) and at most 1e-2 of the unbalanced speed, which it records.
-- Spike: `spikes/well_balancing/spike_isobaric.py` measures the relative tendency of an isobaric rest
-  state (and of the unbalanced lake, for comparison) on CF and LP at 6, 12, 24 cells. Its results are
-  not in yet.
-
+**Implementation (2026-12-11, `0ee5212`).** As designed (`variables.well_balanced_expressions`,
+`MetriplecticDynamics.initial_expressions`, `Model.initial_state_expressions`, also used by
+`ParametricInitialCondition` and `opt_helpers.project_initial_state`; direct projections only when the
+expressions change). Deviation: `Qv`, `Qc`, `Qr` are rescaled like `S`, so uniform mixing ratios stay
+uniform. Test thresholds are relative: balance to 1e-11 of the depth; balanced speed after one LU step
+below 1e-6 of the unbalanced one; through `run_model` (iterative aux solves) at most 1e-6 m/s and 1e-2
+of the unbalanced speed. The isobaric spike (`spikes/well_balancing/spike_isobaric.py`) has not run yet.
