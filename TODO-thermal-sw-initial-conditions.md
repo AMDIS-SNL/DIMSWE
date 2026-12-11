@@ -707,18 +707,10 @@ operator is not exact for these. The spike measures the tendency of an isobaric 
 `s = s₀ (H0/h)²`) on CF and LP against its size, and the plan is updated with what it would take (a
 reconstruction of `B_S` or a different splitting of the diamond terms) if it is not small.
 
-**Tests.**
-- Unit (`tests/unit/test_well_balanced.py`), CF and LP, `vortexovertopography` with `Ro: 0` (seamount and
-  ridge; periodic, and a channel with essential walls):
-  - after `Model.initialize`, `h + P(b)` is constant and `S = s₀ h` to 1e-12;
-  - one forward step (direct solves) leaves the RMS speed at most 1e-10 m/s; with
-    `well_balanced_init: false` it is above 1e-6 m/s, which documents the old behaviour;
-  - with `B = 0` (double vortex) the initial state is identical with and without the option; with
-    topography and a vortex (`vortexovertopography`, TC5) the two differ by at most `‖P(B - b)‖`;
-  - `ParametricInitialCondition.forward` equals `Model.initialize` with the option on.
-- Integration: the Phase 3 lake-at-rest test becomes an assertion (at most 1e-10 m/s after 5 steps on CF
-  and LP), and energy is still conserved in the case × model matrix.
-- The spike above, recorded in `spikes/well_balancing/`.
+**Tests.** `tests/unit/test_well_balanced.py` (CF and LP; seamount and ridge; periodic and a walled
+channel): the balance relations, one step at rest against the unbalanced start, no change without
+topography, the depth change `P(B - b)`, the `ic-params` map against `Model.initialize`. The Phase 3
+lake-at-rest integration test becomes an assertion. Thresholds as implemented are below.
 
 **Docs.** A "well-balanced initialization" section on the Phase 4 theory page (the argument above); the
 key in `configuration.md`; the §10 finding marked resolved.
