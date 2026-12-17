@@ -965,6 +965,11 @@ Asked for:
     jitted functions are now shared by signature: per operator its `PointwiseKernels` (canonical,
     compared by identity), vmap `in_axes` and feature group (or weight uses), so they compile once
     per signature and input shape.
+    They are kept on the first operator's kernels, and a network's kernels on the network itself
+    (2026-12-17): module-level registries kept every model's compiled programs alive for the whole
+    process, so pytest-xdist workers building hundreds of learned models ran out of memory (CI's
+    main-image unit job was SIGKILLed after 51 minutes; a local worker crashed in
+    `test_hessp_with_network_weights`, which passes on its own).
   - **Persistent compilation cache** (`dimswe/ml/jax_setup.py`). On by default in
     `~/.cache/dimswe/jax` (`$XDG_CACHE_HOME`), `DIMSWE_JAX_COMPILATION_CACHE=<dir>` or `=0`; a
     directory already given to JAX wins. The minimum compile time to cache drops from JAX's 1 s

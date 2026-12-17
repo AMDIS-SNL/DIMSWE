@@ -105,8 +105,8 @@ def pointwise_operator(pointwise, point_space, n_features, out_shape=(), name="p
     return operator_factory(PointwiseKernels(pointwise, n_features, out_shape, name), point_space)
 
 
-# Kernels per (network, point space), so all operators of one network share compiled functions.
-_NETWORK_KERNELS = {}
+#: Attribute holding a network's PointwiseKernels on the network object itself (see network_operator).
+_NETWORK_KERNELS_ATTRIBUTE = '_dimswe_kernels'
 
 
 def network_operator(network, point_space, name=None):
@@ -121,11 +121,15 @@ def network_operator(network, point_space, name=None):
         callable taking ``(*features, weights)``, with network.n_inputs scalar features and a weights
         Function of shape (network.n_params,), and returning a PointwiseJaxOperator.
     """
-    key = (network, id(point_space))
-    if key not in _NETWORK_KERNELS:
-        _NETWORK_KERNELS[key] = PointwiseKernels(network, network.n_inputs, network.out_shape,
-                                                 name or type(network).__name__)
-    factory = operator_factory(_NETWORK_KERNELS[key], point_space)
+    # One kernels object per network instance, on every point space, so all operators of a model's
+    # network share compiled functions. It is kept on the network (a frozen dataclass, hence
+    # object.__setattr__), not in a module-level dict: a dict kept every network's kernels and their
+    # compiled XLA programs alive for the whole process, which ran test workers out of memory.
+    kernels = getattr(network, _NETWORK_KERNELS_ATTRIBUTE, None)
+    if kernels is None:
+        kernels = PointwiseKernels(network, network.n_inputs, network.out_shape, name or type(network).__name__)
+        object.__setattr__(network, _NETWORK_KERNELS_ATTRIBUTE, kernels)
+    factory = operator_factory(kernels, point_space)
 
     def build(*operands):
         """Check the operands against the network, then build the operator."""
@@ -308,27 +312,38 @@ class PointwiseJaxOperator(JaxOperator):
         return dot(jacobian, direction)
 
 
-#: Jitted fused evaluations and pullbacks, by signature (see shared_jit).
-_SHARED_JITS = {}
+#: Attribute holding the shared jitted functions on the first kernels of their signature (shared_jit).
+_SHARED_JITS_ATTRIBUTE = '_dimswe_shared_jits'
 
 
-def shared_jit(signature, make):
-    """Return the jitted function for a signature, created by make() on first use.
+def shared_jit(specs, kind, make):
+    """Return the jitted function of a fused evaluation or pullback, created by make() on first use.
 
-    A signature lists, per operator, its PointwiseKernels (canonical objects, cached by the
-    kernels that derive them, so equal operators have the same one), its vmap in_axes and how
-    the evaluation uses it. Forms that differ only in their operands, such as the same residual
-    at every RK stage or in every LieSplit substep, then share one jitted function, which JAX
-    traces and compiles once per input shape instead of once per form. Each compilation takes
+    specs lists, per operator, its PointwiseKernels (canonical objects, cached by the kernels that
+    derive them, so equal operators have the same one), its vmap in_axes and how the function uses
+    it; kind is 'fused' or 'pullback'. Forms that differ only in their operands, such as the same
+    residual at every RK stage or in every LieSplit substep, then share one jitted function, which
+    JAX traces and compiles once per input shape instead of once per form. Each compilation takes
     0.1-0.5 s (plans/jax-nn-plan.md section 10). Kernels are compared by identity.
 
+    The functions are kept on the first operator's kernels, so they live as long as the model's
+    kernels do and are freed with them (a module-level registry kept every model's compiled
+    programs alive and ran test workers out of memory).
+
     Args:
-        signature: hashable description of the function.
+        specs: tuple of (kernels, in_axes, use) per operator, at least one.
+        kind: 'fused' or 'pullback'.
         make: builds the jitted function.
     """
-    function = _SHARED_JITS.get(signature)
+    owner = specs[0][0]
+    registry = getattr(owner, _SHARED_JITS_ATTRIBUTE, None)
+    if registry is None:
+        registry = {}
+        setattr(owner, _SHARED_JITS_ATTRIBUTE, registry)
+    signature = (kind, specs)
+    function = registry.get(signature)
     if function is None:
-        function = _SHARED_JITS[signature] = make()
+        function = registry[signature] = make()
     return function
 
 
@@ -381,7 +396,7 @@ class FusedEvaluation:
                                  for (kernels, in_axes, group), vector in zip(specs, vectors))
                 return jax.jit(fused)
 
-            self._function = shared_jit(('fused', specs), make)
+            self._function = shared_jit(specs, 'fused', make)
         return self._function
 
     def compute(self):
@@ -564,7 +579,7 @@ class ParameterGradient:
                     return result
                 return jax.jit(jax.grad(total))
 
-            self._pullback = shared_jit(('pullback', specs), make)
+            self._pullback = shared_jit(specs, 'pullback', make)
         return self._pullback
 
     def compute(self):

@@ -282,6 +282,35 @@ def test_fused_evaluations_of_equal_structure_share_one_jitted_function(s):
     assert gradients[0]._pullback_function() is gradients[1]._pullback_function()
 
 
+def test_compiled_functions_live_on_the_model_not_in_module_registries(s):
+    """A network's kernels are kept on the network, the fused functions on the kernels.
+
+    They used to sit in module-level registries for the whole process, so a pytest-xdist worker
+    that built hundreds of learned models kept every compiled XLA program and was killed for lack
+    of memory. Kept on the model's own objects, they are freed with the model.
+    """
+    import dimswe.ml.pointwise_operator as pointwise_operator
+    from dimswe.ml.networks import MLP
+    from dimswe.ml.pointwise_operator import FusedEvaluation, network_operator
+
+    assert not hasattr(pointwise_operator, '_NETWORK_KERNELS')
+    assert not hasattr(pointwise_operator, '_SHARED_JITS')
+    network = MLP(n_inputs=2, hidden=(4,))
+    weights = Function(VectorFunctionSpace(s.mesh, "R", 0, dim=network.n_params))
+    set_weights(weights, network.init_params(0))
+    build = network_operator(network, s.space)
+    operator = build(s.u, s.u * s.w, weights)
+    kernels = operator.kernels
+    # one kernels object per network, kept on the network (a frozen dataclass)
+    assert getattr(network, '_dimswe_kernels') is kernels
+    assert build(s.u + 1.0, s.w, weights).kernels is kernels
+    # an equal but separate network gets its own kernels
+    assert network_operator(MLP(n_inputs=2, hidden=(4,)), s.space)(s.u, s.w, weights).kernels is not kernels
+    fused = FusedEvaluation([operator])
+    assert np.all(np.isfinite(fused.values()[0]))
+    assert fused._jax_function() in getattr(kernels, '_dimswe_shared_jits').values()
+
+
 def test_get_weights_is_cached_until_written(s, monkeypatch):
     """get_weights gathers the weights once per write (the gather is a collective)."""
     import dimswe.ml.weights as weights_module
