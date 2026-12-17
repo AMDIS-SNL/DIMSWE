@@ -168,8 +168,10 @@ class AdvectionDynamics(Dynamics):
         self.boundary_measure = None if boundary is None else boundary.natural_measure()
         self.homogeneous_data = boundary is not None and boundary.boundary_data == 'homogeneous'
         self.forcing_terms = []
-        self.coeffspacelist = []
-        self.coefflist = []
+        # no trainable parameters: no coefficients and no network weights (sets coeffspacelist,
+        # coefflist, network_weights, ... as the other dynamics do, so the parameter-vector API of
+        # Dynamics works unchanged)
+        self._collect_parameters([])
         self.xvarlist = list(quantities.varlist)
         self.xspacelist = list(quantities.spacelist)
         self.dx = spaces.dx

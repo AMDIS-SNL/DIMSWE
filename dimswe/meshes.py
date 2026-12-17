@@ -694,11 +694,14 @@ def reuse_meshes():
 def mesh_key(parameters, domain):
     """Return a hashable key of everything build_mesh reads: the mesh block, the family and the domain.
 
-    The domain contributes Lx, Ly, Lz, xc, yc and zc (whichever it has).
+    The domain contributes Lx, Ly, Lz, xc, yc and zc (whichever it has). The mesh block's 'dim'
+    entry is left out: get_mesh_and_spaces writes it back (set_dimension) from the mesh type, so
+    the same configuration would otherwise get another key after its first mesh was built.
     """
     geometry = tuple(repr(getattr(domain, name, None)) for name in ('Lx', 'Ly', 'Lz', 'xc', 'yc', 'zc'))
     family = parameters.get('spatial-discretization', {}).get('family')
-    return (json.dumps(parameters['mesh'], sort_keys=True, default=repr), repr(family), geometry)
+    mesh_block = {name: value for name, value in parameters['mesh'].items() if name != 'dim'}
+    return (json.dumps(mesh_block, sort_keys=True, default=repr), repr(family), geometry)
 
 
 def get_mesh_and_spaces(parameters, domain, mesh=None):

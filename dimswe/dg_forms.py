@@ -31,7 +31,7 @@ plain number alpha_s (sign switch, as before) or an UpwindSwitch.
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from firedrake import dot, inner, sign, sqrt, tanh
+from firedrake import dot, inner, max_value, min_value, sign, sqrt, tanh
 from ufl import as_ufl
 
 from .differential_forms import boundary_pairing, codifferential, exterior_derivative
@@ -51,6 +51,12 @@ def normal_component(w, n):
 UPWIND_SWITCHES = ('tanh', 'algebraic', 'sign')
 DEFAULT_UPWIND_SWITCH = 'tanh'
 DEFAULT_UPWIND_WIDTH = 1e-2
+# |un / width| at which the tanh switch is clipped. UFL differentiates tanh(y) as
+# sech(y)^2 = (2 cosh(y) / (cosh(2 y) + 1))^2, which is inf / inf = NaN once cosh(2 y) overflows
+# (|y| > ~355): with the default width 1e-2 that is any |v . n| > ~3.5, and every adjoint or HVP
+# through the upwinded terms became NaN. tanh(20) rounds to 1.0 and sech(20)^2 ~ 1.7e-17, so the
+# clip changes neither the switch nor its derivatives in double precision.
+TANH_SWITCH_CLIP = 20.0
 
 
 @dataclass(frozen=True)
@@ -94,7 +100,8 @@ class UpwindSwitch:
             return sign(un)
         delta = float(self.width)
         if self.kind == 'tanh':
-            return tanh(un / delta)
+            # clipped, so that UFL's derivatives of tanh stay finite (see TANH_SWITCH_CLIP)
+            return tanh(max_value(min_value(un / delta, TANH_SWITCH_CLIP), -TANH_SWITCH_CLIP))
         return un / sqrt(un * un + delta * delta)
 
     def weight(self, un):
