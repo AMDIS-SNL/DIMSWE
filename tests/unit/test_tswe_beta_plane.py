@@ -173,11 +173,18 @@ def test_wind_is_tangential_on_essential_walls(name, keys):
     ic = make_ic(name, walls=True, **keys)
     mesh = channel_mesh(ic)
     u = ic.get_value(mesh, 0.0)['v']
-    normal = ufl.dot(u, FacetNormal(mesh))
-    assert assemble(normal * normal * ds(domain=mesh, degree=8)) <= 1e-30
+    plain = make_ic(name, **keys).get_value(mesh, 0.0)['v']
+    # only the walls: channel_mesh is a RectangleMesh (markers 1, 2 = x faces, 3, 4 = y faces) that is
+    # only annotated as periodic in x, and its x faces are not walls
+    walls = ds((3, 4), domain=mesh, degree=8)
+    n = FacetNormal(mesh)
+    tapered = assemble(ufl.dot(u, n) ** 2 * walls)
+    untapered = assemble(ufl.dot(plain, n) ** 2 * walls)
+    print(name, 'wall integral of (u.n)^2: tapered', tapered, ' untapered', untapered)
+    # the taper is 0 on the walls up to the rounding of the facet coordinates (1e-9 m against l = 100 km)
+    assert tapered <= 1e-30 + 1e-20 * untapered
     # without walls in the cfg the wind is not tapered; 0.45 Ly from the nearer wall the taper differs
     # from 1 by e^{-22.5} = 1.7e-10 (check_phase7.py measured 1.3e-9 m/s of the vortex wind there)
-    plain = make_ic(name, **keys).get_value(mesh, 0.0)['v']
     V = VectorFunctionSpace(mesh, 'CG', 2)
     tapered, untapered = Function(V).interpolate(u), Function(V).interpolate(plain)
     centre = (0.5 * ic.Lx, 0.55 * ic.Ly)
