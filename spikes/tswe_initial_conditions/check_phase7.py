@@ -152,6 +152,27 @@ f_pulse = pulse.get_value(channel(pulse), 0.0)['coriolis']
 report('equatorial pulse (f0 = 0, beta): f = beta (y - y_mid)',
        abs(at(f_pulse, (0.0, 0.75 * pulse.Ly)) - BETA * 0.25 * pulse.Ly) < 1e-20)
 
+# ----------------------------------------------------------------- wall taper (essential walls in the cfg)
+walled = ic_mod.ADVDENS_INITCONDS['isolatedvortices'](
+    {'initial-conditions': {'name': 'isolatedvortices', 'n_vortices': 1, 'ox': 0.0, 'oy': 0.0, 'signs': [1],
+                            'beta': BETA},
+     'model': {'tracer_names': [], 'dg_tracer_names': [],
+               'boundary_conditions': {'bottom': 'essential', 'top': 'essential'}}})
+plain = make('isolatedvortices', n_vortices=1, ox=0.0, oy=0.0, signs=[1], beta=BETA)
+mesh = channel(walled)
+u_wall = lower(walled.get_value(mesh, 0.0)['v'])
+u_free = lower(plain.get_value(mesh, 0.0)['v'])
+on_walls = max(abs(float(u_wall[1]((x, y)))) for x in np.linspace(0.0, walled.Lx, 9) for y in (0.0, walled.Ly))
+untapered = max(abs(float(u_free[1]((x, 0.0)))) for x in np.linspace(0.0, walled.Lx, 9))
+report('wall taper: v.n = 0 on the essential walls', on_walls == 0.0,
+       'max |v.n| %.1e m/s (untapered %.1e)' % (on_walls, untapered))
+inside = (0.6 * walled.Lx, 0.55 * walled.Ly)
+difference = max(abs(float(u_wall[k](inside)) - float(u_free[k](inside))) for k in (0, 1))
+speed = max(abs(float(u_free[k](inside))) for k in (0, 1))
+# 0.45 Ly from the nearer wall the taper differs from 1 by e^{-22.5} = 1.7e-10
+report('wall taper: wind unchanged inside (to 1e-8 relative)', difference < 1e-8 * speed,
+       'difference %.1e m/s of %.1f m/s' % (difference, speed))
+
 failed = [name for name, ok in RESULTS if not ok]
 print('\n%d checks, %d failed' % (len(RESULTS), len(failed)))
 sys.exit(1 if failed else 0)

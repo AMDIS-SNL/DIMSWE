@@ -10,7 +10,9 @@ in ``y`` (``mesh.periodic_directions: [x]``). These tests check, on a channel me
 - ``isolatedvortices`` uses the local ``f`` at the vortex centre: its gradient-wind residual is of the
   order ``beta R / f0`` (``spikes/tswe_initial_conditions/check_phase7.py`` measured 0.067 for 0.081);
 - ``beta`` with a periodic ``y``, with the plane wave and with geostrophic turbulence raises;
-- ``log_cosh_integral`` (the β-jet mean) matches quadrature, for numbers and UFL values.
+- ``log_cosh_integral`` (the β-jet mean) matches quadrature, for numbers and UFL values;
+- with essential walls (``model.boundary_conditions``) the vortex wind has exactly zero normal component
+  on them (``taper_at_walls``), which the CF wall check requires, and is unchanged inside.
 
 The pure-UFL checks ran without Firedrake in ``check_phase7.py`` (17/17).
 """
@@ -18,7 +20,7 @@ import math
 
 import pytest
 import ufl
-from firedrake import Function, FunctionSpace, RectangleMesh, assemble, dx
+from firedrake import FacetNormal, Function, FunctionSpace, RectangleMesh, VectorFunctionSpace, assemble, ds, dx
 from scipy.integrate import quad
 
 from dimswe.initial_conditions import ADVDENS_INITCONDS
@@ -35,9 +37,12 @@ def cfg(name, **ic):
     return {'initial-conditions': section, 'model': {'tracer_names': [], 'dg_tracer_names': []}}
 
 
-def make_ic(name, **keys):
-    """Construct the named initial condition."""
-    return ADVDENS_INITCONDS[name](cfg(name, **keys))
+def make_ic(name, walls=False, **keys):
+    """Construct the named initial condition; ``walls`` adds essential bottom and top faces to the cfg."""
+    parameters = cfg(name, **keys)
+    if walls:
+        parameters['model']['boundary_conditions'] = {'bottom': 'essential', 'top': 'essential'}
+    return ADVDENS_INITCONDS[name](parameters)
 
 
 def channel_mesh(ic, nx=16, ny=16):
@@ -155,3 +160,34 @@ def test_log_cosh_integral_matches_quadrature(a):
     mesh = RectangleMesh(1, 1, 1.0, 1.0, quadrilateral=True)
     symbolic = log_cosh_integral(a + 0.0 * ufl.SpatialCoordinate(mesh)[0])
     assert assemble(symbolic * dx(domain=mesh)) == pytest.approx(exact, rel=1e-9)
+
+
+
+@pytest.mark.parametrize('name,keys', [
+    ('isolatedvortices', {'n_vortices': 1, 'ox': 0.0, 'oy': 0.0, 'signs': [1], 'beta': BETA}),
+    ('isolatedvortices', {}),
+    ('vortexovertopography', {'beta': BETA, 'balance': 'geostrophic'}),
+])
+def test_wind_is_tangential_on_essential_walls(name, keys):
+    """With essential walls the normal wind vanishes on them exactly, and the interior wind is unchanged."""
+    ic = make_ic(name, walls=True, **keys)
+    mesh = channel_mesh(ic)
+    u = ic.get_value(mesh, 0.0)['v']
+    normal = ufl.dot(u, FacetNormal(mesh))
+    assert assemble(normal * normal * ds(domain=mesh, degree=8)) <= 1e-30
+    # without walls in the cfg the wind is not tapered; 0.45 Ly from the nearer wall the taper differs
+    # from 1 by e^{-22.5} = 1.7e-10 (check_phase7.py measured 1.3e-9 m/s of the vortex wind there)
+    plain = make_ic(name, **keys).get_value(mesh, 0.0)['v']
+    V = VectorFunctionSpace(mesh, 'CG', 2)
+    tapered, untapered = Function(V).interpolate(u), Function(V).interpolate(plain)
+    centre = (0.5 * ic.Lx, 0.55 * ic.Ly)
+    assert tapered.at(centre) == pytest.approx(untapered.at(centre), rel=1e-8, abs=1e-8)
+
+
+def test_wall_faces_match_the_boundary_face_table():
+    """``WALL_FACES`` (the taper's copy) agrees with ``boundary_conditions.FACE_LOCATIONS`` in 2D."""
+    from dimswe.boundary_conditions import FACE_LOCATIONS
+    from dimswe.tswe_initial_conditions import WALL_FACES
+    axes = {'x': 0, 'y': 1}
+    expected = {name: (axes[axis], side) for name, (axis, side) in FACE_LOCATIONS.items() if axis in axes}
+    assert WALL_FACES == expected

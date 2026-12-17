@@ -597,8 +597,7 @@ velocity in the data).
     condition) and is left out of the follow-up unless asked for.
 - **Tests:** residuals with variable `f`; `beta` with periodic `y` raises; a cyclone drifts north-west.
 - **Docs:** the β-plane section of the theory page and the `beta` key in `configuration.md`.
-- **Example:** `tswe-isolatedvortices-betachannel.cfg`: one cyclone in a CF channel with essential
-  walls, `beta: 1.6e-11` (45°), to show the β drift.
+- **Example:** `tswe-isolatedvortices-betachannel.cfg`: one cyclone in a CF channel.
 - **Order:** after Phase 2 (and Phase 3's test helpers); independent of Phases 5 and 6. Its docs join
   the theory page of Phase 4, so if Phase 4 lands first, Phase 7 adds a section to it.
 
@@ -609,7 +608,8 @@ centre (`V0 = ±Ro f0 R` unchanged). The Galewsky mean uses `log_cosh_integral` 
 `f0`, about 25°N), not `1.6e-11`, so `f` stays positive across the 5000 km channel. Tests:
 `tests/unit/test_tswe_beta_plane.py`; the drift test asserts 50 km west and north in a day relative to an
 f-plane run (`β R²` suggests 430 km). `check_phase7.py` (no Firedrake, 17/17): jet and geostrophic vortex
-balanced to round-off; local-`f` vortex residual 0.067 (`β R/f0` = 0.081).
+balanced to round-off; local-`f` vortex residual 0.067 (`β R/f0` = 0.081). First CI run: the CF wall
+check refused the vortex's tail wind (3e-5 m/s) on the walls; it is now tapered to zero there.
 
 ## 10. Firedrake results (checks D and E, 2026-12-10)
 

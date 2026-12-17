@@ -214,6 +214,11 @@ balances with a variable $f$:
   `mode: plane-wave` refuses `beta`.
 - `geostrophicturbulence`: its Fourier basis needs a doubly periodic mesh, so it refuses `beta`.
 
+CF essential faces are walls only, so the initial normal velocity must vanish on them. A vortex's Gaussian
+wind is exponentially small at a wall but not zero, so with essential walls in `model.boundary_conditions`
+its normal component is multiplied by $1 - e^{-d/\ell}$ ($d$ the distance to the wall,
+$\ell = 0.02\,L$), which is zero on the wall and within $2\times10^{-10}$ of 1 at mid-channel.
+
 The existing cases (`doublevortex`, `TC2`, `TC5`, `densitywave`) do not read `beta`. The example
 `tswe-isolatedvortices-betachannel.cfg` runs one cyclone in a CF channel with $\beta = 2\times10^{-11}$
 m⁻¹ s⁻¹ (the latitude of the double vortex's $f_0$, about 25°N).

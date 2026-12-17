@@ -47,6 +47,10 @@ from .tswe_ic_helpers import (MOISTURE_PARAMETER_BOUNDS, balanced_sum, check_vor
                               read_moisture_parameters, thermogeostrophic_velocity, vortex_phi,
                               vortex_phi_mean, vortex_velocity, warn_rank0)
 
+#: The 2D faces of ``boundary_conditions.FACE_LOCATIONS`` as (axis, side): axis 0 = x, 1 = y; side 0 = low.
+#: Kept here so the initial conditions do not import the boundary module (a unit test checks they agree).
+WALL_FACES = {'left': (0, 0), 'right': (0, 1), 'bottom': (1, 0), 'top': (1, 1)}
+
 #: Bounds of the domain and which directions are periodic, as seen by ``get_value``.
 Frame = namedtuple('Frame', ['x0', 'x1', 'y0', 'y1', 'periodic'])
 
@@ -227,6 +231,50 @@ class ThermalShallowWaterIC(IC2D):
             return self.f0
         return self.f0 + self.beta * (fy - 0.5) * self.Ly
 
+    # ----------------------------------------------------------------- walls
+    #: e-folding width of the wall taper, as a fraction of the domain length normal to the wall
+    WALL_TAPER_WIDTH = 0.02
+
+    def essential_walls(self):
+        """Return the essential (wall) faces of the cfg as (axis, side) pairs: axis 0 = x, 1 = y; side 0 =
+        the low face, 1 = the high face. Read from ``model.boundary_conditions``; empty without walls.
+
+        Returns:
+            list of (axis, side).
+        """
+        bcs = (self.parameters.get('model') or {}).get('boundary_conditions') or {}
+        walls = [str(name).strip().lower() for name, bc in bcs.items() if str(bc).strip().lower() == 'essential']
+        return [WALL_FACES[name] for name in walls if name in WALL_FACES]
+
+    def taper_at_walls(self, u, xs, frame):
+        """Make the normal velocity vanish exactly on the essential walls of the cfg.
+
+        CF essential faces are walls only (``metriplectic_bcs.BoundaryData.check_walls``), so the
+        initial ``u·n`` must be zero there. A vortex's Gaussian tail is exponentially small at a wall
+        but not zero (``V0 · 5 e^{-12}`` ≈ 3e-4 m/s at five radii). The normal component is multiplied
+        by ``1 - exp(-d/ℓ)`` per wall, with ``d`` the distance to it and ``ℓ = WALL_TAPER_WIDTH × L``,
+        which is exactly 0 on the wall and differs from 1 by less than ``e^{-5}`` beyond ``5ℓ`` (a tenth of
+        the domain), where the vortex wind is already tiny. Without walls ``u`` is returned unchanged.
+
+        Args:
+            u: velocity (UFL 2-vector).
+            xs: ``SpatialCoordinate``.
+            frame: from ``frame``.
+
+        Returns:
+            UFL 2-vector.
+        """
+        walls = self.essential_walls()
+        if not walls:
+            return u
+        bounds = ((frame.x0, frame.x1), (frame.y0, frame.y1))
+        factors = [1.0, 1.0]
+        for axis, side in walls:
+            low, high = bounds[axis]
+            distance = xs[axis] - low if side == 0 else high - xs[axis]
+            factors[axis] = factors[axis] * (1. - ufl.exp(-distance / (self.WALL_TAPER_WIDTH * (high - low))))
+        return ufl.as_vector([factors[0] * u[0], factors[1] * u[1]])
+
     # ----------------------------------------------------------------- assembling the fields
     def finish(self, xs, t, h, u, s, B=0.0, f=None):
         """Assemble the full initial-condition dict from the case's primitive fields.
@@ -326,6 +374,9 @@ class IsolatedVortices(ThermalShallowWaterIC):
     ``mode_amplitude``  0.0        relative amplitude of the perturbation (``Φ (r/R)^n cos nθ``)
     ==================  =========  ==========================================================
 
+    With essential walls (``model.boundary_conditions``) the wind's exponentially small normal component
+    is tapered to zero on them (``taper_at_walls``).
+
     On a β-plane (``beta``, walls in ``y``) each vortex is balanced with the local ``f`` at its centre
     (``V0`` stays ``sign Ro f0 R``): the standard start of β-drift experiments, not an exact balance,
     since ``f`` varies across the vortex. A cyclone then drifts north-west.
@@ -415,7 +466,7 @@ class IsolatedVortices(ThermalShallowWaterIC):
         h, s = lambda_split(balanced_sum(phis), lam, H_inf, s_inf)
         if mode_terms:
             h = h - self.mode_amplitude * lam * balanced_sum(mode_terms) / s_inf
-        return self.finish(xs, t, h, balanced_sum(velocities), s, f=f)
+        return self.finish(xs, t, h, self.taper_at_walls(balanced_sum(velocities), xs, fr), s, f=f)
 
 
 def azimuthal_mode(offsets, n, R):
@@ -807,7 +858,8 @@ class VortexOverTopography(ThermalShallowWaterIC):
     geostrophic balance for any overlap, without the curvature term). ``H∞`` keeps the mean depth
     ``H0``. On an f-plane the vortex then moves under the topographic β of the flank. On a β-plane
     (``beta``, walls in ``y``) the gradient-wind vortex is balanced with the local ``f`` at its centre,
-    and ``balance: geostrophic`` uses the variable ``f`` (exact geostrophic balance).
+    and ``balance: geostrophic`` uses the variable ``f`` (exact geostrophic balance). With essential
+    walls the normal wind is tapered to zero on them (``taper_at_walls``).
 
     Keys (``initial-conditions``; positions, offsets and sizes as fractions of the domain):
 
@@ -914,4 +966,4 @@ class VortexOverTopography(ThermalShallowWaterIC):
             u = vortex_velocity(d, r2, R, V0)
         else:
             u = thermogeostrophic_velocity(h, s, B, f)
-        return self.finish(xs, t, h, u, s, B=B, f=f)
+        return self.finish(xs, t, h, self.taper_at_walls(u, xs, fr), s, B=B, f=f)
