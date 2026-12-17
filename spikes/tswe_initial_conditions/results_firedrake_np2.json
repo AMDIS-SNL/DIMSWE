@@ -1,0 +1,202 @@
+{
+  "nranks": 2,
+  "D1": {
+    "isolatedvortices": {
+      "h": {
+        "first_s": 0.9814566900022328,
+        "again_s": 0.31217469897819683,
+        "fixed_degree_first_s": 1.2244651109795086,
+        "rel_diff_fixed_degree": 8.097127716995747e-16
+      },
+      "s": {
+        "first_s": 0.6130545449850615,
+        "again_s": 0.14645961599308066,
+        "fixed_degree_first_s": 0.699742196011357,
+        "rel_diff_fixed_degree": 1.3324430739482025e-15
+      },
+      "u": {
+        "first_s": 2.522438134998083,
+        "again_s": 0.2807731190114282,
+        "fixed_degree_first_s": 1.7424892650160473,
+        "rel_diff_fixed_degree": 1.8742563559388693e-14
+      },
+      "Qv": {
+        "first_s": 0.6808829780202359,
+        "again_s": 0.19227521598804742,
+        "fixed_degree_first_s": 0.566852721007308,
+        "rel_diff_fixed_degree": 6.625575071647479e-15
+      }
+    },
+    "vortexovertopography": {
+      "h": {
+        "first_s": 0.572235945990542,
+        "again_s": 0.11773867599549703,
+        "fixed_degree_first_s": 0.7404404730186798,
+        "rel_diff_fixed_degree": 1.8646913235876995e-14
+      },
+      "s": {
+        "first_s": 0.7360630240000319,
+        "again_s": 0.1343217910034582,
+        "fixed_degree_first_s": 0.5444167029927485,
+        "rel_diff_fixed_degree": 1.3732448121155125e-15
+      },
+      "u": {
+        "first_s": 0.7486913190223277,
+        "again_s": 0.26560139501816593,
+        "fixed_degree_first_s": 0.7172369720065035,
+        "rel_diff_fixed_degree": 5.256649107593804e-12
+      },
+      "Qv": {
+        "first_s": 0.6380545829888433,
+        "again_s": 0.3738099669863004,
+        "fixed_degree_first_s": 0.7556073009909596,
+        "rel_diff_fixed_degree": 1.4256688771166863e-14
+      }
+    },
+    "gravitywave": {
+      "h": {
+        "first_s": 0.5381377740122844,
+        "again_s": 0.11333217300125398,
+        "fixed_degree_first_s": 0.751616813999135,
+        "rel_diff_fixed_degree": 1.3909245421210476e-14
+      },
+      "s": {
+        "first_s": 0.5544081410043873,
+        "again_s": 0.11613253998802975,
+        "fixed_degree_first_s": 0.5334677170030773,
+        "rel_diff_fixed_degree": 2.851784394526213e-15
+      },
+      "u": {
+        "skipped": "zero field (UFL Zero), not projected, as in Variables.initialize"
+      },
+      "Qv": {
+        "first_s": 0.570607783010928,
+        "again_s": 0.12867557699792087,
+        "fixed_degree_first_s": 0.5511896859970875,
+        "rel_diff_fixed_degree": 6.696430095226999e-14
+      }
+    },
+    "geostrophicturbulence": {
+      "h": {
+        "first_s": 0.7253197340178303,
+        "again_s": 0.13519626500783488,
+        "fixed_degree_first_s": 1.2055107120249886,
+        "rel_diff_fixed_degree": 1.2297520021165781e-11
+      },
+      "s": {
+        "first_s": 0.7651777660066728,
+        "again_s": 0.14723290599067695,
+        "fixed_degree_first_s": 0.1501753010088578,
+        "rel_diff_fixed_degree": 5.873712959499363e-16
+      },
+      "u": {
+        "first_s": 1.4499697890132666,
+        "again_s": 0.4974382130021695,
+        "fixed_degree_first_s": 1.520454957993934,
+        "rel_diff_fixed_degree": 3.343713535626777e-13
+      },
+      "Qv": {
+        "first_s": 0.818567697016988,
+        "again_s": 0.19306763898930512,
+        "fixed_degree_first_s": 0.750222904025577,
+        "rel_diff_fixed_degree": 2.4015128134761422e-14
+      }
+    }
+  },
+  "D2": {
+    "isolatedvortices": {
+      "analytic": 0.01908742571797875,
+      "projected": 0.07216581668009212
+    },
+    "vortexovertopography": {
+      "analytic": 0.004351738318158789,
+      "projected": 0.584907799351525
+    },
+    "geostrophicturbulence": {
+      "analytic": 2.451899000292057e-16,
+      "projected": 0.1570920889220338
+    }
+  },
+  "D3": [
+    {
+      "N": 16,
+      "first_s": 1.2747965460002888,
+      "again_s": 0.3559997660049703
+    },
+    {
+      "N": 32,
+      "first_s": 1.4977998309768736,
+      "again_s": 0.4204745929746423
+    },
+    {
+      "N": 52,
+      "first_s": 1.7838554689951707,
+      "again_s": 0.5219583520083688
+    },
+    {
+      "N": 64,
+      "first_s": 2.024382865987718,
+      "again_s": 0.579540373000782
+    },
+    {
+      "N": 128,
+      "first_s": 3.3211391619988717,
+      "again_s": 1.217067199992016
+    },
+    {
+      "N": 256,
+      "first_s": 5.796915204002289,
+      "again_s": 2.0845455689996015
+    }
+  ],
+  "D4": {
+    "0.0": {
+      "isolatedvortices": {
+        "supersaturated_fraction": 0.6769491837449547,
+        "max_excess_at_nodes": 6.059279907083225e-06
+      },
+      "geostrophicturbulence": {
+        "supersaturated_fraction": 0.6567513039643019,
+        "max_excess_at_nodes": 8.97385980592951e-06
+      },
+      "vortexovertopography": {
+        "supersaturated_fraction": 0.08788514220992293,
+        "max_excess_at_nodes": 7.807532367570125e-07
+      }
+    },
+    "0.001": {
+      "isolatedvortices": {
+        "supersaturated_fraction": 0.0,
+        "max_excess_at_nodes": -0.000993946779373041
+      },
+      "geostrophicturbulence": {
+        "supersaturated_fraction": 0.0,
+        "max_excess_at_nodes": -0.0009910351140540626
+      },
+      "vortexovertopography": {
+        "supersaturated_fraction": 0.0,
+        "max_excess_at_nodes": -0.0009992200275166247
+      }
+    },
+    "0.01": {
+      "isolatedvortices": {
+        "supersaturated_fraction": 0.0,
+        "max_excess_at_nodes": -0.009994001312891987
+      },
+      "geostrophicturbulence": {
+        "supersaturated_fraction": 0.0,
+        "max_excess_at_nodes": -0.009991115878792117
+      },
+      "vortexovertopography": {
+        "supersaturated_fraction": 0.0,
+        "max_excess_at_nodes": -0.009999227054295616
+      }
+    }
+  },
+  "D5": {
+    "adjoint": 7934901386424006.0,
+    "finite_difference": 7934901388896000.0,
+    "analytic": 7934901804393577.0,
+    "rel_adjoint_vs_fd": 3.1153430633168004e-10
+  }
+}

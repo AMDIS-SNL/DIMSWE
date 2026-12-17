@@ -27,8 +27,8 @@ CFG = 'tests/mtswe-h1.cfg'
 FORMERLY_BROKEN = ['ModifiedSod', 'ToroTest3', 'ToroTest4', 'StationaryContact', 'SlowShock',
                    'PeakProblem', 'LeBlanc', 'StreamCollision', 'RCVCR', 'VaccumExpansionLeft',
                    'VaccumExpansionRight']
-# 2D test cases whose classes are still incomplete (docs/sphinx/known_bugs.md)
-INCOMPLETE = {'galewsky', 'isolatedvortices', 'geostrophicturbulence', 'gravitywave'}
+# 2D thermal shallow-water cases built on ThermalShallowWaterIC (tswe_initial_conditions)
+TSWE_2D = {'galewsky', 'isolatedvortices', 'geostrophicturbulence', 'gravitywave', 'vortexovertopography'}
 
 
 def parameters_with_name(name):
@@ -40,15 +40,19 @@ def parameters_with_name(name):
 
 @pytest.mark.parametrize('name', sorted(ADVDENS_INITCONDS))
 def test_every_advdens_name_constructs_its_class(name):
-    """Each table entry builds an instance of exactly its class; the complete ones have t0 = 0.
-
-    The incomplete 2D cases (INCOMPLETE, future work) are constructed but may not set t0
-    (Galewsky sets nothing but the base class), so only their class is checked.
-    """
+    """Each table entry builds an instance of exactly its class, with t0 = 0."""
     initcond = get_advdens_initcond(parameters_with_name(name))
     assert type(initcond) is ADVDENS_INITCONDS[name]
-    if name not in INCOMPLETE:
-        assert initcond.get_t0() == 0.0
+    assert initcond.get_t0() == 0.0
+
+
+@pytest.mark.parametrize('name', sorted(TSWE_2D))
+def test_tswe_cases_expose_physics_constants(name):
+    """The 2D TSWE cases expose g, H0, q0 (read by ThreeWayPhysics and the moist diagnostics)."""
+    from dimswe.tswe_initial_conditions import ThermalShallowWaterIC
+    initcond = get_advdens_initcond(parameters_with_name(name))
+    assert isinstance(initcond, ThermalShallowWaterIC)
+    assert initcond.g > 0 and initcond.H0 > 0 and initcond.q0 > 0
 
 
 @pytest.mark.parametrize('name', FORMERLY_BROKEN)
