@@ -1,5 +1,55 @@
 """Shared pytest fixtures."""
+import os
+
 import pytest
+
+# A PETSc object on COMM_WORLD, held on every rank of an MPI run for the whole session (see
+# pytest_configure). Never destroyed: it must outlive the interpreter's atexit handlers.
+_PETSC_COMM_WORLD_HOLDER = None
+
+
+def _mpi_launch_size():
+    """Number of ranks of the MPI launch this process belongs to, read from the launcher's
+    environment (Open MPI: OMPI_COMM_WORLD_SIZE, MPICH/Hydra: PMI_SIZE); 1 without a launcher.
+
+    Read from the environment so that serial runs (including pytest-xdist workers and runs
+    without Firedrake) never import mpi4py or PETSc here.
+    """
+    for name in ('OMPI_COMM_WORLD_SIZE', 'PMI_SIZE'):
+        if name in os.environ:
+            return int(os.environ[name])
+    return 1
+
+
+def pytest_configure(config):
+    """Under mpiexec with PETSc < 3.26.2, keep PETSc's inner COMM_WORLD communicator alive on
+    every rank, so the ranks cannot deadlock at interpreter exit.
+
+    PETSc 3.26.0 and 3.26.1 (the Firedrake 2026.10.0 release image) leak objects that are queued
+    for garbage collection while PetscGarbageCleanup() is destroying other objects (fixed in
+    PETSc 3.26.2, src/sys/objects/garbage.c). Python's garbage collection runs at different times
+    on different ranks, so a leaked object can keep PETSc's inner communicator of COMM_WORLD alive
+    on one rank while the other ranks free theirs. At exit, petsc4py calls PetscGarbageCleanup on
+    COMM_WORLD: ranks without an inner communicator first create one (a collective
+    MPI_Comm_dup), while the others go straight to the MPI_Allreduce of the cleanup, and the
+    run hangs after pytest has finished. CI's release MPI job hung this way in about a third of
+    its runs (py-spy stacks: PetscCommDuplicate/MPI_Comm_dup on one rank,
+    GarbageKeyAllReduceIntersect_Private/MPI_Allreduce on the other).
+
+    Holding one PETSc object on COMM_WORLD from before any test runs keeps the inner
+    communicator alive on all ranks, so every rank takes the same path through the cleanup.
+    Remove once the Firedrake release ships PETSc >= 3.26.2.
+    """
+    global _PETSC_COMM_WORLD_HOLDER
+    if _mpi_launch_size() < 2:
+        return
+    # Import Firedrake first: it initialises PETSc with its own options (petsctools.init).
+    import firedrake  # noqa: F401
+    from firedrake.petsc import PETSc
+    if tuple(PETSc.Sys.getVersion()) >= (3, 26, 2):
+        return
+    # Created collectively on all ranks, before any PETSc object on COMM_WORLD can be destroyed.
+    _PETSC_COMM_WORLD_HOLDER = PETSc.Random().create(comm=PETSc.COMM_WORLD)
 
 # Mesh type and logical faces per dimension, for the elliptic parameter builder.
 _ELLIPTIC_MESH_TYPES = {1: 'line', 2: 'rectangle', 3: 'box'}
