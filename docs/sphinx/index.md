@@ -47,6 +47,7 @@ user_guide/workflows
 theory/metriplectic
 theory/advection
 theory/advdens_h1
+theory/tswe_test_cases
 theory/time_stepping
 theory/optimization
 theory/hodge_laplacian

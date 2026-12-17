@@ -51,12 +51,15 @@ def normal_component(w, n):
 UPWIND_SWITCHES = ('tanh', 'algebraic', 'sign')
 DEFAULT_UPWIND_SWITCH = 'tanh'
 DEFAULT_UPWIND_WIDTH = 1e-2
-# |un / width| at which the tanh switch is clipped. UFL differentiates tanh(y) as
-# sech(y)^2 = (2 cosh(y) / (cosh(2 y) + 1))^2, which is inf / inf = NaN once cosh(2 y) overflows
-# (|y| > ~355): with the default width 1e-2 that is any |v . n| > ~3.5, and every adjoint or HVP
-# through the upwinded terms became NaN. tanh(20) rounds to 1.0 and sech(20)^2 ~ 1.7e-17, so the
-# clip changes neither the switch nor its derivatives in double precision.
-TANH_SWITCH_CLIP = 20.0
+
+# The tanh switch's argument v . n / delta is clamped to [-TANH_CLAMP, TANH_CLAMP]. In double precision
+# tanh(x) is exactly +-1 for |x| > 19.1, so the switch is bit-identical. But UFL differentiates tanh as
+# sech(x)**2 with sech(x) = 2 cosh(x) / (cosh(2x) + 1), which is 0 for 355 < |x| < 710 and inf/inf = NaN
+# beyond: with delta = 1e-2 every facet with |v . n| > 7.1 made the adjoint and HVP NaN (found by the
+# TSWE ic-params Taylor tests, TODO-thermal-sw-initial-conditions.md Phase 3). Clamped, the derivative
+# is the exact one inside the clamp (cosh(60) ~ 6e25 is finite) and 0 outside, where the true value,
+# about 4 exp(-2|x|) < 1e-25, is below round-off.
+TANH_CLAMP = 30.0
 
 
 @dataclass(frozen=True)
@@ -100,8 +103,8 @@ class UpwindSwitch:
             return sign(un)
         delta = float(self.width)
         if self.kind == 'tanh':
-            # clipped, so that UFL's derivatives of tanh stay finite (see TANH_SWITCH_CLIP)
-            return tanh(max_value(min_value(un / delta, TANH_SWITCH_CLIP), -TANH_SWITCH_CLIP))
+            # clamped so the UFL derivative stays finite (see TANH_CLAMP); the values are unchanged
+            return tanh(max_value(min_value(un / delta, TANH_CLAMP), -TANH_CLAMP))
         return un / sqrt(un * un + delta * delta)
 
     def weight(self, un):
