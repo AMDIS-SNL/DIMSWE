@@ -11,7 +11,7 @@ runs, and the findings are folded in below (summary in §10). Phase 3 (tests) do
 on 2026-12-10. Two phases added on 2026-12-10 at the user's request: Phase 6
 makes the CF and LP models well balanced for a lake at rest (§11), and Phase 7 adds the β-plane,
 promoted from the §9 follow-up. Phase 6 done on 2026-12-11 (§11; tests fixed in `05846eb`, spike run).
-Phase 7 implemented on 2026-12-11 (§9, "Implementation"); its Firedrake tests await CI.
+Phase 7 done on 2026-12-17 (§9; CI fixes `fe4b4cc`, `98f5a28`). **All phases are done.**
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `3efbe3d`. Line references are to that commit. Neither
 `jax_physics` (`0df758f`) nor `optimization_backends_impl` (`1432852`) touches
@@ -531,7 +531,7 @@ The agent environment can only `py_compile` (`AGENTS.md`), so the tests run in C
 | 4. Docs, examples | **Done** (`7545c08`). §5: theory page `docs/sphinx/theory/tswe_test_cases.md`, the per-case key tables in `configuration.md`, the workflow README, the sweep example (with Phase 5). `sphinx-build -W` passes; it caught a malformed table in the `VortexOverTopography` docstring | 0.5–1 d |
 | 5. `ic-params` bounds | **Done** (`d2c3015`). §4a: `ParametricInitialCondition.default_bounds()`, workflow changes (`merge_ic_bounds`, `target_has_bounds` with the parameter specs, `check_initial_in_bounds`, `Job.ic_params_bounds`), examples, tests (the workflow logic runs without Firedrake and passes here), doc corrections. The moist root cfgs gain `subsaturation: 0.0`, since a strict sweep needs the key in its template | 0.75–1 d |
 | 6. Well-balanced CF and LP | **Done** (`0ee5212` … `b666023`); spike run, no follow-up needed; see §11, "Implementation" | 1.5–2 d |
-| 7. β-plane | **Implemented**, awaiting CI; see §9, "Implementation" | 1.5 d |
+| 7. β-plane | **Done** (`d12e89d` … `98f5a28`); all tests pass; see §9, "Implementation" | 1.5 d |
 
 **Total: about 10.5–12.5 days** (7.5–9 for Phases 0–5).
 - Phases 1 → 2 → 3 in order. The five cases in Phase 2 are independent once Phase 1 lands. §3.3 and
