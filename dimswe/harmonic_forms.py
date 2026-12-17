@@ -174,14 +174,19 @@ def interpolate_or_project(expr, V, target=None):
     return f
 
 
-def l2_project(expr, target):
-    """Explicit L2 projection of expr into the space of target (in place, LU solve)."""
+def l2_project(expr, target, measure=dx):
+    """Explicit L2 projection of expr into the space of target (in place, LU solve).
+
+    measure is the cell measure of the mass matrix and the right-hand side (default plain dx,
+    with UFL's estimated quadrature degree). Pass a model's spaces.dx to get exactly the
+    projection its forms compute (DeRhamComplex gives it one fixed degree).
+    """
     V = target.function_space()
     # Indexed sub-spaces of mixed spaces are collapsed to their own space for the solve.
     Vc = V.collapse() if getattr(V, 'index', None) is not None else V
     u, v = TrialFunction(Vc), TestFunction(Vc)
     result = Function(Vc)
-    solve(inner(u, v) * dx == inner(expr, v) * dx, result, solver_parameters=_PROJECTION_SOLVER)
+    solve(inner(u, v) * measure == inner(expr, v) * measure, result, solver_parameters=_PROJECTION_SOLVER)
     target.dat.data[:] = result.dat.data_ro
     return target
 

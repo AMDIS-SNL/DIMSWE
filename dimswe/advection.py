@@ -242,12 +242,14 @@ class AdvectionDynamics(Dynamics):
     def project_velocity(self, t, target):
         """L2-project the initial condition's velocity at time t into target (a Function in the velocity space).
 
-        The same projection as the aux solve, so the fixed and aux modes agree for steady velocities.
+        The same projection as the aux solve, with the same measure (self.dx, the model's fixed
+        quadrature degree), so the fixed and aux modes agree for steady velocities and the stage
+        aux values are exactly these projections.
         """
         from firedrake import Constant
         from .harmonic_forms import l2_project
         time = t if hasattr(t, 'ufl_shape') else Constant(_time_value(t))
-        return l2_project(self.prescribed_velocity(time), target)
+        return l2_project(self.prescribed_velocity(time), target, self.dx)
 
     def _max_speed(self, u):
         """max abs(u) at the nodes of a DG space (all ranks); H(div) dofs are fluxes, not velocities."""
@@ -311,7 +313,8 @@ class AdvectionDynamics(Dynamics):
         """
         from .harmonic_forms import l2_project
         self.vars.initialize(varexpr, x)
-        l2_project(varexpr[VELOCITY_NAME], self.velocity)
+        # the model's measure, as for the aux solve and project_velocity
+        l2_project(varexpr[VELOCITY_NAME], self.velocity, self.dx)
         if self.has_aux and VELOCITY_NAME in x:
             x[VELOCITY_NAME].assign(self.velocity)
 
