@@ -60,6 +60,8 @@ outside the geometric-mechanics framework.
    dimswe.bernstein
    dimswe.assembly
    dimswe.initial_conditions
+   dimswe.tswe_initial_conditions
+   dimswe.tswe_ic_helpers
    dimswe.advection_initial_conditions
    dimswe.physics
    dimswe.positivity

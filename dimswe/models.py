@@ -275,6 +275,38 @@ class Model():
         t.assign(initcond.get_t0())
         return initcond.get_value(self.mesh, t)
 
+    def initial_state_expressions(self, varexpr):
+        """The expressions the prognostic state is projected from, given initial-condition ones.
+
+        For the CF and LP models with ``spatial-discretization.well_balanced_init`` (the default)
+        and a topography, h and the densities S, Qv, Qc, Qr are rebalanced against the model's
+        discrete topography (``variables.well_balanced_expressions``), as in ``initialize``; the
+        other models return varexpr unchanged. Paths that project initial-condition expressions
+        themselves (``ParametricInitialCondition``, ``workflows.opt_helpers.project_initial_state``)
+        use this so they match ``initialize``. The model must be initialized first.
+
+        Args:
+            varexpr: dict of initial-condition expressions (``get_initial_expressions``).
+
+        Returns:
+            dict of expressions.
+        """
+        if hasattr(self.dynamics, 'initial_expressions'):
+            return self.dynamics.initial_expressions(varexpr)
+        return varexpr
+
+    def initial_projection_parameters(self, varexpr):
+        """PETSc options per state variable for the initial projections of varexpr (as in
+        ``initialize``); empty unless the initialization is rebalanced, when h and the rescaled
+        densities are solved directly.
+
+        Args:
+            varexpr: dict of initial-condition expressions (``get_initial_expressions``).
+        """
+        if hasattr(self.dynamics, 'initial_projection_parameters'):
+            return self.dynamics.initial_projection_parameters(varexpr)
+        return {}
+
     def initialize(self, xn, t, new_params=None):
         """Initialize the model state from the initial condition.
 
@@ -425,6 +457,11 @@ class AdvDensH1Model(AdvDensModel):
             if parameters['model'].get(key):
                 raise ValueError("model." + key + " is only supported by the metriplectic (CF/LP) models, "
                                  "not by advdens-cf-h1")
+        if (parameters.get('spatial-discretization') or {}).get('well_balanced_init'):
+            # the H1 dynamics keeps its own CG topography and continuous densities; the
+            # well-balanced initialization is derived for the DG densities of the CF/LP models
+            raise ValueError("spatial-discretization.well_balanced_init is only supported by the "
+                             "metriplectic (CF/LP) models, not by advdens-cf-h1")
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
 

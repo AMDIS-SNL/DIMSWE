@@ -427,6 +427,8 @@ class ParametricInitialCondition():
         for name, func in zip(self.param_names, self.param_funcs):
             symbolic_parameters['initial-conditions'][name] = func
         varexpr = model.get_initial_expressions(symbolic_parameters, model.get_t_var())
+        # the same (well-balanced) expressions Model.initialize projects; b is fixed model data
+        varexpr = model.initial_state_expressions(varexpr)
 
         self.x_var_list = list(model.get_x_var_list())
         self.exprs = {}
@@ -486,6 +488,25 @@ class ParametricInitialCondition():
     def get_initial_values(self, parameters):
         """Return the parameter values in parameters['initial-conditions'] as an array."""
         return np.array([float(parameters['initial-conditions'][name]) for name in self.param_names])
+
+    def default_bounds(self):
+        """Return the initial condition's default bounds (lb, ub) for param_names, as arrays.
+
+        Initial-condition classes may declare ``PARAMETER_BOUNDS = {name: (low, high)}``; the
+        thermal shallow-water cases bound ``subsaturation`` to [0, 1] and ``q0`` to [0, inf)
+        (TODO-thermal-sw-initial-conditions.md §4a). Parameters without a declaration are unbounded
+        (-inf, inf), so positions, offsets and amplitudes keep working with unbounded methods.
+
+        Returns:
+            (lb, ub): float arrays of length len(param_names).
+        """
+        declared = getattr(self.model.initcond, 'PARAMETER_BOUNDS', None) or {}
+        lb = np.full(len(self.param_names), -np.inf)
+        ub = np.full(len(self.param_names), np.inf)
+        for k, name in enumerate(self.param_names):
+            if name in declared:
+                lb[k], ub[k] = (float(value) for value in declared[name])
+        return lb, ub
 
     def set_param_values(self, params):
         """Assign parameter values to the R-space Functions; a new point clears the point cache.

@@ -19,13 +19,22 @@ return the corresponding IC object.
 - ``DensityWave``: geostrophic density wave on a doubly periodic box.
 - ``DoubleVortex``: two Gaussian vortices with Coriolis forcing and optional moist fields.
 - ``TC2``/``TC5``: Williamson/Galewsky-style test cases on a flat-Earth beta-plane.
-- ``IsolatedVortices``, ``GeostrophicTurbulence``, ``GravityWave``, ``Galewsky``:
-  additional 2D test cases (some currently incomplete).
+- ``IsolatedVortices``, ``GeostrophicTurbulence``, ``GravityWave``, ``Galewsky``,
+  ``VortexOverTopography``: 2D thermal shallow-water test cases, defined in
+  ``tswe_initial_conditions`` (on ``ThermalShallowWaterIC``) and re-exported here.
+
+**Moisture.** Every thermal shallow-water IC (``gaussian``, ``densitywave``, ``doublevortex``,
+``TC2``, ``TC5``) sets ``Qv = (1 - subsaturation) h qsat``, ``Qc = Qr = 0`` for the moist models.
+``initial-conditions.subsaturation`` (default 0 = saturated, must be in [0, 1)) and
+``initial-conditions.q0`` (default: the case's own value) are read by
+``tswe_ic_helpers.read_moisture_parameters``; ``PARAMETER_BOUNDS`` gives their default bounds for
+the ``ic-params`` optimization target. ``tswe_initial_conditions.ThermalShallowWaterIC`` is the base
+class of the newer 2D TSWE cases, which also read these keys.
 """
 from firedrake import as_vector, Constant, SpatialCoordinate, exp, pi, sin, cos, sqrt
 import ufl
 from .differential_forms import constant_form_proxy
-from .physics import qsat
+from .tswe_ic_helpers import MOISTURE_PARAMETER_BOUNDS, moist_fields, read_moisture_parameters
 import scipy as sp
 
 #WE SHOULD REALLY SPLIT THIS INTO INITIAL CONDITION ROUTINES FOR VARIOUS "MODELS"
@@ -60,8 +69,9 @@ def get_advdens_initcond(parameters):
 
     - ``'gaussian'`` (1D), ``'doublevortex'``, ``'TC2'``, ``'TC5'``, ``'densitywave'`` (2D):
       thermal shallow-water fields.
-    - ``'galewsky'``, ``'isolatedvortices'``, ``'geostrophicturbulence'``, ``'gravitywave'``:
-      constructed, but their ``get_value`` is incomplete (see docs/sphinx/known_bugs.md).
+    - ``'isolatedvortices'``, ``'galewsky'``, ``'gravitywave'``, ``'geostrophicturbulence'``,
+      ``'vortexovertopography'`` (2D): thermal shallow-water test cases of
+      ``tswe_initial_conditions``; see their class docstrings for their keys.
     - ``'RP1'``, ``'RP2'``, ``'RP3'``, ``'ModifiedSod'``, ``'ToroTest3'``, ``'ToroTest4'``,
       ``'StationaryContact'``, ``'SlowShock'``, ``'PeakProblem'``, ``'LeBlanc'``,
       ``'StreamCollision'``, ``'RCVCR'``, ``'VaccumExpansionLeft'``, ``'VaccumExpansionRight'``:
@@ -351,16 +361,22 @@ class Gaussian(IC1D):
 
     Sets up a smooth bell-shaped perturbation ``dh * exp(...)`` on a background
     height ``H0 = 750 m``, zero velocity, and a Gaussian potential-temperature
-    perturbation ``S = s * h``.
+    perturbation ``S = s * h``. For moist models it also sets the moisture fields at the configured
+    saturation (``initial-conditions.subsaturation``, ``initial-conditions.q0``; see
+    ``tswe_ic_helpers.read_moisture_parameters``).
 
     Args:
         parameters: the full cfg dict.
     """
+    #: Default bounds of the IC parameters for the ``ic-params`` optimization target.
+    PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
+
     def __init__(self, parameters):
         """Initialise the Gaussian IC parameters and domain size.
 
         Args:
-            parameters: the full cfg dict.
+            parameters: the full cfg dict; reads the optional ``initial-conditions.subsaturation``
+                and ``initial-conditions.q0``.
         """
         self.xc = 0.5
         self.Lx = 1.0
@@ -374,19 +390,22 @@ class Gaussian(IC1D):
         self.a = 1./3.
         self.D = 0.5 * self.Lx
         self.t0 = 0.
+        self.subsaturation, self.q0 = read_moisture_parameters(parameters, 0.002)
 
     def get_value(self, mesh, t):
         """Return the initial Gaussian IC fields on the mesh.
 
         Returns ``h`` (Gaussian height), zero velocity ``v`` and momentum ``m``,
-        entropy density ``S``, and any tracers specified in the cfg.
+        entropy density ``S``, the moisture fields ``Qv = (1 - subsaturation) h qsat``,
+        ``Qc = Qr = 0``, and any tracers specified in the cfg.
 
         Args:
             mesh: Firedrake mesh.
             t: current time.
 
         Returns:
-            Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, plus any tracer names.
+            Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, ``'Qv'``, ``'Qc'``, ``'Qr'``, plus any
+            tracer names.
         """
         xs = SpatialCoordinate(mesh)
         initcond = {}
@@ -396,6 +415,7 @@ class Gaussian(IC1D):
         initcond['m'] = Constant(0.0)
         s = self.g * (1. + self.c * exp(-((xs[0]-self.xc)*(xs[0]-self.xc))/(self.a*self.a*self.D*self.D)))
         initcond['S'] = s * initcond['h']
+        initcond.update(moist_fields(initcond['h'], s, 0.0, self.subsaturation, self.q0, self.H0, self.g))
         self.set_tracers(xs, t, initcond)
         return initcond
 
@@ -819,22 +839,30 @@ class DensityWave(IC2D):
 
     Sets a sinusoidal height field ``h = 1 + (f / (4*pi*g)) * sin(4*pi*y)`` and
     a purely meridional velocity ``v = sin(2*pi*x)`` with the corresponding momentum
-    ``m = h*v`` and entropy density ``S = h*g``.
+    ``m = h*v`` and entropy density ``S = h*g``. For moist models it also sets the moisture fields
+    at the configured saturation (``initial-conditions.subsaturation``, ``initial-conditions.q0``;
+    reference depth ``H0 = 1``).
 
     Args:
         params: the full cfg dict.
     """
+    #: Default bounds of the IC parameters for the ``ic-params`` optimization target.
+    PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
+
     def __init__(self, params):
         """Set density-wave parameters and domain size.
 
         Args:
-            params: the full cfg dict.
+            params: the full cfg dict; reads the optional ``initial-conditions.subsaturation``
+                and ``initial-conditions.q0``.
         """
         IC2D.__init__(self, params)
 
         self.coriolis = 5.0
         self.g = 5.0
+        self.H0 = 1.0
         self.bottom_topography = 0.0
+        self.subsaturation, self.q0 = read_moisture_parameters(params, 0.002)
 
         self.Lx = 1.0
         self.Ly = 1.0
@@ -857,7 +885,7 @@ class DensityWave(IC2D):
 
         Returns:
             Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``,
-            ``'coriolis'``, ``'bottom_topography'``.
+            ``'coriolis'``, ``'bottom_topography'``, ``'Qv'``, ``'Qc'``, ``'Qr'``.
         """
         xs = SpatialCoordinate(mesh)
 
@@ -870,6 +898,8 @@ class DensityWave(IC2D):
         initcond['S'] = initcond['h'] * self.g
         initcond['coriolis'] = self.coriolis
         initcond['bottom_topography'] = self.bottom_topography
+        initcond.update(moist_fields(initcond['h'], self.g, self.bottom_topography, self.subsaturation,
+                                     self.q0, self.H0, self.g))
         return initcond
 
 class DoubleVortex(IC2D):
@@ -877,16 +907,22 @@ class DoubleVortex(IC2D):
 
     The two vortices are symmetric about the domain centre and separated by offsets
     ``ox * Lx`` and ``oy * Ly`` (read from the cfg).  The velocity is computed from
-    geostrophic balance.  The domain is a 5000 km × 5000 km box.
+    geostrophic balance.  The domain is a 5000 km × 5000 km box. For moist models the initial
+    vapour is ``Qv = (1 - subsaturation) h qsat`` (``initial-conditions.subsaturation``, default 0 =
+    saturated; ``initial-conditions.q0``, default 0.002).
 
     Args:
         params: the full cfg dict; reads ``initial-conditions.ox`` and ``initial-conditions.oy``.
     """
+    #: Default bounds of the IC parameters for the ``ic-params`` optimization target.
+    PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
+
     def set_params(self, params):
-        """Update the vortex centre offsets from the cfg.
+        """Update the vortex centre offsets and the saturation settings from the cfg.
 
         Args:
-            params: the full cfg dict; reads ``initial-conditions.ox`` and ``initial-conditions.oy``.
+            params: the full cfg dict; reads ``initial-conditions.ox`` and ``initial-conditions.oy``,
+                and the optional ``initial-conditions.subsaturation`` and ``initial-conditions.q0``.
         """
         self.ox = params['initial-conditions']['ox'] #0.1 #0.1
         self.oy = params['initial-conditions']['oy'] #0.1 #0.1
@@ -894,13 +930,15 @@ class DoubleVortex(IC2D):
         self.yc1 = (0.5-self.oy) * self.Ly
         self.xc2 = (0.5+self.ox) * self.Lx
         self.yc2 = (0.5+self.oy) * self.Ly
+        self.subsaturation, self.q0 = read_moisture_parameters(params, 0.002)
 
     def __init__(self, params):
         """Set double-vortex parameters, domain size, and constant background state.
 
         Args:
             params: the full cfg dict; reads ``initial-conditions.ox`` and
-                ``initial-conditions.oy`` for the vortex offsets.
+                ``initial-conditions.oy`` for the vortex offsets, and the optional
+                ``initial-conditions.subsaturation`` and ``initial-conditions.q0``.
         """
         IC2D.__init__(self, params)
 
@@ -924,8 +962,8 @@ class DoubleVortex(IC2D):
         self.a = 1./3.
         self.D = 0.5 * self.Lx
 
-        self.zeta = 0.0 #10^-3, 0.02
-        self.q0 = 0.002
+        # initial saturation: subsaturation 0 is saturated; 1e-3 to 2e-2 is slightly subsaturated
+        self.subsaturation, self.q0 = read_moisture_parameters(params, 0.002)
 
         self.const_state = {}
         self.const_state['h'] = self.H0
@@ -970,9 +1008,8 @@ class DoubleVortex(IC2D):
         initcond['S'] = initcond['h'] * s
         initcond['coriolis'] = coriolis
         initcond['bottom_topography'] = 0.0
-        initcond['Qv'] = initcond['h'] * (1. - self.zeta) * qsat(initcond['h'], s, initcond['bottom_topography'], self.q0, self.H0, self.g)
-        initcond['Qr'] = 0.0
-        initcond['Qc'] = 0.0
+        initcond.update(moist_fields(initcond['h'], s, initcond['bottom_topography'], self.subsaturation,
+                                     self.q0, self.H0, self.g))
         self.set_tracers(xs, t, initcond)
         return initcond
 
@@ -982,16 +1019,22 @@ class TC2(IC2D):
 
     Sets up a zonal jet ``u = u0 * cos(y/a)`` in geostrophic balance with a
     height field that varies sinusoidally in ``y``.  The domain is ``2*pi*a × 2*pi*a``
-    where ``a = 6371120 m`` (Earth radius).
+    where ``a = 6371120 m`` (Earth radius). For moist models the initial vapour is
+    ``Qv = (1 - subsaturation) h qsat`` (``initial-conditions.subsaturation``, default 0 =
+    saturated; ``initial-conditions.q0``, default 0.007).
 
     Args:
         params: the full cfg dict.
     """
+    #: Default bounds of the IC parameters for the ``ic-params`` optimization target.
+    PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
+
     def __init__(self, params):
         """Set TC2 physical parameters and domain size.
 
         Args:
-            params: the full cfg dict.
+            params: the full cfg dict; reads the optional ``initial-conditions.subsaturation``
+                and ``initial-conditions.q0``.
         """
         IC2D.__init__(self, params)
 
@@ -1005,8 +1048,8 @@ class TC2(IC2D):
         self.c = 0.05
         self.H0 = 5960.
         self.f = 0.00006147
-        self.zeta = 0.0 #10^-3, 0.02
-        self.q0 = 0.007
+        # initial saturation: subsaturation 0 is saturated; 1e-3 to 2e-2 is slightly subsaturated
+        self.subsaturation, self.q0 = read_moisture_parameters(params, 0.007)
 
         self.t0 = 0.
 
@@ -1038,9 +1081,8 @@ class TC2(IC2D):
         s = self.g * (1. + self.c * self.H0 * self.H0 / (initcond['h'] * initcond['h']))
         initcond['S'] = initcond['h'] * s
         initcond['coriolis'] = self.f
-        initcond['Qv'] = initcond['h'] * (1. - self.zeta) * qsat(initcond['h'], s, initcond['bottom_topography'], self.q0, self.H0, self.g)
-        initcond['Qr'] = 0.0
-        initcond['Qc'] = 0.0
+        initcond.update(moist_fields(initcond['h'], s, initcond['bottom_topography'], self.subsaturation,
+                                     self.q0, self.H0, self.g))
         self.set_tracers(xs, t, initcond)
         return initcond
 
@@ -1089,128 +1131,12 @@ class TC5(TC2):
         return initcond
 
 
-class IsolatedVortices(IC2D):
-    """Placeholder for an isolated-vortex initial condition on a 5000 km domain.
-
-    The constructor sets up the domain geometry but does not define the vortex
-    parameters needed by ``get_value`` (``self.H0``, ``self.a``, ``self.f``,
-    ``self.u0``, ``self.g``, ``self.c``, ``self.zeta``, ``self.q0``).  Calling
-    ``get_value`` will raise ``AttributeError``.
-
-    Args:
-        params: the full cfg dict.
-    """
-    def __init__(self, params):
-        """Set domain geometry for the isolated-vortex IC.
-
-        Args:
-            params: the full cfg dict.
-        """
-        IC2D.__init__(self, params)
-
-        self.Lx = 5000. * 1000.
-        self.Ly = 5000. * 1000.
-        self.xc = 0.5 * self.Lx
-        self.yc = 0.5 * self.Ly
-
-        self.t0 = 0.
-
-    def get_value(self, mesh, t):
-        """Return the isolated-vortex fields on the mesh.
-
-        Note: this method references several attributes (``self.H0``, ``self.a``,
-        ``self.f``, ``self.u0``, ``self.g``, ``self.c``, ``self.zeta``, ``self.q0``)
-        that are not set in ``__init__`` and will raise ``AttributeError`` when called.
-
-        Args:
-            mesh: Firedrake mesh.
-            t: current time.
-
-        Returns:
-            Dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, ``'coriolis'``,
-            ``'bottom_topography'``, ``'Qv'``, ``'Qr'``, ``'Qc'``, plus any tracers.
-        """
-        xs = SpatialCoordinate(mesh)
-        initcond = {}
-        initcond['bottom_topography'] = 0.0
-        initcond['h'] = self.H0 - self.a * self.f * self.u0 / self.g * sin(xs[1]/self.a) - initcond['bottom_topography']
-        u = self.u0 * cos(xs[1] / self.a)
-        v = 0.0
-        initcond['v'] = as_vector([u,v])
-        initcond['m'] = initcond['h'] * initcond['v']
-        s = self.g * (1. + self.c * self.H0 * self.H0 / (initcond['h'] * initcond['h']))
-        initcond['S'] = initcond['h'] * s
-        initcond['coriolis'] = self.f
-        initcond['Qv'] = initcond['h'] * (1. - self.zeta) * qsat(initcond['h'], s, initcond['bottom_topography'], self.q0, self.H0, self.g)
-        initcond['Qr'] = 0.0
-        initcond['Qc'] = 0.0
-        self.set_tracers(xs, t, initcond)
-        return initcond
-
-
-class GeostrophicTurbulence(IC2D):
-    """Placeholder for a geostrophic-turbulence initial condition on a 5000 km domain.
-
-    Only domain geometry is set; ``get_value`` is not defined.
-
-    Args:
-        params: the full cfg dict.
-    """
-    def __init__(self, params):
-        """Set domain geometry for the geostrophic-turbulence IC.
-
-        Args:
-            params: the full cfg dict.
-        """
-        IC2D.__init__(self, params)
-
-        self.Lx = 5000. * 1000.
-        self.Ly = 5000. * 1000.
-        self.xc = 0.5 * self.Lx
-        self.yc = 0.5 * self.Ly
-
-        self.t0 = 0.
-
-class GravityWave(IC2D):
-    """Placeholder for a gravity-wave initial condition on a 5000 km domain.
-
-    Only domain geometry is set; ``get_value`` is not defined.
-
-    Args:
-        params: the full cfg dict.
-    """
-    def __init__(self, params):
-        """Set domain geometry for the gravity-wave IC.
-
-        Args:
-            params: the full cfg dict.
-        """
-        IC2D.__init__(self, params)
-
-        self.Lx = 5000. * 1000.
-        self.Ly = 5000. * 1000.
-        self.xc = 0.5 * self.Lx
-        self.yc = 0.5 * self.Ly
-
-        self.t0 = 0.
-
-#EVENTUALLY ADD AND FIX THIS
-class Galewsky(IC2D):
-    """Placeholder for the Galewsky barotropic instability initial condition.
-
-    Only domain geometry and base-class initialisation are performed;
-    ``get_value`` is not yet implemented.
-
-    Args:
-        params: the full cfg dict.
-    """
-    def __init__(self, params):
-        """Set up the Galewsky IC (domain geometry only; incomplete).
-
-        Args:
-            params: the full cfg dict.
-        """
-        IC2D.__init__(self, params)
+# The 2D thermal shallow-water cases built on ThermalShallowWaterIC live in tswe_initial_conditions,
+# which imports IC2D from this module. Importing them here, after every class above is defined, is
+# safe: the package imports this module first (dimswe/__init__.py), so IC2D already exists when
+# tswe_initial_conditions asks for it.
+from .tswe_initial_conditions import (  # noqa: E402
+    Galewsky, GeostrophicTurbulence, GravityWave, IsolatedVortices, VortexOverTopography)
 
 
 # Name -> class tables of the factories above (defined here, after every class). Every class takes
@@ -1223,11 +1149,12 @@ ADVDENS_INITCONDS = {
     'TC2': TC2,
     'TC5': TC5,
     'densitywave': DensityWave,
-    # 2D test cases whose get_value is still incomplete (future work)
+    # 2D thermal shallow-water cases of tswe_initial_conditions (ThermalShallowWaterIC)
     'galewsky': Galewsky,
     'isolatedvortices': IsolatedVortices,
     'geostrophicturbulence': GeostrophicTurbulence,
     'gravitywave': GravityWave,
+    'vortexovertopography': VortexOverTopography,
     # 1D compressible-Euler Riemann problems (need the ce Hamiltonian)
     'RP1': RiemannProblem1,
     'RP2': RiemannProblem2,

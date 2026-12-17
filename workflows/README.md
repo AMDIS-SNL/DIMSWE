@@ -224,13 +224,14 @@ Examples for every target:
 | `examples/truth_coeff_sweep.cfg` | `examples/optimize_coeff.cfg` | `coeffs` |
 | `examples/truth_ic_sweep.cfg` | `examples/optimize_ic_params.cfg` | `ic-params` |
 | `examples/truth_ic_sweep.cfg` | `examples/optimize_ic_field.cfg` | `ic-field` (serial only) |
+| `examples/truth_subsaturation_sweep.cfg` | `examples/optimize_ic_params_subsaturation.cfg` | `ic-params`, bounded (initial saturation) |
 
 Second-order counterparts solve the same problems with Hessian-vector products. Each one differs from its L-BFGS-B example only in `optimization_name` and the `optimizer` section, so the two output roots can be compared job by job using `nit`, `nfev`, `njev` and `nhvp` in `result.yaml`:
 
 | First-order example | Second-order example | Method | Target |
 |---|---|---|---|
 | `examples/optimize_coeff.cfg` | `examples/optimize_coeff_trust_constr.cfg` | `trust-constr` (handles the coefficient bounds) | `coeffs` |
-| `examples/optimize_ic_params.cfg` | `examples/optimize_ic_params_newton_cg.cfg` | `Newton-CG` (no bounds) | `ic-params` |
+| `examples/optimize_ic_params.cfg` | `examples/optimize_ic_params_newton_cg.cfg` | `Newton-CG` (`ox`, `oy` have no bounds) | `ic-params` |
 
 ## Step 1: truth data
 
@@ -306,7 +307,7 @@ optimizer:
   check_gradient: false
   tolerance: relative                   # gtol relative to the initial gradient (default), or absolute
   use_hessp: null                       # Hessian-vector products: null = use them when the method can
-  use_bounds: true                      # false: optimize coeffs without bounds (allows Newton-CG etc.)
+  use_bounds: true                      # false: optimize without bounds, including the defaults (allows Newton-CG etc.)
   xtol: null                            # step/trust-radius tolerance for Newton-CG and trust-constr
   checkpoint: null                      # null = stages when the timestepper allows it; states: less memory, slower
   mass_inverse: auto                    # mass-matrix inverse of the RK stage solves: auto, diagonal, cellwise or factor
@@ -316,7 +317,7 @@ output_root: runs/optimizations
 Parameter entries:
 
 - `initial`: the starting value (defaults to the truth cfg value).
-- `bounds`: `[low, high]` (`null` for unbounded). Only `coeffs` supports bounds; they replace the forcing term's built-in bounds, and the starting value must lie inside them.
+- `bounds`: `[low, high]` (`null` for unbounded), for `coeffs` and `ic-params`. They replace the forcing term's built-in coefficient bounds, or the initial condition's default bounds (see [Targets](#targets)), and must lie inside the latter. The starting value must lie inside them. `ic-field` does not take bounds.
 - `scale`: the optimizer works with `value / scale`. Pick something like the parameter's typical size, so parameters of very different magnitude (`qprecip` ~ 1e-4 next to `L` ~ 10) are equally well conditioned. Defaults to `|initial|`.
 - `fixed: <value>` (or `fixed: true`): hold the parameter at that value.
 - For `coeffs`, every coefficient of a section being optimized is part of the problem. Coefficients you don't list keep their truth value and stay fixed.
@@ -342,7 +343,7 @@ The tangent-linear and second-order adjoint forms are UFL directional derivative
 
 Restrictions, all checked when the spec is loaded (also with `--dry-run`):
 
-- **Bounds.** The `coeffs` target is always bounded by the model's coefficient bounds, and per-parameter `bounds` can narrow them. Of the second-order methods, only `trust-constr` handles bounds. `Newton-CG`, `trust-ncg` and `trust-krylov` are rejected for `coeffs` unless you set `use_bounds: false`. That setting drops the bounds entirely, and is itself rejected if any parameter sets `bounds`. `ic-params` and `ic-field` have no bounds, so every method works for them.
+- **Bounds.** The `coeffs` target is always bounded by the model's coefficient bounds, and per-parameter `bounds` can narrow them. The `ic-params` target is bounded when a free parameter has a finite bound: its spec `bounds`, or otherwise the initial condition's default bounds (for example `initial-conditions.subsaturation` in `[0, 1]`). `ic-field` has no bounds. Of the second-order methods, only `trust-constr` handles bounds. `Newton-CG`, `trust-ncg` and `trust-krylov` are rejected for a bounded target unless you set `use_bounds: false`. That setting drops the bounds entirely, defaults included, and is itself rejected if any parameter sets `bounds`. For `ic-params`, spec bounds are checked when the spec is loaded, and the default bounds when the job builds its problem, before it starts.
 - **No full Hessian.** `dogleg` and `trust-exact` need the full Hessian matrix, which DIMSWE does not form. Use an HVP method instead.
 - **`use_hessp`.** The default `null` uses HVPs for the second-order methods and leaves first-order methods unchanged. `true` with a first-order method is an error. `false` with `trust-ncg` or `trust-krylov`, which require HVPs, is an error too.
 - **`xtol`.** Only `Newton-CG` and `trust-constr` accept `xtol`. Newton-CG stops only on `xtol` and ignores `gtol`.
@@ -370,6 +371,15 @@ The examples `examples/optimize_ic_params_newton_cg.cfg` and `examples/optimize_
 | `ic-field` | the full discrete initial state, starting from the analytic IC with the listed parameter values | adjoint | **1 rank only** |
 
 For `ic-params`, the initial-condition expressions are rebuilt with the parameters as R-space Functions. The tangent `dx0/dp` is the projection of `ufl.derivative` of those expressions, and the parameter gradient is `(dx0/dp)^T dJ/dx0`. There are no finite differences. Only the prognostic variables depend on the parameters; coriolis and topography are fixed when the model is initialized.
+
+Default bounds of `ic-params` parameters come from the initial condition (`PARAMETER_BOUNDS`). Every thermal shallow-water case (`doublevortex`, `TC2`, `TC5`, `densitywave`, `gaussian`, `isolatedvortices`, `galewsky`, `gravitywave`, `geostrophicturbulence`, `vortexovertopography`) declares:
+
+| Parameter | Default bounds | Why |
+|---|---|---|
+| `initial-conditions.subsaturation` | `[0, 1]` | `Qv = (1 - subsaturation) h qsat`; negative values would supersaturate, and 1 is a dry state |
+| `initial-conditions.q0` | `[0, inf)` | the reference saturation humidity is positive |
+
+Other parameters (positions, offsets, amplitudes) have no default bounds. Spec `bounds` must lie inside the defaults and replace them. `examples/optimize_ic_params_subsaturation.cfg` recovers the initial saturation from `examples/truth_subsaturation_sweep.cfg` with bounds `[0, 0.05]`.
 
 For `ic-field`, the optimization vector is the rank-local array of dofs, so the script refuses to run on more than one rank. The scaling is per variable (each dof divided by the largest magnitude of its variable in the truth).
 

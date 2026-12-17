@@ -260,14 +260,21 @@ def project_initial_state(model: Any, parameters: dict[str, Any], name: str) -> 
 
     This repeats the prognostic part of model.initialize (each x variable is projected from its
     initial-condition expression) without touching the forcing-term data of the model, so it can
-    be used to build an initial guess from perturbed initial-condition parameters.
+    be used to build an initial guess from perturbed initial-condition parameters. Like
+    model.initialize it projects the well-balanced expressions (model.initial_state_expressions)
+    against the model's own (unperturbed) topography.
     """
-    varexpr = model.get_initial_expressions(parameters, model.get_t_var())
+    analytic = model.get_initial_expressions(parameters, model.get_t_var())
+    varexpr = model.initial_state_expressions(analytic)
+    solver_parameters = model.initial_projection_parameters(analytic)
     state, state_sub, _ = model.get_x_var(name)
     for var in model.get_x_var_list():
         expr = varexpr.get(var, 0)
         if not (isinstance(expr, (int, float)) and expr == 0):
-            state_sub[var].project(expr)
+            if var in solver_parameters:
+                state_sub[var].project(expr, solver_parameters=solver_parameters[var])
+            else:
+                state_sub[var].project(expr)
     return state
 
 

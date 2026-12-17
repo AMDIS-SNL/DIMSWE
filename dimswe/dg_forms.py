@@ -31,7 +31,7 @@ plain number alpha_s (sign switch, as before) or an UpwindSwitch.
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from firedrake import dot, inner, sign, sqrt, tanh
+from firedrake import dot, inner, max_value, min_value, sign, sqrt, tanh
 from ufl import as_ufl
 
 from .differential_forms import boundary_pairing, codifferential, exterior_derivative
@@ -51,6 +51,15 @@ def normal_component(w, n):
 UPWIND_SWITCHES = ('tanh', 'algebraic', 'sign')
 DEFAULT_UPWIND_SWITCH = 'tanh'
 DEFAULT_UPWIND_WIDTH = 1e-2
+
+# The tanh switch's argument v . n / delta is clamped to [-TANH_CLAMP, TANH_CLAMP]. In double precision
+# tanh(x) is exactly +-1 for |x| > 19.1, so the switch is bit-identical. But UFL differentiates tanh as
+# sech(x)**2 with sech(x) = 2 cosh(x) / (cosh(2x) + 1), which is 0 for 355 < |x| < 710 and inf/inf = NaN
+# beyond: with delta = 1e-2 every facet with |v . n| > 7.1 made the adjoint and HVP NaN (found by the
+# TSWE ic-params Taylor tests, TODO-thermal-sw-initial-conditions.md Phase 3). Clamped, the derivative
+# is the exact one inside the clamp (cosh(60) ~ 6e25 is finite) and 0 outside, where the true value,
+# about 4 exp(-2|x|) < 1e-25, is below round-off.
+TANH_CLAMP = 30.0
 
 
 @dataclass(frozen=True)
@@ -94,7 +103,8 @@ class UpwindSwitch:
             return sign(un)
         delta = float(self.width)
         if self.kind == 'tanh':
-            return tanh(un / delta)
+            # clamped so the UFL derivative stays finite (see TANH_CLAMP); the values are unchanged
+            return tanh(max_value(min_value(un / delta, TANH_CLAMP), -TANH_CLAMP))
         return un / sqrt(un * un + delta * delta)
 
     def weight(self, un):

@@ -20,8 +20,11 @@ Concrete model variable classes (``ThermalShallowWaterVariables_*``,
 ``MoistThermalShallowWaterVariables_*``) hard-wire the density names for the
 thermal and moist thermal shallow water equations.
 """
+import numbers
 from dataclasses import dataclass
 from typing import Optional
+
+from ufl.constantvalue import Zero
 
 from firedrake import FunctionSpace
 
@@ -47,20 +50,97 @@ class VariablesBase():
         return self.spacelist
 
 #THIS SHOULD BE DONE VIA A FIXED LINEAR SYSTEM I THINK!
-    def initialize(self, varexpr, vars):
+    def initialize(self, varexpr, vars, solver_parameters=None):
         """Project initial-condition expressions into the state functions.
 
         Args:
             varexpr: dict mapping variable names to UFL expressions (or 0 to skip).
             vars: dict mapping variable names to Firedrake Functions.
+            solver_parameters: optional dict mapping variable names to the PETSc options of their
+                projection (Firedrake's default projection solver for the others). The
+                well-balanced initialization projects h and S with a direct solve
+                (WELL_BALANCED_PROJECTION).
         """
+        solver_parameters = solver_parameters or {}
         for var in self.varlist:
             if not varexpr[var] == 0:
-                vars[var].project(varexpr[var])
+                if var in solver_parameters:
+                    vars[var].project(varexpr[var], solver_parameters=solver_parameters[var])
+                else:
+                    vars[var].project(varexpr[var])
 
     def get_dhdx_var_list(self):
         """Return the list of Hamiltonian-derivative (dH/dx) auxiliary variable names."""
         return self.dhdx_var_list
+
+
+#: PETSc options of the well-balanced projections of h and S: a direct solve, since the lake at rest
+#: is discretely steady only if h + P(b) is constant and S = s0 h to round-off (TODO-thermal-sw-
+#: initial-conditions.md §11).
+WELL_BALANCED_PROJECTION = {'ksp_type': 'preonly', 'pc_type': 'lu'}
+
+
+def _is_plain_zero(expr):
+    """True for a Python number equal to 0 or a UFL Zero (no topography)."""
+    if isinstance(expr, Zero):
+        return True
+    return isinstance(expr, numbers.Number) and not isinstance(expr, bool) and expr == 0
+
+
+#: densities rescaled with h by the well-balanced initialization: the buoyancy density S and the
+#: moisture densities of mtswe (h q), so S/h and the mixing ratios keep their analytic values
+WELL_BALANCED_DENSITIES = ('S', 'Qv', 'Qc', 'Qr')
+
+
+def changes_with_balancing(varexpr):
+    """True if well_balanced_expressions changes varexpr: it has a depth and a topography that is
+    not a plain 0. Without topography the initialization (solvers included) stays as it was."""
+    return not (_is_plain_zero(varexpr.get('bottom_topography', 0.0)) or _is_plain_zero(varexpr.get('h', 0)))
+
+
+def well_balanced_expressions(varexpr, bottom_topography):
+    """Initial-condition expressions whose projection keeps a lake at rest discretely steady.
+
+    The CF and LP models interpolate the topography ``b`` into CG, while the depth ``h`` and the
+    buoyancy density ``S`` are DG densities whose functional derivatives ``B_h = P(|v|²/2 + S/2)``
+    and ``B_S = P(h/2 + b)`` are projected into the same DG space. At rest the two diamond terms of
+    the momentum equation combine to ``-(B_h + s0 B_S, L h)`` when ``S = s0 h``, with
+    ``B_h + s0 B_S = s0 (h + P(b))``, and the weak Lie derivative tested with a constant vanishes.
+    So a lake at rest is steady exactly when ``h + P(b)`` is constant and ``S = s0 h``, which
+    projecting the analytic ``h = H - B`` does not give: ``h + P(b) = H + P(b - B)``, off by the
+    interpolation error of ``B`` (TODO-thermal-sw-initial-conditions.md §11). This returns instead
+
+    - ``h -> h + B - b``: the analytic free surface minus the discrete topography, so
+      ``h + P(b) = H`` for a lake at rest; otherwise h changes by ``P(B - b)``, the interpolation
+      error of B;
+    - ``S -> (S/h) (h + B - b)``: the analytic buoyancy times the new depth, so ``S = s0 h`` for a
+      uniform s0 (projection is linear and h, S share their space). The moisture densities Qv, Qc, Qr of
+      mtswe are rescaled the same way, so a uniform mixing ratio stays exactly uniform and a
+      saturated lake does not condense from the O(P(B - b)) depth change
+      (WELL_BALANCED_DENSITIES).
+
+    Everything else (velocity, momentum, passive tracers) is unchanged, and so is the whole dict when there is no topography (B a
+    plain 0), so cases without topography are initialized exactly as before. Pure UFL, so the
+    ic-params map can differentiate it (b is fixed model data).
+
+    Args:
+        varexpr: dict of initial-condition expressions (Model.get_initial_expressions).
+        bottom_topography: the model's discrete topography b (a Function).
+
+    Returns:
+        A new dict (or varexpr itself when nothing changes).
+    """
+    if not changes_with_balancing(varexpr):
+        return varexpr
+    B, h = varexpr['bottom_topography'], varexpr['h']
+    balanced = dict(varexpr)
+    free_surface_depth = h + B - bottom_topography
+    balanced['h'] = free_surface_depth
+    for name in WELL_BALANCED_DENSITIES:
+        density = varexpr.get(name, 0)
+        if not _is_plain_zero(density):
+            balanced[name] = (density / h) * free_surface_depth
+    return balanced
 
 
 # 2D complex of the CF and LP models: 2D 1-forms (the CF velocity) are Hdiv proxies
