@@ -149,7 +149,7 @@ def test_slight_subsaturation_avoids_spurious_condensation(tmp_path, record_prop
     alone (check E: 5e8 in total) is recorded (plan §2.4), not asserted."""
     qc_saturated, _ = condensation_run(tmp_path / 'saturated', 0.0)
     qc, qv = condensation_run(tmp_path / 'subsaturated', 0.01)
-    record_property('total_Qc_at_zeta_0', qc_saturated)
+    record_property('total_Qc_at_zeta_0', float(qc_saturated))
     print('total Qc after one step: zeta = 0:', qc_saturated, ' zeta = 0.01:', qc)
     assert abs(qc) <= 1e-12 * abs(qv)
 
@@ -206,8 +206,8 @@ def test_lake_at_rest_over_seamount_stays_at_rest(kind, tmp_path, record_propert
     lake = ic_section('vortexovertopography', Ro=0.0)
     balanced = lake_run(kind, tmp_path / 'balanced', lake)
     unbalanced = lake_run(kind, tmp_path / 'unbalanced', lake, well_balanced=False)
-    record_property('lake_at_rest_rms_speed_' + kind, balanced)
-    record_property('lake_at_rest_rms_speed_unbalanced_' + kind, unbalanced)
+    record_property('lake_at_rest_rms_speed_' + kind, float(balanced))
+    record_property('lake_at_rest_rms_speed_unbalanced_' + kind, float(unbalanced))
     print(kind, 'lake at rest over the seamount: RMS speed after 5 steps', balanced,
           'm/s balanced,', unbalanced, 'm/s unbalanced')
     assert math.isfinite(unbalanced)
@@ -311,7 +311,9 @@ def drift_run(tmp_path, beta):
 
     run_model(parameters, output_callback=record)
     (x0, y0), (x1, y1) = centroids[0], centroids[num_steps]
-    return x1 - x0, y1 - y0
+    # Python floats: assemble returns numpy scalars, which pytest-xdist cannot send back in the
+    # report's user properties (record_property), so a numpy value crashes the worker
+    return float(x1 - x0), float(y1 - y0)
 
 
 def test_cyclone_drifts_north_west_on_the_beta_plane(tmp_path, record_property):
@@ -324,8 +326,8 @@ def test_cyclone_drifts_north_west_on_the_beta_plane(tmp_path, record_property):
     dx_beta, dy_beta = drift_run(tmp_path / 'beta', 2.0e-11)
     dx_f, dy_f = drift_run(tmp_path / 'fplane', 0.0)
     west, north = -(dx_beta - dx_f), dy_beta - dy_f
-    record_property('beta_drift_west_km', west / 1e3)
-    record_property('beta_drift_north_km', north / 1e3)
+    record_property('beta_drift_west_km', float(west / 1e3))
+    record_property('beta_drift_north_km', float(north / 1e3))
     print('beta drift in %.1f day: %.0f km west, %.0f km north (f-plane run moved %.0f km, %.0f km)'
           % (DRIFT_DAYS, west / 1e3, north / 1e3, dx_f / 1e3, dy_f / 1e3))
     assert west > 50e3
