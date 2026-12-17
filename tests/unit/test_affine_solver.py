@@ -48,10 +48,15 @@ class FakeDat:
 
 
 class FakeFunction:
-    """A Function (or Cofunction) with a FakeDat."""
+    """A Function (or Cofunction) with a FakeDat: subfunctions and zero(), as numpy_helpers and
+    firedrake_compat use them on both Firedrake data layers."""
 
     def __init__(self, size):
         self.dat = FakeDat(size)
+        self.subfunctions = (self,)
+
+    def zero(self):
+        self.dat.zero()
 
 
 class FakeAssembler:

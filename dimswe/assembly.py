@@ -31,7 +31,8 @@ import itertools
 
 import numpy as np
 
-from .numpy_helpers import component_dats, create_flattened_numpy_arr_from_mixed_function
+from .firedrake_compat import field_index_sets, zero_function
+from .numpy_helpers import create_flattened_numpy_arr_from_mixed_function, set_mixed_function_from_flattened_array
 
 # relative tolerance of the validation against a plain assemble (both run the same kernels, so
 # the results normally agree to round-off)
@@ -72,8 +73,8 @@ class FiredrakeAssemblyBackend():
                 ("assemble(tensor=)", from_assemble_with_tensor)]
 
     def zero(self, tensor):
-        """Zero the output tensor in place."""
-        tensor.dat.zero()
+        """Zero the output tensor in place (eagerly: Dat.zero() is lazy on pyop3)."""
+        zero_function(tensor)
 
     def flatten(self, tensor):
         """Return a rank-local flattened copy of the tensor values."""
@@ -196,11 +197,7 @@ class PersistentAssembler():
 
 def _set_flat_values(func, arr):
     """Write a rank-local flattened array (as returned by assemble_flat) into a (mixed) Function or Cofunction."""
-    offset = 0
-    for dat in component_dats(func):
-        target = dat.data_wo
-        target[...] = np.reshape(arr[offset:offset + target.size], target.shape)
-        offset += target.size
+    set_mixed_function_from_flattened_array(func, arr)
 
 
 def is_direct_solver(solver_parameters):
@@ -248,57 +245,28 @@ def shared_mass_solver(cache, form, solver_parameters, options_prefix='erk-mass'
     return solver
 
 
-def _bc_target(tensor, bc):
-    """The block of tensor (a Function or Cofunction, possibly mixed) that bc constrains.
-
-    That is tensor itself for a non-mixed space or a BC on the whole space, else the sub-function
-    of the block given by the index of the BC's (sub)space. Sub-functions share their values with
-    tensor on PyOP2 and pyop3 Firedrake alike.
-    """
-    index = getattr(bc.function_space(), 'index', None)
-    if index is None or len(tensor.function_space()) == 1:
-        return tensor
-    return tensor.subfunctions[index]
-
-
-def zero_bc_nodes(target, bc):
-    """Zero the values of target (a Function or Cofunction on the space bc constrains) at bc's nodes.
-
-    Owned and halo nodes are both zeroed. ``zero(subset=bc.node_set)`` is how Firedrake itself
-    zeroes BC nodes on pyop3 (``main`` from December 2026), where ``bc.nodes`` is not guaranteed
-    to index the array of a sub-function: the DoFs of mixed spaces may be interleaved in parallel.
-    Firedrake versions whose ``zero`` takes no ``subset`` (PyOP2 releases before it was added)
-    fall back to writing ``data_with_halos[bc.nodes]``, the PyOP2 layout.
-    """
-    try:
-        target.zero(subset=bc.node_set)
-    except TypeError:
-        target.dat.data_with_halos[bc.nodes] = 0.0
-
-
 def zero_bc_rows(tensor, bcs):
-    """Zero the entries of tensor (a Function or Cofunction) at the nodes of the DirichletBCs bcs."""
+    """Zero the entries of tensor (a Function or Cofunction, possibly mixed) at the nodes of the DirichletBCs bcs.
+
+    DirichletBC.zero selects the constrained component of a mixed tensor itself and zeroes the bc
+    nodes (owned and halo) eagerly, on Firedrake's PyOP2 (releases) and pyop3 (main) data layers.
+    Indexing a mixed Dat directly (tensor.dat[i]) is not portable: on pyop3 it indexes axis labels.
+    """
     for bc in bcs or ():
-        zero_bc_nodes(_bc_target(tensor, bc), bc)
+        bc.zero(tensor)
 
 
 def bc_row_mask(tensor, bcs):
     """Boolean mask of the rank-local flattened entries of tensor (create_flattened_numpy_arr...) at bc nodes.
 
-    The flattened layout concatenates the owned values of every block; the mask marks the entries
-    of the owned nodes of each DirichletBC (halo nodes are not part of the flattened array).
-
-    The mask is found with a probe rather than from ``bc.nodes``: a copy of tensor is set to one
-    on every owned entry, the BC nodes are zeroed with ``zero_bc_nodes``, and the zero entries of
-    its flattened values are the mask. This uses Firedrake's own node selection, so it does not
-    depend on how the data layer (PyOP2 or pyop3) numbers or interleaves the DoFs. It runs once
-    per solver (the mask is cached), so the extra copy is cheap.
+    The flattened layout concatenates the owned values of every block. The mask is found by
+    zeroing the bc rows of a probe filled with ones (zero_bc_rows), rather than from node numbers:
+    on pyop3, offsets into a component cannot be computed as node * block size (the DoFs of mixed
+    spaces may be interleaved), and this way the mask follows whatever layout the flattening uses.
     """
-    if not bcs:
-        return np.zeros(np.size(create_flattened_numpy_arr_from_mixed_function(tensor)), dtype=bool)
-    probe = tensor.copy(deepcopy=True)
-    for dat in component_dats(probe):
-        dat.data_wo[...] = 1.0
+    probe = type(tensor)(tensor.function_space())
+    size = create_flattened_numpy_arr_from_mixed_function(probe).size
+    set_mixed_function_from_flattened_array(probe, np.ones(size))
     zero_bc_rows(probe, bcs)
     return create_flattened_numpy_arr_from_mixed_function(probe) == 0.0
 
@@ -563,7 +531,7 @@ class MassSolver():
         space = self._row_space()
         nfields = len(space)
         petscmat = self._petscmat()
-        field_ises = list(space.dof_dset.field_ises)
+        field_ises = field_index_sets(space)
         scale = petscmat.norm(PETSc.NormType.INFINITY)
         for i in range(nfields):
             for j in range(nfields):
@@ -867,7 +835,7 @@ class AffineSolver():
         """Solve with the reference solver (built on first use); return -r0 if returns_rhs, else None."""
         rhs_flat = None
         if self.returns_rhs:
-            self.var.dat.zero()
+            zero_function(self.var)
             rhs_flat = -self._get_assembler().assemble_flat()
         if self.reference is None:
             self.reference = self.make_reference()
@@ -881,7 +849,7 @@ class AffineSolver():
         if self.strategy == 'reference':
             return self._solve_reference()
         # var enters the residual only through M var: zeroing it leaves exactly r0
-        self.var.dat.zero()
+        zero_function(self.var)
         if self._validated >= self.validate_calls:
             # steady path: solve M var = r0 straight from the assembler's tensor and flip the
             # sign of the solution, without numpy copies; only the increments flatten r0

@@ -11,8 +11,9 @@
 - `docs/` contains the Sphinx-based documentation, including theory behind major code features
 
 ## Build, Test, and Development Commands
-- Only run py_compile, installation and testing is not possible.
-
+- If you are running locally on a machine, only run py_compile, installation and testing is not possible.
+- If you are running in the cloud (i.e. through a web interface): before pushing, the full pytest run and the strict docs build must both pass. CI (.github/workflows/auto-test.yml, docs.yml) runs the same commands. Don't install Firedrake, instead use the container versions as detailed in those yml files.
+  
 ## Coding Style & Naming Conventions
 - Use Python conventions: 4-space indentation, snake_case for functions/variables, PascalCase for classes, UPPER_CASE for constants.
 - Keep module names lowercase with underscores (for example, `metric_brackets.py`).
