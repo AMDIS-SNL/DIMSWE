@@ -1003,6 +1003,7 @@ BACKENDS = {
     'scipy': ('.optimize_scipy', 'run_scipy_minimize', 'SCIPY_METHODS'),
     'tao': ('.optimize_tao', 'run_tao_minimize', 'TAO_METHODS'),
     'optax': ('.optimize_optax', 'run_optax_minimize', 'OPTAX_METHODS'),
+    'pyrol': ('.optimize_pyrol', 'run_pyrol_minimize', 'PYROL_METHODS'),
 }
 
 

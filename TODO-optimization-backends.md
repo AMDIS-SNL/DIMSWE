@@ -309,7 +309,10 @@ which deadlocks. Apply the same fix to the steady memo (`:1621-1622`).
 
 Add a two-slot variant as an option: the accepted point plus the latest trial. PyROL's
 `update(type=Revert)` and TAO's line-search backtracking then avoid a repeated forward solve.
-Moved to Phase 3b, where it can be measured with PyROL (Phase 2 has the one-slot collective memo).
+**Dropped (Phase 3b, measured):** on the quadratic test problems, every PyROL method (lbfgs, bounded
+and not; newton-krylov; trust-region, bounded and not; cg) and TAO's lmvm, blmvm, nls and bntr
+re-evaluated a point other than the memo's last one once in total (one objective value, in bntr).
+A second slot would save almost nothing, so the one-slot collective memo stays.
 
 ### 3.4 `IterationReporter` and `finish_result`
 - `IterationReporter(problem, callback)` is the `report` closure of `run_scipy_minimize`
@@ -519,6 +522,17 @@ so it can't validate user keys: check them against DIMSWE's own list, or not at 
 3. `solve(getCout(), status, True)` on rank 0, and the stream-less overload on the other ranks.
 4. Build an `OptimizeResult` from `getAlgorithmState()`, add `backend='pyrol'` and the counters,
    then call `finish_result`.
+
+- **As implemented (Phase 3b):**
+  - Without `xtol` the step tolerance is 0, so a stop on ROL's step test means a zero step (a
+    failed line search) and is reported as `success: False`; with `xtol` it is convergence.
+  - Badly scaled problems: ROL 2's line search starts every iteration from a unit step, and its
+    quasi-Newton and CG directions start from the raw gradient; it has no first-iteration step
+    scaling (ROL 1's `Normalize Initial Step Size` is gone). On the TAO test's physical-units
+    problem `trust-region`, `newton-krylov` and bounded `lbfgs` converge, while unbounded `lbfgs`
+    and `cg` cannot take a first step (strict `xfail` tests); such problems need parameter scales.
+  - CI: a dedicated `tests main (pyrol)` job installs the pinned `rol-python` and runs the
+    `pyrol`-marked tests, serially and under `mpiexec -n 2`.
 
 ROL runs SPMD: every reduction goes through the vector's global `dot`/`norm`/`reduce`, so every
 rank sees identical scalars and takes the same branch. Results are reproducible at a fixed rank
