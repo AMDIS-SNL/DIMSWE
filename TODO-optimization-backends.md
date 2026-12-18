@@ -395,6 +395,20 @@ graded meshes L-BFGS (SciPy, TAO) needs 1-2 iterations with `auto` on every mesh
 `l2` (`tests/unit/test_l2_inner_product.py`), and the ic-field twin's TAO `lmvm` iteration count
 at 4 x 4 and 8 x 8 cells (`slow`, `tests/integration/test_optimizer_backends_workflow.py`).
 
+**Follow-up: `inner_product: diagonal`.** The lumped mass does not exist for H(div)/H(curl) spaces:
+for a Piola-mapped basis the row sum `int phi_i . (1, ..., 1)` is not a mass, and its sign follows
+the mesh's orientations (on the reference quadrilateral half of the RTCF1-3 basis functions give
+negative values), so `auto` failed on the CF velocity at every order. `auto` now rejects
+Piola-mapped spaces outright, and `optimizer.inner_product: diagonal` (`diagonal_l2_scaling`) uses
+the diagonal of the consistent mass, `M_ii > 0` for any basis and spectrally equivalent to `M` on
+shape-regular meshes with mesh-independent constants. It equals `auto` where the mass is diagonal
+(DG0, DG on Gauss-Legendre points: the LP state at orders 1-3 on affine quadrilaterals) and also
+covers higher-order Lagrange on simplices. Checks: `tests/unit/test_l2_inner_product_models.py`
+(LP and CF states at orders 1-3), a consistent-P2-mass misfit on graded meshes in
+`tests/unit/test_l2_inner_product.py` (L-BFGS needs at most 10 iterations with `diagonal` on every
+mesh), and ic-field on the LP and CF models at orders 1-3 (`slow`,
+`tests/integration/test_optimizer_backends_workflow.py`).
+
 ### 3.8 Stopping helpers
 - `ftol_reached(f_prev, f, ftol)` is L-BFGS-B's rule, (f_prev − f)/max(|f_prev|, |f|, 1) ≤ ftol.
   Only optax uses it (`lbfgs`, through `stalled` with patience 1). TAO and PyROL don't emulate
@@ -775,7 +789,7 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
   ```yaml
   backend: scipy            # scipy | tao | pyrol | optax
   method: null              # resolved per backend by default_method, then written to optimize.cfg/result.yaml
-  inner_product: l2         # tao/pyrol: l2 | auto (L2 on field segments, Phase 5)
+  inner_product: l2         # l2 | auto | diagonal (L2 on field segments, Phase 5)
   tao:   {options: {}}
   pyrol: {parameters: {}, parameter_file: null, check: false}
   optax: {learning_rate: 1.0e-3, schedule: null, clip_norm: null, kwargs: {}, partition: null, patience: null}
@@ -848,7 +862,7 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
   on the bounds (SciPy `L-BFGS-B`, PyROL `lbfgs`, optax `adam`), so specs without a backend still
   record `L-BFGS-B`; for TAO (`lmvm`/`blmvm`) it is resolved by the job from the problem's bounds,
   as `run_minimize` does.
-- **`inner_product`** came with Phase 5, which implements it (`l2 | auto`, §3.7).
+- **`inner_product`** came with Phase 5, which implements it (`l2 | auto`, §3.7); `diagonal` followed.
 - **`pyrol.check`** is not added: `checkVector` runs in the PyROL unit tests, and a workflow switch
   for it has no user yet.
 - **Steady specs** are now validated by `validate_optimizer_spec` (target `steady`): before, the

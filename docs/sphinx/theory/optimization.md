@@ -75,12 +75,24 @@ S_i = s_i \sqrt{|\Omega| / m_i}
 z^T z = \frac{1}{|\Omega|} \sum_i m_i \Bigl(\frac{x_i}{s_i}\Bigr)^2 \approx \frac{1}{|\Omega|}\int_\Omega \Bigl(\frac{x}{s}\Bigr)^2\,\mathrm{d}x ,
 $$
 
-with $s_i$ the variable's own scale. Then $
-abla_z J$ is the $L^2$ Riesz representative of the gradient, and a
+with $s_i$ the variable's own scale. Then $\nabla_z J$ is the $L^2$ Riesz representative of the gradient, and a
 gradient-norm test is the $L^2$ dual norm, for every backend alike
 ({py:func}`~dimswe.optimize_common.lumped_l2_scaling`; the workflow's `optimizer.inner_product: auto`). The lumped
-mass is exact for DG0 and spectrally equivalent to the consistent mass for P1/Q1 and Gauss-Lobatto-Legendre
-elements; spaces whose mass rows do not sum to positive values are rejected.
+mass is exact for DG0 and for DG on Gauss-Legendre points (the spectral variant, whose basis is $L^2$-orthogonal
+on affine cells), and spectrally equivalent to the consistent mass for P1/Q1 and Gauss-Lobatto-Legendre
+elements. Spaces whose mass rows do not sum to positive values (higher-order Lagrange on simplices) are
+rejected, and so are H(div) and H(curl) spaces such as the CF velocity: for a Piola-mapped basis
+$\int_\Omega \phi_i \cdot (1, \dots, 1)\,\mathrm{d}x$ is not a mass, and its sign follows the mesh's orientations.
+
+**The mass diagonal.** `optimizer.inner_product: diagonal`
+({py:func}`~dimswe.optimize_common.diagonal_l2_scaling`) uses $m_i = M_{ii} = \int_\Omega \phi_i \cdot \phi_i\,\mathrm{d}x$
+instead, the diagonal of the consistent mass, which is positive for every basis. On shape-regular meshes
+$\operatorname{diag}(M)$ is spectrally equivalent to $M$, with constants that depend on the element and its degree
+but not on the mesh, so the optimizer's geometry is again mesh independent (for P2 in 1D the condition number of
+$\operatorname{diag}(M)^{-1/2} M \operatorname{diag}(M)^{-1/2}$ is 2.5 on any mesh). Unlike the lumped mass it is
+not exact for constants, so $z^T z$ is the mean square only up to such a constant. Where $M$ is diagonal (DG0, DG
+on Gauss-Legendre points, GLL elements with `lump_mass`) both give the same factors; for the LP state they agree
+exactly, and for the CF state `diagonal` is the one that applies.
 
 (opt-gradient)=
 ## Gradient: the discrete adjoint

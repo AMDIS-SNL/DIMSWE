@@ -333,6 +333,26 @@ def test_ic_field_iterations_with_the_l2_inner_product_do_not_grow_with_the_mesh
     assert iterations["auto", 8] <= 1.5 * iterations["auto", 4] + 2, iterations
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("order", [1, 2, 3])
+@pytest.mark.parametrize("bracket", ["lp", "cf"])
+def test_metriplectic_ic_field_with_the_mass_diagonal_inner_product(bracket, order, tmp_path, monkeypatch):
+    """ic-field on the metriplectic LP and CF models at orders 1-3 with inner_product: diagonal.
+
+    The CF velocity is in H(div) (RTCF), which auto rejects; diagonal scales every state variable
+    by its mass diagonal (for LP the same factors as auto, tests/unit/test_l2_inner_product_models.py).
+    TAO lmvm on a 3-step twin on a 4 x 4 mesh: the whole workflow path runs and the misfit drops.
+    """
+    truth = tmp_path / "truth"
+    make_tswe_truth_run(truth, NUM_STEPS, base=f"tests/mtswe-{bracket}.cfg", mesh_cells=4, order=order)
+    result = optimize(monkeypatch, tmp_path / "opt", truth, "ic-field", IC_FIELD,
+                      {"backend": "tao", "method": "lmvm", "gtol": 1.0e-8, "maxiter": 40,
+                       "inner_product": "diagonal"})
+    assert result["optimizer"]["inner_product"] == "diagonal"
+    check_backend_result(result, "tao", "lmvm", hessp=False)
+    assert loss_ratio(result) < 1.0e-2, loss_ratio(result)
+
+
 def test_steady_dg0_field_with_the_l2_inner_product(elliptic_truth, tmp_path, monkeypatch):
     """A DG0 kappa field with inner_product: auto (cell volumes) and TAO blmvm: the misfit decreases."""
     parameters = {"elliptic.coefficients.kappa": {"initial": 1.0, "bounds": [0.1, 10.0], "log": True, "field": "DG0"}}
