@@ -4,8 +4,10 @@ Status: Phase 0 done (2026-12-10). The TAO, PyROL and optax spikes ran outside F
 Firedrake shared, TAO and PyROL spikes ran in the Firedrake `main` environment on 1 and 2 ranks.
 Results and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md` (§9).
 `jax_physics` merged into main (PR #21), and the plan was refreshed against main @ `406cec6`
-(2026-12-18). Phase 1 (rename and extract) is PR #28; Phase 2 (shared pieces) follows it, with the
-two-slot memo of §3.3 moved to Phase 3b. Phase 3 is next. Shampoo now comes from Google Research's
+(2026-12-18). Phase 1 (rename and extract) is PR #28; Phase 2 (shared pieces) is PR #29, with the
+two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py`) follows it.
+Each Phase 3 backend brings its own CI job with it where it needs one (PyROL, optax), rather
+than waiting for Phase 6, so its tests run from the start. Shampoo now comes from Google Research's
 `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). No backend code yet. Drafted 2026-12-09. This plan replaces
 [`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
 there was no earlier plan for it.

@@ -1,0 +1,224 @@
+"""PETSc TAO optimizer backend: TAO solvers on a ``ReducedProblem``, in parallel.
+
+TAO ships with PETSc, so this backend needs no extra dependency in a Firedrake environment. It
+works on the reduced vector laid out as a PETSc ``Vec`` by ``ReducedVecMap`` (replicated entries
+on rank 0, distributed entries on their rank), so problems with distributed parts, such as
+initial-state fields, run on several MPI ranks (TODO-optimization-backends.md section 4).
+
+Reached through ``run_minimize(problem, backend='tao', ...)``, or a driver's
+``optimize(..., backend='tao')``. Method names are TAO's own (``TAO_METHODS``):
+
+- ``lmvm`` (default without bounds), ``blmvm`` (default with bounds), ``bqnls``, ``bqnkls``:
+  limited-memory quasi-Newton;
+- ``cg``, ``bncg``: nonlinear conjugate gradients;
+- ``nls``, ``ntr``, ``ntl``, ``bnls``, ``bntr``, ``bntl``, ``tron``: Newton-Krylov methods that use
+  the problem's Hessian-vector products (through a shell matrix).
+
+Stopping: ``gtol`` is TAO's absolute gradient tolerance ``gatol`` on the 2-norm of the (projected)
+gradient; ``xtol`` sets TAO's step tolerance (``tao_steptol``); ``ftol`` is not used, since TAO has
+no function-value test. Any other TAO option goes in ``backend_options={'options': {...}}``.
+"""
+import itertools
+
+import numpy as np
+import scipy as sp
+from petsc4py import PETSc
+
+from .assembly import flatten_solver_parameters
+from .optimize_common import (IterationReporter, MethodTable, ReducedVecMap, finish_result, resolve_hessp_use,
+                              root_print)
+
+# TAO's capabilities for the shared validation (TODO-optimization-backends.md section 4.4).
+# Newton types need Hessian-vector products; bqnktr is left out, since it hit the iteration
+# limit on the Phase 0 test problem.
+TAO_METHODS = MethodTable(
+    backend='tao',
+    known=('lmvm', 'blmvm', 'bqnls', 'bqnkls', 'cg', 'bncg', 'nls', 'ntr', 'ntl', 'bnls', 'bntr', 'bntl', 'tron'),
+    hessp=('nls', 'ntr', 'ntl', 'bnls', 'bntr', 'bntl', 'tron'),
+    hessp_required=('nls', 'ntr', 'ntl', 'bnls', 'bntr', 'bntl', 'tron'),
+    bounded=('blmvm', 'bqnls', 'bqnkls', 'bncg', 'bnls', 'bntr', 'bntl', 'tron'),
+    gradient_required=('lmvm', 'blmvm', 'bqnls', 'bqnkls', 'cg', 'bncg', 'nls', 'ntr', 'ntl', 'bnls', 'bntr',
+                       'bntl', 'tron'),
+    # an unbounded TAO type would ignore bounds silently, so that is an error
+    strict_bounds=True,
+    distributed=True,
+    gtol_norm='l2',
+    default_unbounded='lmvm',
+    default_bounded='blmvm',
+    case='lower',
+    bounds_hint=('use a bounded type (blmvm, bqnls, bqnkls, bncg, or bnls, bntr, bntl, tron with '
+                 'Hessian-vector products), or optimize without bounds (use_bounds=False)'),
+)
+
+# backend_options keys this backend understands
+TAO_OPTION_KEYS = ('options',)
+
+# unique options prefixes, so the options of one solve never leak into another
+_TAO_IDS = itertools.count()
+
+
+def tao_reason_name(reason):
+    """Return the name of a TAO converged reason (for example CONVERGED_GATOL), or str(reason)."""
+    reasons = PETSc.TAO.ConvergedReason
+    for name in dir(reasons):
+        value = getattr(reasons, name)
+        # some petsc4py builds also expose methods on the class; only integers are reasons, and
+        # several names alias 0 (CONTINUE_ITERATING), so prefer a CONVERGED_/DIVERGED_ name
+        if not name.startswith('_') and isinstance(value, int) and value == reason \
+                and name.startswith(('CONVERGED_', 'DIVERGED_')):
+            return name
+    return str(reason)
+
+
+class ReducedHessian:
+    """Python context of TAO's shell Hessian: y = H(z) p through problem.hessp.
+
+    TAO calls the Hessian callback (set_point) whenever it moves to a new point, then mult once
+    per Krylov iteration, so every product counts as one HVP in problem.nhvp.
+    """
+
+    def __init__(self, problem, vmap):
+        """Store the problem and the vector map; the point is set by set_point."""
+        self.problem = problem
+        self.vmap = vmap
+        self.z = None
+
+    def set_point(self, tao, x, H, P):
+        """TAO's Hessian callback: remember the reduced point x for later products."""
+        self.z = self.vmap.from_vec(x)
+
+    def mult(self, mat, p, y):
+        """y = H(z) p, with the reduced Hessian-vector product of the problem."""
+        self.vmap.to_vec(self.problem.hessp(self.z, self.vmap.from_vec(p)), y)
+
+
+def tao_options(backend_options, xtol, verbose):
+    """Return the TAO options to insert in the options database (without the prefix).
+
+    DIMSWE's own settings come first, so the user's backend_options['options'] (a nested dict,
+    flattened with assembly.flatten_solver_parameters) override them:
+
+    - xtol sets ``tao_steptol``, TAO's step-length tolerance;
+    - verbose adds ``tao_monitor`` (one line per iteration, printed on rank 0 by PETSc).
+
+    Raises ValueError for unknown backend_options keys, and for ``tao_type``, since the method is
+    chosen (and validated) with the method argument.
+    """
+    backend_options = dict(backend_options or {})
+    unknown = sorted(set(backend_options) - set(TAO_OPTION_KEYS))
+    if unknown:
+        raise ValueError('unknown tao backend_options ' + str(unknown) + '; allowed: ' + ', '.join(TAO_OPTION_KEYS))
+    options = {}
+    if xtol is not None:
+        options['tao_steptol'] = xtol
+    if verbose:
+        options['tao_monitor'] = ''
+    user = flatten_solver_parameters(backend_options.get('options') or {})
+    if 'tao_type' in user:
+        raise ValueError('choose the TAO type with method=, not with the tao_type option')
+    options.update(user)
+    return options
+
+
+def run_tao_minimize(problem, method='lmvm', use_jacobian=True, gtol=1e-5, ftol=1e-5, maxiter=200000,
+                     callback=None, return_result=False, verbose=True, use_hessp=None, use_bounds=True,
+                     xtol=None, backend_options=None):
+    """Minimize a ReducedProblem with a PETSc TAO solver; return x_full or (x_full, OptimizeResult).
+
+    The signature is the one shared by every backend (see run_minimize). method is a TAO type
+    from TAO_METHODS; Newton types get the problem's Hessian-vector products through a shell
+    matrix, and bounds (when use_bounds and the problem has them) need a bounded type. gtol is
+    TAO's absolute 2-norm gradient tolerance (gatol; grtol and gttol are off), xtol its step
+    tolerance, and maxiter its iteration limit. ftol is not used: TAO stops on its gradient and
+    step tests only. backend_options={'options': {...}} sets any TAO option (for example
+    {'tao_ls_type': 'more-thuente'}); they are inserted under a unique options prefix, override
+    the settings above and are removed after the solve.
+
+    callback(iteration, x_full, f, gnorm) is called from TAO's monitor, from iteration 0. The
+    OptimizeResult has x (reduced), fun, nit, success (reason > 0), status (TAO's converged
+    reason), message (its name), gnorm (the final gradient norm: with a gtol below what the line
+    search can resolve, TAO reaches the minimizer but stops with DIVERGED_LS_FAILURE, and gnorm
+    tells that apart from a real failure), tao_type and tao_reason, plus the counters of
+    finish_result.
+    """
+    name = TAO_METHODS.normalize(method)
+    if name not in TAO_METHODS.known:
+        raise ValueError('unknown TAO method ' + repr(method) + '; choose one of ' + ', '.join(TAO_METHODS.known))
+    bounds = problem.reduced_bounds() if use_bounds else None
+    pass_hessp = resolve_hessp_use(name, use_hessp, use_jacobian, problem.has_hessp(), bounds is not None,
+                                   table=TAO_METHODS)
+    options = tao_options(backend_options, xtol, verbose)
+
+    vmap = ReducedVecMap(problem)
+    reporter = IterationReporter(problem, callback)
+    x = vmap.to_vec(problem.z0)
+    gradient = vmap.create_vec()
+    owned = [x, gradient]           # PETSc objects to destroy at the end
+    prefix = 'dimswe_tao_' + str(next(_TAO_IDS)) + '_'
+    database = PETSc.Options()
+    tao = PETSc.TAO().create(comm=vmap.petsc_comm)
+    try:
+        tao.setType(name)
+
+        # objective alone (for line searches that need no gradient) and objective with gradient;
+        # the problem's memo makes a repeated point free
+        def objective(tao, xv):
+            return problem.fun(vmap.from_vec(xv))
+
+        def objective_gradient(tao, xv, gv):
+            z = vmap.from_vec(xv)
+            value = problem.fun(z)
+            vmap.to_vec(problem.jac(z), gv)
+            return value
+
+        tao.setObjective(objective)
+        tao.setObjectiveGradient(objective_gradient, gradient)
+        if pass_hessp:
+            context = ReducedHessian(problem, vmap)
+            sizes = ((vmap.local_size, vmap.global_size), (vmap.local_size, vmap.global_size))
+            hessian = PETSc.Mat().createPython(sizes, context, comm=vmap.petsc_comm)
+            hessian.setUp()
+            tao.setHessian(context.set_point, hessian, hessian)
+            owned.append(hessian)
+        if bounds is not None:
+            lower, upper = vmap.bounds_vecs(*bounds)
+            tao.setVariableBounds((lower, upper))
+            owned += [lower, upper]
+        tao.setSolution(x)
+        tao.setTolerances(gatol=gtol, grtol=0.0, gttol=0.0)
+        tao.setMaximumIterations(maxiter)
+
+        # TAO calls the monitor at iteration 0 and after every iteration (Phase 0)
+        def monitor(tao):
+            if reporter.callback is None:
+                return
+            its, value, gnorm, _, _, _ = tao.getSolutionStatus()
+            reporter.report(int(its), vmap.from_vec(tao.getSolution()), float(value), float(gnorm))
+
+        tao.setMonitor(monitor)
+        tao.setOptionsPrefix(prefix)
+        for key, value in options.items():
+            database[prefix + key] = value
+        tao.setFromOptions()
+        tao.solve()
+
+        its, value, gnorm, _, _, reason = tao.getSolutionStatus()
+        reason = int(tao.getConvergedReason())
+        z = vmap.from_vec(tao.getSolution())
+    finally:
+        for key in options:
+            database.delValue(prefix + key)
+        tao.destroy()
+        for obj in owned:
+            obj.destroy()
+
+    res = sp.optimize.OptimizeResult(x=z, fun=float(value), nit=int(its), success=reason > 0, status=reason,
+                                     message=tao_reason_name(reason), gnorm=float(gnorm), tao_type=name,
+                                     tao_reason=tao_reason_name(reason))
+    finish_result(res, problem, 'tao', pass_hessp, verbose, use_jacobian=use_jacobian)
+    if verbose:
+        root_print(problem.comm, 'optimizer final gradient norm', res.gnorm)
+    x_opt = problem.to_full(np.asarray(z))
+    if return_result:
+        return x_opt, res
+    return x_opt
