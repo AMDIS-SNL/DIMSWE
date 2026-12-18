@@ -125,7 +125,10 @@ def test_ic_params_scipy_then_tao_stages(tswe_truth, tmp_path, monkeypatch):
     optimizer, stages = result["optimizer"], result["stages"]
     assert (optimizer["backend"], optimizer["method"], optimizer["nstages"]) == ("scipy+tao", "L-BFGS-B+nls", 2)
     assert [(stage["backend"], stage["method"]) for stage in stages] == [("scipy", "L-BFGS-B"), ("tao", "nls")]
-    assert stages[0]["nit"] == 3 and stages[1]["nhvp"] > 0 and stages[0]["nhvp"] == 0
+    # the first stage stops at its maxiter at the latest; L-BFGS-B may stop sooner (on CI it took 2
+    # of its 3 iterations), and the second stage still has work: it uses HVPs and iterates
+    assert 0 < stages[0]["nit"] <= 3, stages[0]["message"]
+    assert stages[1]["nit"] > 0 and stages[1]["nhvp"] > 0 and stages[0]["nhvp"] == 0
     for counter in ("nfev", "njev", "nhvp"):
         assert sum(stage[counter] for stage in stages) == optimizer[counter]
     assert optimizer["nit"] == stages[0]["nit"] + stages[1]["nit"]
