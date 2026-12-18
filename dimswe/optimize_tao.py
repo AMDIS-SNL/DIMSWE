@@ -94,10 +94,13 @@ def tao_reason_name(reason):
 
 
 class ReducedHessian:
-    """Python context of TAO's shell Hessian: y = H(z) p through problem.hessp.
+    """Python context of TAO's shell Hessian: y = (H(z) + sigma I) p through problem.hessp.
 
     TAO calls the Hessian callback (set_point) whenever it moves to a new point, then mult once
-    per Krylov iteration, so every product counts as one HVP in problem.nhvp.
+    per Krylov iteration, so every product counts as one HVP in problem.nhvp. TAO's bounded
+    Newton types (BNK: bnls, bntr, bntl) regularize an indefinite or failed Newton step by
+    shifting the Hessian (MatShift); shift records sigma, and a new point resets it to 0, since
+    the callback means a freshly computed Hessian.
     """
 
     def __init__(self, problem, vmap):
@@ -105,14 +108,24 @@ class ReducedHessian:
         self.problem = problem
         self.vmap = vmap
         self.z = None
+        self.sigma = 0.0
 
     def set_point(self, tao, x, H, P):
-        """TAO's Hessian callback: remember the reduced point x for later products."""
+        """TAO's Hessian callback: remember the reduced point x for later products, unshifted."""
         self.z = self.vmap.from_vec(x)
+        self.sigma = 0.0
+
+    def shift(self, mat, alpha):
+        """MatShift: H <- H + alpha I until the next Hessian evaluation."""
+        self.sigma += float(alpha)
 
     def mult(self, mat, p, y):
-        """y = H(z) p, with the reduced Hessian-vector product of the problem."""
-        self.vmap.to_vec(self.problem.hessp(self.z, self.vmap.from_vec(p)), y)
+        """y = (H(z) + sigma I) p, with the reduced Hessian-vector product of the problem."""
+        direction = self.vmap.from_vec(p)
+        product = self.problem.hessp(self.z, direction)
+        if self.sigma != 0.0:
+            product = product + self.sigma * direction
+        self.vmap.to_vec(product, y)
 
 
 def tao_options(backend_options, xtol, verbose, method=None):
