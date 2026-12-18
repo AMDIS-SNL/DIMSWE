@@ -418,6 +418,17 @@ review, open question 4).
   Phase 0: with a `gatol` tighter than the line search can resolve, `lmvm`/`blmvm` reach the
   minimizer but stop with `DIVERGED_LS_FAILURE` (SciPy does the same), so the final gradient norm
   is what tells such a run apart from a real failure.
+- **Line search and first step (Phase 3a, from CI).** On an `ics` problem in physical units
+  (loss about 1e16 at a 1% perturbation) `lmvm` stopped after two evaluations with
+  `DIVERGED_LS_FAILURE`: TAO's LMVM starts from the identity, so its first trial point is a unit
+  step along the raw gradient, the model returns inf there, and the More-Thuente line search gives
+  up on an infinite value instead of backtracking. So `lmvm` defaults to `tao_ls_type: armijo`
+  (it backtracks from inf/NaN) and a first step of min(1, 2|f0|/‖g0‖²), TAO's own estimate for its
+  CG and BQN types. `blmvm` keeps TAO's defaults: every Armijo-type line search stalled it on
+  bounded quadratics, and its first step can't be scaled enough, because TAO clamps the LMVM's
+  initial inverse-Hessian scale to [1e-7, 100] and `blmvm` resets the initial step to 1 before
+  each line search. Badly scaled bounded problems therefore need parameter scales
+  (`parameters.<name>.scale`); a strict `xfail` test records the limitation.
 - Destroy the Tao, the Vecs and the shell Mat at the end.
 
 ### 4.4 Methods

@@ -50,6 +50,29 @@ TAO_METHODS = MethodTable(
                  'Hessian-vector products), or optimize without bounds (use_bounds=False)'),
 )
 
+# Types that get DIMSWE's line-search defaults (see tao_options and first_step_length). blmvm is
+# not one of them: every Armijo-type line search stalled it on bounded quadratics, so it keeps TAO's
+# More-Thuente line search. TAO's LMVM clamps its initial inverse-Hessian scale to [1e-7, 100], so
+# blmvm cannot take a small enough first step on a problem whose reduced Hessian is far outside that
+# range (an initial state in physical units); scale such parameters (parameters.<name>.scale).
+ARMIJO_TYPES = ('lmvm',)
+
+
+def first_step_length(f0, g0_norm2):
+    """Return min(1, 2|f0| / ||g0||^2), the first line-search step of lmvm along -g0.
+
+    TAO's lmvm starts from the identity as inverse Hessian, so its first direction is the raw
+    gradient and its first trial step is a unit step along it. On a badly scaled problem (an
+    initial state in physical units, with a loss of 1e16) that step leaves the region where the
+    model runs. TAO's CG and BQN types scale their first step by this same estimate (the step
+    that brings a linear model of f to zero); SciPy's L-BFGS-B scales its first step to unit
+    length. f0 = 0 uses 2 / ||g0||^2, and g0 = 0 a unit step.
+    """
+    if g0_norm2 <= 0.0:
+        return 1.0
+    return min(1.0, (2.0 * abs(f0) if f0 != 0.0 else 2.0) / g0_norm2)
+
+
 # backend_options keys this backend understands
 TAO_OPTION_KEYS = ('options',)
 
@@ -92,14 +115,18 @@ class ReducedHessian:
         self.vmap.to_vec(self.problem.hessp(self.z, self.vmap.from_vec(p)), y)
 
 
-def tao_options(backend_options, xtol, verbose):
+def tao_options(backend_options, xtol, verbose, method=None):
     """Return the TAO options to insert in the options database (without the prefix).
 
     DIMSWE's own settings come first, so the user's backend_options['options'] (a nested dict,
     flattened with assembly.flatten_solver_parameters) override them:
 
     - xtol sets ``tao_steptol``, TAO's step-length tolerance;
-    - verbose adds ``tao_monitor`` (one line per iteration, printed on rank 0 by PETSc).
+    - verbose adds ``tao_monitor`` (one line per iteration, printed on rank 0 by PETSc);
+    - for lmvm, ``tao_ls_type: armijo``: TAO's default More-Thuente line search gives up when a
+      trial point returns an infinite or NaN objective (a model run that blew up), while the
+      Armijo line search backtracks from it. On a badly scaled problem More-Thuente failed after
+      one trial point where Armijo converged (TODO-optimization-backends.md section 4.3).
 
     Raises ValueError for unknown backend_options keys, and for ``tao_type``, since the method is
     chosen (and validated) with the method argument.
@@ -109,6 +136,8 @@ def tao_options(backend_options, xtol, verbose):
     if unknown:
         raise ValueError('unknown tao backend_options ' + str(unknown) + '; allowed: ' + ', '.join(TAO_OPTION_KEYS))
     options = {}
+    if method in ARMIJO_TYPES:
+        options['tao_ls_type'] = 'armijo'
     if xtol is not None:
         options['tao_steptol'] = xtol
     if verbose:
@@ -147,7 +176,7 @@ def run_tao_minimize(problem, method='lmvm', use_jacobian=True, gtol=1e-5, ftol=
     bounds = problem.reduced_bounds() if use_bounds else None
     pass_hessp = resolve_hessp_use(name, use_hessp, use_jacobian, problem.has_hessp(), bounds is not None,
                                    table=TAO_METHODS)
-    options = tao_options(backend_options, xtol, verbose)
+    options = tao_options(backend_options, xtol, verbose, method=name)
 
     vmap = ReducedVecMap(problem)
     reporter = IterationReporter(problem, callback)
@@ -188,11 +217,21 @@ def run_tao_minimize(problem, method='lmvm', use_jacobian=True, gtol=1e-5, ftol=
         tao.setTolerances(gatol=gtol, grtol=0.0, gttol=0.0)
         tao.setMaximumIterations(maxiter)
 
+        line_search = tao.getLineSearch()
+        # lmvm's first step is scaled (first_step_length) unless the user chose an initial step;
+        # blmvm sets its own initial step of 1 before every line search, so it relies on the
+        # Armijo backtracking set in tao_options
+        scale_first_step = name == 'lmvm' and 'tao_ls_stepinit' not in options
+
         # TAO calls the monitor at iteration 0 and after every iteration (Phase 0)
         def monitor(tao):
+            its, value, gnorm, _, _, _ = tao.getSolutionStatus()
+            if scale_first_step:
+                # value and gnorm at iteration 0 are f0 and ||g0||; later line searches start at 1
+                line_search.setInitialStepLength(first_step_length(float(value), float(gnorm) ** 2)
+                                                 if its == 0 else 1.0)
             if reporter.callback is None:
                 return
-            its, value, gnorm, _, _, _ = tao.getSolutionStatus()
             reporter.report(int(its), vmap.from_vec(tao.getSolution()), float(value), float(gnorm))
 
         tao.setMonitor(monitor)
