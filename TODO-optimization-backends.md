@@ -8,7 +8,7 @@ Results and the plan changes they caused are in `spikes/optimization_backends/RE
 two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py`) is PR #30, and
 Phase 3c (optax, `dimswe/optimize_optax.py`, with its dedicated CI job) is PR #31, Phase 3b (PyROL,
 `dimswe/optimize_pyrol.py`, with its CI job) is PR #32, and Phase 3d (Shampoo and SOAP in the optax
-backend, §7.6) is stacked on it. Each Phase 3 backend brings its own CI job with it where it needs
+backend, §7.6) is PR #33. Phase 4 (workflows and config, §8 without §8.1-8.4) is stacked on it. Each Phase 3 backend brings its own CI job with it where it needs
 one (PyROL, optax), rather than waiting for Phase 6, so its tests run from the start. Shampoo comes
 from Google Research's `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). Drafted 2026-12-09. This plan replaces
 [`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
@@ -817,6 +817,37 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
   `optax = ["jax", "optax>=<tested>"]` and `optax-precond` (§7.6). TAO needs nothing.
 - **Example:** `optimize_nn_hamiltonian_optax_soap.cfg` (SOAP on the weights, Adam on
   `residual_scale`), for the `compare_optimizers.sh` run of §7.6.
+
+**As implemented (Phase 4).** Deviations from the bullets above, with the reasons:
+
+- **Backend sections.** Only the selected backend's section is merged with its defaults
+  (`BACKEND_SECTION_DEFAULTS`); the sections are not in `DEFAULT_OPTIMIZER`. Putting every
+  section there would make "a non-empty section for another backend is an error" fire on the
+  defaults (optax's has a learning rate). `optax.learning_rate` goes into `kwargs` (and is left
+  out for optax `lbfgs`, whose line search sets the step), so `kwargs.learning_rate` is an error.
+- **`method: null`** is resolved when the spec is loaded if the backend's default does not depend
+  on the bounds (SciPy `L-BFGS-B`, PyROL `lbfgs`, optax `adam`), so specs without a backend still
+  record `L-BFGS-B`; for TAO (`lmvm`/`blmvm`) it is resolved by the job from the problem's bounds,
+  as `run_minimize` does.
+- **`inner_product`** is left to Phase 5, which implements it; a key with one allowed value would
+  only document the future.
+- **`pyrol.check`** is not added: `checkVector` runs in the PyROL unit tests, and a workflow switch
+  for it has no user yet.
+- **Steady specs** are now validated by `validate_optimizer_spec` (target `steady`): before, the
+  steady path did not validate the optimizer section at all, so a steady spec with, for example,
+  `xtol` and `L-BFGS-B` is now rejected, as it is for time-dependent specs.
+- `ftol: null` is accepted for TAO and PyROL (they ignore it); a non-default `ftol` is reported as
+  unused there, and `result.yaml` records `ftol: null`. `result.yaml` also gets
+  `optimizer.backend_result` (TAO reason, optax best iteration, ...), and `validate.py`'s summary
+  rows a `backend` column.
+- **optax partition labels** are checked in two places: the workflow checks the label's segment
+  kind against the target (`PARTITION_KINDS`), and `dimswe.optimize_optax` rejects a label that
+  matches no segment name or kind of the problem (it was silently ignored).
+- `optimizer.pyrol.parameter_file` is resolved against the spec's directory and must exist.
+- **Integration matrix** (`tests/integration/test_optimizer_backends_workflow.py`, through
+  `optimize_params.main`): the serial rows of §10's table; the MPI rows stay with Phase 6.
+  `tests/workflow_runs.py` holds the truth-run helpers that this file shares with the learned and
+  steady workflow tests.
 
 ### 8.1 Multi-stage runs (Phase 4b)
 A job can chain optimizers on the same problem, for example an optax Adam warm-up on the network

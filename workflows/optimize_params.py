@@ -58,7 +58,12 @@ from workflows.common import (
 )
 
 DEFAULT_OPTIMIZER = {
-    "method": "L-BFGS-B",
+    # optimizer backend (dimswe.optimize_common.BACKENDS): scipy (scipy.optimize.minimize), tao
+    # (PETSc TAO, parallel), pyrol (Trilinos ROL, parallel) or optax (JAX first-order methods)
+    "backend": "scipy",
+    # null: the backend's default method for the problem (METHOD_TABLES default_unbounded or
+    # default_bounded); scipy's is L-BFGS-B either way, so specs without a backend are unchanged
+    "method": None,
     "gtol": 1.0e-6,
     "ftol": 1.0e-10,
     "maxiter": 100,
@@ -99,22 +104,228 @@ CHECKPOINT_MODES = ("states", "stages")
 # tests/unit/test_workflow_optimizer_tables.py)
 MASS_INVERSE_MODES = ("auto", "diagonal", "cellwise", "factor")
 
-# scipy.optimize.minimize methods, upper case. These tables mirror dimswe.optimize_scipy (which cannot
-# be imported here without Firedrake); tests/unit/test_workflow_optimizer_tables.py keeps them in sync.
-KNOWN_METHODS = (
-    "NELDER-MEAD", "POWELL", "CG", "BFGS", "NEWTON-CG", "L-BFGS-B", "TNC", "COBYLA", "COBYQA",
-    "SLSQP", "TRUST-CONSTR", "DOGLEG", "TRUST-NCG", "TRUST-EXACT", "TRUST-KRYLOV",
-)
+# The optimizer backends' method tables, mirrored from dimswe.optimize_scipy/_tao/_pyrol/_optax
+# (SCIPY_METHODS, TAO_METHODS, PYROL_METHODS, OPTAX_METHODS), which cannot be imported here without
+# Firedrake; tests/unit/test_workflow_optimizer_tables.py keeps them in sync. Per backend:
+#   known, hessp, hessp_required, bounded, strict_bounds, distributed, gtol_norm,
+#   default_unbounded, default_bounded, case: as in dimswe.optimize_common.MethodTable;
+#   full_hessian: methods needing the full Hessian matrix, which DIMSWE does not provide;
+#   xtol: methods that use optimizer.xtol (None: all of them);
+#   uses_ftol: False for backends that have no function-value test (TAO, PyROL).
+_OPTAX_FIRST_ORDER = ("adam", "adamw", "rmsprop", "sgd")
+_OPTAX_PRECOND = ("shampoo", "soap")
+METHOD_TABLES: dict[str, dict[str, Any]] = {
+    "scipy": {
+        "known": ("NELDER-MEAD", "POWELL", "CG", "BFGS", "NEWTON-CG", "L-BFGS-B", "TNC", "COBYLA", "COBYQA",
+                  "SLSQP", "TRUST-CONSTR", "DOGLEG", "TRUST-NCG", "TRUST-EXACT", "TRUST-KRYLOV"),
+        "hessp": ("NEWTON-CG", "TRUST-NCG", "TRUST-KRYLOV", "TRUST-CONSTR"),
+        "hessp_required": ("TRUST-NCG", "TRUST-KRYLOV"),
+        "bounded": ("L-BFGS-B", "TNC", "SLSQP", "TRUST-CONSTR", "NELDER-MEAD", "POWELL", "COBYLA", "COBYQA"),
+        "full_hessian": ("DOGLEG", "TRUST-EXACT"),
+        "xtol": ("NEWTON-CG", "TRUST-CONSTR"),
+        # scipy warns about, and ignores, bounds for first-order methods it cannot bound
+        "strict_bounds": False,
+        "distributed": False,
+        "gtol_norm": "max",
+        "uses_ftol": True,
+        "default_unbounded": "L-BFGS-B",
+        "default_bounded": "L-BFGS-B",
+        "case": "upper",
+        "bounded_hint": "use trust-constr (or a first-order method such as L-BFGS-B)",
+    },
+    "tao": {
+        "known": ("lmvm", "blmvm", "bqnls", "bqnkls", "cg", "bncg", "nls", "ntr", "ntl", "bnls", "bntr", "bntl",
+                  "tron"),
+        "hessp": ("nls", "ntr", "ntl", "bnls", "bntr", "bntl", "tron"),
+        "hessp_required": ("nls", "ntr", "ntl", "bnls", "bntr", "bntl", "tron"),
+        "bounded": ("blmvm", "bqnls", "bqnkls", "bncg", "bnls", "bntr", "bntl", "tron"),
+        "full_hessian": (),
+        "xtol": None,
+        "strict_bounds": True,
+        "distributed": True,
+        "gtol_norm": "l2",
+        "uses_ftol": False,
+        "default_unbounded": "lmvm",
+        "default_bounded": "blmvm",
+        "case": "lower",
+        "bounded_hint": "use a bounded TAO type (blmvm, bqnls, bqnkls, bncg, or bnls, bntr, bntl, tron with "
+                        "Hessian-vector products)",
+    },
+    "pyrol": {
+        "known": ("lbfgs", "newton-krylov", "trust-region", "cg"),
+        "hessp": ("newton-krylov", "trust-region"),
+        "hessp_required": ("newton-krylov",),
+        "bounded": ("lbfgs", "trust-region"),
+        "full_hessian": (),
+        "xtol": None,
+        "strict_bounds": True,
+        "distributed": True,
+        "gtol_norm": "l2",
+        "uses_ftol": False,
+        "default_unbounded": "lbfgs",
+        "default_bounded": "lbfgs",
+        "case": "lower",
+        "bounded_hint": "use lbfgs, or trust-region (Lin-More) for Hessian-vector products",
+    },
+    "optax": {
+        "known": _OPTAX_FIRST_ORDER + ("lbfgs",) + _OPTAX_PRECOND,
+        "hessp": (),
+        "hessp_required": (),
+        "bounded": _OPTAX_FIRST_ORDER + _OPTAX_PRECOND,
+        "full_hessian": (),
+        "xtol": None,
+        "strict_bounds": True,
+        "distributed": False,
+        "gtol_norm": "l2",
+        "uses_ftol": True,
+        "default_unbounded": "adam",
+        "default_bounded": "adam",
+        "case": "lower",
+        "bounded_hint": "use a first-order method (adam, adamw, rmsprop, sgd, shampoo, soap: projected onto the "
+                        "bounds)",
+    },
+}
+BACKEND_NAMES = tuple(METHOD_TABLES)
+
+# Each backend's own section of the optimizer spec (optimizer.<backend>), with its defaults. Only the
+# selected backend's section may be given; it becomes dimswe's backend_options (backend_options()).
+BACKEND_SECTION_DEFAULTS: dict[str, dict[str, Any]] = {
+    "scipy": {},
+    # PETSc options for TAO (a nested dict or flat 'tao_...' keys; dimswe.optimize_tao.tao_options)
+    "tao": {"options": {}},
+    # ROL ParameterList entries merged over DIMSWE's, and an optional ROL YAML file
+    "pyrol": {"parameters": {}, "parameter_file": None},
+    # learning_rate is passed in kwargs; schedule {name, kwargs} replaces it; partition gives
+    # segments (coeffs, weights, ic-params, ic, or a segment name) their own {method, kwargs, schedule}
+    "optax": {"learning_rate": 1.0e-3, "schedule": None, "clip_norm": None, "kwargs": {}, "partition": None,
+              "patience": None},
+}
+
+# the optax partition labels each target's segments can have (dimswe.optimize_common.Segment kinds);
+# a segment name such as weights:<owner>.weights or ic:<block> is also accepted. Steady segments are
+# named after their coefficient (kappa, mu, c), so any label is accepted there, and dimswe checks
+# that it matches a segment when the job runs.
+PARTITION_KINDS = {"coeffs": ("coeffs", "weights"), "ic-params": ("ic-params",), "ic-field": ("ic",),
+                   "steady": ("steady-R", "steady-field")}
+
+# The SciPy tables under their previous names (other code and tests read them)
+KNOWN_METHODS = METHOD_TABLES["scipy"]["known"]
 # methods that consume Hessian-vector products
-HESSP_METHODS = ("NEWTON-CG", "TRUST-NCG", "TRUST-KRYLOV", "TRUST-CONSTR")
+HESSP_METHODS = METHOD_TABLES["scipy"]["hessp"]
 # HVP methods that cannot run without them
-HESSP_REQUIRED_METHODS = ("TRUST-NCG", "TRUST-KRYLOV")
+HESSP_REQUIRED_METHODS = METHOD_TABLES["scipy"]["hessp_required"]
 # methods that need the full Hessian matrix, which DIMSWE does not provide
-FULL_HESSIAN_METHODS = ("DOGLEG", "TRUST-EXACT")
+FULL_HESSIAN_METHODS = METHOD_TABLES["scipy"]["full_hessian"]
 # methods that honour bounds
-BOUNDED_METHODS = ("L-BFGS-B", "TNC", "SLSQP", "TRUST-CONSTR", "NELDER-MEAD", "POWELL", "COBYLA", "COBYQA")
+BOUNDED_METHODS = METHOD_TABLES["scipy"]["bounded"]
 # methods that use xtol
-XTOL_METHODS = ("NEWTON-CG", "TRUST-CONSTR")
+XTOL_METHODS = METHOD_TABLES["scipy"]["xtol"]
+
+
+def method_table(optimizer_spec: dict[str, Any]) -> dict[str, Any]:
+    """Return the METHOD_TABLES entry of the spec's backend (scipy for specs written before backends)."""
+    backend = optimizer_spec.get("backend", "scipy")
+    if backend not in METHOD_TABLES:
+        raise ValueError(f"Unknown optimizer.backend {backend!r}; expected one of {', '.join(BACKEND_NAMES)}")
+    return METHOD_TABLES[backend]
+
+
+def normalize_method(table: dict[str, Any], method: str) -> str:
+    """Return a method name in its table's case (SciPy's names are upper case, the others lower case)."""
+    return method.upper() if table["case"] == "upper" else method.lower()
+
+
+def resolve_method(optimizer_spec: dict[str, Any], bounded: bool) -> str:
+    """Return optimizer.method, or the backend's default for a bounded or unbounded problem if it is null."""
+    method = optimizer_spec.get("method")
+    if method is not None:
+        return method
+    table = method_table(optimizer_spec)
+    return table["default_bounded"] if bounded else table["default_unbounded"]
+
+
+def ignores_bounds(optimizer_spec: dict[str, Any], method: str) -> bool:
+    """True if the backend would reject (or silently ignore) bounds with this method.
+
+    Mirrors dimswe.optimize_common.resolve_hessp_use: an unbounded HVP method always, and any
+    unbounded method on a backend with strict bounds (all but SciPy, whose first-order methods keep
+    scipy's warn-and-ignore behaviour).
+    """
+    table = method_table(optimizer_spec)
+    name = normalize_method(table, method)
+    return name not in table["bounded"] and (name in table["hessp"] or table["strict_bounds"])
+
+
+def resolve_backend_paths(optimizer_spec: dict[str, Any], spec_path: Path) -> None:
+    """Resolve optimizer.pyrol.parameter_file against the spec's directory (in place); it must exist."""
+    section = optimizer_spec.get("pyrol") if optimizer_spec.get("backend") == "pyrol" else None
+    if section and isinstance(section.get("parameter_file"), str):
+        resolved = resolve_path(section["parameter_file"], spec_path.parent)
+        if not resolved.is_file():
+            raise ValueError(f"optimizer.pyrol.parameter_file {section['parameter_file']!r} does not exist ({resolved})")
+        section["parameter_file"] = str(resolved)
+
+
+def apply_optimizer_defaults(optimizer: dict[str, Any] | None) -> dict[str, Any]:
+    """Return a spec's optimizer section with DEFAULT_OPTIMIZER and the backend section's defaults.
+
+    The selected backend's section (optimizer.<backend>) gets BACKEND_SECTION_DEFAULTS; a section
+    of another backend, or an unknown key in the selected one, is an error. A null method is
+    resolved here when the backend's default does not depend on bounds (scipy: L-BFGS-B, so specs
+    without a backend record L-BFGS-B as before); otherwise when the job knows its bounds.
+    """
+    merged = {**DEFAULT_OPTIMIZER, **(optimizer or {})}
+    table = method_table(merged)
+    backend = merged["backend"]
+    for other in BACKEND_NAMES:
+        if other != backend and merged.get(other):
+            raise ValueError(f"optimizer.{other} is set, but optimizer.backend is {backend}; "
+                             f"remove it or set optimizer.backend: {other}")
+        if other != backend:
+            merged.pop(other, None)
+    section = merged.get(backend) or {}
+    if not isinstance(section, dict):
+        raise ValueError(f"optimizer.{backend} must be a mapping")
+    unknown = sorted(set(section) - set(BACKEND_SECTION_DEFAULTS[backend]))
+    if unknown:
+        raise ValueError(f"optimizer.{backend} has unknown keys {unknown}; allowed: "
+                         f"{', '.join(BACKEND_SECTION_DEFAULTS[backend]) or 'none'}")
+    if BACKEND_SECTION_DEFAULTS[backend]:
+        merged[backend] = {**BACKEND_SECTION_DEFAULTS[backend], **section}
+    else:
+        merged.pop(backend, None)
+    if merged["method"] is None and table["default_bounded"] == table["default_unbounded"]:
+        merged["method"] = table["default_unbounded"]
+    return merged
+
+
+def backend_options(optimizer_spec: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the backend_options passed to dimswe (run_minimize) for the spec's backend section.
+
+    tao: {'options': ...}; pyrol: {'parameters', 'parameter_file'} (unset entries left out);
+    optax: {'kwargs': {learning_rate, ...}, 'schedule', 'clip_norm', 'partition', 'patience'}
+    (unset entries left out); scipy: None.
+    """
+    backend = optimizer_spec.get("backend", "scipy")
+    section = optimizer_spec.get(backend) or {}
+    if backend == "tao":
+        return {"options": dict(section.get("options") or {})}
+    if backend == "pyrol":
+        return {key: section[key] for key in ("parameters", "parameter_file") if section.get(key)}
+    if backend == "optax":
+        method = optimizer_spec.get("method")
+        options: dict[str, Any] = {}
+        kwargs = dict(section.get("kwargs") or {})
+        kwargs.setdefault("learning_rate", float(section.get("learning_rate", 1.0e-3)))
+        # optax's lbfgs takes no learning rate by default (its line search sets the step)
+        if method is not None and method.lower() == "lbfgs" and "learning_rate" not in (section.get("kwargs") or {}):
+            kwargs.pop("learning_rate")
+        options["kwargs"] = kwargs
+        for key in ("schedule", "clip_norm", "partition", "patience"):
+            if section.get(key) is not None:
+                options[key] = section[key]
+        return options
+    return None
 
 
 def parse_args() -> argparse.Namespace:
@@ -182,6 +393,9 @@ def target_has_bounds(
       known, since the workflow cannot import dimswe without Firedrake; Job.build_problem repeats
       the check with the defaults.
     - ic-field: never bounded.
+    - steady (elliptic coefficients): bounded when use_bounds is true and a free parameter has spec
+      bounds; the model's default coefficient bounds are only known to the job, which resolves a
+      null method from the problem's actual bounds.
 
     Args:
         target: optimization target.
@@ -193,7 +407,7 @@ def target_has_bounds(
         return False
     if target == "coeffs":
         return True
-    if target != "ic-params":
+    if target not in ("ic-params", "steady"):
         return False
     for path, entry in (parameter_specs or {}).items():
         if entry.get("fixed"):
@@ -206,14 +420,19 @@ def target_has_bounds(
     return False
 
 
-def bounded_method_message(method: str, target: str) -> str:
-    """The error for a second-order method that would ignore the target's bounds (one wording for every target)."""
+def bounded_method_message(method: str, target: str, backend: str = "scipy") -> str:
+    """The error for a method that would ignore the target's bounds (one wording for every target).
+
+    The remedy names the backend's bounded methods (METHOD_TABLES bounded_hint).
+    """
     source = ("the model's coefficient bounds" if target == "coeffs"
+              else "its parameter bounds" if target == "steady"
               else "its parameter bounds (spec bounds, or the initial condition's defaults such as "
                    "initial-conditions.subsaturation in [0, 1])")
+    where = "" if backend == "scipy" else f" with optimizer.backend {backend}"
     return (
-        f"optimizer.method {method} cannot handle bounds, and the {target} target is bounded by {source}; "
-        "use trust-constr (or a first-order method such as L-BFGS-B), or set optimizer.use_bounds: false "
+        f"optimizer.method {method} cannot handle bounds{where}, and the {target} target is bounded by {source}; "
+        f"{METHOD_TABLES[backend]['bounded_hint']}, or set optimizer.use_bounds: false "
         "to optimize without bounds"
     )
 
@@ -283,45 +502,52 @@ def check_initial_in_bounds(names: list[str], initial: Any, lb: Any, ub: Any, fr
 
 
 def validate_optimizer_spec(optimizer_spec: dict[str, Any], target: str, parameter_specs: dict[str, dict[str, Any]]) -> None:
-    """Validate the optimizer section of a spec, including second-order method restrictions.
+    """Validate the optimizer section of a spec against its backend's method table.
 
-    optimizer_spec must already include the defaults. Raises ValueError for unknown methods,
-    methods needing a full Hessian, invalid use_hessp / use_bounds / xtol values, HVPs requested
-    for a method that does not use them (or disabled for one that requires them), and bounds
-    combined with a second-order method that would ignore them. First-order methods are only
-    checked for a known name, so existing configurations validate as before.
+    optimizer_spec must already include the defaults (apply_optimizer_defaults). Raises ValueError
+    for an unknown backend or method, methods needing a full Hessian, invalid use_hessp / use_bounds
+    / xtol values, HVPs requested for a method that does not use them (or disabled for one that
+    requires them), bounds combined with a method that would ignore them (HVP methods on SciPy,
+    every unbounded method on the other backends), and invalid backend sections
+    (validate_backend_section). A null method is checked as the backend's default for the target.
+    With TAO and PyROL, which have no function-value test, an ftol other than the default is
+    reported (rank 0) as unused. target is coeffs, ic-params, ic-field or steady.
     """
-    method = optimizer_spec["method"]
-    if not isinstance(method, str) or method.upper() not in KNOWN_METHODS:
-        raise ValueError(f"Unknown optimizer.method {method!r}; expected one of the scipy.optimize.minimize methods")
-    name = method.upper()
-    if name in FULL_HESSIAN_METHODS:
+    table = method_table(optimizer_spec)
+    backend = optimizer_spec.get("backend", "scipy")
+    use_bounds = optimizer_spec["use_bounds"]
+    if not isinstance(use_bounds, bool):
+        raise ValueError("optimizer.use_bounds must be true or false")
+    bounded = target_has_bounds(target, use_bounds, parameter_specs)
+    given = optimizer_spec["method"]
+    method = resolve_method(optimizer_spec, bounded)
+    if not isinstance(method, str) or normalize_method(table, method) not in table["known"]:
+        expected = ("the scipy.optimize.minimize methods" if backend == "scipy"
+                    else f"the {backend} methods {', '.join(table['known'])}")
+        raise ValueError(f"Unknown optimizer.method {given!r}; expected one of {expected}")
+    name = normalize_method(table, method)
+    if name in table["full_hessian"]:
         raise ValueError(
             f"optimizer.method {method} needs the full Hessian matrix, which DIMSWE does not provide; "
-            f"use a Hessian-vector-product method instead: {', '.join(HESSP_METHODS)}"
+            f"use a Hessian-vector-product method instead: {', '.join(table['hessp'])}"
         )
 
     use_hessp = optimizer_spec["use_hessp"]
     if use_hessp not in (None, True, False):
         raise ValueError("optimizer.use_hessp must be true, false or null")
-    if use_hessp is True and name not in HESSP_METHODS:
-        raise ValueError(
-            f"optimizer.use_hessp is true, but {method} does not use Hessian-vector products; "
-            f"use one of {', '.join(HESSP_METHODS)}"
-        )
-    if use_hessp is False and name in HESSP_REQUIRED_METHODS:
+    if use_hessp is True and name not in table["hessp"]:
+        hint = (f"use one of {', '.join(table['hessp'])}" if table["hessp"]
+                else f"the {backend} backend has no such method")
+        raise ValueError(f"optimizer.use_hessp is true, but {method} does not use Hessian-vector products; {hint}")
+    if use_hessp is False and name in table["hessp_required"]:
         raise ValueError(f"optimizer.method {method} requires Hessian-vector products; do not set optimizer.use_hessp: false")
 
-    use_bounds = optimizer_spec["use_bounds"]
-    if not isinstance(use_bounds, bool):
-        raise ValueError("optimizer.use_bounds must be true or false")
     if not use_bounds:
-        bounded = [path for path, entry in parameter_specs.items() if entry.get("bounds") is not None]
-        if bounded:
-            raise ValueError(f"Parameters {bounded} set bounds, but optimizer.use_bounds is false, so they would be ignored")
-    if (target_has_bounds(target, use_bounds, parameter_specs) and name in HESSP_METHODS
-            and name not in BOUNDED_METHODS):
-        raise ValueError(bounded_method_message(method, target))
+        bounded_paths = [path for path, entry in parameter_specs.items() if entry.get("bounds") is not None]
+        if bounded_paths:
+            raise ValueError(f"Parameters {bounded_paths} set bounds, but optimizer.use_bounds is false, so they would be ignored")
+    if bounded and ignores_bounds(optimizer_spec, method):
+        raise ValueError(bounded_method_message(method, target, backend))
 
     # null defers the choice to the timestepper (dimswe.optimize_common.resolve_checkpoint)
     if optimizer_spec["checkpoint"] is not None and optimizer_spec["checkpoint"] not in CHECKPOINT_MODES:
@@ -340,8 +566,114 @@ def validate_optimizer_spec(optimizer_spec: dict[str, Any], target: str, paramet
     if xtol is not None:
         if isinstance(xtol, bool) or not isinstance(xtol, (int, float)) or xtol <= 0:
             raise ValueError("optimizer.xtol must be a positive number or null")
-        if name not in XTOL_METHODS:
-            raise ValueError(f"optimizer.xtol is only used by {', '.join(XTOL_METHODS)}, not {method}")
+        if table["xtol"] is not None and name not in table["xtol"]:
+            raise ValueError(f"optimizer.xtol is only used by {', '.join(table['xtol'])}, not {method}")
+
+    ftol = optimizer_spec.get("ftol")
+    # null is allowed where ftol is unused (TAO, PyROL)
+    if not (ftol is None and not table["uses_ftol"]) and (isinstance(ftol, bool) or not isinstance(ftol, (int, float))
+                                                          or ftol < 0):
+        raise ValueError("optimizer.ftol must be a nonnegative number")
+    if not table["uses_ftol"] and ftol not in (None, DEFAULT_OPTIMIZER["ftol"]):
+        root_print(f"  warning: optimizer.ftol is not used by the {backend} backend, which stops on its gradient "
+                   "(gtol), step (xtol) and iteration (maxiter) tests only; result.yaml records ftol: null")
+    validate_backend_section(optimizer_spec, target, name)
+
+
+def _check_positive(value: Any, what: str, integer: bool = False) -> None:
+    """Raise ValueError unless value is a positive number (an integer if integer is set)."""
+    kinds = (int,) if integer else (int, float)
+    if isinstance(value, bool) or not isinstance(value, kinds) or value <= 0:
+        raise ValueError(f"{what} must be a positive {'integer' if integer else 'number'}")
+
+
+def check_optax_schedule(schedule: Any, what: str) -> None:
+    """Check an optax schedule entry {name, kwargs}: the name must be a function of optax.schedules.
+
+    optax is imported for this (it needs no Firedrake); without it the optax backend cannot run,
+    so that is an error naming the extra to install.
+    """
+    if schedule is None:
+        return
+    if not isinstance(schedule, dict) or set(schedule) - {"name", "kwargs"} or "name" not in schedule:
+        raise ValueError(f"{what} must be {{name: <optax.schedules function>, kwargs: {{...}}}}")
+    if not isinstance(schedule.get("kwargs") or {}, dict):
+        raise ValueError(f"{what}.kwargs must be a mapping")
+    try:
+        import optax
+    except ImportError as exc:
+        raise ValueError("optimizer.backend optax needs optax: pip install 'dimswe[optax]'") from exc
+    if not callable(getattr(optax.schedules, str(schedule["name"]), None)):
+        raise ValueError(f"{what}.name {schedule['name']!r} is not a function of optax.schedules")
+
+
+def validate_backend_section(optimizer_spec: dict[str, Any], target: str, method: str) -> None:
+    """Check the selected backend's section (optimizer.<backend>) for the target and method.
+
+    - tao: options is a mapping and does not set tao_type (the method is optimizer.method);
+    - pyrol: parameters is a mapping and parameter_file a path or null;
+    - optax: learning_rate, clip_norm and patience are positive; kwargs is a mapping without
+      learning_rate (use optax.learning_rate); schedule names a function of optax.schedules;
+      partition labels are segment kinds of the target (PARTITION_KINDS) or segment names of
+      those kinds (weights:<owner>.weights, ic:<block>), and each entry's method is a first-order
+      optax method; lbfgs takes no schedule, partition or clip_norm; decoupled weight decay (adamw,
+      or a nonzero weight_decay of shampoo/soap) cannot be combined with optimizer.weight_decay,
+      which would decay the weights twice.
+    """
+    backend = optimizer_spec.get("backend", "scipy")
+    section = optimizer_spec.get(backend) or {}
+    if backend == "tao":
+        options = section.get("options") or {}
+        if not isinstance(options, dict):
+            raise ValueError("optimizer.tao.options must be a mapping of PETSc options")
+        if "tao_type" in options or "type" in (options.get("tao") or {}):
+            raise ValueError("optimizer.tao.options sets the TAO type; choose it with optimizer.method")
+    elif backend == "pyrol":
+        if not isinstance(section.get("parameters") or {}, dict):
+            raise ValueError("optimizer.pyrol.parameters must be a mapping of ROL parameters")
+        if section.get("parameter_file") is not None and not isinstance(section["parameter_file"], str):
+            raise ValueError("optimizer.pyrol.parameter_file must be a path or null")
+    elif backend == "optax":
+        _check_positive(section.get("learning_rate"), "optimizer.optax.learning_rate")
+        if section.get("clip_norm") is not None:
+            _check_positive(section["clip_norm"], "optimizer.optax.clip_norm")
+        if section.get("patience") is not None:
+            _check_positive(section["patience"], "optimizer.optax.patience", integer=True)
+        kwargs = section.get("kwargs") or {}
+        if not isinstance(kwargs, dict):
+            raise ValueError("optimizer.optax.kwargs must be a mapping")
+        if "learning_rate" in kwargs:
+            raise ValueError("set the learning rate with optimizer.optax.learning_rate, not in optimizer.optax.kwargs")
+        check_optax_schedule(section.get("schedule"), "optimizer.optax.schedule")
+        partition = section.get("partition") or {}
+        if not isinstance(partition, dict):
+            raise ValueError("optimizer.optax.partition must map segment labels to {method, kwargs, schedule}")
+        if method == "lbfgs":
+            for key in ("schedule", "partition", "clip_norm"):
+                if section.get(key):
+                    raise ValueError(f"optax lbfgs does not take optimizer.optax.{key}")
+        kinds = PARTITION_KINDS.get(target, ())
+        transforms = [(method, kwargs)]
+        for label, entry in partition.items():
+            kind = str(label).split(":", 1)[0]
+            if target != "steady" and kind not in kinds:
+                raise ValueError(f"optimizer.optax.partition label {label!r} matches no segment of the {target} target; "
+                                 f"use one of {', '.join(kinds)}, or a segment name such as "
+                                 f"{kinds[-1] if kinds else 'coeffs'}:<name>")
+            entry = entry or {}
+            if not isinstance(entry, dict) or set(entry) - {"method", "kwargs", "schedule"}:
+                raise ValueError(f"optimizer.optax.partition.{label} must be {{method, kwargs, schedule}}")
+            entry_method = str(entry.get("method", method)).lower()
+            if entry_method not in _OPTAX_FIRST_ORDER + _OPTAX_PRECOND:
+                raise ValueError(f"optimizer.optax.partition.{label}.method must be one of "
+                                 f"{', '.join(_OPTAX_FIRST_ORDER + _OPTAX_PRECOND)}")
+            check_optax_schedule(entry.get("schedule"), f"optimizer.optax.partition.{label}.schedule")
+            transforms.append((entry_method, entry.get("kwargs") or {}))
+        if float(optimizer_spec.get("weight_decay", 0.0)) > 0.0:
+            for name, entry_kwargs in transforms:
+                if name == "adamw" or (name in _OPTAX_PRECOND and float(entry_kwargs.get("weight_decay", 0.0)) > 0.0):
+                    raise ValueError(f"optax {name} applies its own (decoupled) weight decay; with optimizer.weight_decay "
+                                     "the weights would be decayed twice; use one or the other")
 
 
 def load_spec(path: Path) -> dict[str, Any]:
@@ -351,7 +683,8 @@ def load_spec(path: Path) -> dict[str, Any]:
     spec.setdefault("optimization_name", path.stem)
     spec.setdefault("normalize", True)
     spec.setdefault("overrides", {})
-    spec["optimizer"] = {**DEFAULT_OPTIMIZER, **(spec.get("optimizer") or {})}
+    spec["optimizer"] = apply_optimizer_defaults(spec.get("optimizer"))
+    resolve_backend_paths(spec["optimizer"], path)
     truth = spec.get("truth") or {}
     truth.setdefault("mode", "per-run")
     spec["truth"] = truth
@@ -762,9 +1095,10 @@ class Job:
         lb, ub = merge_ic_bounds(names, {name: resolved[name]["bounds"] for name in names}, default_lb, default_ub)
         if not target_has_bounds("ic-params", optimizer_spec["use_bounds"], self.spec["parameters"], defaults):
             return None
-        method = optimizer_spec["method"]
-        if method.upper() in HESSP_METHODS and method.upper() not in BOUNDED_METHODS:
-            raise ValueError(bounded_method_message(method, "ic-params"))
+        # a null method resolves to the backend's bounded default, which handles the bounds
+        method = resolve_method(optimizer_spec, True)
+        if ignores_bounds(optimizer_spec, method):
+            raise ValueError(bounded_method_message(method, "ic-params", optimizer_spec.get("backend", "scipy")))
         check_initial_in_bounds(names, initial, lb, ub, free)
         # fixed parameters are excluded by free_mask, so their bounds must just contain them
         lb[~free] = np.minimum(lb[~free], initial[~free])
@@ -779,8 +1113,9 @@ def run_taylor_test(problem: Any, job_dir: Path) -> dict[str, Any]:
 
     from dimswe.optimize_common import taylor_test
 
-    # a fixed seed gives the same direction on every rank, as replicated parameters require
-    # (the ic-field target, whose vector is rank-local, only runs in serial)
+    # a fixed seed gives the same direction on every rank for replicated parameters; for a
+    # distributed vector (ic-field) each rank draws its own entries, which is still a fixed
+    # direction, and taylor_test takes the global dot product
     direction = np.random.default_rng(1234).standard_normal(problem.z0.size)
     eps, remainders, rates = taylor_test(problem, direction)
     result = {"eps": eps, "remainders": remainders, "rates": rates, "expected_rate": 2.0}
@@ -794,17 +1129,22 @@ def initial_gradient_report(problem: Any, names: list[str] | None, networks: lis
     """Evaluate the loss and gradient at the starting point and describe them.
 
     The evaluation is memoized by the ReducedProblem, so the optimizer reuses it at no extra cost.
-    Gradient components are in the scaled optimizer variables (value / scale). Trained networks
-    (History's networks entries) are reported by the norm of their gradient part.
+    Gradient components are in the scaled optimizer variables (value / scale). grad_norm (2-norm)
+    and grad_max (max-norm) are taken over the whole vector, on every rank, when it is distributed
+    (ReducedProblem.global_norm / global_max_abs). Trained networks (History's networks entries)
+    are reported by the norm of their gradient part.
     """
     import numpy as np
 
     loss = problem.fun(problem.z0)
     gradient = np.asarray(problem.jac(problem.z0), dtype=float)
+    # problems without global reductions (test doubles) are serial
+    global_norm = getattr(problem, "global_norm", lambda v: float(np.linalg.norm(v)))
+    global_max = getattr(problem, "global_max_abs", lambda v: float(np.max(np.abs(v))) if v.size else 0.0)
     report: dict[str, Any] = {
         "loss": float(loss),
-        "grad_norm": float(np.linalg.norm(gradient)),
-        "grad_max": float(np.max(np.abs(gradient))) if gradient.size else 0.0,
+        "grad_norm": float(global_norm(gradient)),
+        "grad_max": float(global_max(gradient)),
     }
     if names is not None:
         # the gradient over the full parameter vector, zero on fixed entries
@@ -833,14 +1173,20 @@ ZERO_GRADIENT_MESSAGE = (
 
 
 def optimizer_gtol(optimizer_spec: dict[str, Any], report: dict[str, Any]) -> float:
-    """Return the gtol passed to scipy, scaled by the initial gradient for relative tolerances."""
+    """Return the gtol passed to the backend, scaled by the initial gradient for relative tolerances.
+
+    A relative gtol is a fraction of the initial gradient in the norm of the backend's gradient
+    test (METHOD_TABLES gtol_norm): its largest component for SciPy (max-norm), its 2-norm for
+    TAO, PyROL and optax.
+    """
     gtol = float(optimizer_spec["gtol"])
     tolerance = optimizer_spec.get("tolerance", "relative")
     if tolerance == "absolute":
         return gtol
     if tolerance != "relative":
         raise ValueError("optimizer.tolerance must be 'relative' or 'absolute'")
-    return gtol * report["grad_max"]
+    norm = method_table(optimizer_spec)["gtol_norm"]
+    return gtol * (report["grad_max"] if norm == "max" else report["grad_norm"])
 
 
 def true_values(job: dict[str, Any], names: list[str]) -> dict[str, float] | None:
@@ -864,18 +1210,30 @@ def true_values(job: dict[str, Any], names: list[str]) -> dict[str, float] | Non
     return {name: float(get_by_dotted_path(job["truth_runs"][0]["parameters"], name)) for name in names}
 
 
+# backend-specific fields of a backend's result, recorded in result.yaml under optimizer.backend_result
+BACKEND_RESULT_FIELDS = ("tao_type", "tao_reason", "pyrol_method", "optax_method", "best_iteration", "fun_last",
+                         "gnorm", "snorm")
+
+
 def optimizer_summary(optimizer_spec: dict[str, Any], result: Any, problem: Any, gtol: float) -> dict[str, Any]:
     """Return the optimizer section of result.yaml.
 
-    Contains the resolved optimizer spec (including method, use_hessp, use_bounds, xtol) and the
-    outcome: scipy's success, status and message, the gtol actually used, the number of optimizer
-    iterations, and the problem's counts of actual objective, gradient and Hessian-vector-product
-    evaluations (nfev, njev, nhvp; memoized repeats are not counted). hessp_used records whether
-    HVPs were passed to scipy, since use_hessp: null resolves per method. Results written before
-    HVP support lack nhvp and hessp_used; readers should default them to 0 and false.
+    Contains the resolved optimizer spec (backend, the method actually used, use_hessp,
+    use_bounds, xtol, and the backend's section) and the outcome: the backend's success, status and
+    message, the gtol actually used, the number of optimizer iterations, and the problem's counts
+    of actual objective, gradient and Hessian-vector-product evaluations (nfev, njev, nhvp;
+    memoized repeats are not counted). hessp_used records whether HVPs were passed to the backend,
+    since use_hessp: null resolves per method. ftol is null for backends that do not use it (TAO,
+    PyROL). backend_result holds the backend's own result fields (BACKEND_RESULT_FIELDS), when
+    there are any. Results written before HVP support lack nhvp and hessp_used, and results
+    written before backends lack backend; readers should default them to 0, false and scipy.
     """
-    return {
-        **optimizer_spec,
+    summary_spec = {"backend": "scipy", **optimizer_spec}
+    if not method_table(summary_spec)["uses_ftol"]:
+        summary_spec["ftol"] = None
+    extra = {key: getattr(result, key) for key in BACKEND_RESULT_FIELDS if hasattr(result, key)}
+    summary = {
+        **summary_spec,
         "success": bool(result.success),
         "status": int(result.status),
         "message": str(result.message),
@@ -886,6 +1244,9 @@ def optimizer_summary(optimizer_spec: dict[str, Any], result: Any, problem: Any,
         "nhvp": int(getattr(problem, "nhvp", 0)),
         "hessp_used": bool(getattr(result, "hessp_used", False)),
     }
+    if extra:
+        summary["backend_result"] = extra
+    return summary
 
 
 def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> None:
@@ -893,10 +1254,14 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
     from mpi4py import MPI
 
     rank = MPI.COMM_WORLD.Get_rank()
-    if spec["target"] == "ic-field" and MPI.COMM_WORLD.Get_size() > 1:
+    backend = spec["optimizer"].get("backend", "scipy")
+    # serial backends keep the whole vector on every rank, but the ic-field vector is distributed
+    # (dimswe.optimize_common.require_layout_supported backs this up)
+    if spec["target"] == "ic-field" and not method_table(spec["optimizer"])["distributed"] and MPI.COMM_WORLD.Get_size() > 1:
         raise RuntimeError(
-            "The ic-field target is serial only: scipy treats the rank-local initial state as the "
-            "whole optimization vector. Run it with 1 MPI rank, or use the ic-params target."
+            f"The ic-field target with optimizer.backend {backend} is serial only: {backend} treats the rank-local "
+            "initial state as the whole optimization vector. Run it with 1 MPI rank, use a parallel backend "
+            "(optimizer.backend: tao or pyrol), or use the ic-params target."
         )
     job_dir = job["job_dir"]
     if rank == 0:
@@ -924,8 +1289,11 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         raise RuntimeError(ZERO_GRADIENT_MESSAGE.format(loss=report["loss"]))
 
     history = History(names, problem=problem, networks=state.history_networks)
-    # record the checkpoint mode actually used (null in the spec resolves per timestepper)
-    optimizer_spec = {**spec["optimizer"], "checkpoint": state.optimizer.checkpoint}
+    # record the checkpoint mode actually used (null in the spec resolves per timestepper), and the
+    # method: null resolves to the backend's default for the problem's bounds (as run_minimize does)
+    bounded = bool(spec["optimizer"]["use_bounds"]) and problem.reduced_bounds() is not None
+    optimizer_spec = {**spec["optimizer"], "checkpoint": state.optimizer.checkpoint,
+                      "method": resolve_method(spec["optimizer"], bounded)}
     gtol = optimizer_gtol(optimizer_spec, report)
     # wall time of the optimizer loop alone (excluding setup, the gradient report and output), so
     # first- and second-order methods can be compared by cost as well as by evaluation counts
@@ -934,7 +1302,8 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         None,
         method=optimizer_spec["method"],
         gtol=gtol,
-        ftol=float(optimizer_spec["ftol"]),
+        # ftol may be null for backends without a function-value test, which ignore it
+        ftol=float(optimizer_spec["ftol"] or 0.0),
         maxiter=int(optimizer_spec["maxiter"]),
         callback=history,
         return_result=True,
@@ -942,12 +1311,15 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         use_hessp=optimizer_spec["use_hessp"],
         use_bounds=bool(optimizer_spec["use_bounds"]),
         xtol=None if optimizer_spec["xtol"] is None else float(optimizer_spec["xtol"]),
+        backend=backend,
+        backend_options=backend_options(optimizer_spec),
     )
     optimize_seconds = time.perf_counter() - start_time
     initial_loss = history.rows[0]["loss"] if history.rows else float("nan")
     final_loss = float(result.fun)
     root_print(f"  finished: {result.message} loss {initial_loss:.6e} -> {final_loss:.6e} after {int(getattr(result, 'nit', -1))} iteration(s)")
-    root_print(f"  evaluations: nfev={problem.nfev} njev={problem.njev} nhvp={problem.nhvp} (method {optimizer_spec['method']})")
+    root_print(f"  evaluations: nfev={problem.nfev} njev={problem.njev} nhvp={problem.nhvp} "
+               f"(backend {backend}, method {optimizer_spec['method']})")
     if int(getattr(result, "nit", 0)) == 0:
         root_print(
             "  warning: the optimizer stopped without taking a step; see initial_gradient in "
@@ -1074,9 +1446,15 @@ def load_steady_spec(path: Path) -> dict[str, Any]:
     spec["_source_path"] = str(path)
     spec.setdefault("optimization_name", path.stem)
     spec.setdefault("overrides", {})
-    spec["optimizer"] = {**DEFAULT_OPTIMIZER, **(spec.get("optimizer") or {})}
+    spec["optimizer"] = apply_optimizer_defaults(spec.get("optimizer"))
+    resolve_backend_paths(spec["optimizer"], path)
     spec["truth"] = {"mode": "per-run", **(spec.get("truth") or {})}
     validate_steady_spec(spec)
+    # the optimizer against its backend, with the spec bounds (the model's default coefficient
+    # bounds are only known to the job, where dimswe checks again)
+    parameters = {path: (entry if isinstance(entry, dict) else {"initial": entry})
+                  for path, entry in (spec.get("parameters") or {}).items()}
+    validate_optimizer_spec(spec["optimizer"], "steady", parameters)
     return spec
 
 

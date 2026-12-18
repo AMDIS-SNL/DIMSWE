@@ -165,6 +165,11 @@ def test_validation_errors():
                            backend_options={'partition': {'coeffs': {'lr': 1.0}}})
     with pytest.raises(ValueError, match='does not take'):
         run_optax_minimize(q.problem(), method='lbfgs', verbose=False, backend_options={'clip_norm': 1.0})
+    # a partition label must name a segment or a segment kind of the problem
+    segments = [Segment('coeffs', 'coeffs', 3), Segment('weights:net.w', 'weights', N - 3)]
+    with pytest.raises(ValueError, match='match no segment'):
+        run_optax_minimize(q.problem(segments=segments), method='adam', verbose=False,
+                           backend_options={'partition': {'weights:other.w': {'kwargs': {'learning_rate': 0.0}}}})
 
 
 def test_defaults_through_run_minimize():

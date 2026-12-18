@@ -227,7 +227,7 @@ Examples for every target:
 |---|---|---|
 | `examples/truth_coeff_sweep.cfg` | `examples/optimize_coeff.cfg` | `coeffs` |
 | `examples/truth_ic_sweep.cfg` | `examples/optimize_ic_params.cfg` | `ic-params` |
-| `examples/truth_ic_sweep.cfg` | `examples/optimize_ic_field.cfg` | `ic-field` (serial only) |
+| `examples/truth_ic_sweep.cfg` | `examples/optimize_ic_field.cfg` | `ic-field` (serial only with SciPy; see the backend examples below) |
 | `examples/truth_subsaturation_sweep.cfg` | `examples/optimize_ic_params_subsaturation.cfg` | `ic-params`, bounded (initial saturation) |
 
 Second-order counterparts solve the same problems with Hessian-vector products. Each one differs from its L-BFGS-B example only in `optimization_name` and the `optimizer` section, so the two output roots can be compared job by job using `nit`, `nfev`, `njev` and `nhvp` in `result.yaml`:
@@ -237,6 +237,18 @@ Second-order counterparts solve the same problems with Hessian-vector products. 
 | `examples/optimize_coeff.cfg` | `examples/optimize_coeff_trust_constr.cfg` | `trust-constr` (handles the coefficient bounds) | `coeffs` |
 | `examples/optimize_ic_params.cfg` | `examples/optimize_ic_params_newton_cg.cfg` | `Newton-CG` (`ox`, `oy` have no bounds) | `ic-params` |
 | `examples/optimize_nn_hamiltonian.cfg` | `examples/optimize_nn_hamiltonian_newton_cg.cfg`, `examples/optimize_nn_hamiltonian_trust_constr.cfg` | `Newton-CG` (`use_bounds: false`), `trust-constr` | `coeffs` with network weights ([learned components](#learned-components)) |
+
+Backend counterparts solve the same problems with another [optimizer backend](#optimizer-backends), again differing only in `optimization_name` and the `optimizer` section:
+
+| SciPy example | Backend example | Backend and method | Run with |
+|---|---|---|---|
+| `examples/optimize_coeff.cfg` | `examples/optimize_coeff_tao.cfg` | TAO `blmvm` | any rank count |
+| `examples/optimize_coeff.cfg` | `examples/optimize_coeff_pyrol_linmore.cfg` | PyROL `trust-region` (Lin-More, HVPs) | any rank count; `dimswe[pyrol]` |
+| `examples/optimize_ic_field.cfg` | `examples/optimize_ic_field_tao.cfg`, `examples/optimize_ic_field_pyrol.cfg` | TAO `lmvm`, PyROL `lbfgs` | **any rank count** (the field is distributed); PyROL needs `dimswe[pyrol]` |
+| `examples/optimize_nn_hamiltonian.cfg` | `examples/optimize_nn_hamiltonian_optax_adam.cfg` | optax `adam`, with a partitioned learning rate | 1 rank or more (replicated); `dimswe[optax]` |
+| `examples/optimize_nn_hamiltonian.cfg` | `examples/optimize_nn_hamiltonian_optax_soap.cfg` | optax `soap` on the weight matrices (experimental) | `dimswe[optax-precond]` |
+| `examples/optimize_nn_hamiltonian.cfg` | `examples/optimize_nn_hamiltonian_tao_bntr.cfg` | TAO `bntr` (bounded Newton trust region, HVPs) | any rank count |
+| `examples/optimize_elliptic.cfg` | `examples/optimize_elliptic_tao_bntr.cfg` | TAO `bntr` | any rank count, field parameters included |
 
 ## Step 1: truth data
 
@@ -306,7 +318,8 @@ losses:
 normalize: true
 overrides: {}                           # optional dotted-path changes to the truth cfg
 optimizer:
-  method: L-BFGS-B                      # a scipy.optimize.minimize method; see "Optimizer methods"
+  backend: scipy                        # scipy | tao | pyrol | optax; see "Optimizer backends"
+  method: L-BFGS-B                      # a method of the backend (null: its default); see "Optimizer methods"
   gtol: 1.0e-8
   ftol: 1.0e-12
   maxiter: 60
@@ -317,6 +330,8 @@ optimizer:
   xtol: null                            # step/trust-radius tolerance for Newton-CG and trust-constr
   checkpoint: null                      # null = stages when the timestepper allows it; states: less memory, slower
   mass_inverse: auto                    # mass-matrix inverse of the RK stage solves: auto, diagonal, cellwise or factor
+  weight_decay: 0.0                     # (lambda/2) ||theta - theta0||^2 on trained network weights (learned components)
+  # tao: {options: {}}                  # only the selected backend's section; see "Optimizer backends"
 output_root: runs/optimizations
 ```
 
@@ -368,13 +383,65 @@ Restrictions, all checked when the spec is loaded (also with `--dry-run`):
 
 The examples `examples/optimize_ic_params_newton_cg.cfg` and `examples/optimize_coeff_trust_constr.cfg` solve the same problems as their L-BFGS-B counterparts (see the [Quick start](#quick-start) tables). Use [Comparing optimizer methods](#comparing-optimizer-methods) to compare the results.
 
+### Optimizer backends
+
+`optimizer.backend` selects the optimizer library (`dimswe.optimize_common.run_minimize`). The method names, what each method can do and how it stops are the backend's own. With `method: null` (the default) the backend picks its method from the problem's bounds; specs that name no backend run SciPy's `L-BFGS-B`, as before.
+
+| `backend` | Methods (default unbounded / bounded) | HVP methods | Bounds | `gtol` tests | MPI (`ic-field`, steady fields) | Extra |
+|---|---|---|---|---|---|---|
+| `scipy` | `scipy.optimize.minimize` methods (`L-BFGS-B` / `L-BFGS-B`) | `Newton-CG`, `trust-ncg`, `trust-krylov`, `trust-constr` | bounded methods; scipy warns about and ignores bounds for `CG`, `BFGS` | max-norm | serial | - |
+| `tao` | PETSc TAO types `lmvm`, `blmvm`, `bqnls`, `bqnkls`, `cg`, `bncg`, `nls`, `ntr`, `ntl`, `bnls`, `bntr`, `bntl`, `tron` (`lmvm` / `blmvm`) | `nls`, `ntr`, `ntl`, `bnls`, `bntr`, `bntl`, `tron` | the `b*` types and `tron`; any other type with bounds is an error | 2-norm | parallel | none (petsc4py) |
+| `pyrol` | `lbfgs`, `newton-krylov`, `trust-region` (Lin-More with bounds), `cg` (`lbfgs` / `lbfgs`) | `newton-krylov`, `trust-region` | `lbfgs`, `trust-region` | 2-norm | parallel | `pip install 'dimswe[pyrol]'` |
+| `optax` | `adam`, `adamw`, `rmsprop`, `sgd`, `lbfgs`, `shampoo`, `soap` (`adam` / `adam`) | none | first-order methods, by projection onto the bounds; `lbfgs` with bounds is an error | 2-norm | serial | `pip install 'dimswe[optax]'` (`[optax-precond]` for `shampoo`, `soap`) |
+
+Stopping differs between the backends, so the same `gtol` is not the same test everywhere:
+
+- With `tolerance: relative`, `gtol` is a fraction of the initial gradient in the backend's norm: its largest component for SciPy, its 2-norm for the others.
+- TAO and PyROL have no function-value test: they stop on `gtol`, `xtol` (their step test, for every method) and `maxiter`. A non-default `ftol` is reported as unused, and `result.yaml` records `ftol: null`.
+- optax's first-order methods are not monotone. They stop when the loss has not improved by `ftol` (relative) for `patience` iterations (`ftol: 0` switches that off), and return the **best** iterate.
+
+Each backend has its own section; only the selected backend's section may be given:
+
+```yaml
+optimizer:
+  backend: tao
+  method: bntr                          # bounded Newton trust region with Hessian-vector products
+  tao:
+    options: {tao_bnk_sval: 0.1}        # PETSc TAO options (not tao_type: that is optimizer.method)
+---
+optimizer:
+  backend: pyrol
+  method: trust-region
+  pyrol:
+    parameters: {Step: {Trust Region: {Initial Radius: 1.0}}}   # ROL ParameterList entries
+    parameter_file: null                # or a ROL YAML file, merged under the parameters
+---
+optimizer:
+  backend: optax
+  method: adam
+  gtol: 1.0e-6
+  ftol: 1.0e-10
+  optax:
+    learning_rate: 1.0e-3               # in the scaled variables (value / scale)
+    schedule: null                      # {name: <optax.schedules function>, kwargs: {...}} replaces it
+    clip_norm: null                     # clip the gradient to this global norm first
+    kwargs: {}                          # other keyword arguments of the method (b1, b2, ...)
+    partition:                          # per-segment transforms: coeffs, weights, ic-params, ic, or a
+      coeffs: {kwargs: {learning_rate: 1.0e-2}}   # segment name such as weights:<block>.weights
+    patience: null                      # iterations without an ftol improvement before stopping (default 20)
+```
+
+- **Parallel field controls.** `ic-field` (and steady `field` parameters) keep each rank's share of the field. SciPy and optax treat the vector as a whole and run on 1 rank only. TAO and PyROL work on the distributed vector, so run them with `bash workflows/optimize_params.sh 4 ...`.
+- **Network weights and weight decay.** `adamw`, and `shampoo`/`soap` with a nonzero `weight_decay` in `kwargs`, decay the weights themselves. They cannot be combined with `optimizer.weight_decay`, which would decay them twice. `shampoo` and `soap` precondition the network weights per layer and give every other parameter `adam`, unless `partition` says otherwise.
+- `result.yaml` records `optimizer.backend`, the method actually used, and the backend's own result fields under `optimizer.backend_result` (for example `tao_reason`, or `best_iteration` for optax).
+
 ### Targets
 
 | Target | What is optimized | Gradient | MPI |
 |---|---|---|---|
 | `coeffs` | forcing-term coefficients (`hyperviscosity.{s,c0}`, `threewayphysics.{gamma_r,qprecip,L}`), and the network weights of [learned components](#learned-components) | adjoint (weights: JAX vector-Jacobian products) | any rank count |
 | `ic-params` | numeric `initial-conditions.*` parameters (for example `ox`, `oy`) | adjoint, then UFL derivative of the IC expressions | any rank count |
-| `ic-field` | the full discrete initial state, starting from the analytic IC with the listed parameter values | adjoint | **1 rank only** |
+| `ic-field` | the full discrete initial state, starting from the analytic IC with the listed parameter values | adjoint | any rank count with `backend: tao` or `pyrol`; **1 rank only** with `scipy` or `optax` |
 
 For `ic-params`, the initial-condition expressions are rebuilt with the parameters as R-space Functions. The tangent `dx0/dp` is the projection of `ufl.derivative` of those expressions, and the parameter gradient is `(dx0/dp)^T dJ/dx0`. There are no finite differences. Only the prognostic variables depend on the parameters; coriolis and topography are fixed when the model is initialized.
 
@@ -387,7 +454,7 @@ Default bounds of `ic-params` parameters come from the initial condition (`PARAM
 
 Other parameters (positions, offsets, amplitudes) have no default bounds. Spec `bounds` must lie inside the defaults and replace them. `examples/optimize_ic_params_subsaturation.cfg` recovers the initial saturation from `examples/truth_subsaturation_sweep.cfg` with bounds `[0, 0.05]`.
 
-For `ic-field`, the optimization vector is the rank-local array of dofs, so the script refuses to run on more than one rank. The scaling is per variable (each dof divided by the largest magnitude of its variable in the truth).
+For `ic-field`, the optimization vector is each rank's share of the dofs. TAO and PyROL work on that distributed vector; with SciPy or optax the script refuses to run on more than one rank. The scaling is per variable (each dof divided by the largest magnitude of its variable in the truth).
 
 ### Loss functions
 
@@ -423,9 +490,10 @@ Optimizer fields in `result.yaml`:
 
 | Field | Meaning |
 |---|---|
-| `optimizer.method`, `use_hessp`, `use_bounds`, `xtol`, ... | the resolved optimizer spec |
-| `optimizer.success`, `status`, `message` | scipy's outcome |
-| `optimizer.gtol_used` | the `gtol` passed to scipy (after `tolerance: relative`) |
+| `optimizer.backend`, `method`, `use_hessp`, `use_bounds`, `xtol`, ... | the resolved optimizer spec, with the method actually used (`method: null` resolves per backend) and `ftol: null` for TAO and PyROL |
+| `optimizer.success`, `status`, `message` | the backend's outcome |
+| `optimizer.gtol_used` | the `gtol` passed to the backend (after `tolerance: relative`) |
+| `optimizer.backend_result` | the backend's own result fields, when it has any (`tao_type`, `tao_reason`, `pyrol_method`, `optax_method`, `best_iteration`, ...) |
 | `optimizer.nit` | optimizer iterations |
 | `optimizer.nfev`, `njev`, `nhvp` | actual objective, gradient and Hessian-vector-product evaluations (repeated evaluations at the same point are not counted twice) |
 | `optimizer.hessp_used` | whether HVPs were passed to scipy (`use_hessp: null` resolves per method) |

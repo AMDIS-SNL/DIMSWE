@@ -14,8 +14,6 @@ weights (make_teacher_weights: the residual network with a random last layer). T
 Serial, and skipped where learned components are unsupported.
 """
 
-import sys
-
 import numpy as np
 import pytest
 import yaml
@@ -38,38 +36,16 @@ NUM_STEPS = 4
 @pytest.fixture(scope="module")
 def truth_run(tmp_path_factory):
     """A tswe-nn truth run directory (run.cfg + sim.h5) with teacher weights; returns (dir, parameters)."""
-    from dimswe.ml.networks import save_params
-    from dimswe.parameters import get_parameters
-    from run_model import run_model
-    from workflows.common import dump_yaml
-    from workflows.make_teacher_weights import teacher_weights
+    from tests.workflow_runs import make_learned_truth_run
 
-    root = tmp_path_factory.mktemp("learned-workflow")
-    with open("tests/mtswe-cf.cfg") as handle:
-        parameters = yaml.safe_load(handle)
-    parameters["model"]["hamiltonian"] = "tswe-nn"
-    parameters["neural_hamiltonian"] = {"energy_part": "internal", "architecture": "residual", "hidden": [4],
-                                        "seed": 0, "residual_scale": 1.0e-3, "treat_as_coeffs": False,
-                                        "weights_file": None}
-    network, theta = teacher_weights(parameters, "neural_hamiltonian", seed=11, scale=1.0)
-    assert np.any(theta != network.init_params(0)), "the teacher must differ from the analytic start"
-    teacher = root / "teacher.npz"
-    save_params(str(teacher), network, theta)
-
-    run_dir = root / "truth"
-    parameters["neural_hamiltonian"]["weights_file"] = str(teacher)
-    parameters["timestepping"]["num_steps"] = NUM_STEPS
-    parameters["output"].update({"outfile_name": str(run_dir / "sim"), "output_freq": 1, "stat_freq": 1})
-    run_dir.mkdir(parents=True)
-    dump_yaml(parameters, run_dir / "run.cfg")
-    run_model(get_parameters(str(run_dir / "run.cfg")))
-    return run_dir, parameters
+    return make_learned_truth_run(tmp_path_factory.mktemp("learned-workflow"), NUM_STEPS)
 
 
 def run_main(monkeypatch, module, *argv):
     """Run a workflow module's main with command-line arguments."""
-    monkeypatch.setattr(sys, "argv", [module.__name__, *[str(arg) for arg in argv]])
-    module.main()
+    from tests.workflow_runs import run_workflow_main
+
+    run_workflow_main(monkeypatch, module, *argv)
 
 
 def test_twin_optimization_and_validation(truth_run, tmp_path, monkeypatch):

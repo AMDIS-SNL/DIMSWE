@@ -248,8 +248,14 @@ class SteadyStateJob:
                                               free_mask=free_mask, use_model_bounds=False)
 
     def summarize_values(self, x):
-        """{name: value in coefficient units} for scalar R parameters, {name: [min, mean, max]} for fields."""
+        """{name: value in coefficient units} for scalar R parameters, {name: {min, mean, max}} for fields.
+
+        x is this rank's parameter vector: R parameters are replicated, a field's dofs are this
+        rank's share, so the field statistics are reduced over the mesh's communicator (the mean
+        is over dofs; for DG0 that is the unweighted cell mean). Every rank gets the same values.
+        """
         np = self.np
+        comm = self.model.mesh.comm
         coefficients = self.model.config.coefficients
         values, offset = {}, 0
         for name, block in zip(self.names, self.model.coefficients._blocks(self.model.coefficients.coeff)):
@@ -259,7 +265,14 @@ class SteadyStateJob:
             if coefficients[name].kind == "constant":
                 values[name] = float(part[0])
             else:
-                values[name] = {"min": float(part.min()), "mean": float(part.mean()), "max": float(part.max())}
+                # a rank may own no dofs of the field
+                local = (float(part.min()) if n else math.inf, float(part.max()) if n else -math.inf,
+                         float(part.sum()), n)
+                gathered = comm.allgather(local)
+                total = sum(entry[3] for entry in gathered)
+                values[name] = {"min": min(entry[0] for entry in gathered), "max": max(entry[1] for entry in gathered),
+                                "mean": sum(entry[2] for entry in gathered) / total}
+                values[name] = {key: values[name][key] for key in ("min", "mean", "max")}
         return values
 
 
@@ -267,13 +280,16 @@ def run_steady_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bo
     """Run one steady-state optimization job and write optimize.cfg, history.csv, result.yaml, optimal.cfg."""
     from mpi4py import MPI
 
-    from workflows.optimize_params import History, initial_gradient_report, optimizer_gtol, run_taylor_test
+    from workflows.optimize_params import (History, backend_options, initial_gradient_report, method_table,
+                                           optimizer_gtol, optimizer_summary, resolve_method, run_taylor_test)
 
-    if MPI.COMM_WORLD.Get_size() > 1:
+    backend = spec["optimizer"].get("backend", "scipy")
+    if MPI.COMM_WORLD.Get_size() > 1 and not method_table(spec["optimizer"])["distributed"]:
         has_fields = any(isinstance(e, dict) and e.get("field") for e in spec["parameters"].values())
         if has_fields:
-            raise RuntimeError("field parameters are serial only: scipy treats the rank-local field as the whole "
-                               "optimization vector; run with 1 MPI rank or optimize scalar coefficients")
+            raise RuntimeError(f"field parameters with optimizer.backend {backend} are serial only: {backend} treats "
+                               "the rank-local field as the whole optimization vector; run with 1 MPI rank, use a "
+                               "parallel backend (optimizer.backend: tao or pyrol), or optimize scalar coefficients")
     rank = MPI.COMM_WORLD.Get_rank()
     job_dir = job["job_dir"]
     if rank == 0:
@@ -294,15 +310,18 @@ def run_steady_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bo
         raise RuntimeError("the loss gradient is exactly zero at the initial guess; check that the parameters affect "
                            "the solution fields in the loss")
     history = History(None)
-    optimizer_spec = spec["optimizer"]
+    # a null method resolves to the backend's default for the problem's bounds (as run_minimize does)
+    use_bounds = bool(spec["optimizer"].get("use_bounds", True))
+    bounded = use_bounds and problem.reduced_bounds() is not None
+    optimizer_spec = {**spec["optimizer"], "method": resolve_method(spec["optimizer"], bounded)}
     gtol = optimizer_gtol(optimizer_spec, report)
     xtol = optimizer_spec.get("xtol")
     x_opt, result = state.optimizer.optimize(method=optimizer_spec["method"], gtol=gtol,
-                                             ftol=float(optimizer_spec["ftol"]), maxiter=int(optimizer_spec["maxiter"]),
+                                             ftol=float(optimizer_spec["ftol"] or 0.0), maxiter=int(optimizer_spec["maxiter"]),
                                              callback=history, return_result=True, problem=problem,
-                                             use_hessp=optimizer_spec.get("use_hessp"),
-                                             use_bounds=bool(optimizer_spec.get("use_bounds", True)),
-                                             xtol=None if xtol is None else float(xtol))
+                                             use_hessp=optimizer_spec.get("use_hessp"), use_bounds=use_bounds,
+                                             xtol=None if xtol is None else float(xtol), backend=backend,
+                                             backend_options=backend_options(optimizer_spec))
     initial_loss = history.rows[0]["loss"] if history.rows else float("nan")
     root_print(f"  finished: {result.message} loss {initial_loss:.6e} -> {float(result.fun):.6e}")
 
@@ -324,10 +343,7 @@ def run_steady_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bo
         "loss": job["loss"], "loss_label": job["loss_label"],
         "truth_runs": [run["run_name"] for run in job["truth_runs"]],
         "truth_run_dirs": [str(run["run_dir"]) for run in job["truth_runs"]],
-        "optimizer": {**optimizer_spec, "success": bool(result.success), "status": int(result.status),
-                      "message": str(result.message), "gtol_used": gtol, "nit": int(getattr(result, "nit", -1)),
-                      "nfev": int(problem.nfev), "njev": int(problem.njev), "nhvp": int(problem.nhvp),
-                      "hessp_used": bool(getattr(result, "hessp_used", False)),
+        "optimizer": {**optimizer_summary(optimizer_spec, result, problem, gtol),
                       "forward_solves": int(state.optimizer.nsolves)},
         "initial_loss": initial_loss, "final_loss": float(result.fun), "initial_gradient": report,
         "parameters": parameters_summary, "mpi_world_size": MPI.COMM_WORLD.Get_size(),
