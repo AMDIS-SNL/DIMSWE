@@ -120,6 +120,11 @@ def test_user_options_override_defaults_and_are_removed():
 
 def test_tao_options():
     assert tao_options(None, None, False) == {}
+    # lmvm gets the Armijo line search by default, blmvm keeps TAO's; the user's choice wins
+    assert tao_options(None, None, False, method='lmvm') == {'tao_ls_type': 'armijo'}
+    assert tao_options(None, None, False, method='blmvm') == {}
+    assert tao_options({'options': {'tao_ls_type': 'more-thuente'}}, None, False, method='lmvm') == {
+        'tao_ls_type': 'more-thuente'}
     assert tao_options({'options': {'tao': {'ls_type': 'armijo'}}}, 1e-6, True) == {
         'tao_steptol': 1e-6, 'tao_monitor': '', 'tao_ls_type': 'armijo'}
     with pytest.raises(ValueError, match='unknown tao backend_options'):
@@ -141,6 +146,44 @@ def test_validation_errors():
         run_tao_minimize(no_hessp, method='nls', verbose=False)
     with pytest.raises(ValueError, match='needs the gradient'):
         run_tao_minimize(q.problem(), method='lmvm', use_jacobian=False, verbose=False)
+
+
+@pytest.mark.parametrize('method', [
+    'lmvm',
+    pytest.param('blmvm', marks=pytest.mark.xfail(strict=True, reason=(
+        "known limitation: TAO's LMVM clamps its initial inverse-Hessian scale to [1e-7, 100], so "
+        "blmvm's first step on this badly scaled problem overflows, and the Armijo-type line searches "
+        "that would recover stall blmvm on bounded quadratics; such problems need parameter scales"))),
+])
+def test_badly_scaled_problem_whose_objective_overflows(method):
+    """A state-like problem in physical units, with an objective that is infinite far away.
+
+    c ~ 1e4 and curvatures ~ 1e9-1e11, started 1% off, so ||g0|| ~ 1e13 and a unit step along
+    -g0 leaves |x| < 1e6, where the objective returns inf (a model run that blew up). With TAO's
+    defaults (More-Thuente, unscaled first step) lmvm stopped after two evaluations with
+    DIVERGED_LS_FAILURE (CI, PR #30); DIMSWE's lmvm defaults (Armijo line search, scaled first
+    step) converge, and choosing More-Thuente again reproduces the failure. blmvm still fails
+    (strict xfail, so a fix in TAO shows up).
+    """
+    rng = np.random.default_rng(0)
+    c = 1e4 * (1.0 + rng.random(20))
+    d = 1e9 * np.geomspace(1.0, 100.0, 20)
+
+    def fun(x):
+        return np.inf if np.max(np.abs(x)) > 1e6 else 0.5 * float(np.sum(d * (x - c) ** 2))
+
+    def problem():
+        bounds = (np.full(20, -np.inf), np.full(20, np.inf)) if method == 'blmvm' else None
+        return ReducedProblem(fun, lambda x: d * (x - c), 1.01 * c, bounds=bounds)
+
+    gtol = 1e-6 * np.linalg.norm(d * 0.01 * c)
+    x, res = run_tao_minimize(problem(), method=method, gtol=gtol, maxiter=500, return_result=True, verbose=False)
+    assert res.success, res.message
+    # the projected gradient is below gtol and every curvature is at least 1e9
+    assert np.allclose(x, c, rtol=0.0, atol=gtol / 1e9)
+    _, res = run_tao_minimize(problem(), method=method, gtol=gtol, maxiter=500, return_result=True, verbose=False,
+                              backend_options={'options': {'tao_ls_type': 'more-thuente'}})
+    assert res.tao_reason == 'DIVERGED_LS_FAILURE'
 
 
 def test_bounds_can_be_switched_off():
