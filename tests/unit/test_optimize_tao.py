@@ -213,6 +213,32 @@ def test_lmvm_matrix_options_do_not_leak():
     assert not PETSc.Options().hasName('tao_lmvm_mat_lmvm_scale_type')
 
 
+@pytest.mark.parametrize('options', [{}, {'tao_bnk_sval': 0.1}], ids=['default', 'shifted'])
+@pytest.mark.parametrize('method', ['bnls', 'bntr', 'bntl'])
+def test_bounded_newton_types_on_a_nonconvex_problem(method, options):
+    """A box-constrained quadratic with negative curvature in half of the directions.
+
+    The bounded Newton types regularize a Newton step that is not a descent direction by shifting
+    the Hessian (MatShift), which the shell Hessian must support: the coefficient driver test on
+    CI (PR #30) failed in MatShift_Python before ReducedHessian.shift existed. A positive initial
+    perturbation (tao_bnk_sval) makes TAO shift on every iteration, so the 'shifted' cases
+    exercise it. The minimizer is c where the curvature is positive, and the bound farther from c
+    where it is negative.
+    """
+    rng = np.random.default_rng(0)
+    n = 10
+    d = np.where(np.arange(n) % 2 == 0, 1.0, -1.0) * np.geomspace(1.0, 10.0, n)
+    c = rng.uniform(-0.5, 0.5, n)
+    lb, ub = np.full(n, -1.0), np.full(n, 1.0)
+    problem = ReducedProblem(lambda x: 0.5 * float(np.sum(d * (x - c) ** 2)), lambda x: d * (x - c),
+                             np.zeros(n), bounds=(lb, ub), full_hessp=lambda x, v: d * v)
+    x, res = run_tao_minimize(problem, method=method, gtol=1e-8, maxiter=200, return_result=True, verbose=False,
+                              backend_options={'options': options})
+    expected = np.where(d > 0, c, np.where(c > 0, lb, ub))
+    assert res.success, res.message
+    assert np.allclose(x, expected, atol=1e-8)
+
+
 def test_bounds_can_be_switched_off():
     q = Quadratic(seed=6)
     x = run_tao_minimize(q.problem(bounded=True), method='lmvm', use_bounds=False, gtol=1e-8, verbose=False)
