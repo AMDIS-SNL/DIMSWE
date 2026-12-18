@@ -107,6 +107,16 @@ class PointwiseNetwork:
         _, unravel = ravel_pytree(self._init_pytree(jax.random.PRNGKey(0)))
         return unravel
 
+    @property
+    def unravel(self):
+        """The function mapping a flat parameter vector to the parameter pytree (layer arrays).
+
+        The inverse is jax.flatten_util.ravel_pytree. Optimizers that precondition per weight
+        matrix (optax shampoo and soap, TODO-optimization-backends.md section 7.6) use it to see
+        the network's layers instead of one flat vector.
+        """
+        return self._unravel
+
     @functools.cached_property
     def n_params(self):
         """Number of entries of the flat parameter vector."""

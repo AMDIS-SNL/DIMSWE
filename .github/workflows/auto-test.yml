@@ -139,7 +139,11 @@ jobs:
         # already has pytest, pytest-xdist, matplotlib and vtk (Firedrake's [docker] extra).
         pip install pytest pytest-xdist pyyaml jax
         # the optimizer backends with optional dependencies get their own job each
-        if [ "${{ matrix.group }}" = optax ]; then pip install optax; fi
+        # (with the optax-precond extra's packages, so shampoo and soap are tested there too)
+        if [ "${{ matrix.group }}" = optax ]; then
+          pip install optax flax chex \
+            "soap-jax @ git+https://github.com/haydn-jones/SOAP_JAX@a7c92f174c49b13136294a94ae0d46266b4f671f"
+        fi
         # the version pinned in pyproject.toml's pyrol extra
         if [ "${{ matrix.group }}" = pyrol ]; then pip install "rol-python==2026.11.9.dev1945"; fi
 

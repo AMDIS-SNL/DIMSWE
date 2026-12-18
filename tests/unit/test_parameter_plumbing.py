@@ -152,6 +152,11 @@ def test_network_weights_in_parameter_vector(tmp_path, monkeypatch):
     nweights = model.get_weights_size()
     assert nweights == 2 * 32 + 32 + 32 * 32 + 32 + 32 + 1  # MLP 2 -> 32 -> 32 -> 1
     assert model.has_network_weights() and model.get_network_weight_names() == ['learnedrelaxation.weights']
+    # the network behind the weights, whose unravel gives the layer matrices (optax shampoo/soap)
+    networks = model.get_networks()
+    assert len(networks) == 1 and networks[0].n_params == nweights
+    layers = networks[0].unravel(np.arange(nweights, dtype=float))
+    assert [tuple(W.shape) for W, _ in layers] == [(32, 2), (32, 32), (1, 32)]
     assert model.get_coeff_list() == ['s', 'c0', 'relaxation_rate']
     assert model.get_parameter_size() == model.get_coeff_size() + nweights
     values = np.linspace(-1.0, 1.0, nweights)

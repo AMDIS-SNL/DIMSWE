@@ -10,7 +10,14 @@ Reached through ``run_minimize(problem, backend='optax', ...)``, or a driver's
 - ``adam`` (default), ``adamw``, ``rmsprop``, ``sgd``: first-order methods, with bounds handled
   by projecting onto the box after every step; the result is the **best** iterate seen;
 - ``lbfgs``: optax's L-BFGS with its zoom line search, unbounded; the objective is wrapped as a
-  JAX function (``jax_objective``) so the line search can evaluate it.
+  JAX function (``jax_objective``) so the line search can evaluate it;
+- ``shampoo``, ``soap`` (experimental, extra ``optax-precond``): Kronecker-factored preconditioners
+  for the network weights (section 7.6). They see each network's weights in its layer shapes (the
+  segment's ``unravel``), apply to the ``weights`` segments only, and every other segment gets
+  ``adam`` with the same learning rate unless ``partition`` says otherwise. Shampoo is Google
+  Research's distributed Shampoo, vendored in ``dimswe.third_party.scalable_shampoo`` with a
+  float64 patch and DIMSWE's own defaults (``SHAMPOO_DEFAULTS``); SOAP is ``soap_jax``, with
+  ``weight_decay`` 0 by default.
 
 The optimization vector z is the reduced, scaled vector (x / scale on free entries), so learning
 rates are in those variables. It is presented to optax as a dict keyed by segment name (see
@@ -41,15 +48,17 @@ from .optimize_common import (IterationReporter, MethodTable, finish_result, fto
                               resolve_hessp_use, stalled)
 
 FIRST_ORDER_METHODS = ('adam', 'adamw', 'rmsprop', 'sgd')
+# Kronecker-factored preconditioners for network weights (section 7.6); first-order in cost
+PRECOND_METHODS = ('shampoo', 'soap')
 
 # optax's capabilities for the shared validation (TODO-optimization-backends.md section 7.5)
 OPTAX_METHODS = MethodTable(
     backend='optax',
-    known=FIRST_ORDER_METHODS + ('lbfgs',),
+    known=FIRST_ORDER_METHODS + ('lbfgs',) + PRECOND_METHODS,
     hessp=(),
     hessp_required=(),
-    bounded=FIRST_ORDER_METHODS,
-    gradient_required=FIRST_ORDER_METHODS + ('lbfgs',),
+    bounded=FIRST_ORDER_METHODS + PRECOND_METHODS,
+    gradient_required=FIRST_ORDER_METHODS + ('lbfgs',) + PRECOND_METHODS,
     # lbfgs has no bound handling, so bounds with it are an error
     strict_bounds=True,
     # optax keeps the whole vector on every rank
@@ -64,6 +73,24 @@ OPTAX_METHODS = MethodTable(
 
 OPTAX_OPTION_KEYS = ('kwargs', 'schedule', 'partition', 'clip_norm', 'patience')
 DEFAULT_LEARNING_RATE = 1e-3
+
+# DIMSWE's Shampoo defaults, not upstream's (Phase 0, on a Kronecker-structured two-layer problem;
+# TODO-optimization-backends.md section 7.6): a Kronecker factor per weight dimension (upstream
+# merges small dimensions into one vector), inverse square roots of the factors (upstream: fourth
+# roots), Adagrad grafting (upstream's SGD grafting needs lr < 2/lambda_max and diverged at every
+# rate tried), and a preconditioner recomputed every step (the factors are small).
+SHAMPOO_DEFAULTS = {
+    'block_size': 128,
+    'beta2': 0.99,
+    'start_preconditioning_step': 1,
+    'preconditioning_compute_steps': 1,
+    'graft_type': 'ADAGRAD',
+    'best_effort_shape_interpretation': False,
+    'exponent_override': 2,
+    'weight_decay': 0.0,
+}
+# DIMSWE's SOAP defaults: no decoupled weight decay (soap-jax 0.2.2's default too)
+SOAP_DEFAULTS = {'weight_decay': 0.0}
 DEFAULT_PATIENCE = {'lbfgs': 1}
 DEFAULT_FIRST_ORDER_PATIENCE = 20
 
@@ -89,6 +116,49 @@ def import_optax():
 def require_dependencies():
     """Raise ImportError (naming the optax extra) if jax or optax cannot be imported."""
     import_optax()
+
+
+def import_shampoo():
+    """Return the vendored, float64-patched distributed_shampoo module (needs flax and chex).
+
+    Raises ImportError naming the optax-precond extra when flax or chex is missing.
+    """
+    import_optax()   # x64 must be on before the module builds any state
+    try:
+        from .third_party.scalable_shampoo import distributed_shampoo
+    except ImportError as exc:
+        raise ImportError("optax method shampoo needs flax and chex: pip install 'dimswe[optax-precond]'; "
+                          + str(exc)) from exc
+    return distributed_shampoo
+
+
+def import_soap():
+    """Return the soap_jax module, raising ImportError naming the optax-precond extra when missing."""
+    import_optax()
+    try:
+        import soap_jax
+    except ImportError as exc:
+        raise ImportError("optax method soap needs soap-jax: pip install 'dimswe[optax-precond]' (soap-jax is "
+                          "installed from git, see pyproject.toml); " + str(exc)) from exc
+    return soap_jax
+
+
+def shampoo_kwargs(kwargs):
+    """Return distributed_shampoo's keyword arguments: SHAMPOO_DEFAULTS updated with kwargs.
+
+    graft_type is given by name (for example 'RMSPROP') and turned into the module's enum;
+    learning_rate defaults to DEFAULT_LEARNING_RATE.
+    """
+    merged = dict(SHAMPOO_DEFAULTS, **(kwargs or {}))
+    merged.setdefault('learning_rate', DEFAULT_LEARNING_RATE)
+    return merged
+
+
+def soap_kwargs(kwargs):
+    """Return soap_jax.soap's keyword arguments: SOAP_DEFAULTS updated with kwargs."""
+    merged = dict(SOAP_DEFAULTS, **(kwargs or {}))
+    merged.setdefault('learning_rate', DEFAULT_LEARNING_RATE)
+    return merged
 
 
 def jax_objective(problem):
@@ -122,29 +192,39 @@ def jax_objective(problem):
 class SegmentTree:
     """Convert the reduced vector z to and from a dict of float64 arrays keyed by segment name.
 
-    Segments without free entries are left out. Labels for optax.partition come from
+    Segments without free entries are left out. With layered=True, a 'weights' segment with an
+    unravel function becomes its network's parameter pytree (layer matrices and biases) instead
+    of one flat array; ravel_pytree flattens it back. Labels for optax.partition come from
     labels(partition): a segment's name if it is a partition key, else its kind if that is, else
     '__default__' (the main method).
     """
 
-    def __init__(self, problem):
-        """Read the segments' slices of z from the problem."""
+    def __init__(self, problem, layered=False):
+        """Read the segments' slices of z (and, if layered, the weights' unravel) from the problem."""
         slices = problem.segment_slices()
         self.size = problem.z0.size
         self.slices = {seg.name: slices[seg.name] for seg in problem.segments
                        if slices[seg.name].stop > slices[seg.name].start}
         self.kinds = {seg.name: seg.kind for seg in problem.segments if seg.name in self.slices}
+        self.unravels = {seg.name: seg.unravel for seg in problem.segments
+                         if layered and seg.name in self.slices and seg.kind == 'weights' and seg.unravel is not None}
 
     def to_tree(self, jnp, z):
-        """Return {segment name: jnp float64 array} for the reduced vector z."""
+        """Return {segment name: jnp float64 array, or a layer pytree for layered weights} for z."""
         z = np.asarray(z, dtype=np.float64)
-        return {name: jnp.asarray(z[sl]) for name, sl in self.slices.items()}
+        tree = {}
+        for name, sl in self.slices.items():
+            flat = jnp.asarray(z[sl])
+            tree[name] = self.unravels[name](flat) if name in self.unravels else flat
+        return tree
 
     def from_tree(self, tree):
         """Return the reduced vector z held by a tree of to_tree's form."""
+        from jax.flatten_util import ravel_pytree
         z = np.empty(self.size)
         for name, sl in self.slices.items():
-            z[sl] = np.asarray(tree[name], dtype=np.float64)
+            value = ravel_pytree(tree[name])[0] if name in self.unravels else tree[name]
+            z[sl] = np.asarray(value, dtype=np.float64)
         return z
 
     def labels(self, partition):
@@ -154,22 +234,37 @@ class SegmentTree:
 
 
 def make_transform(optax, method, kwargs=None, schedule=None):
-    """Return the optax GradientTransformation of a first-order method.
+    """Return the optax GradientTransformation of a first-order or preconditioned method.
 
-    kwargs are the method's keyword arguments; learning_rate defaults to DEFAULT_LEARNING_RATE.
-    schedule {'name', 'kwargs'} names a function of optax.schedules whose result replaces the
-    learning rate.
+    kwargs are the method's keyword arguments; learning_rate defaults to DEFAULT_LEARNING_RATE
+    (shampoo and soap start from SHAMPOO_DEFAULTS / SOAP_DEFAULTS). schedule {'name', 'kwargs'}
+    names a function of optax.schedules whose result replaces the learning rate.
     """
-    if method not in FIRST_ORDER_METHODS:
+    if method not in FIRST_ORDER_METHODS + PRECOND_METHODS:
         raise ValueError('unknown optax first-order method ' + repr(method) + '; choose one of '
-                         + ', '.join(FIRST_ORDER_METHODS))
-    kwargs = dict(kwargs or {})
-    kwargs.setdefault('learning_rate', DEFAULT_LEARNING_RATE)
+                         + ', '.join(FIRST_ORDER_METHODS + PRECOND_METHODS))
+    if method == 'shampoo':
+        kwargs = shampoo_kwargs(kwargs)
+    elif method == 'soap':
+        kwargs = soap_kwargs(kwargs)
+    else:
+        kwargs = dict(kwargs or {})
+        kwargs.setdefault('learning_rate', DEFAULT_LEARNING_RATE)
     if schedule:
         name = schedule.get('name')
         if not hasattr(optax.schedules, str(name)):
             raise ValueError('unknown optax schedule ' + repr(name))
         kwargs['learning_rate'] = getattr(optax.schedules, name)(**(schedule.get('kwargs') or {}))
+    if method == 'shampoo':
+        shampoo = import_shampoo()
+        graft = kwargs['graft_type']
+        if isinstance(graft, str):
+            if not hasattr(shampoo.GraftingType, graft.upper()):
+                raise ValueError('unknown Shampoo graft_type ' + repr(graft))
+            kwargs['graft_type'] = getattr(shampoo.GraftingType, graft.upper())
+        return shampoo.distributed_shampoo(**kwargs)
+    if method == 'soap':
+        return import_soap().soap(**kwargs)
     return getattr(optax, method)(**kwargs)
 
 
@@ -182,7 +277,21 @@ def build_first_order(optax, method, options, tree):
     """
     main = make_transform(optax, method, options.get('kwargs'), options.get('schedule'))
     partition = options.get('partition') or {}
-    if partition:
+    if method in PRECOND_METHODS:
+        # the preconditioner applies to the network weights only; every other segment gets adam
+        # with the same learning rate (or schedule), unless the user's partition says otherwise
+        learning_rate = {'learning_rate': (options.get('kwargs') or {}).get('learning_rate', DEFAULT_LEARNING_RATE)}
+        adam = make_transform(optax, 'adam', learning_rate, options.get('schedule'))
+        transforms = {'__default__': adam, 'weights': main}
+        for label, spec in partition.items():
+            spec = dict(spec or {})
+            unknown = sorted(set(spec) - {'method', 'kwargs', 'schedule'})
+            if unknown:
+                raise ValueError('unknown keys ' + str(unknown) + ' in optax partition entry ' + repr(label))
+            transforms[label] = make_transform(optax, spec.get('method', method), spec.get('kwargs'),
+                                               spec.get('schedule'))
+        transform = optax.partition(transforms, tree.labels(transforms))
+    elif partition:
         transforms = {'__default__': main}
         for label, spec in partition.items():
             spec = dict(spec or {})
@@ -197,6 +306,33 @@ def build_first_order(optax, method, options, tree):
     if options.get('clip_norm') is not None:
         transform = optax.chain(optax.clip_by_global_norm(float(options['clip_norm'])), transform)
     return transform
+
+
+def check_preconditioned_layout(problem, method):
+    """Check that shampoo/soap can see the network weights as layer matrices; raise ValueError if not.
+
+    The problem needs at least one 'weights' segment with free entries, and every such segment
+    needs an unravel function (its network), all of its entries free (networks.<block>.fixed
+    fixes a whole network, so a partly fixed one means a bespoke free mask) and scale 1, so that
+    its reduced entries are the network's weights themselves (section 7.6).
+    """
+    slices = problem.segment_slices()
+    weights = [seg for seg in problem.segments if seg.kind == 'weights' and slices[seg.name].stop > slices[seg.name].start]
+    if not weights:
+        raise ValueError('optax method ' + method + ' preconditions network weights, but this problem trains no network')
+    start = 0
+    for seg in problem.segments:
+        if seg.kind == 'weights' and seg in weights:
+            sl = slices[seg.name]
+            if seg.unravel is None:
+                raise ValueError('optax method ' + method + ' needs the layer shapes of ' + seg.name
+                                 + ', but the model does not provide its network')
+            if sl.stop - sl.start != seg.size:
+                raise ValueError('optax method ' + method + ' needs all weights of ' + seg.name + ' free, '
+                                 + 'but only part of the network is optimized')
+            if not np.all(problem.scale[start:start + seg.size] == 1.0):
+                raise ValueError('optax method ' + method + ' needs scale 1 on the weights of ' + seg.name)
+        start += seg.size
 
 
 def check_options(method, backend_options):
@@ -258,13 +394,23 @@ def run_optax_minimize(problem, method='adam', use_jacobian=True, gtol=1e-5, fto
 
 def _run_first_order(jnp, optax, problem, method, options, bounds, gtol, ftol, maxiter, xtol, patience, reporter):
     """Projected first-order loop (section 7.3); returns (best z, best f, nit, reason, extra fields)."""
-    tree = SegmentTree(problem)
+    import jax
+    if method in PRECOND_METHODS:
+        check_preconditioned_layout(problem, method)
+    tree = SegmentTree(problem, layered=method in PRECOND_METHODS)
     transform = build_first_order(optax, method, options, tree)
     lb, ub = bounds if bounds is not None else (None, None)
 
     def project(z):
         # projection onto the box after every step (projected gradient method)
         return z if bounds is None else np.clip(z, lb, ub)
+
+    # one compiled step: the transformation's update and apply_updates. Shampoo's and SOAP's
+    # updates are many small array operations, which run hundreds of times slower op by op
+    @jax.jit
+    def step_tree(gradient_tree, state, z_tree):
+        updates, state = transform.update(gradient_tree, state, z_tree)
+        return optax.apply_updates(z_tree, updates), state
 
     z = project(np.array(problem.z0, dtype=float))
     state = transform.init(tree.to_tree(jnp, z))
@@ -293,8 +439,8 @@ def _run_first_order(jnp, optax, problem, method, options, bounds, gtol, ftol, m
             break
         if k >= maxiter:
             break
-        updates, state = transform.update(tree.to_tree(jnp, gradient), state, tree.to_tree(jnp, z))
-        z_new = project(tree.from_tree(optax.apply_updates(tree.to_tree(jnp, z), updates)))
+        z_tree, state = step_tree(tree.to_tree(jnp, gradient), state, tree.to_tree(jnp, z))
+        z_new = project(tree.from_tree(z_tree))
         step = float(problem.global_norm(z_new - z))
         moved = moved or step > 0.0
         z = z_new

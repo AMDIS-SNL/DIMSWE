@@ -452,6 +452,10 @@ class Model():
         """Return '<owner>.<name>' labels of the network weights, in parameter order."""
         return self.dynamics.get_network_weight_names()
 
+    def get_networks(self):
+        """Return the network of each weights Function (None if unknown), in parameter order."""
+        return self.dynamics.get_networks()
+
     def get_network_weight_directions(self):
         """Return the tangent / Hessian direction Functions of the network weights."""
         return self.dynamics.get_network_weight_directions()
