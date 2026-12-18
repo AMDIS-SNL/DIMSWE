@@ -120,11 +120,12 @@ def test_user_options_override_defaults_and_are_removed():
 
 def test_tao_options():
     assert tao_options(None, None, False) == {}
-    # lmvm gets the Armijo line search by default, blmvm keeps TAO's; the user's choice wins
-    assert tao_options(None, None, False, method='lmvm') == {'tao_ls_type': 'armijo'}
-    assert tao_options(None, None, False, method='blmvm') == {}
-    assert tao_options({'options': {'tao_ls_type': 'more-thuente'}}, None, False, method='lmvm') == {
-        'tao_ls_type': 'more-thuente'}
+    # the limited-memory BFGS types get scalar J0 rescaling by default; the user's choice wins
+    assert tao_options(None, None, False, method='lmvm') == {'tao_lmvm_mat_lmvm_scale_type': 'scalar'}
+    assert tao_options(None, None, False, method='blmvm') == {'tao_blmvm_mat_lmvm_scale_type': 'scalar'}
+    assert tao_options(None, None, False, method='bntr') == {}
+    assert tao_options({'options': {'tao_lmvm_mat_lmvm_scale_type': 'diagonal'}}, None, False, method='lmvm') == {
+        'tao_lmvm_mat_lmvm_scale_type': 'diagonal'}
     assert tao_options({'options': {'tao': {'ls_type': 'armijo'}}}, 1e-6, True) == {
         'tao_steptol': 1e-6, 'tao_monitor': '', 'tao_ls_type': 'armijo'}
     with pytest.raises(ValueError, match='unknown tao backend_options'):
@@ -151,19 +152,19 @@ def test_validation_errors():
 @pytest.mark.parametrize('method', [
     'lmvm',
     pytest.param('blmvm', marks=pytest.mark.xfail(strict=True, reason=(
-        "known limitation: TAO's LMVM clamps its initial inverse-Hessian scale to [1e-7, 100], so "
-        "blmvm's first step on this badly scaled problem overflows, and the Armijo-type line searches "
-        "that would recover stall blmvm on bounded quadratics; such problems need parameter scales"))),
+        "known limitation: blmvm resets its line search's initial step to 1 and TAO clamps the LMVM's "
+        "initial inverse-Hessian scale to [1e-7, 100], so its first step on this badly scaled problem "
+        "overflows; such problems need parameter scales"))),
 ])
 def test_badly_scaled_problem_whose_objective_overflows(method):
     """A state-like problem in physical units, with an objective that is infinite far away.
 
     c ~ 1e4 and curvatures ~ 1e9-1e11, started 1% off, so ||g0|| ~ 1e13 and a unit step along
     -g0 leaves |x| < 1e6, where the objective returns inf (a model run that blew up). With TAO's
-    defaults (More-Thuente, unscaled first step) lmvm stopped after two evaluations with
-    DIVERGED_LS_FAILURE (CI, PR #30); DIMSWE's lmvm defaults (Armijo line search, scaled first
-    step) converge, and choosing More-Thuente again reproduces the failure. blmvm still fails
-    (strict xfail, so a fix in TAO shows up).
+    defaults (unscaled first step, diagonal J0 rescaling) lmvm stopped after two evaluations with
+    DIVERGED_LS_FAILURE (CI, PR #30); DIMSWE's lmvm defaults (scaled first step, scalar J0
+    rescaling, as SciPy's L-BFGS-B) converge, and TAO's diagonal rescaling again reproduces the
+    failure. blmvm still fails (strict xfail, so a fix in TAO shows up).
     """
     rng = np.random.default_rng(0)
     c = 1e4 * (1.0 + rng.random(20))
@@ -182,8 +183,34 @@ def test_badly_scaled_problem_whose_objective_overflows(method):
     # the projected gradient is below gtol and every curvature is at least 1e9
     assert np.allclose(x, c, rtol=0.0, atol=gtol / 1e9)
     _, res = run_tao_minimize(problem(), method=method, gtol=gtol, maxiter=500, return_result=True, verbose=False,
-                              backend_options={'options': {'tao_ls_type': 'more-thuente'}})
+                              backend_options={'options': {'tao_' + method + '_mat_lmvm_scale_type': 'diagonal'}})
     assert res.tao_reason == 'DIVERGED_LS_FAILURE'
+
+
+@pytest.mark.parametrize('method', ['lmvm', 'blmvm'])
+def test_lmvm_types_need_few_evaluations_per_iteration(method):
+    """On well-scaled quadratics each iteration costs about one objective evaluation.
+
+    Every evaluation is a full forward solve in DIMSWE, so a default that makes line searches
+    backtrack would multiply the cost of a run (an Armijo line search took 7.7 evaluations per
+    iteration here, scalar rescaling with More-Thuente 1.1). The bound 1.5 leaves room for the
+    line search's occasional extra trial point.
+    """
+    nfev = nit = 0
+    for seed in range(6):
+        q = Quadratic(seed=seed)
+        problem = q.problem(bounded=method == 'blmvm', scaled=True)
+        _, res = run_tao_minimize(problem, method=method, gtol=1e-8, maxiter=2000, return_result=True, verbose=False)
+        assert res.success, res.message
+        nfev, nit = nfev + problem.nfev, nit + res.nit
+    assert nfev / nit <= 1.5, nfev / nit
+
+
+def test_lmvm_matrix_options_do_not_leak():
+    """lmvm's matrix options are set without the solver's prefix for one solve, then removed."""
+    from petsc4py import PETSc
+    run_tao_minimize(Quadratic().problem(), method='lmvm', gtol=1e-8, verbose=False)
+    assert not PETSc.Options().hasName('tao_lmvm_mat_lmvm_scale_type')
 
 
 def test_bounds_can_be_switched_off():
