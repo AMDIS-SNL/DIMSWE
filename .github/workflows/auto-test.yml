@@ -94,6 +94,11 @@ jobs:
             firedrake: main
             paths: tests
             markers: "optax and not mpi"
+          # PyROL backend (section 5): rol-python only in this job, which also runs its MPI tests
+          - group: pyrol
+            firedrake: main
+            paths: tests
+            markers: "pyrol and not mpi"
 
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
@@ -135,6 +140,8 @@ jobs:
         pip install pytest pytest-xdist pyyaml jax
         # the optimizer backends with optional dependencies get their own job each
         if [ "${{ matrix.group }}" = optax ]; then pip install optax; fi
+        # the version pinned in pyproject.toml's pyrol extra
+        if [ "${{ matrix.group }}" = pyrol ]; then pip install "rol-python==2026.11.9.dev1945"; fi
 
     - name: Report Firedrake versions (main)
       if: matrix.firedrake == 'main'
@@ -167,6 +174,23 @@ jobs:
         pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" ${{ matrix.file_group && format('--file-group={0}', matrix.file_group) || '' }} \
           -n logical --dist loadgroup --spread-files-over=450 -rfEs --durations=20 \
           --file-durations=file-durations-${{ matrix.firedrake }}-${{ matrix.group }}.json
+
+    - name: Run the PyROL MPI tests (pyrol)
+      if: matrix.group == 'pyrol'
+      env:
+        PYTHONPATH: ${{ github.workspace }}
+        OPENBLAS_NUM_THREADS: 1
+      run: |
+        mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        export PYOP3_CACHE_DIR="$PYOP2_CACHE_DIR"
+        unset PYOP2_CACHE_DIR
+        # Open MPI refuses to run as root and to start more ranks than slots without these flags
+        if mpiexec --version 2>&1 | grep -qi "open mpi"; then
+          MPI_FLAGS="--allow-run-as-root --oversubscribe"
+        else
+          MPI_FLAGS=""
+        fi
+        mpiexec $MPI_FLAGS -n 2 pytest tests -m "pyrol and mpi" -rfEs -s
 
     - name: Check for newly compiled kernels
       id: grew
