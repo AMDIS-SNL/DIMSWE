@@ -41,7 +41,10 @@ def graded_mesh(n, ratio):
     mesh = IntervalMesh(n, 1.0)
     edges = np.geomspace(1.0, ratio, n)
     nodes = np.concatenate([[0.0], np.cumsum(edges)]) / np.sum(edges)
-    mesh.coordinates.dat.data[:] = nodes[np.argsort(np.argsort(mesh.coordinates.dat.data_ro))]
+    # the coordinate array is (n,) on Firedrake releases and (n, 1) on main: rank the flat values
+    coordinates = np.ravel(mesh.coordinates.dat.data_ro)
+    ranks = np.argsort(np.argsort(coordinates))
+    mesh.coordinates.dat.data[:] = np.reshape(nodes[ranks], mesh.coordinates.dat.data_ro.shape)
     return mesh
 
 
