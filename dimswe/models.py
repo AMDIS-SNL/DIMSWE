@@ -300,7 +300,7 @@ class Model():
 
         Each model class chooses the family of initial conditions it supports. This is also used to
         rebuild the initial condition with different parameters, for example symbolic parameter
-        values in dimswe.optimize.ParametricInitialCondition.
+        values in dimswe.optimize_common.ParametricInitialCondition.
         """
         raise NotImplementedError
 

@@ -1,7 +1,7 @@
 """Steady-state (time-invariant) coefficient optimization for optimize_params.py.
 
 Used when the truth runs are elliptic models (model.type: elliptic). One forward solve per loss
-evaluation and one adjoint solve per gradient, via dimswe.optimize.SteadyStateConstrainedOptimization;
+evaluation and one adjoint solve per gradient, via dimswe.optimize_common.SteadyStateConstrainedOptimization;
 there is no time window. Spec (same file format as the time-dependent optimizations)::
 
     optimization_name: kappa-recovery
@@ -186,7 +186,7 @@ class SteadyStateJob:
         from firedrake import Function
 
         from dimswe.elliptic import EllipticProblem
-        from dimswe.optimize import SteadyStateConstrainedOptimization
+        from dimswe.optimize_common import SteadyStateConstrainedOptimization
         from workflows.opt_helpers import load_truth_run
 
         self.spec, self.job = spec, job

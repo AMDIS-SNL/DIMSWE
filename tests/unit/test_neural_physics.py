@@ -201,7 +201,7 @@ def test_jax_analytic_rates_reproduce_three_way_physics(tmp_path, monkeypatch, b
 @pytest.mark.jax
 def test_jax_analytic_rates_reproduce_three_way_physics_trajectory(tmp_path, monkeypatch):
     """The JAX-analytic rates model integrates like the threewayphysics model (LieSplit, two steps)."""
-    from dimswe.optimize import compute_states, create_states
+    from dimswe.optimize_common import compute_states, create_states
 
     cfg = write_cfg(tmp_path, 'cf', mode='rates', treat_as_coeffs=False)
     with open(cfg) as handle:

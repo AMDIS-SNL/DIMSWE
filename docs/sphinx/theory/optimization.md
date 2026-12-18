@@ -1,6 +1,6 @@
 # PDE-constrained optimization
 
-% Written from dimswe/optimize.py, dimswe/timestepping.py and the design notes in
+% Written from dimswe/optimize_common.py, dimswe/optimize_scipy.py, dimswe/timestepping.py and the design notes in
 % docs/hessian_vector_products.md. Keep in sync with them. Labels are prefixed "opt-".
 
 DIMSWE fits model parameters to data by minimizing a misfit between model trajectories and observations,
@@ -29,7 +29,7 @@ J(\theta, x_0^1, \dots, x_0^B) = \sum_{b=1}^{B}\sum_{n\in\mathcal{O}} \ell\big(x
 ```
 
 with optional per-variable weights $w$ and a scale $\sigma$
-({py:class}`~dimswe.optimize.ObservationL2Objective`; {py:class}`~dimswe.optimize.L2Objective` is the
+({py:class}`~dimswe.optimize_common.ObservationL2Objective`; {py:class}`~dimswe.optimize_common.L2Objective` is the
 unweighted final-state case). The three loss types of the workflow are choices of blocks and observation
 steps: *final* (one block, the last step), *windowed* (several blocks restarted from the data, each compared at
 its end) and *trajectory* (one block, every $K$ steps).
@@ -43,14 +43,14 @@ The **optimization type** selects the parameters:
 | `coeffs+ics` | both | the parameters |
 | `ic-params` | parameters $p$ of an analytic initial condition | $x_0 = x_0(p)$ |
 
-For `ic-params`, {py:class}`~dimswe.optimize.ParametricInitialCondition` replaces named entries of the
+For `ic-params`, {py:class}`~dimswe.optimize_common.ParametricInitialCondition` replaces named entries of the
 `initial-conditions` cfg block by real-valued Functions and projects the initial-condition expressions onto
 the state space, so $x_0(p)$ and its derivatives in $p$ come from UFL.
 
 (opt-reduced)=
 ## Reduced problem
 
-scipy sees a vector $z$ of **free, scaled** parameters. {py:class}`~dimswe.optimize.ReducedProblem` maps it to the
+scipy sees a vector $z$ of **free, scaled** parameters. {py:class}`~dimswe.optimize_common.ReducedProblem` maps it to the
 full parameter vector $X$ with a mask $P$ of free entries and scaling factors $S$:
 
 $$
@@ -94,7 +94,7 @@ $M\lambda_n$, which is what the reverse sweep accumulates: the observation sourc
 vectors (`source_form`) and added to $\lambda$ after a mass solve. The initial-state gradient returned to scipy
 is the dual vector $M\lambda_0$, the gradient with respect to the degrees of freedom of $x_0$.
 For `ic-params`, the chain rule through $x_0(p)$ gives $\nabla_p J = T^T M\lambda_0$, with the tangents
-$T = \partial x_0/\partial p$ ({py:meth}`~dimswe.optimize.ParametricInitialCondition.backward`).
+$T = \partial x_0/\partial p$ ({py:meth}`~dimswe.optimize_common.ParametricInitialCondition.backward`).
 
 (opt-tlm)=
 ## Tangent-linear model
@@ -154,7 +154,7 @@ supported.
 (opt-implementation)=
 ## Implementation
 
-{py:class}`~dimswe.optimize.Lagrangian_ODEConstrainedOptimization` implements `obj`, `jac` and `hessp` on the
+{py:class}`~dimswe.optimize_common.Lagrangian_ODEConstrainedOptimization` implements `obj`, `jac` and `hessp` on the
 full parameter vector, and `full_hessp` / `reduced_problem` connect them to scipy:
 
 - **`obj`** integrates every block with `compute_states`, storing every state $x_0,\dots,x_N$ (full
@@ -182,9 +182,9 @@ results are summed over ranks, so they are identical on every rank.
 (opt-methods)=
 ## Optimizer methods
 
-`optimize()` (defined on the base class of {py:class}`~dimswe.optimize.Lagrangian_ODEConstrainedOptimization`) calls
+`optimize()` (defined on the base class of {py:class}`~dimswe.optimize_common.Lagrangian_ODEConstrainedOptimization`) calls
 `scipy.optimize.minimize` once, passing `jac` and, for methods that use them, `hessp`
-({py:func}`~dimswe.optimize.resolve_hessp_use` validates the combination):
+({py:func}`~dimswe.optimize_scipy.resolve_hessp_use` validates the combination):
 
 | Methods | HVPs | Bounds |
 | --- | --- | --- |
@@ -200,7 +200,7 @@ methods only `trust-constr` can run on it with bounds.
 ## Steady-state optimization
 
 For the time-invariant elliptic models ({doc}`hodge_laplacian`),
-{py:class}`~dimswe.optimize.SteadyStateConstrainedOptimization` optimizes coefficients $m$ constrained by the
+{py:class}`~dimswe.optimize_common.SteadyStateConstrainedOptimization` optimizes coefficients $m$ constrained by the
 linear problem $R(w; m) = A(m)\,w - L = 0$, with the objective
 $J = \sum_v w_v\,\tfrac{\sigma}{2}\lVert x_v - d_v\rVert^2 + \tfrac{\rho}{2}\lVert m - m_{\mathrm{ref}}\rVert^2$
 over the solution fields $\sigma$ and $u$ (the regularization acts on the optimization parameters, which are
@@ -218,7 +218,7 @@ same `ReducedProblem`, scipy methods and Taylor test as the time-dependent case.
 (opt-verification)=
 ## Verification
 
-{py:func}`~dimswe.optimize.taylor_test` checks a gradient with the remainder
+{py:func}`~dimswe.optimize_common.taylor_test` checks a gradient with the remainder
 $\lvert J(z_0 + \varepsilon d) - J(z_0) - \varepsilon\, g\cdot d\rvert$, which must decrease at rate 2 in
 $\varepsilon$. The unit tests run Taylor tests of every timestepper step (adjoint, tangent, second-order),
 of the gradient and of the HVP for every optimization type, symmetry tests $u\cdot Hv = v\cdot Hu$, and

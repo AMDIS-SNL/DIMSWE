@@ -22,7 +22,7 @@ pytest.importorskip("firedrake")
 from firedrake import COMM_WORLD  # noqa: E402
 
 from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
-from dimswe.optimize import compute_states, create_states  # noqa: E402
+from dimswe.optimize_common import compute_states, create_states  # noqa: E402
 from tests.mpi_helpers import global_max_difference, max_op, shared_tmp, sum_op, write_cfg  # noqa: E402
 from tests.gradient_helpers import (  # noqa: E402
     assert_repeatable,

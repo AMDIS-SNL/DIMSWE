@@ -2,7 +2,7 @@
 
 This note covers steps 1 and 2 of the Hessian-vector-product implementation plan.
 
-1. It maps the existing first-order optimization path in `dimswe/optimize.py` and
+1. It maps the existing first-order optimization path in `dimswe/optimize.py` (now `dimswe/optimize_common.py` and `dimswe/optimize_scipy.py`) and
    `dimswe/timestepping.py`.
 2. It translates the forward-over-adjoint Hessian-vector product of `petsc-opt.pdf`
    (Zhang, Constantinescu and Smith, *PETSc TSAdjoint*, eqs. 2.9-2.11, 2.16) into DIMSWE's
@@ -342,7 +342,7 @@ The resulting HVP is therefore the exact derivative of the discrete gradient tha
 
 **Consistency caveat.** With iterative stage solvers (the production `basic_linear_system` is CG/Jacobi), the stages recomputed in the reverse sweep match the forward pass only to solver tolerance. That is already true of `jac`. `take_tangent_step` also skips the aux initial guess `xn[1]` that `take_forward_step` uses, so with iterative solvers the HVP trajectory differs from `obj`'s at tolerance level. Taylor tests use direct solvers (`tests/gradient_helpers.SOLVER_PARAMETERS`), where all of these agree to round-off.
 
-### 4.3 Implemented helpers (`dimswe/optimize.py`)
+### 4.3 Implemented helpers (`dimswe/optimize_common.py`)
 
 - `create_tangent_states(model, nsteps)` and `compute_states_and_tangents(xns, tns, wns, timestepper, nsteps, dt, x0, w0, t0)`: module level, next to `create_states` / `compute_states`.
 - `Lagrangian_ODEConstrainedOptimization._setup_hvp()`, `_set_coeff_direction(arr)`, `_compute_block_states_and_tangents(block_id, ics_arr, ics_dir_arr)` and `_compute_observation_sources(block_id)`. Step 5's `hessp` composes these with the combined reverse sweep.
@@ -353,7 +353,7 @@ The resulting HVP is therefore the exact derivative of the discrete gradient tha
 
 ## 5. Full-space HVP (step 5, implemented)
 
-In `Lagrangian_ODEConstrainedOptimization` (`dimswe/optimize.py`):
+In `Lagrangian_ODEConstrainedOptimization` (`dimswe/optimize_common.py`):
 
 - `_hvp_sweep(coeffs_arr, ics_arr, coeffs_dir_arr, ics_dir_arr, coeffs0)` is the algorithm of sec. 2.5 with the storage of sec. 4. For each block it calls `_compute_block_states_and_tangents`, then `_compute_observation_sources`, then a combined reverse sweep over `take_second_order_adjoint_step`. It returns `(grad_coeffs, grad_ics, hess_coeffs, hess_ics)`; the gradient part matches `jac`. The coefficient direction is cleared in a `finally` block, so a failed call leaves no stale `theta_dot` behind.
 - `hessp(coeffs_arr, ics_arr, coeffs_dir_arr=None, ics_dir_arr=None, coeffs0=None)` replaces the old placeholder. It takes the point the same way `jac` does and returns `H v` in `jac`'s layout. Direction parts for variables that are not being optimized are ignored.
@@ -426,7 +426,7 @@ optimizer:
 
 First-order methods are only checked for a known name. `ic-field` (no bounds) accepts every HVP method. `ic-params` is bounded when a free parameter has a finite bound, from the spec or from the initial condition's default bounds (`subsaturation` in `[0, 1]`, TODO-thermal-sw-initial-conditions.md §4a). Spec bounds are checked when the spec is loaded, and the defaults in `build_problem` before the job starts. With `use_bounds: false`, `build_problem` skips the start-inside-bounds checks for both targets.
 
-**Validation location.** The workflow validates without Firedrake, so it keeps pure-Python copies of the method tables (`HESSP_METHODS`, `BOUNDED_METHODS`, ...). `tests/unit/test_workflow_optimizer_tables.py` keeps them in sync with `dimswe.optimize`, and checks that anything the workflow accepts also passes the runtime `resolve_hessp_use`. `run_job` forwards `use_hessp`, `use_bounds` and `xtol` to `optimize()`, so the runtime check still applies too.
+**Validation location.** The workflow validates without Firedrake, so it keeps pure-Python copies of the method tables (`HESSP_METHODS`, `BOUNDED_METHODS`, ...). `tests/unit/test_workflow_optimizer_tables.py` keeps them in sync with `dimswe.optimize_scipy`, and checks that anything the workflow accepts also passes the runtime `resolve_hessp_use`. `run_job` forwards `use_hessp`, `use_bounds` and `xtol` to `optimize()`, so the runtime check still applies too.
 
 **Tests.** The pure-Python tests in `tests/integration/test_optimization_workflows.py` check that the defaults are unchanged, that valid second-order specs are accepted, and that every rejection gives a clear message. They also run `load_spec` on copies of the example specs switched to `trust-constr` and `Newton-CG`.
 

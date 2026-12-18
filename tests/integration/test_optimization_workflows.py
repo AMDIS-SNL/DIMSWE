@@ -209,7 +209,7 @@ def test_ic_field_target_is_guarded_to_serial():
 
 
 def test_ic_params_gradient_uses_ufl_derivative_not_finite_differences():
-    source = (PROJECT_ROOT / "dimswe" / "optimize.py").read_text(encoding="utf-8")
+    source = (PROJECT_ROOT / "dimswe" / "optimize_common.py").read_text(encoding="utf-8")
     assert "ufl.derivative(expr, func, direction)" in source
     assert "ic_map.backward(self.jac(" in source
 
@@ -331,7 +331,7 @@ def test_default_optimizer_spec_is_unchanged_first_order():
     assert DEFAULT_OPTIMIZER["use_hessp"] is None
     assert DEFAULT_OPTIMIZER["use_bounds"] is True
     assert DEFAULT_OPTIMIZER["xtol"] is None
-    # null: stages when the timestepper supports it, else states (dimswe.optimize.resolve_checkpoint)
+    # null: stages when the timestepper supports it, else states (dimswe.optimize_common.resolve_checkpoint)
     assert DEFAULT_OPTIMIZER["checkpoint"] is None
     for target in ("coeffs", "ic-params", "ic-field"):
         validate_optimizer_spec(optimizer_spec_with(), target, {})
