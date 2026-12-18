@@ -66,6 +66,24 @@ def pytest_addoption(parser):
     group.addoption('--file-durations', metavar='PATH', default=None,
                     help="write the time spent in each test file (seconds, JSON) to PATH and list the "
                          "times at the end of the run")
+    group.addoption('--spread-files-over', metavar='SECONDS', type=float, default=None,
+                    help="with pytest-xdist --dist loadgroup: keep each file's tests on one worker, "
+                         "except files recorded as longer than SECONDS, whose test functions are "
+                         "spread over the workers")
+
+
+def pytest_itemcollected(item):
+    """With ``--spread-files-over``, mark each test with its pytest-xdist group as it is collected.
+
+    Marking at collection puts the marks in place before any pytest_collection_modifyitems hook,
+    including the one older pytest-xdist versions read them in. Tests that already have an
+    explicit xdist_group mark keep it.
+    """
+    spread_over = item.config.getoption('spread_files_over')
+    if spread_over is None or item.get_closest_marker('xdist_group') is not None:
+        return
+    name = file_groups.xdist_group_name(item.nodeid, file_groups.load_durations_cached(), spread_over)
+    item.add_marker(pytest.mark.xdist_group(name=name))
 
 
 @pytest.hookimpl(trylast=True)

@@ -1,9 +1,13 @@
 """Split a test run into duration-balanced groups of whole test files, and record per-file times.
 
-CI runs a large test directory (tests/unit) on several runners at once: each runner passes
-``--file-group=I/N`` and keeps only the test files assigned to group I of N. Whole files are
-assigned, never single tests, so each file's module-level setup and Firedrake kernels are built on
-one runner only, matching ``pytest-xdist --dist loadfile`` within the runner.
+CI runs each large test directory (tests/unit, tests/integration) on several runners at once:
+each runner passes ``--file-group=I/N`` and keeps only the test files assigned to group I of N.
+Whole files are assigned, never single tests, so each file's module-level setup and Firedrake
+kernels are built on one runner only.
+
+Within a runner, pytest-xdist keeps a file's tests on one worker (``--dist loadfile``, or
+``--dist loadgroup`` with ``--spread-files-over=SECONDS``, which also groups by file but spreads
+the functions of files that take longer than SECONDS over the workers; see xdist_group_name).
 
 Files are assigned by the longest-processing-time rule: in order of decreasing recorded duration,
 each file goes to the group with the smallest total so far. The recorded durations live in
@@ -18,6 +22,7 @@ artifacts), then merge the per-run files, keeping the larger time of each file:
 
 The hooks that call these functions are in tests/conftest.py.
 """
+import functools
 import json
 import statistics
 import sys
@@ -53,6 +58,15 @@ def load_durations(path=DURATIONS_PATH):
         return {name: float(seconds) for name, seconds in json.load(fh).items()}
 
 
+@functools.lru_cache(maxsize=1)
+def load_durations_cached():
+    """The recorded durations, read from tests/test_durations.json once per process.
+
+    For hooks called once per test; callers must not modify the returned dict.
+    """
+    return load_durations()
+
+
 def assign_file_groups(files, durations, count):
     """Assign each test file to one of ``count`` groups (0-based) with balanced total durations.
 
@@ -84,6 +98,26 @@ def assign_file_groups(files, durations, count):
 def node_file(nodeid):
     """The test file part of a pytest node id (``tests/unit/test_x.py::test_y[a]`` -> the path)."""
     return nodeid.split('::', 1)[0]
+
+
+def xdist_group_name(nodeid, durations, spread_over):
+    """The pytest-xdist group of a test under ``--dist loadgroup`` (one group runs on one worker).
+
+    A test normally belongs to its file's group, as with ``--dist loadfile``. A file whose
+    recorded duration exceeds ``spread_over`` seconds is instead grouped per test function (all
+    parametrizations of a function stay together), so its functions run on several workers: a
+    long file would otherwise set a floor under its runner's time.
+
+    Args:
+        nodeid: the test's pytest node id.
+        durations: recorded seconds per test file.
+        spread_over: the duration above which a file is spread, or None to never spread.
+    """
+    path = node_file(nodeid)
+    if spread_over is None or durations.get(path, 0.0) <= spread_over:
+        return path
+    # 'tests/x.py::test_f[a-b]' -> 'tests/x.py::test_f' (a class test keeps 'Class::method').
+    return nodeid.split('[', 1)[0]
 
 
 class FileDurationRecorder:
