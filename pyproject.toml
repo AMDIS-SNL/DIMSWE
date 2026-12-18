@@ -21,6 +21,12 @@ dependencies = [
 jax = [
     "jax",
 ]
+# optax optimizer backend, dimswe/optimize_optax.py (TODO-optimization-backends.md section 7); serial,
+# and usable on the Firedrake release too.
+optax = [
+    "jax",
+    "optax",
+]
 # Sphinx documentation build (docs/sphinx, see docs/Makefile).
 docs = [
     "sphinx>=7.2",
@@ -50,4 +56,5 @@ markers = [
     "slow: longer tests (e.g. 3D elliptic convergence); deselect with -m 'not slow'",
     "mpi: parallel smoke tests; run with `mpiexec -n 2 pytest -m mpi` (skipped in serial)",
     "jax: tests of the JAX neural-network operators; skipped when jax is not installed",
+    "optax: tests of the optax optimizer backend; run in the dedicated CI job, skipped without optax",
 ]

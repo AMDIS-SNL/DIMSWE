@@ -1002,26 +1002,34 @@ class MethodTable:
 BACKENDS = {
     'scipy': ('.optimize_scipy', 'run_scipy_minimize', 'SCIPY_METHODS'),
     'tao': ('.optimize_tao', 'run_tao_minimize', 'TAO_METHODS'),
+    'optax': ('.optimize_optax', 'run_optax_minimize', 'OPTAX_METHODS'),
 }
 
 
-def get_backend(backend):
+def get_backend(backend, require_dependencies=True):
     """Return (minimize function, MethodTable) of a backend, importing its module on first use.
+
+    A backend module with optional dependencies (optax, PyROL) imports without them and provides
+    require_dependencies(), which raises ImportError naming the extra to install. It is called
+    here unless require_dependencies is False (enough to read the method table).
 
     Raises:
         ValueError: unknown backend name.
-        ImportError: the backend's module (or an optional dependency of it) cannot be imported.
+        ImportError: the backend's module, or an optional dependency of it, cannot be imported.
     """
     if backend not in BACKENDS:
         raise ValueError('unknown optimizer backend ' + repr(backend) + '; choose one of ' + ', '.join(BACKENDS))
     module_name, function_name, table_name = BACKENDS[backend]
     module = importlib.import_module(module_name, __package__)
+    check = getattr(module, 'require_dependencies', None)
+    if require_dependencies and check is not None:
+        check()
     return getattr(module, function_name), getattr(module, table_name)
 
 
 def get_method_table(backend='scipy'):
-    """Return the MethodTable of a backend (see get_backend)."""
-    return get_backend(backend)[1]
+    """Return the MethodTable of a backend, without requiring its optional dependencies."""
+    return get_backend(backend, require_dependencies=False)[1]
 
 
 def available_backends():

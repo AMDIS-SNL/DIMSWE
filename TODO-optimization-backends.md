@@ -5,7 +5,8 @@ Firedrake shared, TAO and PyROL spikes ran in the Firedrake `main` environment o
 Results and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md` (§9).
 `jax_physics` merged into main (PR #21), and the plan was refreshed against main @ `406cec6`
 (2026-12-18). Phase 1 (rename and extract) is PR #28; Phase 2 (shared pieces) is PR #29, with the
-two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py`) follows it.
+two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py`) is PR #30, and
+Phase 3c (optax, `dimswe/optimize_optax.py`, with its dedicated CI job) follows it.
 Each Phase 3 backend brings its own CI job with it where it needs one (PyROL, optax), rather
 than waiting for Phase 6, so its tests run from the start. Shampoo now comes from Google Research's
 `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). No backend code yet. Drafted 2026-12-09. This plan replaces
@@ -567,7 +568,9 @@ for k = 0 … maxiter:
   optax `lbfgs`.
 - **Stopping:** `gtol` on the (projected) gradient 2-norm. `ftol` through `stalled` with
   `patience` (default 20 for first-order methods, 1 for `lbfgs`, where it reduces to
-  `ftol_reached`), because Adam and SGD aren't monotone. The `xtol` step test skips zero steps
+  `ftol_reached`), because Adam and SGD aren't monotone. `ftol <= 0` turns the test off
+  (Phase 3c): with ftol 0, `stalled` would stop an oscillating Adam or RMSprop run whenever
+  `patience` iterations pass without a new best value, well before it converges. The `xtol` step test skips zero steps
   at the start: SOAP's first update is exactly zero (Phase 0), so a step test there would stop the
   run at once.
 - **Result:** first-order methods return the **best** iterate seen (lowest f), and the last iterate
