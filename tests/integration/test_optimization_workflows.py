@@ -1298,3 +1298,20 @@ def test_combined_example_and_readme():
     assert spec["target"] == "coeffs+ic-field" and spec["truth"]["mode"] == "per-run"
     readme = (WORKFLOWS / "README.md").read_text(encoding="utf-8")
     assert "examples/optimize_nn_hamiltonian_ic_field_tao.cfg" in readme and "| `coeffs+ic-field` |" in readme
+
+
+# Phase 5 (section 3.7): optimizer.inner_product.
+
+
+def test_inner_product_is_a_job_level_choice():
+    from workflows.optimize_params import apply_optimizer_defaults, validate_optimizer_spec
+
+    for value in ("l2", "auto"):
+        validate_optimizer_spec(optimizer_spec_with(inner_product=value, backend="tao"), "ic-field", {})
+    with pytest.raises(ValueError, match="optimizer.inner_product must be one of l2, auto"):
+        validate_optimizer_spec(optimizer_spec_with(inner_product="L2"), "ic-field", {})
+    # it changes the problem's variables, so it is set once for all stages
+    with pytest.raises(ValueError, match="stages\\[0\\] has unknown keys \\['inner_product'\\]"):
+        apply_optimizer_defaults({"stages": [{"backend": "tao", "inner_product": "auto"}]})
+    staged = apply_optimizer_defaults({"inner_product": "auto", "stages": [{"backend": "tao"}, {"backend": "pyrol"}]})
+    assert all(stage["inner_product"] == "auto" for stage in staged["stages"])

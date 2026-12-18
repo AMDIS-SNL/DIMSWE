@@ -308,6 +308,40 @@ def test_combined_target_pyrol_lbfgs(tswe_truth, tmp_path, monkeypatch):
     assert loss_ratio(result) < 1.0, loss_ratio(result)
 
 
+# --- inner_product: auto (Phase 5, section 3.7): the L2 inner product of field variables --------
+
+
+@pytest.mark.slow
+def test_ic_field_iterations_with_the_l2_inner_product_do_not_grow_with_the_mesh(tmp_path, monkeypatch):
+    """The mesh-independence check of Phase 5: TAO lmvm on the ic-field twin at 4 x 4 and 8 x 8 cells.
+
+    With inner_product: auto the optimizer works in the L2 geometry of the fields, so refining the
+    mesh should not raise its iteration count much; the Euclidean (l2) counts are recorded in the
+    assertion message for comparison.
+    """
+    iterations = {}
+    for cells in (4, 8):
+        truth = tmp_path / f"truth-{cells}" / "truth"
+        make_tswe_truth_run(truth, NUM_STEPS, mesh_cells=cells)
+        for inner_product in ("l2", "auto"):
+            result = optimize(monkeypatch, tmp_path / f"{inner_product}-{cells}", truth, "ic-field", IC_FIELD,
+                              {"backend": "tao", "method": "lmvm", "gtol": 1.0e-6, "maxiter": 200,
+                               "inner_product": inner_product})
+            assert result["optimizer"]["inner_product"] == inner_product
+            assert result["optimizer"]["success"], result["optimizer"]["message"]
+            iterations[inner_product, cells] = result["optimizer"]["nit"]
+    assert iterations["auto", 8] <= 1.5 * iterations["auto", 4] + 2, iterations
+
+
+def test_steady_dg0_field_with_the_l2_inner_product(elliptic_truth, tmp_path, monkeypatch):
+    """A DG0 kappa field with inner_product: auto (cell volumes) and TAO blmvm: the misfit decreases."""
+    parameters = {"elliptic.coefficients.kappa": {"initial": 1.0, "bounds": [0.1, 10.0], "log": True, "field": "DG0"}}
+    result = optimize(monkeypatch, tmp_path, elliptic_truth, "coeffs", parameters,
+                      {"backend": "tao", "gtol": 1.0e-6, "maxiter": 30, "inner_product": "auto"}, losses=STEADY_LOSSES)
+    check_backend_result(result, "tao", "blmvm", hessp=False)
+    assert loss_ratio(result) < 0.1, loss_ratio(result)
+
+
 # --- steady: TAO bntr against SciPy trust-constr; PyROL trust-region ---------------------------
 
 

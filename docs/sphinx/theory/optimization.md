@@ -63,6 +63,25 @@ Fixed entries keep their start values and get a zero direction. The objective an
 the last point; bounds are mapped to the scaled variables. `ReducedProblem` also counts the actual
 evaluations (`nfev`, `njev`, `nhvp`), which the workflow reports.
 
+**Inner product of field variables.** An optimizer measures steps and gradients with the Euclidean inner
+product of $z$. For a discretized field $x$ (an initial state, a DG0 coefficient) that is the sum over its dofs,
+which grows with the mesh and weighs every dof alike, so quasi-Newton methods need more iterations on finer or
+more graded meshes. The natural inner product is the $L^2$ one, $x^T M y$. With the lumped mass
+$M \approx \operatorname{diag}(m_i)$ it is obtained as a change of variables, through the scaling:
+
+$$
+S_i = s_i \sqrt{|\Omega| / m_i}
+\quad\Longrightarrow\quad
+z^T z = \frac{1}{|\Omega|} \sum_i m_i \Bigl(\frac{x_i}{s_i}\Bigr)^2 \approx \frac{1}{|\Omega|}\int_\Omega \Bigl(\frac{x}{s}\Bigr)^2\,\mathrm{d}x ,
+$$
+
+with $s_i$ the variable's own scale. Then $
+abla_z J$ is the $L^2$ Riesz representative of the gradient, and a
+gradient-norm test is the $L^2$ dual norm, for every backend alike
+({py:func}`~dimswe.optimize_common.lumped_l2_scaling`; the workflow's `optimizer.inner_product: auto`). The lumped
+mass is exact for DG0 and spectrally equivalent to the consistent mass for P1/Q1 and Gauss-Lobatto-Legendre
+elements; spaces whose mass rows do not sum to positive values are rejected.
+
 (opt-gradient)=
 ## Gradient: the discrete adjoint
 

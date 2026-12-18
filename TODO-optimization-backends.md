@@ -9,7 +9,7 @@ two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py
 Phase 3c (optax, `dimswe/optimize_optax.py`, with its dedicated CI job) is PR #31, Phase 3b (PyROL,
 `dimswe/optimize_pyrol.py`, with its CI job) is PR #32, and Phase 3d (Shampoo and SOAP in the optax
 backend, §7.6) is PR #33. Phase 4 (workflows and config, §8 without §8.1-8.4) is PR #34, and
-Phases 4b-4e follow it as stacked PRs. Each Phase 3 backend brings its own CI job with it where it needs
+Phases 4b-4e are PRs #35-#38; all are merged. Phase 5 (the L2 inner product, §3.7) follows. Each Phase 3 backend brings its own CI job with it where it needs
 one (PyROL, optax), rather than waiting for Phase 6, so its tests run from the start. Shampoo comes
 from Google Research's `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). Drafted 2026-12-09. This plan replaces
 [`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
@@ -376,6 +376,24 @@ An inner product per segment, on the reduced `Vec`:
 PyROL uses it in `dot`/`dual()`. TAO uses it through `setGradientNorm` and `setLMVMH0`. The first
 version uses `l2` everywhere, which matches SciPy; L2 on field segments comes in Phase 5 (decided in
 review, open question 4).
+
+**As implemented (Phase 5).** The L2 inner product is a change of variables, not a Riesz map
+inside TAO and PyROL: `lumped_l2_scaling` gives per-dof factors `sqrt(|Omega| / m_i)` from the
+lumped mass `m_i`, and the workflow's `optimizer.inner_product: auto` multiplies them into the
+scaling factors of the field variables (the `ic-field` / `coeffs+ic-field` state, steady field
+parameters). With `z = x / S`, `z^T z` is the lumped L2 norm, so the gradient in `z` is the L2 Riesz
+representative and every gradient-norm test is the L2 dual norm. Reasons for the deviation:
+- it works for every backend, SciPy and optax included, and bounds stay boxes (a diagonal scaling);
+- Phase 3a found that TAO's `lmvm` exposes no LMVM matrix (`getLMVMMat` fails, `setLMVMH0` had no
+  effect), so `setLMVMH0(M)` could not be relied on;
+- `ReducedVecMap` and the backends stay unchanged.
+It is the lumped mass, not the consistent one: exact for DG0, spectrally equivalent for P1/Q1 and
+Gauss-Lobatto-Legendre elements (the model's `lump_mass` spaces); a space with nonpositive row
+sums is rejected. Scalars and network weights stay l2 (the factor of an R block is 1). The value is
+job-level (not per stage), since it changes the problem's variables. Checks: on a DG0 misfit over
+graded meshes L-BFGS (SciPy, TAO) needs 1-2 iterations with `auto` on every mesh and 70-110 with
+`l2` (`tests/unit/test_l2_inner_product.py`), and the ic-field twin's TAO `lmvm` iteration count
+at 4 x 4 and 8 x 8 cells (`slow`, `tests/integration/test_optimizer_backends_workflow.py`).
 
 ### 3.8 Stopping helpers
 - `ftol_reached(f_prev, f, ftol)` is L-BFGS-B's rule, (f_prev − f)/max(|f_prev|, |f|, 1) ≤ ftol.
@@ -830,8 +848,7 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
   on the bounds (SciPy `L-BFGS-B`, PyROL `lbfgs`, optax `adam`), so specs without a backend still
   record `L-BFGS-B`; for TAO (`lmvm`/`blmvm`) it is resolved by the job from the problem's bounds,
   as `run_minimize` does.
-- **`inner_product`** is left to Phase 5, which implements it; a key with one allowed value would
-  only document the future.
+- **`inner_product`** came with Phase 5, which implements it (`l2 | auto`, §3.7).
 - **`pyrol.check`** is not added: `checkVector` runs in the PyROL unit tests, and a workflow switch
   for it has no user yet.
 - **Steady specs** are now validated by `validate_optimizer_spec` (target `steady`): before, the

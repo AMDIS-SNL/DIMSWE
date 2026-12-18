@@ -19,10 +19,11 @@ import yaml
 from workflows.common import dump_yaml
 
 
-def make_tswe_truth_run(run_dir, num_steps, base="tests/tswe_small.cfg"):
+def make_tswe_truth_run(run_dir, num_steps, base="tests/tswe_small.cfg", mesh_cells=None):
     """A double-vortex truth run of num_steps steps, saving every step; returns its parameters.
 
-    Built from tests/tswe_small.cfg (ox = oy = 0.1, hyperviscosity c0 = 0.07 as a coefficient).
+    Built from tests/tswe_small.cfg (ox = oy = 0.1, hyperviscosity c0 = 0.07 as a coefficient, an
+    8 x 8 mesh); mesh_cells, if given, sets the cells per direction instead.
     """
     from dimswe.parameters import get_parameters
     from run_model import run_model
@@ -36,6 +37,8 @@ def make_tswe_truth_run(run_dir, num_steps, base="tests/tswe_small.cfg"):
     for section in ("output", "plot"):
         parameters.setdefault(section, dict(full[section]))
     parameters["timestepping"]["num_steps"] = num_steps
+    if mesh_cells is not None:
+        parameters["mesh"].update({"nx": mesh_cells, "ny": mesh_cells})
     parameters["output"].update({"outfile_name": str(run_dir / "sim"), "output_freq": 1, "stat_freq": 1})
     run_dir.mkdir(parents=True, exist_ok=True)
     dump_yaml(parameters, run_dir / "run.cfg")
