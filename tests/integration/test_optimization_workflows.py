@@ -1,3 +1,4 @@
+import math
 import re
 
 import pytest
@@ -1135,3 +1136,87 @@ def test_multi_stage_example_solves_the_nn_problem():
     assert [(stage["backend"], stage["method"]) for stage in stages] == [("optax", "adam"), ("tao", "bntr")]
     readme = (WORKFLOWS / "README.md").read_text(encoding="utf-8")
     assert "examples/optimize_nn_hamiltonian_adam_then_bntr.cfg" in readme and "  stages:" in readme
+
+
+# Phase 4c (section 8.2): bounds on initial-state components (ic_bounds).
+
+
+def test_ic_bounds_are_normalized_and_make_ic_field_bounded():
+    from workflows.optimize_params import normalize_ic_bounds, target_has_bounds
+
+    bounds = normalize_ic_bounds("ic-field", {"h": [0.0, None], "S": [None, 1.0e5]})
+    assert bounds == {"h": [0.0, math.inf], "S": [-math.inf, 1.0e5]}
+    assert target_has_bounds("ic-field", True, {}, ic_bounds=bounds)
+    assert not target_has_bounds("ic-field", True, {}) and not target_has_bounds("ic-field", False, {}, ic_bounds=bounds)
+    assert normalize_ic_bounds("ic-field", None) == {}
+
+
+@pytest.mark.parametrize(
+    "target, ic_bounds, message",
+    [
+        ("ic-params", {"h": [0.0, None]}, "bound ic-params parameters with parameters.<name>.bounds"),
+        ("coeffs", {"h": [0.0, None]}, "needs target ic-field"),
+        ("ic-field", {"h": [1.0, 0.0]}, "low < high"),
+        ("ic-field", {"h": [0.0, 0.0]}, "low < high"),
+        ("ic-field", {"h": 0.0}, "must be [low, high]"),
+        ("ic-field", {"h": [0.0, None, 1.0]}, "must be [low, high]"),
+        ("ic-field", [["h", 0.0]], "must map state variables"),
+    ],
+)
+def test_invalid_ic_bounds_are_rejected(target, ic_bounds, message):
+    from workflows.optimize_params import normalize_ic_bounds
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        normalize_ic_bounds(target, ic_bounds)
+
+
+@pytest.mark.parametrize(
+    "changes, accepted",
+    [
+        ({}, True),                                               # SciPy L-BFGS-B handles bounds
+        ({"method": "trust-constr"}, True),
+        ({"method": "Newton-CG"}, False),                         # an HVP method that ignores bounds
+        ({"backend": "tao"}, True),                               # null resolves to blmvm
+        ({"backend": "tao", "method": "bntr"}, True),
+        ({"backend": "tao", "method": "lmvm"}, False),            # strict bounds
+        ({"backend": "pyrol", "method": "newton-krylov"}, False),
+        ({"backend": "optax"}, True),                             # projection
+        ({"use_bounds": False}, False),                           # ic_bounds would be ignored
+    ],
+)
+def test_ic_bounds_follow_the_method_rules(changes, accepted):
+    from workflows.optimize_params import normalize_ic_bounds, validate_optimizer_spec
+
+    bounds = normalize_ic_bounds("ic-field", {"h": [0.0, None]})
+    spec = optimizer_spec_with(**changes)
+    if accepted:
+        validate_optimizer_spec(spec, "ic-field", {}, bounds)
+    else:
+        with pytest.raises(ValueError, match="cannot handle bounds|would be ignored"):
+            validate_optimizer_spec(spec, "ic-field", {}, bounds)
+
+
+def test_load_spec_keeps_ic_bounds(tmp_path):
+    from workflows.optimize_params import load_spec
+
+    path = write_example_with_optimizer(tmp_path, "optimize_ic_field.cfg", {})
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["ic_bounds"] = {"h": [0.0, None]}
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert load_spec(path)["ic_bounds"] == {"h": [0.0, math.inf]}
+    data["optimizer"]["method"] = "Newton-CG"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="bounded by ic_bounds"):
+        load_spec(path)
+
+
+def test_bounded_ic_field_example_differs_only_in_name_bounds_and_optimizer():
+    from workflows.optimize_params import load_spec
+
+    base = yaml.safe_load((WORKFLOWS / "examples" / "optimize_ic_field.cfg").read_text(encoding="utf-8"))
+    bounded = yaml.safe_load((WORKFLOWS / "examples" / "optimize_ic_field_tao_bounded.cfg").read_text(encoding="utf-8"))
+    for key in sorted((set(base) | set(bounded)) - {"optimizer", "optimization_name", "ic_bounds"}):
+        assert base.get(key) == bounded.get(key), key
+    spec = load_spec(WORKFLOWS / "examples" / "optimize_ic_field_tao_bounded.cfg")
+    assert spec["ic_bounds"] == {"h": [0.0, math.inf]} and spec["optimizer"]["method"] == "blmvm"
+    assert "examples/optimize_ic_field_tao_bounded.cfg" in (WORKFLOWS / "README.md").read_text(encoding="utf-8")

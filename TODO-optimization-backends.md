@@ -944,6 +944,17 @@ ic_bounds:
     `d2c3015`), so `ic_bounds` doesn't apply to it.
 - **Example:** `optimize_ic_field_tao_bounded.cfg` (TAO `blmvm`, h ≥ 0, run on 4 ranks).
 
+**As implemented (Phase 4c).**
+- `ic_bounds` is normalized when the spec is loaded (`normalize_ic_bounds`: `[low, high]` with
+  `low < high`, null for unbounded, only with `ic-field`; `coeffs+ic-field` joins in Phase 4d),
+  and `validate_optimizer_spec` takes it, so the method rules are checked with `--dry-run`. The
+  names are checked against the model's state variables when the job builds its problem.
+- `result.yaml` gets `ic_bounds: {projected_dofs, variables: {<name>: {bounds, min, max,
+  dofs_at_lower, dofs_at_upper, cellmean_min, cellmin_min}}}`. A dof counts as on a bound to a
+  relative 1e-12: the optimizer's scaled variable is on the bound exactly, and scaling it back
+  need not reproduce the bound to the last bit. The positivity minima come from a
+  `CellPositivity` built on the model's variable set (workflow models have no statistics object).
+
 ### 8.3 `coeffs+ic-field` target: initial state, coefficients and NN weights together (Phase 4d)
 A new workflow target on the existing opt_type `coeffs+ics` (decided in review, open question 10).
 The reduced vector is `[coefficients, network weights, IC blocks]`, which is exactly the segment

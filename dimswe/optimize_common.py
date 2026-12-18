@@ -901,6 +901,28 @@ class ParametricInitialCondition():
         return self.comm.allreduce(local)
 
 
+def ic_component_slices(model):
+    """Return {state variable: slice} of the rank-local flattened initial state (section 8.2).
+
+    The slices index the array of create_flattened_numpy_arr_from_mixed_function for a state
+    (x) Function of the model, whose components are in the model's get_x_var_list() order (the
+    mixed space's subfunctions). Each slice covers this rank's dofs of one variable, all its
+    vector components included. The data blocks of the ic-field target repeat this layout.
+    """
+    from .numpy_helpers import component_layouts
+
+    x, _, _ = model.get_x_var('ic_component_layout')
+    names = list(model.get_x_var_list())
+    layouts = component_layouts(x)
+    if len(layouts) != len(names):
+        raise ValueError('the state has ' + str(len(layouts)) + ' components, but the model lists ' + str(names))
+    slices, start = {}, 0
+    for name, (size, _) in zip(names, layouts):
+        slices[name] = slice(start, start + size)
+        start += size
+    return slices
+
+
 def taylor_test(problem, direction, eps_list=None):
     """Taylor remainder test of a ReducedProblem gradient at its initial point.
 
@@ -1518,8 +1540,8 @@ class _ODEConstrainedOptimization():
         elif opt_type == 'ics':
             full_fun = lambda ics: self.obj(None, np.reshape(ics, (nblocks, self.local_x_size)), coeffs0=coeffs0)
             full_jac = lambda ics: self.jac(None, np.reshape(ics, (nblocks, self.local_x_size)), coeffs0=coeffs0)
-#FIX THESE PROBABLY...
-            #bounds = self.model.get_ic_bounds() * self.objective.num_data_blocks
+            # unbounded unless the caller passes bounds per dof (the workflow's ic_bounds, built
+            # with ic_component_slices and repeated for every block)
         elif opt_type == 'coeffs+ics':
             ncoeff = self.model.get_parameter_size()
             full_fun = lambda coeffs_plus_ic: self.obj(coeffs_plus_ic[:ncoeff], np.reshape(coeffs_plus_ic[ncoeff:], (nblocks, self.local_x_size)))
