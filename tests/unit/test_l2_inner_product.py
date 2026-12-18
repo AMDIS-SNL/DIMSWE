@@ -95,7 +95,7 @@ def test_diagonal_covers_the_spaces_auto_rejects(family, degree, quadrilateral):
     V = FunctionSpace(UnitSquareMesh(3, 3, quadrilateral=quadrilateral), family, degree)
     diagonal = assemble(inner(TrialFunction(V), TestFunction(V)) * dx, diagonal=True).dat.data_ro
     factors = diagonal_l2_scaling(Function(V))
-    assert factors.size == V.dof_dset.size and np.all(np.isfinite(factors)) and np.all(factors > 0)
+    assert factors.size == np.asarray(Function(V).dat.data_ro).size and np.all(np.isfinite(factors)) and np.all(factors > 0)
     np.testing.assert_allclose(factors, np.sqrt(1.0 / np.ravel(diagonal)), rtol=1e-12)
 
 
@@ -160,7 +160,7 @@ def consistent_mass_misfit_problem(n, inner_product):
         return residual_action(x)[1]
 
     scale = diagonal_l2_scaling(Function(V)) if inner_product == "diagonal" else None
-    return ReducedProblem(fun, jac, np.zeros(V.dof_dset.size), scaling_factors=scale), target.dat.data_ro.copy()
+    return ReducedProblem(fun, jac, np.zeros(np.asarray(target.dat.data_ro).size), scaling_factors=scale), target.dat.data_ro.copy()
 
 
 @pytest.mark.parametrize("backend, method", [("scipy", "L-BFGS-B"), ("tao", "lmvm")])
