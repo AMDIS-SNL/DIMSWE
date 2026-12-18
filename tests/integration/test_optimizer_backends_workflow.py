@@ -128,8 +128,11 @@ def test_ic_params_scipy_then_tao_stages(tswe_truth, tmp_path, monkeypatch):
     # of its 3 iterations), and the second stage still has work: it uses HVPs and iterates
     assert 0 < stages[0]["nit"] <= 3, stages[0]["message"]
     assert stages[1]["nit"] > 0 and stages[1]["nhvp"] > 0 and stages[0]["nhvp"] == 0
+    # the stages' own counts add up to the totals, apart from the initial gradient report, which
+    # evaluates the start (one objective and one gradient) before the first stage
+    before = {"nfev": 1, "njev": 1, "nhvp": 0}
     for counter in ("nfev", "njev", "nhvp"):
-        assert sum(stage[counter] for stage in stages) == optimizer[counter]
+        assert sum(stage[counter] for stage in stages) == optimizer[counter] - before[counter], counter
     assert optimizer["nit"] == stages[0]["nit"] + stages[1]["nit"]
     # one relative gtol in each stage's norm: the max-norm for scipy, the 2-norm for TAO
     report = result["initial_gradient"]
