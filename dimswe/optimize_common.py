@@ -932,9 +932,9 @@ def lumped_l2_scaling(function, measure=None):
 
     function is a (mixed) Function whose flattened rank-local dofs
     (create_flattened_numpy_arr_from_mixed_function) are optimization variables. With m_i the
-    lumped mass of dof i (the row sum of its component's mass matrix, assemble(<test, 1> dx))
-    and |Omega| the domain's measure, the factor is sqrt(|Omega| / m_i). Used as a scaling factor
-    (z = x / scale), it gives sum_i z_i^2 = (1/|Omega|) sum_i m_i x_i^2: the mean square of the
+    lumped mass of dof i (the row sum of its component's mass matrix, ``assemble(<test, 1> dx)``)
+    and ``|Omega|`` the domain's measure, the factor is ``sqrt(|Omega| / m_i)``. Used as a scaling factor
+    (z = x / scale), it gives ``sum_i z_i^2 = (1/|Omega|) sum_i m_i x_i^2``: the mean square of the
     field under the lumped mass, which does not depend on the mesh. Every backend then works in
     the L2 geometry, its gradient is the L2 Riesz representative (with the lumped mass), and its
     gtol tests the L2 dual norm.
