@@ -2,7 +2,7 @@
 
 Step 2 of the optimization workflow. For every truth run (or for all truth runs jointly) and
 every listed loss, this builds the model on the truth mesh, loads the truth states the loss
-needs, and minimizes the loss with dimswe.optimize. Each optimization writes its own directory::
+needs, and minimizes the loss with dimswe.optimize_common and dimswe.optimize_scipy. Each optimization writes its own directory::
 
     <output_root>/<optimization_name>/<truth-run>__<loss-label>/
         optimize.cfg       resolved optimization spec for this job
@@ -80,7 +80,7 @@ DEFAULT_OPTIMIZER = {
     # stage values and stage adjoints during each gradient, so the gradient skips the recompute
     # and HVPs at the gradient's point only solve the tangent and second-order adjoint stages.
     # null (the default) selects stages whenever the timestepper supports it (explicit RK and
-    # LieSplit of those), else states (dimswe.optimize.resolve_checkpoint)
+    # LieSplit of those), else states (dimswe.optimize_common.resolve_checkpoint)
     "checkpoint": None,
     # inversion of the mass matrices of the explicit RK stage solves (dimswe.assembly.MassSolver):
     # auto divides by a diagonal (lumped) mass and uses the cellwise inverse for DG fields where
@@ -92,14 +92,14 @@ DEFAULT_OPTIMIZER = {
     "weight_decay": 0.0,
 }
 
-# allowed optimizer.checkpoint values (dimswe.optimize.CHECKPOINT_MODES, kept in sync by
+# allowed optimizer.checkpoint values (dimswe.optimize_common.CHECKPOINT_MODES, kept in sync by
 # tests/unit/test_workflow_optimizer_tables.py)
 CHECKPOINT_MODES = ("states", "stages")
 # allowed optimizer.mass_inverse values (dimswe.assembly.MASS_INVERSE_MODES, kept in sync by
 # tests/unit/test_workflow_optimizer_tables.py)
 MASS_INVERSE_MODES = ("auto", "diagonal", "cellwise", "factor")
 
-# scipy.optimize.minimize methods, upper case. These tables mirror dimswe.optimize (which cannot
+# scipy.optimize.minimize methods, upper case. These tables mirror dimswe.optimize_scipy (which cannot
 # be imported here without Firedrake); tests/unit/test_workflow_optimizer_tables.py keeps them in sync.
 KNOWN_METHODS = (
     "NELDER-MEAD", "POWELL", "CG", "BFGS", "NEWTON-CG", "L-BFGS-B", "TNC", "COBYLA", "COBYQA",
@@ -323,7 +323,7 @@ def validate_optimizer_spec(optimizer_spec: dict[str, Any], target: str, paramet
             and name not in BOUNDED_METHODS):
         raise ValueError(bounded_method_message(method, target))
 
-    # null defers the choice to the timestepper (dimswe.optimize.resolve_checkpoint)
+    # null defers the choice to the timestepper (dimswe.optimize_common.resolve_checkpoint)
     if optimizer_spec["checkpoint"] is not None and optimizer_spec["checkpoint"] not in CHECKPOINT_MODES:
         raise ValueError(f"optimizer.checkpoint must be null or one of {', '.join(CHECKPOINT_MODES)}, "
                          f"not {optimizer_spec['checkpoint']!r}")
@@ -568,7 +568,7 @@ class Job:
 
     def __init__(self, spec: dict[str, Any], job: dict[str, Any]):
         from dimswe.logger import EmptyLogger
-        from dimswe.optimize import Lagrangian_ODEConstrainedOptimization
+        from dimswe.optimize_common import Lagrangian_ODEConstrainedOptimization
         from dimswe.timestepping import get_timestepper
         from workflows.losses import build_data_blocks, build_objective, needed_output_indices
         from workflows.opt_helpers import (
@@ -671,7 +671,7 @@ class Job:
             return problem, names, resolved
 
         if self.target == "ic-params":
-            from dimswe.optimize import ParametricInitialCondition
+            from dimswe.optimize_common import ParametricInitialCondition
 
             names = list(self.spec["parameters"])
             ic_names = [name.split(".", 1)[1] for name in names]
@@ -777,7 +777,7 @@ def run_taylor_test(problem: Any, job_dir: Path) -> dict[str, Any]:
     import numpy as np
     from mpi4py import MPI
 
-    from dimswe.optimize import taylor_test
+    from dimswe.optimize_common import taylor_test
 
     # a fixed seed gives the same direction on every rank, as replicated parameters require
     # (the ic-field target, whose vector is rank-local, only runs in serial)

@@ -2,7 +2,7 @@
 
 This module provides low-level helpers for converting between Firedrake mixed
 ``Function`` objects and flat NumPy arrays.  The two main functions are used by
-the PDE-constrained optimization routines (``optimize.py``) to pack/unpack state
+the PDE-constrained optimization routines (``optimize_common.py`` and the optimizer backends) to pack/unpack state
 and coefficient vectors for scipy optimizers.
 """
 import numpy as np

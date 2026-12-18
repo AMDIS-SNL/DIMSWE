@@ -39,7 +39,7 @@ from dimswe.ml.compat import incompatibility_message, learned_components_problem
 from dimswe.models import AdvDensH1Model, split_hamiltonian_name  # noqa: E402
 from dimswe.neural_hamiltonians import parse_neural_hamiltonian_config  # noqa: E402
 from dimswe.numpy_helpers import copy_function_values  # noqa: E402
-from dimswe.optimize import create_states, compute_states, taylor_test  # noqa: E402
+from dimswe.optimize_common import create_states, compute_states, taylor_test  # noqa: E402
 from dimswe.parameters import get_parameters  # noqa: E402
 from dimswe.statistics import AdvDensStatistics  # noqa: E402
 from tests.gradient_helpers import (  # noqa: E402

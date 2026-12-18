@@ -4,7 +4,7 @@ Every gradient test follows the same pattern:
 
 1. build a model, timestepper and initial state with build_model (or a full adjoint problem,
    including a truth trajectory and optimizer, with setup_problem),
-2. compute Taylor remainders, with dimswe.optimize.taylor_test for objective gradients or with
+2. compute Taylor remainders, with dimswe.optimize_common.taylor_test for objective gradients or with
    form_taylor_test for UFL derivatives of residual forms,
 3. check them with assert_taylor_convergence.
 
@@ -20,7 +20,7 @@ import numpy as np
 from dimswe.logger import EmptyLogger
 from dimswe.models import get_model
 from dimswe.numpy_helpers import create_flattened_numpy_arr_from_mixed_function, create_global_numpy_arr_from_mixed_function
-from dimswe.optimize import (
+from dimswe.optimize_common import (
     L2Objective,
     Lagrangian_ODEConstrainedOptimization,
     ObservationL2Objective,
@@ -169,7 +169,7 @@ def perturbed_coeffs(setup, coeff_changes):
 
 def reduced_taylor_test(make_problem, direction, eps_list=None):
     """Taylor-test a ReducedProblem built by make_problem() and return (eps, remainders, rates)."""
-    from dimswe.optimize import taylor_test
+    from dimswe.optimize_common import taylor_test
 
     return taylor_test(make_problem(), np.asarray(direction, dtype=float), eps_list=eps_list)
 

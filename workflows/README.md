@@ -643,8 +643,8 @@ This writes `runs/pretrain/<pretrain_name>/weights.npz`, to use as the block's `
 
 ## Changes to the DIMSWE package used by the workflow
 
-- `dimswe.optimize.ObservationL2Objective` compares with data at any set of steps within each block, with optional per-variable weights. The adjoint sweep adds `M^{-1} r_n` to the adjoint at every observation step. `L2Objective` is unchanged and remains the final-state special case.
-- `dimswe.optimize.ParametricInitialCondition` maps analytic initial-condition parameters to the discrete initial state, with UFL-derived tangents.
+- `dimswe.optimize_common.ObservationL2Objective` compares with data at any set of steps within each block, with optional per-variable weights. The adjoint sweep adds `M^{-1} r_n` to the adjoint at every observation step. `L2Objective` is unchanged and remains the final-state special case.
+- `dimswe.optimize_common.ParametricInitialCondition` maps analytic initial-condition parameters to the discrete initial state, with UFL-derived tangents.
 - `_ODEConstrainedOptimization.optimize` accepts `maxiter`, `bounds`, `scaling_factors`, `free_mask`, `ic_map`, `callback` and `return_result`, and supports `opt_type='ic-params'`. `reduced_problem` builds the scaled, reduced problem, and `taylor_test` checks its gradient.
 - Hessian-vector products (forward-over-adjoint, `petsc-opt.pdf` eq. 2.11):
   - `GeneralRK` and `LieSplittingIntegrator` gain `take_tangent_step` and `take_second_order_adjoint_step`, plus a coefficient direction (`set_coeff_direction`).

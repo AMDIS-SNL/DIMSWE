@@ -441,7 +441,7 @@ def test_profile_script_wraps_the_driver_and_the_flamegraph():
 def test_real_gradient_and_hvp_match_the_stage_pass_cost_model():
     """Run obj, jac and hessp on tests/tswe_small.cfg and count the instrumented stage passes."""
     pytest.importorskip("firedrake")
-    from dimswe.optimize import ParametricInitialCondition
+    from dimswe.optimize_common import ParametricInitialCondition
     from tests.gradient_helpers import setup_problem
 
     nsteps = 3

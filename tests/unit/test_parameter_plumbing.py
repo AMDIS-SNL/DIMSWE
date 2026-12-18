@@ -20,7 +20,7 @@ pytest.importorskip("firedrake")
 
 from dimswe.dynamics import Dynamics  # noqa: E402
 from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
-from dimswe.optimize import ReducedProblem  # noqa: E402
+from dimswe.optimize_common import ReducedProblem  # noqa: E402
 from tests.gradient_helpers import (  # noqa: E402
     assert_repeatable,
     assert_taylor_convergence,
@@ -168,7 +168,8 @@ def test_network_weights_in_parameter_vector(tmp_path, monkeypatch):
                              scaling_factors=scale, bounds=(lb, ub))
     assert problem.z0.shape == (nweights,)
     assert np.array_equal(problem.to_full(problem.z0), x0)
-    assert problem.scipy_bounds().lb.shape == (nweights,)
+    from dimswe.optimize_scipy import scipy_bounds
+    assert scipy_bounds(problem).lb.shape == (nweights,)
     # set_numpy_parameters splits the vector into the coefficients and the weights
     setup.timestepper.set_numpy_parameters(x0 * 0.5)
     assert np.allclose(model.get_numpy_weights(), values * 0.5)

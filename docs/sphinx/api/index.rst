@@ -111,15 +111,17 @@ SSP analysis.
 Optimization
 ------------
 
-PDE-constrained optimization with ``scipy.optimize``: reduced problems, discrete-adjoint gradients
-and forward-over-adjoint Hessian-vector products.
+PDE-constrained optimization: reduced problems, discrete-adjoint gradients and
+forward-over-adjoint Hessian-vector products (``optimize_common``), minimized with
+``scipy.optimize`` (``optimize_scipy``).
 
 .. autosummary::
    :toctree: generated
    :template: autosummary/module.rst
    :nosignatures:
 
-   dimswe.optimize
+   dimswe.optimize_common
+   dimswe.optimize_scipy
 
 Elliptic problems
 -----------------
