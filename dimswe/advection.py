@@ -389,12 +389,22 @@ class _Projector:
     values.
     """
 
-    def __init__(self, expr, target):
+    def __init__(self, expr, target, measure=None):
+        """Build the projection of expr into target.
+
+        Args:
+            expr: UFL expression (may depend on the time Constant and the state).
+            target: Function receiving the projection.
+            measure: cell measure of the mass matrix and right-hand side; default plain dx
+                (estimated degree). The velocity diagnostic passes the model's spaces.dx, so it is
+                exactly the projection of the aux solve and project_velocity.
+        """
         from firedrake import LinearVariationalProblem, LinearVariationalSolver, TestFunction, TrialFunction
         from .parameters import overall_solver_parameters
         V = target.function_space()
+        measure = dx(domain=V.mesh()) if measure is None else measure
         trial, test = TrialFunction(V), TestFunction(V)
-        problem = LinearVariationalProblem(inner(trial, test) * dx(domain=V.mesh()), inner(expr, test) * dx(domain=V.mesh()),
+        problem = LinearVariationalProblem(inner(trial, test) * measure, inner(expr, test) * measure,
                                            target, constant_jacobian=True)
         self.solver = LinearVariationalSolver(problem, solver_parameters=overall_solver_parameters['advdiag'],
                                               options_prefix='advdiag')
@@ -486,7 +496,9 @@ class AdvectionDiagnostics:
         self.t = t
         dynamics = self.dynamics
         # the velocity: in the aux mode the projection of u_ic(t); in the fixed mode a copy
-        self.velocity_projector = _Projector(dynamics.prescribed_velocity(t), self.vars['velocity']) if dynamics.has_aux else None
+        # (with the model's measure: exactly the aux solve's and project_velocity's projection)
+        self.velocity_projector = (_Projector(dynamics.prescribed_velocity(t), self.vars['velocity'], dynamics.dx)
+                                   if dynamics.has_aux else None)
         u = self.vars['velocity']
         divergence = u.dx(0) if dynamics.vars.dim == 1 else div(u)
         self.divergence_projector = _Projector(divergence, self.vars['div_velocity'])
