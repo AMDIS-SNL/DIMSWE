@@ -50,12 +50,12 @@ TAO_METHODS = MethodTable(
                  'Hessian-vector products), or optimize without bounds (use_bounds=False)'),
 )
 
-# Types that get DIMSWE's line-search defaults (see tao_options and first_step_length). blmvm is
-# not one of them: every Armijo-type line search stalled it on bounded quadratics, so it keeps TAO's
-# More-Thuente line search. TAO's LMVM clamps its initial inverse-Hessian scale to [1e-7, 100], so
-# blmvm cannot take a small enough first step on a problem whose reduced Hessian is far outside that
-# range (an initial state in physical units); scale such parameters (parameters.<name>.scale).
-ARMIJO_TYPES = ('lmvm',)
+# The limited-memory BFGS types; DIMSWE sets their J0 rescaling (see tao_options), and lmvm's
+# first step (first_step_length). blmvm's first step cannot be scaled: it resets the line search's
+# initial step to 1 before every search, and TAO clamps the LMVM's initial inverse-Hessian scale to
+# [1e-7, 100], so on a problem whose reduced Hessian is far outside that range (an initial state in
+# physical units) its first step can overshoot; scale such parameters (parameters.<name>.scale).
+LMVM_TYPES = ('lmvm', 'blmvm')
 
 
 def first_step_length(f0, g0_norm2):
@@ -123,10 +123,12 @@ def tao_options(backend_options, xtol, verbose, method=None):
 
     - xtol sets ``tao_steptol``, TAO's step-length tolerance;
     - verbose adds ``tao_monitor`` (one line per iteration, printed on rank 0 by PETSc);
-    - for lmvm, ``tao_ls_type: armijo``: TAO's default More-Thuente line search gives up when a
-      trial point returns an infinite or NaN objective (a model run that blew up), while the
-      Armijo line search backtracks from it. On a badly scaled problem More-Thuente failed after
-      one trial point where Armijo converged (TODO-optimization-backends.md section 4.3).
+    - for lmvm and blmvm, ``mat_lmvm_scale_type: scalar``: the initial inverse Hessian of every
+      update is the scalar s.y / y.y of the last step, as in SciPy's L-BFGS-B. TAO's default
+      diagonal rescaling corrects only along the last step, so on a badly scaled problem the
+      next step overshot (into a region where the model returns inf, where the More-Thuente line
+      search gives up); scalar rescaling also needed fewer evaluations per iteration on
+      well-scaled problems (1.1 against 1.7; TODO-optimization-backends.md section 4.3).
 
     Raises ValueError for unknown backend_options keys, and for ``tao_type``, since the method is
     chosen (and validated) with the method argument.
@@ -136,8 +138,8 @@ def tao_options(backend_options, xtol, verbose, method=None):
     if unknown:
         raise ValueError('unknown tao backend_options ' + str(unknown) + '; allowed: ' + ', '.join(TAO_OPTION_KEYS))
     options = {}
-    if method in ARMIJO_TYPES:
-        options['tao_ls_type'] = 'armijo'
+    if method in LMVM_TYPES:
+        options['tao_' + method + '_mat_lmvm_scale_type'] = 'scalar'
     if xtol is not None:
         options['tao_steptol'] = xtol
     if verbose:
@@ -185,6 +187,7 @@ def run_tao_minimize(problem, method='lmvm', use_jacobian=True, gtol=1e-5, ftol=
     owned = [x, gradient]           # PETSc objects to destroy at the end
     prefix = 'dimswe_tao_' + str(next(_TAO_IDS)) + '_'
     database = PETSc.Options()
+    global_keys = []                # unprefixed options set for lmvm's matrix (see below)
     tao = PETSc.TAO().create(comm=vmap.petsc_comm)
     try:
         tao.setType(name)
@@ -238,6 +241,13 @@ def run_tao_minimize(problem, method='lmvm', use_jacobian=True, gtol=1e-5, ftol=
         tao.setOptionsPrefix(prefix)
         for key, value in options.items():
             database[prefix + key] = value
+        # TAO gives lmvm's matrix the bare options prefix tao_lmvm_ (blmvm's matrix gets the
+        # solver's prefix), so its options are also set without our prefix for this solve,
+        # unless the options database already has them
+        global_keys += [key for key in options if name == 'lmvm' and key.startswith('tao_lmvm_mat_')
+                        and not database.hasName(key)]
+        for key in global_keys:
+            database[key] = options[key]
         tao.setFromOptions()
         tao.solve()
 
@@ -247,6 +257,8 @@ def run_tao_minimize(problem, method='lmvm', use_jacobian=True, gtol=1e-5, ftol=
     finally:
         for key in options:
             database.delValue(prefix + key)
+        for key in global_keys:
+            database.delValue(key)
         tao.destroy()
         for obj in owned:
             obj.destroy()

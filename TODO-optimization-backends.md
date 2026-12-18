@@ -419,17 +419,25 @@ review, open question 4).
   Phase 0: with a `gatol` tighter than the line search can resolve, `lmvm`/`blmvm` reach the
   minimizer but stop with `DIVERGED_LS_FAILURE` (SciPy does the same), so the final gradient norm
   is what tells such a run apart from a real failure.
-- **Line search and first step (Phase 3a, from CI).** On an `ics` problem in physical units
-  (loss about 1e16 at a 1% perturbation) `lmvm` stopped after two evaluations with
-  `DIVERGED_LS_FAILURE`: TAO's LMVM starts from the identity, so its first trial point is a unit
-  step along the raw gradient, the model returns inf there, and the More-Thuente line search gives
-  up on an infinite value instead of backtracking. So `lmvm` defaults to `tao_ls_type: armijo`
-  (it backtracks from inf/NaN) and a first step of min(1, 2|f0|/‖g0‖²), TAO's own estimate for its
-  CG and BQN types. `blmvm` keeps TAO's defaults: every Armijo-type line search stalled it on
-  bounded quadratics, and its first step can't be scaled enough, because TAO clamps the LMVM's
-  initial inverse-Hessian scale to [1e-7, 100] and `blmvm` resets the initial step to 1 before
-  each line search. Badly scaled bounded problems therefore need parameter scales
-  (`parameters.<name>.scale`); a strict `xfail` test records the limitation.
+- **LMVM defaults (Phase 3a, from CI).** On an `ics` problem in physical units (loss about 1e16 at
+  a 1% perturbation) `lmvm` stopped after two evaluations with `DIVERGED_LS_FAILURE`. TAO's LMVM
+  starts from the identity, so its first trial point is a unit step along the raw gradient; the
+  model returns inf there, and the More-Thuente line search gives up on an infinite value instead
+  of backtracking. Reproduced with serial PETSc 3.26.2 on a quadratic in physical units, then:
+  - `lmvm` scales its first step to min(1, 2|f0|/‖g0‖²), TAO's own estimate for its CG and BQN
+    types;
+  - `lmvm` and `blmvm` use scalar J0 rescaling (`mat_lmvm_scale_type: scalar`, sᵀy/yᵀy as in
+    SciPy's L-BFGS-B) instead of TAO's diagonal rescaling, which corrects only along the last
+    step and overshot on the next one. On well-scaled quadratics it also took 1.1 evaluations per
+    iteration instead of 1.7, with no failures (diagonal: 2 of 12 bounded runs).
+  - Rejected: the Armijo line search backtracks from inf, but took 7.7 evaluations per iteration
+    on well-scaled quadratics and stalled `blmvm` on bounded ones.
+  - `blmvm`'s first step can't be scaled: it resets the initial step to 1 before every line
+    search, and TAO clamps the LMVM's initial inverse-Hessian scale to [1e-7, 100]. Badly scaled
+    bounded problems therefore need parameter scales (`parameters.<name>.scale`); a strict
+    `xfail` test records the limitation.
+  - TAO gives `lmvm`'s matrix the bare options prefix `tao_lmvm_`, so its options are set
+    unprefixed for the solve and removed afterwards.
 - Destroy the Tao, the Vecs and the shell Mat at the end.
 
 ### 4.4 Methods
