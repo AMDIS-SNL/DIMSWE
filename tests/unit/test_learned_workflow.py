@@ -93,6 +93,9 @@ def test_networks_default_to_trained_for_coeffs_and_fixed_for_initial_conditions
     truth = tswe_nn_truth()
     assert resolve_networks({"target": "coeffs", "networks": {}}, truth) == {"neural_hamiltonian": {"free": True, "scale": 1.0}}
     assert resolve_networks({"target": "ic-params", "networks": {}}, truth)["neural_hamiltonian"]["free"] is False
+    # coeffs+ic-field optimizes the parameters too, so it trains them like coeffs (section 8.3)
+    assert resolve_networks({"target": "coeffs+ic-field", "networks": {}}, truth)["neural_hamiltonian"]["free"] is True
+    assert resolve_networks({"target": "ic-field", "networks": {}}, truth)["neural_hamiltonian"]["free"] is False
     with pytest.raises(ValueError, match="only optimizes the initial condition"):
         resolve_networks({"target": "ic-params", "networks": normalize_network_specs({"neural_hamiltonian": {}})}, truth)
     with pytest.raises(ValueError, match="does not use"):

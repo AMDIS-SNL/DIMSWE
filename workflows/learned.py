@@ -126,8 +126,9 @@ def normalize_network_specs(networks: Any) -> dict[str, dict[str, Any]]:
 def resolve_networks(spec: dict[str, Any], model_parameters: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Return {block: {'free': bool, 'scale': float}} for every active learned block.
 
-    The coeffs target trains every active network unless networks.<block>.fixed is set; the
-    initial-condition targets keep the weights fixed and reject trained networks.
+    The coeffs and coeffs+ic-field targets train every active network unless
+    networks.<block>.fixed is set; the initial-condition targets (ic-params, ic-field) keep the
+    weights fixed and reject trained networks.
     """
     active = active_learned_blocks(model_parameters)
     specs = spec.get("networks") or {}
@@ -136,12 +137,15 @@ def resolve_networks(spec: dict[str, Any], model_parameters: dict[str, Any]) -> 
         raise ValueError(f"networks lists {inactive}, which the model (after model_changes) does not use; "
                          f"active learned components: {active}")
     resolved = {}
+    # the targets that optimize the model parameters (and so can train network weights)
+    trains = spec["target"] in ("coeffs", "coeffs+ic-field")
     for block in active:
-        entry = specs.get(block, {"fixed": spec["target"] != "coeffs", "scale": 1.0})
+        entry = specs.get(block, {"fixed": not trains, "scale": 1.0})
         free = not entry["fixed"]
-        if free and spec["target"] != "coeffs":
+        if free and not trains:
             raise ValueError(f"networks.{block} is trained, but target '{spec['target']}' only optimizes the "
-                             f"initial condition; set networks.{block}.fixed: true or use the coeffs target")
+                             f"initial condition; set networks.{block}.fixed: true or use the coeffs or "
+                             "coeffs+ic-field target")
         resolved[block] = {"free": free, "scale": entry["scale"]}
     return resolved
 

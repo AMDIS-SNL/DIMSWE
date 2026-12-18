@@ -212,7 +212,11 @@ def test_ic_field_target_is_guarded_to_serial():
     # every stage of a multi-stage job is checked (section 8.1 of TODO-optimization-backends.md)
     assert ('serial = [stage.get("backend", "scipy") for stage in optimizer_stages(spec["optimizer"])\n'
             '              if not method_table(stage)["distributed"]]') in source
-    assert 'spec["target"] == "ic-field" and serial and MPI.COMM_WORLD.Get_size() > 1' in source
+    # the targets with an initial-state field (section 8.3 adds coeffs+ic-field)
+    assert 'spec["target"] in IC_BOUNDS_TARGETS and serial and MPI.COMM_WORLD.Get_size() > 1' in source
+    from workflows.optimize_params import IC_BOUNDS_TARGETS
+
+    assert IC_BOUNDS_TARGETS == ("ic-field", "coeffs+ic-field")
     from workflows.optimize_params import METHOD_TABLES
 
     assert [name for name, table in METHOD_TABLES.items() if table["distributed"]] == ["tao", "pyrol"]
@@ -521,7 +525,7 @@ def test_run_job_forwards_second_order_options_to_optimize():
     # function for one stage and for multi-stage jobs, section 8.1 of TODO-optimization-backends.md)
     source = (WORKFLOWS / "optimize_params.py").read_text(encoding="utf-8")
     run_job_source = source[source.index("def run_job("):source.index("def main(")]
-    for text in ("History(names, problem=problem, networks=state.history_networks)",
+    for text in ("History(names, problem=problem, networks=state.history_networks, state_size=state_size)",
                  "run_optimizer(", '"optimizer": optimizer_section'):
         assert text in run_job_source, text
     kwargs_source = source[source.index("def stage_kwargs("):source.index("def run_optimizer(")]
@@ -1220,3 +1224,77 @@ def test_bounded_ic_field_example_differs_only_in_name_bounds_and_optimizer():
     spec = load_spec(WORKFLOWS / "examples" / "optimize_ic_field_tao_bounded.cfg")
     assert spec["ic_bounds"] == {"h": [0.0, math.inf]} and spec["optimizer"]["method"] == "blmvm"
     assert "examples/optimize_ic_field_tao_bounded.cfg" in (WORKFLOWS / "README.md").read_text(encoding="utf-8")
+
+
+# Phase 4d (section 8.3): the coeffs+ic-field target.
+
+
+def write_combined_spec(tmp_path, parameters, **changes):
+    """A coeffs+ic-field spec built from examples/optimize_ic_field.cfg, written to tmp_path."""
+    data = yaml.safe_load((WORKFLOWS / "examples" / "optimize_ic_field.cfg").read_text(encoding="utf-8"))
+    data.update({"target": "coeffs+ic-field", "parameters": parameters, **changes})
+    path = tmp_path / "combined.cfg"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+def test_combined_target_takes_coefficients_and_initial_condition_seeds(tmp_path):
+    from workflows.optimize_params import load_spec, target_has_bounds
+
+    spec = load_spec(write_combined_spec(tmp_path, {
+        "hyperviscosity.c0": {"initial": 0.05, "bounds": [0.01, 0.2]},
+        "initial-conditions.ox": {"initial": 0.11}},
+        ic_bounds={"h": [0.0, None]}, optimizer={"backend": "tao"}))
+    assert spec["target"] == "coeffs+ic-field" and spec["ic_bounds"] == {"h": [0.0, math.inf]}
+    # bounded by the coefficient bounds, so TAO's default is blmvm
+    assert target_has_bounds("coeffs+ic-field", True, spec["parameters"])
+    from workflows.optimize_params import resolve_method
+
+    assert resolve_method(spec["optimizer"], True) == "blmvm"
+
+
+@pytest.mark.parametrize(
+    "parameters, changes, message",
+    [
+        ({"initial-conditions.ox": {"initial": 0.11}}, {}, "needs a free coefficient or a trained network"),
+        ({"hyperviscosity.c0": {"fixed": 0.05}}, {}, "needs a free coefficient or a trained network"),
+        ({"hyperviscosity.c0": 0.05, "initial-conditions.ox": {"initial": 0.11, "bounds": [0.0, 1.0]}}, {},
+         "only set the initial guess"),
+        ({"hyperviscosity.c0": 0.05}, {"window": {"start_index": 1, "num_steps": 4}}, "window.start_index 0"),
+        ({"hyperviscosity.c0": 0.05}, {"losses": [{"type": "windowed", "window_steps": 2}]}, "not supported for target"),
+        ({"hyperviscosity.c0": 0.05}, {"truth": {"manifest": "x.yaml", "mode": "joint"}}, "only supported for the coeffs"),
+        ({"hyperviscosity.c0": 0.05}, {"optimizer": {"backend": "tao", "method": "lmvm"}}, "cannot handle bounds"),
+    ],
+)
+def test_invalid_combined_specs_are_rejected(tmp_path, parameters, changes, message):
+    from workflows.optimize_params import load_spec
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        load_spec(write_combined_spec(tmp_path, parameters, **changes))
+
+
+def test_validation_cases_of_the_combined_target(tmp_path):
+    """validate.py re-applies the optimal coefficients and starts from optimal_ic.h5."""
+    from workflows.validate import case_parameters, initial_state_setter
+
+    truth = {"hyperviscosity": {"c0": 0.07, "s": 3.2, "treat_as_coeffs": False},
+             "initial-conditions": {"ox": 0.1, "oy": 0.1}}
+    result = {"target": "coeffs+ic-field",
+              "parameters": {"hyperviscosity.c0": {"initial": 0.05, "optimal": 0.069, "free": True}},
+              "initial_guess_parameters": {"initial-conditions.ox": 0.11}}
+    optimal = case_parameters(result, "optimal", truth)
+    assert optimal["hyperviscosity"]["c0"] == 0.069 and optimal["hyperviscosity"]["treat_as_coeffs"] is False
+    assert optimal["initial-conditions"]["ox"] == 0.1
+    guess = case_parameters(result, "initial-guess", truth)
+    assert guess["hyperviscosity"]["c0"] == 0.05 and guess["initial-conditions"]["ox"] == 0.11
+    assert initial_state_setter(result, "optimal", tmp_path) is not None
+    assert initial_state_setter({"target": "coeffs"}, "optimal", tmp_path) is None
+
+
+def test_combined_example_and_readme():
+    from workflows.optimize_params import load_spec
+
+    spec = load_spec(WORKFLOWS / "examples" / "optimize_nn_hamiltonian_ic_field_tao.cfg")
+    assert spec["target"] == "coeffs+ic-field" and spec["truth"]["mode"] == "per-run"
+    readme = (WORKFLOWS / "README.md").read_text(encoding="utf-8")
+    assert "examples/optimize_nn_hamiltonian_ic_field_tao.cfg" in readme and "| `coeffs+ic-field` |" in readme
