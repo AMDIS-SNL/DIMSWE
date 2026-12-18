@@ -208,8 +208,10 @@ def test_optimization_wrappers_use_explicit_mpi_ranks(name):
 def test_ic_field_target_is_guarded_to_serial():
     # serial backends (scipy, optax) only; tao and pyrol run the distributed ic-field vector in parallel
     source = (WORKFLOWS / "optimize_params.py").read_text(encoding="utf-8")
-    assert ('spec["target"] == "ic-field" and not method_table(spec["optimizer"])["distributed"] '
-            'and MPI.COMM_WORLD.Get_size() > 1') in source
+    # every stage of a multi-stage job is checked (section 8.1 of TODO-optimization-backends.md)
+    assert ('serial = [stage.get("backend", "scipy") for stage in optimizer_stages(spec["optimizer"])\n'
+            '              if not method_table(stage)["distributed"]]') in source
+    assert 'spec["target"] == "ic-field" and serial and MPI.COMM_WORLD.Get_size() > 1' in source
     from workflows.optimize_params import METHOD_TABLES
 
     assert [name for name, table in METHOD_TABLES.items() if table["distributed"]] == ["tao", "pyrol"]
@@ -514,12 +516,20 @@ def test_bounds_rejection_message_names_the_method_target_and_remedies():
 
 def test_run_job_forwards_second_order_options_to_optimize():
     """run_job needs Firedrake, so check by inspection that the new optimizer options reach optimize()."""
+    # run_job builds History and calls run_optimizer, whose stage_kwargs passes the options (one
+    # function for one stage and for multi-stage jobs, section 8.1 of TODO-optimization-backends.md)
     source = (WORKFLOWS / "optimize_params.py").read_text(encoding="utf-8")
     run_job_source = source[source.index("def run_job("):source.index("def main(")]
-    for text in ('use_hessp=optimizer_spec["use_hessp"]', 'use_bounds=bool(optimizer_spec["use_bounds"])',
-                 'optimizer_spec["xtol"]', "History(names, problem=problem, networks=state.history_networks)",
-                 '"optimizer": optimizer_summary(optimizer_spec, result, problem, gtol)'):
+    for text in ("History(names, problem=problem, networks=state.history_networks)",
+                 "run_optimizer(", '"optimizer": optimizer_section'):
         assert text in run_job_source, text
+    kwargs_source = source[source.index("def stage_kwargs("):source.index("def run_optimizer(")]
+    for text in ('"use_hessp": stage["use_hessp"]', '"use_bounds": bool(stage["use_bounds"])', 'stage["xtol"]',
+                 '"backend_options": backend_options(stage)'):
+        assert text in kwargs_source, text
+    runner_source = source[source.index("def run_optimizer("):source.index("def write_stage_weights(")]
+    assert "optimize(None, callback=history, return_result=True, problem=problem, **kwargs)" in runner_source
+    assert "optimizer_summary(" in runner_source
 
 
 def second_order_result(**optimizer_changes):
@@ -1041,3 +1051,87 @@ def test_ftol_null_is_only_allowed_where_it_is_unused():
             validate_optimizer_spec(optimizer_spec_with(backend=backend, ftol=None), "ic-field", {})
     with pytest.raises(ValueError, match="optimizer.ftol must be a nonnegative number"):
         validate_optimizer_spec(optimizer_spec_with(ftol=-1.0), "coeffs", {})
+
+
+# Phase 4b (section 8.1): multi-stage runs.
+
+
+def test_stages_merge_the_top_level_keys_and_backend_sections():
+    from workflows.optimize_params import apply_optimizer_defaults, optimizer_stages, validate_optimizer_spec
+
+    spec = apply_optimizer_defaults({
+        "gtol": 1.0e-7, "maxiter": 50, "weight_decay": 1.0e-6,
+        "optax": {"learning_rate": 1.0e-2},
+        "stages": [{"backend": "optax", "method": "adam", "maxiter": 200, "optax": {"patience": 30}},
+                   {"backend": "tao", "method": "bntr"}]})
+    first, second = optimizer_stages(spec)
+    assert (first["backend"], first["method"], first["maxiter"], first["gtol"]) == ("optax", "adam", 200, 1.0e-7)
+    # the top-level optax section is the default of the optax stage, merged with the stage's own
+    assert first["optax"]["learning_rate"] == 1.0e-2 and first["optax"]["patience"] == 30
+    assert (second["backend"], second["method"], second["maxiter"]) == ("tao", "bntr", 50)
+    assert second["tao"] == {"options": {}} and "optax" not in second
+    # job-level keys reach every stage, and the top level keeps them
+    assert first["weight_decay"] == second["weight_decay"] == spec["weight_decay"] == 1.0e-6
+    assert "optax" not in spec
+    validate_optimizer_spec(spec, "coeffs", {})
+    # a job without stages is its own single stage
+    single = apply_optimizer_defaults({})
+    assert optimizer_stages(single) == [single]
+
+
+@pytest.mark.parametrize(
+    "optimizer, message",
+    [
+        ({"stages": []}, "non-empty list of stage mappings"),
+        ({"stages": {"backend": "tao"}}, "non-empty list of stage mappings"),
+        ({"stages": [{"stages": [{}]}]}, "cannot be nested"),
+        ({"stages": [{"backend": "tao", "checkpoint": "states"}]}, "stages[0] has unknown keys ['checkpoint']"),
+        ({"stages": [{"backend": "tao", "optax": {"learning_rate": 0.1}}]}, "stages[0].optax is set, but the stage's backend is tao"),
+        ({"pyrol": {"parameters": {}}, "stages": [{"backend": "tao"}]}, "optimizer.pyrol is set, but no stage uses backend pyrol"),
+        ({"stages": [{"backend": "tao"}, {"backend": "nope"}]}, "stages[1]: Unknown optimizer.backend"),
+        ({"stages": [{"backend": "tao", "tao": {"monitor": 1}}]}, "stages[0]: optimizer.tao has unknown keys"),
+    ],
+)
+def test_invalid_stages_are_rejected_when_the_spec_is_loaded(optimizer, message):
+    from workflows.optimize_params import apply_optimizer_defaults
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        apply_optimizer_defaults(optimizer)
+
+
+def test_each_stage_is_validated_for_its_backend():
+    from workflows.optimize_params import apply_optimizer_defaults, validate_optimizer_spec
+
+    # TAO lmvm cannot handle the bounds of the coeffs target, even after a stage that can
+    spec = apply_optimizer_defaults({"stages": [{"backend": "optax"}, {"backend": "tao", "method": "lmvm"}]})
+    with pytest.raises(ValueError, match=re.escape("optimizer.stages[1]: optimizer.method lmvm cannot handle bounds")):
+        validate_optimizer_spec(spec, "coeffs", {})
+    # adamw with optimizer.weight_decay is rejected in the stage that uses it
+    spec = apply_optimizer_defaults({"weight_decay": 1.0e-4,
+                                     "stages": [{"backend": "optax", "method": "adamw"}, {"backend": "tao"}]})
+    with pytest.raises(ValueError, match=re.escape("optimizer.stages[0]: optax adamw")):
+        validate_optimizer_spec(spec, "coeffs", {})
+
+
+def test_history_records_the_stage_of_each_iteration():
+    from workflows.optimize_params import History
+
+    history = History(["a.b"])
+    history(0, [1.0], 2.0, 0.5)
+    history.set_stage(1)
+    history(1, [1.5], 1.0, 0.1)
+    assert "stage" not in history.rows[0] and history.rows[1]["stage"] == 1
+
+
+def test_multi_stage_example_solves_the_nn_problem():
+    """Only optimization_name and the optimizer section differ from the single-optimizer NN example."""
+    from workflows.optimize_params import load_spec, optimizer_stages
+
+    base = yaml.safe_load((WORKFLOWS / "examples" / "optimize_nn_hamiltonian.cfg").read_text(encoding="utf-8"))
+    chain = yaml.safe_load((WORKFLOWS / "examples" / "optimize_nn_hamiltonian_adam_then_bntr.cfg").read_text(encoding="utf-8"))
+    for key in sorted((set(base) | set(chain)) - {"optimizer", "optimization_name"}):
+        assert base.get(key) == chain.get(key), key
+    stages = optimizer_stages(load_spec(WORKFLOWS / "examples" / "optimize_nn_hamiltonian_adam_then_bntr.cfg")["optimizer"])
+    assert [(stage["backend"], stage["method"]) for stage in stages] == [("optax", "adam"), ("tao", "bntr")]
+    readme = (WORKFLOWS / "README.md").read_text(encoding="utf-8")
+    assert "examples/optimize_nn_hamiltonian_adam_then_bntr.cfg" in readme and "  stages:" in readme

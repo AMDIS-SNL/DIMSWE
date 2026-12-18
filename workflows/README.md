@@ -435,6 +435,26 @@ optimizer:
 - **Network weights and weight decay.** `adamw`, and `shampoo`/`soap` with a nonzero `weight_decay` in `kwargs`, decay the weights themselves. They cannot be combined with `optimizer.weight_decay`, which would decay them twice. `shampoo` and `soap` precondition the network weights per layer and give every other parameter `adam`, unless `partition` says otherwise.
 - `result.yaml` records `optimizer.backend`, the method actually used, and the backend's own result fields under `optimizer.backend_result` (for example `tao_reason`, or `best_iteration` for optax).
 
+### Multi-stage runs
+
+`optimizer.stages` chains optimizers on one problem, for example an optax Adam warm-up on network weights followed by TAO's `bntr` to polish:
+
+```yaml
+optimizer:
+  gtol: 1.0e-6              # top-level keys are the defaults of every stage
+  tolerance: relative
+  stages:
+    - {backend: optax, method: adam, maxiter: 200, optax: {learning_rate: 1.0e-3}}
+    - {backend: tao, method: bntr, maxiter: 50}
+```
+
+- Each stage is a full optimizer spec: the top-level keys merged with the stage's own. A stage may set `backend`, `method`, `gtol`, `ftol`, `maxiter`, `tolerance`, `use_hessp`, `use_bounds`, `xtol` and its backend's section. A top-level backend section is the default of every stage with that backend. `check_gradient`, `checkpoint`, `mass_inverse` and `weight_decay` describe the job's problem, so they are set once, at the top level.
+- Stages run in order on one problem, each starting where the previous one stopped (optax's best iterate, for example). The memo is kept, so a stage's first evaluation is free. Every stage runs, even after an earlier one converged; a converged stage then stops at once.
+- A relative `gtol` refers to the job's initial gradient in every stage, in that stage's norm (max-norm for SciPy, 2-norm for the others).
+- Every stage is validated for its own backend when the spec is loaded, and checked against the problem's layout before the job starts (an optax stage cannot run a distributed `ic-field` job), so a run never fails halfway for a reason known at the start.
+- Outputs: `history.csv` keeps one iteration sequence (each stage's start is not repeated) with a `stage` column. `result.yaml` gets `stages`, one entry per stage with its spec, `gtol_used`, `nit`, outcome, wall time and its own `nfev`, `njev`, `nhvp`; `optimizer.backend` and `optimizer.method` name the chain (`optax+tao`, `adam+bntr`), and the counts are the totals. Network weights are also written after each stage, as `weights/stage<k>__<block>.npz`. `compare_optimizers` labels such a job `<optimization>/optax:adam+tao:bntr`.
+- Example: `examples/optimize_nn_hamiltonian_adam_then_bntr.cfg`, which differs from `examples/optimize_nn_hamiltonian.cfg` only in its name and optimizer section.
+
 ### Targets
 
 | Target | What is optimized | Gradient | MPI |

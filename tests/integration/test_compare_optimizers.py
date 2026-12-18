@@ -35,10 +35,12 @@ def write_job(root, job_name, method, counts, final_loss, initial_loss=2.0, seco
     nfev, njev, nhvp = counts
     if hessp_used is None:
         hessp_used = nhvp > 0
-    spec = {**DEFAULT_OPTIMIZER, "method": method, "backend": backend}
+    # a multi-stage job's section is the last stage's, with the chain's backends and methods
+    spec = {**DEFAULT_OPTIMIZER, "method": method.split("+")[-1], "backend": backend.split("+")[-1]}
     scipy_result = SimpleNamespace(success=success, status=0 if success else 1, message="done", nit=nit,
                                    hessp_used=hessp_used)
     optimizer = optimizer_summary(spec, scipy_result, SimpleNamespace(nfev=nfev, njev=njev, nhvp=nhvp), gtol=1.0e-8)
+    optimizer.update(backend=backend, method=method)
     result = {
         "job_name": job_name, "target": target, "loss_label": job_name.split("__")[-1],
         "truth_runs": [job_name.split("__")[0]], "optimizer": optimizer,
@@ -405,3 +407,12 @@ def test_rows_of_results_written_before_backends_are_scipy(tmp_path):
     dump_yaml(to_builtin(result), job_dir / "result.yaml")
     row, = collect_comparison_rows([str(tmp_path / "old")])
     assert (row["backend"], row["method"]) == ("scipy", "L-BFGS-B")
+
+
+def test_multi_stage_jobs_are_labelled_by_their_chain(tmp_path):
+    """A chained run records 'optax+tao' / 'adam+bntr' and is labelled stage by stage (section 8.1)."""
+    write_job(tmp_path / "chain", "j__final", "adam+bntr", (40, 40, 25), final_loss=1.0e-8, backend="optax+tao")
+    write_job(tmp_path / "single", "j__final", "bntr", (12, 12, 60), final_loss=2.0e-8, backend="tao")
+    rows = collect_comparison_rows([str(tmp_path / "chain"), str(tmp_path / "single")])
+    best = comparison_summary(rows)["problems"]["ic-params:j__final"]["best"]
+    assert best["lowest_final_loss"] == ["chain/optax:adam+tao:bntr"]

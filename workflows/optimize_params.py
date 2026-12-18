@@ -266,8 +266,63 @@ def resolve_backend_paths(optimizer_spec: dict[str, Any], spec_path: Path) -> No
         section["parameter_file"] = str(resolved)
 
 
+# keys a stage of optimizer.stages may set (section 8.1); the others (check_gradient, checkpoint,
+# mass_inverse, weight_decay) describe the job's problem and are set once, at the top level
+STAGE_KEYS = ("backend", "method", "gtol", "ftol", "maxiter", "tolerance", "use_hessp", "use_bounds", "xtol",
+              *BACKEND_NAMES)
+
+
 def apply_optimizer_defaults(optimizer: dict[str, Any] | None) -> dict[str, Any]:
-    """Return a spec's optimizer section with DEFAULT_OPTIMIZER and the backend section's defaults.
+    """Return a spec's optimizer section with its defaults, and its stages resolved (section 8.1).
+
+    Without stages, this is _apply_stage_defaults. With optimizer.stages (a non-empty list of
+    mappings of STAGE_KEYS), every stage becomes a full optimizer spec: the top-level keys merged
+    with the stage's own, and the top-level backend sections as defaults for the stages of that
+    backend. Each stage then gets _apply_stage_defaults, and the result is the top-level section
+    (with DEFAULT_OPTIMIZER, and without backend sections) plus stages: the resolved stage specs.
+    """
+    raw = dict(optimizer or {})
+    if "stages" not in raw:
+        return _apply_stage_defaults(raw)
+    stages = raw.pop("stages")
+    if not isinstance(stages, list) or not stages or not all(isinstance(stage, dict) for stage in stages):
+        raise ValueError("optimizer.stages must be a non-empty list of stage mappings")
+    top = {**DEFAULT_OPTIMIZER, **raw}
+    sections = {name: top.pop(name) for name in BACKEND_NAMES if name in top}
+    resolved = []
+    for k, stage in enumerate(stages):
+        if "stages" in stage:
+            raise ValueError(f"optimizer.stages[{k}] has stages of its own; stages cannot be nested")
+        unknown = sorted(set(stage) - set(STAGE_KEYS))
+        if unknown:
+            raise ValueError(f"optimizer.stages[{k}] has unknown keys {unknown}; a stage may set "
+                             f"{', '.join(STAGE_KEYS)} (the other optimizer keys apply to the whole job)")
+        merged = {**top, **{key: value for key, value in stage.items() if key not in BACKEND_NAMES}}
+        backend = merged["backend"]
+        for name in BACKEND_NAMES:
+            if name != backend and stage.get(name):
+                raise ValueError(f"optimizer.stages[{k}].{name} is set, but the stage's backend is {backend}")
+        section = {**(sections.get(backend) or {}), **(stage.get(backend) or {})}
+        if section:
+            merged[backend] = section
+        try:
+            resolved.append(_apply_stage_defaults(merged))
+        except ValueError as exc:
+            raise ValueError(f"optimizer.stages[{k}]: {exc}") from exc
+    used = {stage["backend"] for stage in resolved}
+    for name, section in sections.items():
+        if section and name not in used:
+            raise ValueError(f"optimizer.{name} is set, but no stage uses backend {name}")
+    return {**top, "stages": resolved}
+
+
+def optimizer_stages(optimizer_spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the resolved stage specs of an optimizer section (one for a single-stage job)."""
+    return list(optimizer_spec.get("stages") or [optimizer_spec])
+
+
+def _apply_stage_defaults(optimizer: dict[str, Any] | None) -> dict[str, Any]:
+    """Return one stage's optimizer section with DEFAULT_OPTIMIZER and the backend section's defaults.
 
     The selected backend's section (optimizer.<backend>) gets BACKEND_SECTION_DEFAULTS; a section
     of another backend, or an unknown key in the selected one, is an error. A null method is
@@ -502,7 +557,23 @@ def check_initial_in_bounds(names: list[str], initial: Any, lb: Any, ub: Any, fr
 
 
 def validate_optimizer_spec(optimizer_spec: dict[str, Any], target: str, parameter_specs: dict[str, dict[str, Any]]) -> None:
-    """Validate the optimizer section of a spec against its backend's method table.
+    """Validate the optimizer section of a spec: each stage against its backend (section 8.1).
+
+    A job with optimizer.stages validates every resolved stage (validate_stage_spec, with the
+    stage's index in the message); a single-stage job is its own one stage.
+    """
+    if "stages" not in optimizer_spec:
+        validate_stage_spec(optimizer_spec, target, parameter_specs)
+        return
+    for k, stage in enumerate(optimizer_spec["stages"]):
+        try:
+            validate_stage_spec(stage, target, parameter_specs)
+        except ValueError as exc:
+            raise ValueError(f"optimizer.stages[{k}]: {exc}") from exc
+
+
+def validate_stage_spec(optimizer_spec: dict[str, Any], target: str, parameter_specs: dict[str, dict[str, Any]]) -> None:
+    """Validate one stage's optimizer spec (or a single-stage job's) against its backend's method table.
 
     optimizer_spec must already include the defaults (apply_optimizer_defaults). Raises ValueError
     for an unknown backend or method, methods needing a full Hessian, invalid use_hessp / use_bounds
@@ -684,7 +755,8 @@ def load_spec(path: Path) -> dict[str, Any]:
     spec.setdefault("normalize", True)
     spec.setdefault("overrides", {})
     spec["optimizer"] = apply_optimizer_defaults(spec.get("optimizer"))
-    resolve_backend_paths(spec["optimizer"], path)
+    for stage in optimizer_stages(spec["optimizer"]):
+        resolve_backend_paths(stage, path)
     truth = spec.get("truth") or {}
     truth.setdefault("mode", "per-run")
     spec["truth"] = truth
@@ -861,7 +933,9 @@ class History:
     networks, for models with trained network weights, lists (block, start, stop, initial) for
     each network: its slice of the parameter vector after the named coefficients and its initial
     weights. Each network then gets the columns <block>.weights_norm and <block>.weights_change
-    (||theta|| and ||theta - theta0||) instead of one column per weight.
+    (||theta|| and ||theta - theta0||) instead of one column per weight. In a multi-stage job
+    (dimswe.optimize_common.run_minimize_stages calls set_stage), a last column stage holds the
+    stage index; iteration numbers continue across stages.
     """
 
     def __init__(self, names: list[str] | None, problem: Any = None, networks: list[tuple] | None = None):
@@ -869,6 +943,12 @@ class History:
         self.problem = problem
         self.networks = networks or []
         self.rows: list[dict[str, Any]] = []
+        # the current stage of a multi-stage job (set_stage); None for a single-stage job
+        self.stage: int | None = None
+
+    def set_stage(self, stage: int) -> None:
+        """Record that the following iterations belong to stage (0-based); adds the stage column."""
+        self.stage = stage
 
     def __call__(self, iteration: int, x_full: Any, fun_value: float | None, grad_norm: float | None) -> None:
         row: dict[str, Any] = {
@@ -892,6 +972,8 @@ class History:
         if self.problem is not None:
             for counter in HISTORY_COUNTERS:
                 row[counter] = int(getattr(self.problem, counter, 0))
+        if self.stage is not None:
+            row["stage"] = self.stage
         self.rows.append(row)
         root_print(f"  iteration {iteration}: loss={row['loss']:.6e} |grad|={row['grad_norm']:.3e}")
 
@@ -1095,10 +1177,12 @@ class Job:
         lb, ub = merge_ic_bounds(names, {name: resolved[name]["bounds"] for name in names}, default_lb, default_ub)
         if not target_has_bounds("ic-params", optimizer_spec["use_bounds"], self.spec["parameters"], defaults):
             return None
-        # a null method resolves to the backend's bounded default, which handles the bounds
-        method = resolve_method(optimizer_spec, True)
-        if ignores_bounds(optimizer_spec, method):
-            raise ValueError(bounded_method_message(method, "ic-params", optimizer_spec.get("backend", "scipy")))
+        # a null method resolves to the backend's bounded default, which handles the bounds; every
+        # stage of a multi-stage job is checked
+        for stage in optimizer_stages(optimizer_spec):
+            method = resolve_method(stage, True)
+            if stage["use_bounds"] and ignores_bounds(stage, method):
+                raise ValueError(bounded_method_message(method, "ic-params", stage.get("backend", "scipy")))
         check_initial_in_bounds(names, initial, lb, ub, free)
         # fixed parameters are excluded by free_mask, so their bounds must just contain them
         lb[~free] = np.minimum(lb[~free], initial[~free])
@@ -1254,10 +1338,13 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
     from mpi4py import MPI
 
     rank = MPI.COMM_WORLD.Get_rank()
-    backend = spec["optimizer"].get("backend", "scipy")
     # serial backends keep the whole vector on every rank, but the ic-field vector is distributed
-    # (dimswe.optimize_common.require_layout_supported backs this up)
-    if spec["target"] == "ic-field" and not method_table(spec["optimizer"])["distributed"] and MPI.COMM_WORLD.Get_size() > 1:
+    # (dimswe.optimize_common.require_layout_supported backs this up); every stage is checked
+    # before the job starts, so a multi-stage run never fails halfway
+    serial = [stage.get("backend", "scipy") for stage in optimizer_stages(spec["optimizer"])
+              if not method_table(stage)["distributed"]]
+    backend = serial[0] if serial else None
+    if spec["target"] == "ic-field" and serial and MPI.COMM_WORLD.Get_size() > 1:
         raise RuntimeError(
             f"The ic-field target with optimizer.backend {backend} is serial only: {backend} treats the rank-local "
             "initial state as the whole optimization vector. Run it with 1 MPI rank, use a parallel backend "
@@ -1289,42 +1376,13 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         raise RuntimeError(ZERO_GRADIENT_MESSAGE.format(loss=report["loss"]))
 
     history = History(names, problem=problem, networks=state.history_networks)
-    # record the checkpoint mode actually used (null in the spec resolves per timestepper), and the
-    # method: null resolves to the backend's default for the problem's bounds (as run_minimize does)
-    bounded = bool(spec["optimizer"]["use_bounds"]) and problem.reduced_bounds() is not None
-    optimizer_spec = {**spec["optimizer"], "checkpoint": state.optimizer.checkpoint,
-                      "method": resolve_method(spec["optimizer"], bounded)}
-    gtol = optimizer_gtol(optimizer_spec, report)
-    # wall time of the optimizer loop alone (excluding setup, the gradient report and output), so
-    # first- and second-order methods can be compared by cost as well as by evaluation counts
-    start_time = time.perf_counter()
-    x_opt, result = state.optimizer.optimize(
-        None,
-        method=optimizer_spec["method"],
-        gtol=gtol,
-        # ftol may be null for backends without a function-value test, which ignore it
-        ftol=float(optimizer_spec["ftol"] or 0.0),
-        maxiter=int(optimizer_spec["maxiter"]),
-        callback=history,
-        return_result=True,
-        problem=problem,
-        use_hessp=optimizer_spec["use_hessp"],
-        use_bounds=bool(optimizer_spec["use_bounds"]),
-        xtol=None if optimizer_spec["xtol"] is None else float(optimizer_spec["xtol"]),
-        backend=backend,
-        backend_options=backend_options(optimizer_spec),
-    )
-    optimize_seconds = time.perf_counter() - start_time
+    # the checkpoint mode actually used (null in the spec resolves per timestepper) is recorded
+    x_opt, result, optimizer_section, stages = run_optimizer(
+        state.optimizer.optimize, problem, spec["optimizer"], report, history,
+        recorded={"checkpoint": state.optimizer.checkpoint})
+    optimize_seconds = optimizer_section.pop("optimize_seconds")
     initial_loss = history.rows[0]["loss"] if history.rows else float("nan")
     final_loss = float(result.fun)
-    root_print(f"  finished: {result.message} loss {initial_loss:.6e} -> {final_loss:.6e} after {int(getattr(result, 'nit', -1))} iteration(s)")
-    root_print(f"  evaluations: nfev={problem.nfev} njev={problem.njev} nhvp={problem.nhvp} "
-               f"(backend {backend}, method {optimizer_spec['method']})")
-    if int(getattr(result, "nit", 0)) == 0:
-        root_print(
-            "  warning: the optimizer stopped without taking a step; see initial_gradient in "
-            "result.yaml, and consider a tighter gtol or optimizer.tolerance: relative"
-        )
 
     summary: dict[str, Any] = {
         "created_at": timestamp_utc(),
@@ -1337,7 +1395,7 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         "window": spec["window"],
         "schedule": job["schedule"],
         "normalize": spec["normalize"],
-        "optimizer": optimizer_summary(optimizer_spec, result, problem, gtol),
+        "optimizer": optimizer_section,
         "initial_loss": initial_loss,
         "final_loss": final_loss,
         "optimize_seconds": optimize_seconds,
@@ -1373,6 +1431,8 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         if state.layout:
             summary["networks"] = write_network_weights(state, x_opt[len(names):], job_dir,
                                                         initial_parameters, optimal_parameters)
+            if stages:
+                write_stage_weights(state, stages, len(names), job_dir)
     else:
         # ic-field: write the optimized initial state, and record which IC parameters seeded the guess
         from dimswe.numpy_helpers import set_mixed_function_from_flattened_array
@@ -1389,6 +1449,8 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         for name in resolved:
             set_by_dotted_path(initial_parameters, name, resolved[name]["initial"])
 
+    if stages:
+        summary["stages"] = [{key: value for key, value in entry.items() if key != "x_full"} for entry in stages]
     # the trained model relative to the truth cfg, which validate.py applies again
     summary["model_changes"] = spec.get("model_changes") or {"overrides": {}, "blocks": {}}
 
@@ -1398,6 +1460,108 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         dump_yaml(to_builtin(initial_parameters), job_dir / "initial_guess.cfg")
         dump_yaml(to_builtin(summary), job_dir / "result.yaml")
     MPI.COMM_WORLD.barrier()
+
+
+def stage_kwargs(stage: dict[str, Any], problem: Any, report: dict[str, Any]) -> dict[str, Any]:
+    """Return the run_minimize keyword arguments of one resolved stage spec, and its gtol.
+
+    A null method resolves to the backend's default for the problem's bounds (as run_minimize
+    does), and a relative gtol to a fraction of the job's initial gradient in the stage's norm
+    (optimizer_gtol), so "relative to the start" means the same in every stage (section 8.1).
+    """
+    bounded = bool(stage["use_bounds"]) and problem.reduced_bounds() is not None
+    return {
+        "backend": stage.get("backend", "scipy"),
+        "method": resolve_method(stage, bounded),
+        "gtol": optimizer_gtol(stage, report),
+        # ftol may be null for backends without a function-value test, which ignore it
+        "ftol": float(stage["ftol"] or 0.0),
+        "maxiter": int(stage["maxiter"]),
+        "use_hessp": stage["use_hessp"],
+        "use_bounds": bool(stage["use_bounds"]),
+        "xtol": None if stage["xtol"] is None else float(stage["xtol"]),
+        "backend_options": backend_options(stage),
+    }
+
+
+def run_optimizer(optimize: Any, problem: Any, optimizer_spec: dict[str, Any], report: dict[str, Any],
+                  history: History, recorded: dict[str, Any] | None = None) -> tuple:
+    """Run a job's optimizer, one stage or several, and return what result.yaml records about it.
+
+    A single-stage job runs optimize (the driver's optimize, which calls run_minimize) with
+    use_hessp=optimizer_spec["use_hessp"], use_bounds=bool(optimizer_spec["use_bounds"]) and
+    optimizer_spec["xtol"] as resolved by stage_kwargs. A job with optimizer.stages runs
+    dimswe.optimize_common.run_minimize_stages on the same problem (section 8.1): history gets a
+    stage column and continued iteration numbers.
+
+    recorded holds entries recorded in the optimizer section in place of the spec's (the
+    checkpoint mode actually used). Returns (x_opt, result, optimizer section, stages):
+    the optimizer section is optimizer_summary's, plus optimize_seconds (the optimizer's wall
+    time, which the caller moves to the top of result.yaml); for a multi-stage job its backend and
+    method name the chain ('optax+tao', 'adam+bntr'), nit is the total and hessp_used whether any
+    stage used HVPs, and stages is the list of per-stage entries (run_minimize_stages's, with
+    each stage's resolved spec and gtol_used); None for a single-stage job.
+    """
+    from dimswe.optimize_common import run_minimize_stages
+
+    recorded = recorded or {}
+    stages = optimizer_stages(optimizer_spec)
+    arguments = [stage_kwargs(stage, problem, report) for stage in stages]
+    # wall time of the optimizer loop alone (excluding setup, the gradient report and output), so
+    # first- and second-order methods can be compared by cost as well as by evaluation counts
+    start_time = time.perf_counter()
+    if "stages" not in optimizer_spec:
+        kwargs = arguments[0]
+        x_opt, result = optimize(None, callback=history, return_result=True, problem=problem, **kwargs)
+        seconds = time.perf_counter() - start_time
+        section = optimizer_summary({**optimizer_spec, **recorded, "method": kwargs["method"]}, result, problem,
+                                    kwargs["gtol"])
+        entries = None
+    else:
+        x_opt, result = run_minimize_stages(problem, arguments, callback=history)
+        seconds = time.perf_counter() - start_time
+        entries = [{**stage, **entry, "gtol_used": kwargs["gtol"]}
+                   for stage, entry, kwargs in zip(stages, result.stages, arguments, strict=True)]
+        last = {**stages[-1], **recorded, "method": arguments[-1]["method"]}
+        section = optimizer_summary(last, result, problem, arguments[-1]["gtol"])
+        top = {key: value for key, value in optimizer_spec.items() if key != "stages"}
+        section.update({**top, **recorded,
+                        "backend": "+".join(entry["backend"] for entry in entries),
+                        "method": "+".join(entry["method"] for entry in entries),
+                        "nit": sum(entry["nit"] for entry in entries),
+                        "hessp_used": any(entry["hessp_used"] for entry in entries),
+                        "nstages": len(entries)})
+        # per-stage settings and outcomes are in the stages entries
+        for key in ("ftol", "gtol", "gtol_used", "maxiter", "xtol", "use_hessp", *BACKEND_NAMES):
+            section.pop(key, None)
+        section.pop("backend_result", None)
+    section["optimize_seconds"] = seconds
+    root_print(f"  finished: {result.message} after {section['nit']} iteration(s)")
+    root_print(f"  evaluations: nfev={problem.nfev} njev={problem.njev} nhvp={problem.nhvp} "
+               f"(backend {section['backend']}, method {section['method']})")
+    if section["nit"] == 0:
+        root_print(
+            "  warning: the optimizer stopped without taking a step; see initial_gradient in "
+            "result.yaml, and consider a tighter gtol or optimizer.tolerance: relative"
+        )
+    return x_opt, result, section, entries
+
+
+def write_stage_weights(state: Job, stages: list[dict[str, Any]], ncoeff: int, job_dir: Path) -> None:
+    """Write each network's weights after every stage of a multi-stage job (section 8.1).
+
+    The files are weights/stage<k>__<block>.npz (k from 0), next to the initial and optimal ones,
+    and each stage entry gets weights_files: {block: path}.
+    """
+    import numpy as np
+
+    from workflows.learned import save_weights
+
+    directory = Path(job_dir).resolve() / "weights"
+    for k, entry in enumerate(stages):
+        files = {item["block"]: str(directory / f"stage{k}__{item['block']}.npz") for item in state.layout}
+        save_weights(state.layout, np.asarray(entry["x_full"][ncoeff:], dtype=float), files)
+        entry["weights_files"] = files
 
 
 def write_network_weights(state: Job, optimal_weights: Any, job_dir: Path,
@@ -1447,7 +1611,8 @@ def load_steady_spec(path: Path) -> dict[str, Any]:
     spec.setdefault("optimization_name", path.stem)
     spec.setdefault("overrides", {})
     spec["optimizer"] = apply_optimizer_defaults(spec.get("optimizer"))
-    resolve_backend_paths(spec["optimizer"], path)
+    for stage in optimizer_stages(spec["optimizer"]):
+        resolve_backend_paths(stage, path)
     spec["truth"] = {"mode": "per-run", **(spec.get("truth") or {})}
     validate_steady_spec(spec)
     # the optimizer against its backend, with the spec bounds (the model's default coefficient
