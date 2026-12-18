@@ -56,7 +56,10 @@
   (one serial Firedrake process per worker; every test writes only to its own temporary directory).
 - The first run after a Firedrake update or cache clear is much slower: Firedrake compiles and caches a kernel for
   every distinct form. Later runs reuse the cache.
-- CI (`.github/workflows/auto-test.yml`) runs four jobs at the same time: `unit`, `integration` (both
+- CI (`.github/workflows/auto-test.yml`) runs these groups at the same time, each against the Firedrake release and
+  Firedrake main: `unit-1`, `unit-2`, `unit-3` (`tests/unit`, split by file), `integration` (both
   `not slow and not mpi`), `slow` (the 3D and other `slow`-marked tests) and `mpi` (`mpiexec -n 2 pytest -m mpi`).
-  The first three use `pytest -n auto --dist loadfile`, and every job keeps Firedrake's compiled-kernel cache between
-  runs with `actions/cache`.
+  All but `mpi` use `pytest -n logical --dist loadfile`, and every job keeps Firedrake's compiled-kernel cache between
+  runs with `actions/cache`, compiling kernels for `x86-64-v3` so the cache fits every runner.
+- `--file-group=I/N` runs only the test files assigned to group I of N, balanced by the per-file times in
+  `tests/test_durations.json`; `--file-durations=PATH` records those times (see `tests/file_groups.py`).

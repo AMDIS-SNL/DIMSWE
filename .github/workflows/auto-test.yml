@@ -42,11 +42,14 @@ jobs:
     # The suite is split into independent groups that run on separate runners at the same time,
     # and each group runs its tests in parallel with pytest-xdist (-n logical: one worker per
     # logical CPU, so 4 on a 4-vCPU runner; -n auto counts physical cores via psutil, giving 2).
-    # Every group runs against the Firedrake release and against Firedrake main. The release jobs
-    # keep their original names ("tests (unit)", ...), so required status checks still match.
+    # tests/unit is the largest group, so it is itself split into unit-1 ... unit-3: each runs the
+    # whole test files that --file-group assigns to it, balanced by the recorded per-file times in
+    # tests/test_durations.json (see tests/file_groups.py; to change the number of unit groups,
+    # edit the group list and the file_group values together).
+    # Every group runs against the Firedrake release and against Firedrake main.
     name: ${{ matrix.firedrake == 'main' && format('tests main ({0})', matrix.group) || format('tests ({0})', matrix.group) }}
     runs-on: ubuntu-latest
-    # The longest group (unit on Firedrake main) takes about an hour. Without a limit, a pytest
+    # A group takes up to about an hour without a kernel cache. Without a limit, a pytest
     # worker that dies (a signal-killed Firedrake process) can leave pytest-xdist waiting until
     # GitHub's 6-hour default.
     timeout-minutes: 120
@@ -54,11 +57,20 @@ jobs:
       fail-fast: false
       matrix:
         firedrake: [release, main]
-        group: [unit, integration, slow]
+        group: [unit-1, unit-2, unit-3, integration, slow]
         include:
-          - group: unit
+          - group: unit-1
             paths: tests/unit
             markers: "not slow and not mpi"
+            file_group: 1/3
+          - group: unit-2
+            paths: tests/unit
+            markers: "not slow and not mpi"
+            file_group: 2/3
+          - group: unit-3
+            paths: tests/unit
+            markers: "not slow and not mpi"
+            file_group: 3/3
           - group: integration
             paths: tests/integration
             markers: "not slow and not mpi"
@@ -74,26 +86,30 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v5
 
-    - name: Identify the CPU (kernel cache key)
-      id: cpu
-      run: |
-        # PyOP2 (release) and pyop3 (main) compile kernels with -march=native, but the cached kernel
-        # files are not named by CPU. A kernel compiled on a runner with newer instructions (AVX-512,
-        # say) and restored on an older one dies with SIGILL (PETSc error 59, "Caught signal number 4
-        # Illegal instruction"), which crashed jobs intermittently. Hosted runners vary in CPU, so the
-        # cache is keyed by a hash of the CPU's instruction-set flags.
-        echo "flags=$(grep -m1 '^flags' /proc/cpuinfo | md5sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+    - name: Choose the kernel compile target (kernel cache key)
+      id: target
+      # x86-64-v3 where safe, so one kernel cache serves every runner (see the action's comments).
+      uses: ./.github/actions/kernel-target
+      with:
+        firedrake: ${{ matrix.firedrake }}
 
     - name: Restore compiled-kernel cache
-      uses: actions/cache@v5
+      id: cache
+      uses: actions/cache/restore@v5
       with:
         path: .cache
-        # A new entry per run (the cache only grows); restore the newest one for this group and CPU.
-        # Release and main compile different kernels, so they keep separate caches. Entries from
-        # before the CPU hash was part of the key never match the restore prefix.
-        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-${{ steps.cpu.outputs.flags }}-${{ github.run_id }}
+        # A new entry per run that compiled new kernels; restore the newest one for this group and
+        # target, else the newest of any group with this target (most kernels are shared, and the
+        # unit groups change files when tests/test_durations.json is updated). Release and main
+        # compile different kernels, so they keep separate caches.
+        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-${{ github.run_id }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ matrix.group }}-${{ steps.cpu.outputs.flags }}-
+          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-
+          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-
+
+    - name: Count cached kernel files
+      id: cached
+      run: echo "files=$(find .cache -type f 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
 
     - name: Install test dependencies
       run: |
@@ -122,7 +138,38 @@ jobs:
         # --dist loadfile keeps each file's tests on one worker, so module-level setup and the
         # per-mesh caches are reused; -rfEs summarizes failures, errors and skips at the end, and
         # --durations=20 lists the slowest tests, so a test that gets expensive shows in the log.
-        pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" -n logical --dist loadfile -rfEs --durations=20
+        # --file-durations lists the time per test file at the end and writes it for the artifact
+        # below (the input for refreshing tests/test_durations.json).
+        pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" ${{ matrix.file_group && format('--file-group={0}', matrix.file_group) || '' }} \
+          -n logical --dist loadfile -rfEs --durations=20 \
+          --file-durations=file-durations-${{ matrix.firedrake }}-${{ matrix.group }}.json
+
+    - name: Check for newly compiled kernels
+      id: grew
+      # The cache is saved only when this job compiled kernels the restored cache did not have, so
+      # unchanged caches do not add entries that push useful ones out of the repository's cache
+      # space. It is also saved after failed tests: the kernels are valid either way.
+      if: ${{ !cancelled() }}
+      run: |
+        files=$(find .cache -type f 2>/dev/null | wc -l)
+        echo "Kernel cache files: ${{ steps.cached.outputs.files }} restored, $files now"
+        if [ "$files" -gt "${{ steps.cached.outputs.files }}" ]; then echo "save=yes" >> "$GITHUB_OUTPUT"; fi
+
+    - name: Save compiled-kernel cache
+      if: ${{ !cancelled() && steps.grew.outputs.save == 'yes' }}
+      uses: actions/cache/save@v5
+      with:
+        path: .cache
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Upload per-file test times
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: file-durations-${{ matrix.firedrake }}-${{ matrix.group }}
+        path: file-durations-${{ matrix.firedrake }}-${{ matrix.group }}.json
+        if-no-files-found: ignore
+        retention-days: 30
 
   mpi:
     # The parallel smoke tests (marked mpi) need several MPI ranks, which pytest-xdist cannot
@@ -143,19 +190,19 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v5
 
-    - name: Identify the CPU (kernel cache key)
-      id: cpu
-      run: |
-        # see the tests job: compiled kernels are CPU specific (-march=native)
-        echo "flags=$(grep -m1 '^flags' /proc/cpuinfo | md5sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+    - name: Choose the kernel compile target (kernel cache key)
+      id: target
+      uses: ./.github/actions/kernel-target
+      with:
+        firedrake: ${{ matrix.firedrake }}
 
     - name: Restore compiled-kernel cache
       uses: actions/cache@v5
       with:
         path: .cache
-        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ steps.cpu.outputs.flags }}-${{ github.run_id }}
+        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-${{ github.run_id }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-mpi-${{ steps.cpu.outputs.flags }}-
+          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-
 
     - name: Install test dependencies
       run: |
