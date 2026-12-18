@@ -53,5 +53,6 @@ runs:
         else
           target=native-$(md5sum <<< "$cpu_flags" | cut -c1-12)
         fi
-        echo "Kernel target: $target (compiler: $cc)"
+        # The CPU model explains much of the run-to-run variation in test times between jobs.
+        echo "Kernel target: $target (compiler: $cc; CPU:$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2))"
         echo "target=$target" >> "$GITHUB_OUTPUT"
