@@ -27,6 +27,16 @@ optax = [
     "jax",
     "optax",
 ]
+# optax's Kronecker-factored methods shampoo and soap (section 7.6), on top of the optax extra: the vendored
+# Shampoo (dimswe/third_party/scalable_shampoo) needs flax and chex; SOAP is soap-jax, not on PyPI, pinned to
+# the commit Phase 0 and the tests ran with.
+optax-precond = [
+    "jax",
+    "optax",
+    "flax",
+    "chex",
+    "soap-jax @ git+https://github.com/haydn-jones/SOAP_JAX@a7c92f174c49b13136294a94ae0d46266b4f671f",
+]
 # PyROL optimizer backend, dimswe/optimize_pyrol.py (TODO-optimization-backends.md section 5). rol-python
 # is published as pre-releases only; this is the build Phase 0 and the tests ran with.
 pyrol = [

@@ -222,6 +222,24 @@ def test_driver_segments_for_each_opt_type():
     assert names(driver._segments('ic-params', 3)) == [('ic-params', 3, False)]
     # sizes that do not add up fall back to one replicated parameter segment
     assert names(driver._segments('coeffs', 9)) == [('coeffs', 9, False)]
+    # a model without get_networks gives weights segments without unravel
+    assert [seg.unravel for seg in driver._segments('coeffs', 7)] == [None, None, None]
+
+
+def test_driver_segments_carry_each_networks_unravel():
+    weights = [SimpleNamespace(ufl_shape=(3,)), SimpleNamespace(ufl_shape=(2,))]
+    unravel_a, unravel_b = (lambda z: ('a', z)), (lambda z: ('b', z))
+    model = SimpleNamespace(get_coeff_size=lambda: 2, get_network_weight_names=lambda: ['a.w', 'b.w'],
+                            get_network_weights=lambda: weights,
+                            get_networks=lambda: [SimpleNamespace(unravel=unravel_a), SimpleNamespace(unravel=unravel_b)])
+    driver = object.__new__(_ODEConstrainedOptimization)
+    driver.model = model
+    driver.objective = SimpleNamespace(num_data_blocks=1)
+    driver.local_x_size = 5
+    assert [seg.unravel for seg in driver._segments('coeffs', 7)] == [None, unravel_a, unravel_b]
+    # a network list that does not match the weights is ignored rather than misassigned
+    model.get_networks = lambda: [SimpleNamespace(unravel=unravel_a)]
+    assert [seg.unravel for seg in driver._segments('coeffs', 7)] == [None, None, None]
 
 
 def test_taylor_test_uses_the_global_dot_product():

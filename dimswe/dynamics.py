@@ -40,6 +40,22 @@ def _owner_network_weights(owner):
     return list(get_network_weights()) if callable(get_network_weights) else []
 
 
+def _owner_networks(owner):
+    """Return {weights name: network} of a parameter owner ({} if it does not say).
+
+    An owner can list them with get_networks(); an owner with a single weights Function and a
+    ``network`` attribute (the learned components) is understood without it.
+    """
+    get_networks = getattr(owner, 'get_networks', None)
+    if callable(get_networks):
+        return dict(get_networks())
+    weights = _owner_network_weights(owner)
+    network = getattr(owner, 'network', None)
+    if len(weights) == 1 and network is not None:
+        return {weights[0][0]: network}
+    return {}
+
+
 def _owner_label(owner):
     """A label for a parameter owner: its parameter-block name, or its class name."""
     return getattr(owner, 'name', None) or type(owner).__name__
@@ -204,6 +220,7 @@ class Dynamics():
         self.coefflist = []
         self.network_weights = []
         self.network_weight_names = []
+        self.networks = []
         for owner in self.parameter_owners:
             if _owner_has_coeff(owner):
                 for name, space in owner.get_coeff():
@@ -213,9 +230,11 @@ class Dynamics():
                     self.coeffspacelist.append(space)
                     self.coefflist.append(name)
         for owner in self.parameter_owners:
+            networks = _owner_networks(owner)
             for name, weights in _owner_network_weights(owner):
                 self.network_weights.append(weights)
                 self.network_weight_names.append(_owner_label(owner) + '.' + name)
+                self.networks.append(networks.get(name))
         self.weights_size = sum(_real_size(weights) for weights in self.network_weights)
         # tangent / Hessian directions of the weights, created on first use
         self._weight_directions = None
@@ -512,6 +531,14 @@ class Dynamics():
     def get_network_weight_names(self):
         """Return '<owner>.<name>' labels of the network weights, in parameter order."""
         return list(self.network_weight_names)
+
+    def get_networks(self):
+        """Return the network of each weights Function (None if unknown), in parameter order.
+
+        Aligned with get_network_weights(); a network's unravel maps its flat weights to layer
+        arrays (TODO-optimization-backends.md section 7.6).
+        """
+        return list(self.networks)
 
     def get_weights_size(self):
         """Return the total number of network weights."""

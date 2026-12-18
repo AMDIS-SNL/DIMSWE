@@ -6,10 +6,11 @@ Results and the plan changes they caused are in `spikes/optimization_backends/RE
 `jax_physics` merged into main (PR #21), and the plan was refreshed against main @ `406cec6`
 (2026-12-18). Phase 1 (rename and extract) is PR #28; Phase 2 (shared pieces) is PR #29, with the
 two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py`) is PR #30, and
-Phase 3c (optax, `dimswe/optimize_optax.py`, with its dedicated CI job) follows it.
-Each Phase 3 backend brings its own CI job with it where it needs one (PyROL, optax), rather
-than waiting for Phase 6, so its tests run from the start. Shampoo now comes from Google Research's
-`scalable_shampoo/optax`, vendored with a float64 patch (§7.6). No backend code yet. Drafted 2026-12-09. This plan replaces
+Phase 3c (optax, `dimswe/optimize_optax.py`, with its dedicated CI job) is PR #31, Phase 3b (PyROL,
+`dimswe/optimize_pyrol.py`, with its CI job) is PR #32, and Phase 3d (Shampoo and SOAP in the optax
+backend, §7.6) is stacked on it. Each Phase 3 backend brings its own CI job with it where it needs
+one (PyROL, optax), rather than waiting for Phase 6, so its tests run from the start. Shampoo comes
+from Google Research's `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). Drafted 2026-12-09. This plan replaces
 [`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
 there was no earlier plan for it.
 
@@ -661,7 +662,8 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
       under x64. So under DIMSWE's x64 the first update fails. The patch replaces every
       `jnp.float32` with `_state_dtype()`, which returns float64 under x64 (float32 otherwise, so
       it is upstream unchanged with x64 off). The vendored copy is produced by
-      `spikes/optimization_backends/patch_shampoo.py` (moved to `dimswe/third_party/` in Phase 3d),
+      `dimswe/third_party/patch_shampoo.py` (adapted in Phase 3d from the spike's copy, which stays as the record;
+      `--fetch` downloads the pinned upstream commit),
       so a later upstream commit is re-vendored by rerunning it. Vendoring also turns upstream's
       absolute `scalable_shampoo.optax.quantization_utils` import into a relative one.
     - It needs `flax` (only `flax.struct`) and `chex`, which go into the extra. It is imported
@@ -673,8 +675,15 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
   - `pyproject.toml`: `optax-precond = ["flax", "chex", "soap-jax @ git+https://github.com/haydn-jones/SOAP_JAX@a7c92f1"]`.
     A direct git reference can't go into a package published on PyPI. If DIMSWE is published, SOAP
     is vendored the same way as Shampoo.
-  - If `soap_jax`, or Shampoo's `flax`/`chex`, doesn't import, that method is missing from
-    `OPTAX_METHODS.known`, and validation names the extra to install.
+  - If `soap_jax`, or Shampoo's `flax`/`chex`, doesn't import, running that method raises an
+    `ImportError` that names the `optax-precond` extra.
+    - **Deviation (Phase 3d):** `shampoo` and `soap` are always in `OPTAX_METHODS.known`, rather
+      than only when their packages import. The method tables are read for validation without
+      importing optional packages (`get_method_table` doesn't require them), so a static table
+      keeps validation cheap and the same on every installation. An error naming the extra is also
+      clearer than "unknown method" for a documented method.
+  - `pyproject.toml` and the optax CI job pin the full commit hash `a7c92f174c49…`, not the short
+    one, so pip never has to resolve an abbreviation.
 - **Weights in their layer shapes.** Kronecker factors need the weight *matrices*. On a flat 1-D
   vector, Shampoo reduces to a diagonal method, and SOAP (with `precondition_1d: false`) to plain
   Adam. So for these two methods, each `weights:<block>` segment of the pytree (§7.2) is unflattened
@@ -717,6 +726,20 @@ optax, and they cost one forward and one adjoint per iteration, like Adam.
     eigenvalue −176 against a largest of 1.7e10), which float64 avoids.
 - **Stopping and result.** As for the other first-order optax methods: projected-gradient `gtol`,
   `stalled` with patience, the best iterate returned.
+- **Compiled step (Phase 3d).** The first-order loop compiles the transformation's `update` and
+  `apply_updates` into one `jax.jit` step, for every first-order method. Op by op, Shampoo's update
+  took about 0.75 s per iteration on the 4×8/8×2 test problem (about 70 times slower than
+  compiled), and SOAP's about the same. Results are unchanged; Phase 0's spike already compiled it.
+- **Tests (Phase 3d, `tests/unit/test_optimize_optax_precond.py`).** Phase 0's Kronecker problem,
+  through the backend, with two coefficients in front of the weights. Measured over 1,000
+  iterations at learning rate 0.01 (relative network loss): Adam 8.5e-2, SOAP 3.4e-4, Shampoo
+  5.4e-11, as in Phase 0. The thresholds are 3e-3 for SOAP and 1e-8 for Shampoo (10× and about
+  200× of margin for platform differences in eigendecompositions and matrix roots), and Adam must
+  stay above 1e-2 so the problem still separates the methods. The tests also check that the
+  coefficients follow Adam's iterates exactly (or the user's partition), the layer shapes and
+  float64 state, the defaults, bounds, the layout errors and the missing-package errors.
+- **Comparison run deferred to Phase 4.** The `compare_optimizers` run on the NN Hamiltonian twin
+  needs the workflow and config support of §8, so it is part of Phase 4.
 - **Cost.** The networks are small (for example `hidden: [32, 32]`), so the factors are at most a few
   32×32 matrices per layer. Optimizer cost stays negligible next to a PDE solve.
 - **Expectations.** Both methods were tuned for stochastic mini-batch training of large models.
@@ -1087,7 +1110,7 @@ comes from Google Research's `scalable_shampoo/optax` with a float64 patch
 | 3a. TAO | §4; quadratic tests | 2 d |
 | 3b. PyROL | §5 (vector on the shared map, bounds, adapter, ParameterList, status test); quadratic tests | 2–3 d |
 | 3c. optax | §7.1–7.5; quadratic tests | 1.5–2 d |
-| 3d. Shampoo and SOAP | §7.6: vendored, patched Shampoo; optional SOAP import; layer-shaped weights; default partition; tests; comparison example | 1–1.5 d |
+| 3d. Shampoo and SOAP | §7.6: vendored, patched Shampoo; optional SOAP import; layer-shaped weights; default partition; tests (the comparison example moved to Phase 4) | 1–1.5 d |
 | 4. Workflows | §8 for all backends; examples; integration matrix | 2 d |
 | 4b. Multi-stage runs | §8.1: `run_minimize_stages`, `restart`, validation, History/result.yaml, example, tests | 1 d |
 | 4c. IC bounds | §8.2: `ic_component_slices`, `ic_bounds`, projection, cellmin report, example, tests | 1 d |

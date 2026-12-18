@@ -279,11 +279,15 @@ class Segment:
             'steady-field' or 'parameters' (unspecified).
         size: number of entries of the full vector on this rank.
         distributed: True if the entries are this rank's share of a distributed vector.
+        unravel: for a network's weights, the function mapping its flat weights to the layer
+            arrays (PointwiseNetwork.unravel), or None; used by optimizers that precondition
+            per weight matrix (optax shampoo and soap, section 7.6).
     """
     name: str
     kind: str
     size: int
     distributed: bool = False
+    unravel: object = dataclasses.field(default=None, compare=False)
 
 
 def _env_flag(name):
@@ -1451,8 +1455,14 @@ class _ODEConstrainedOptimization():
             sizes = [int(np.prod(weights.ufl_shape, dtype=int)) for weights in model.get_network_weights()]
         except AttributeError:
             return [Segment('coeffs', 'coeffs', size, False)]
+        # each network's unravel (flat weights -> layer arrays), where the model knows the network
+        get_networks = getattr(model, 'get_networks', None)
+        networks = list(get_networks()) if callable(get_networks) else []
+        unravels = [getattr(network, 'unravel', None) for network in networks]
+        unravels = unravels if len(unravels) == len(names) else [None] * len(names)
         segments = [Segment('coeffs', 'coeffs', ncoeff, False)] if ncoeff > 0 else []
-        segments += [Segment('weights:' + name, 'weights', n, False) for name, n in zip(names, sizes)]
+        segments += [Segment('weights:' + name, 'weights', n, False, unravel)
+                     for name, n, unravel in zip(names, sizes, unravels)]
         if len(names) != len(sizes) or sum(seg.size for seg in segments) != size:
             return [Segment('coeffs', 'coeffs', size, False)]
         return segments
