@@ -40,7 +40,8 @@ env:
 jobs:
   tests:
     # The suite is split into independent groups that run on separate runners at the same time,
-    # and each group runs its tests in parallel with pytest-xdist (-n auto: one worker per core).
+    # and each group runs its tests in parallel with pytest-xdist (-n logical: one worker per
+    # logical CPU, so 4 on a 4-vCPU runner; -n auto counts physical cores via psutil, giving 2).
     # Every group runs against the Firedrake release and against Firedrake main. The release jobs
     # keep their original names ("tests (unit)", ...), so required status checks still match.
     name: ${{ matrix.firedrake == 'main' && format('tests main ({0})', matrix.group) || format('tests ({0})', matrix.group) }}
@@ -121,7 +122,7 @@ jobs:
         # --dist loadfile keeps each file's tests on one worker, so module-level setup and the
         # per-mesh caches are reused; -rfEs summarizes failures, errors and skips at the end, and
         # --durations=20 lists the slowest tests, so a test that gets expensive shows in the log.
-        pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" -n auto --dist loadfile -rfEs --durations=20
+        pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" -n logical --dist loadfile -rfEs --durations=20
 
   mpi:
     # The parallel smoke tests (marked mpi) need several MPI ranks, which pytest-xdist cannot
