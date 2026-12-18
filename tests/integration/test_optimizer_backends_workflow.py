@@ -222,6 +222,48 @@ def test_ic_field_optax_adam(tswe_truth, tmp_path, monkeypatch):
     assert loss_ratio(result) < 1.0, loss_ratio(result)
 
 
+# --- ic-field with ic_bounds (section 8.2): the bound is active at the optimum -----------------
+
+# the double vortex's depressions reach about h = 680 (truth and guess alike), so h >= 700 cuts
+# them off: the guess is projected, and the constrained optimum has dofs on the bound
+IC_BOUNDS = {"h": [700.0, None]}
+
+
+def check_ic_bounds(result):
+    """The guess was projected, every bounded dof is feasible, and the bound is active."""
+    report = result["ic_bounds"]
+    assert report["projected_dofs"] > 0
+    h = report["variables"]["h"]
+    assert h["min"] >= 700.0 * (1.0 - 1.0e-12), h
+    assert h["dofs_at_lower"] > 0, h
+    assert "cellmin_min" in h and "cellmean_min" in h
+
+
+def test_bounded_ic_field_tao_blmvm_and_scipy_lbfgsb(tswe_truth, tmp_path, monkeypatch):
+    scipy = optimize(monkeypatch, tmp_path / "scipy", tswe_truth, "ic-field", IC_FIELD,
+                     {"gtol": 1.0e-8, "ftol": 1.0e-15, "maxiter": 40}, ic_bounds=IC_BOUNDS)
+    # method: null resolves to TAO's bounded default
+    tao = optimize(monkeypatch, tmp_path / "tao", tswe_truth, "ic-field", IC_FIELD,
+                   {"backend": "tao", "gtol": 1.0e-8, "maxiter": 40}, ic_bounds=IC_BOUNDS)
+    check_backend_result(tao, "tao", "blmvm", hessp=False)
+    for result in (scipy, tao):
+        check_ic_bounds(result)
+        assert loss_ratio(result) < 1.0, loss_ratio(result)
+    # the same constrained problem; the stopping rules differ (max-norm against 2-norm gtol, no
+    # ftol in TAO), so the final losses are compared to within a factor of 10
+    assert 0.1 < tao["final_loss"] / scipy["final_loss"] < 10.0, (scipy["final_loss"], tao["final_loss"])
+
+
+@pytest.mark.pyrol
+def test_bounded_ic_field_pyrol_lbfgs(tswe_truth, tmp_path, monkeypatch):
+    pytest.importorskip("pyrol")
+    result = optimize(monkeypatch, tmp_path, tswe_truth, "ic-field", IC_FIELD,
+                      {"backend": "pyrol", "gtol": 1.0e-8, "maxiter": 40}, ic_bounds=IC_BOUNDS)
+    check_backend_result(result, "pyrol", "lbfgs", hessp=False)
+    check_ic_bounds(result)
+    assert loss_ratio(result) < 1.0, loss_ratio(result)
+
+
 # --- steady: TAO bntr against SciPy trust-constr; PyROL trust-region ---------------------------
 
 

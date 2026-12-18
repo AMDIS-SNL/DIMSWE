@@ -432,11 +432,49 @@ def normalize_parameter_specs(target: str, parameter_specs: dict[str, Any]) -> d
     return normalized
 
 
+# targets that optimize the discrete initial state, and so may take ic_bounds (section 8.2)
+IC_BOUNDS_TARGETS = ("ic-field",)
+
+
+def normalize_ic_bounds(target: str, ic_bounds: Any) -> dict[str, list[float]]:
+    """Normalize the spec's ic_bounds into {state variable: [low, high]} with infinite bounds for null.
+
+    ic_bounds bounds every dof of a state variable of the initial state (section 8.2 of
+    TODO-optimization-backends.md), for example h: [0.0, null]. Only targets that optimize the
+    discrete initial state take it (IC_BOUNDS_TARGETS); ic-params bounds its parameters with
+    parameters.<name>.bounds instead. Whether the names are state variables of the model is
+    checked when the job builds its problem.
+
+    Raises:
+        ValueError: ic_bounds with another target, or an entry that is not [low, high] with
+            low < high.
+    """
+    if not ic_bounds:
+        return {}
+    if target not in IC_BOUNDS_TARGETS:
+        raise ValueError(f"ic_bounds bounds the discrete initial state, so it needs target {' or '.join(IC_BOUNDS_TARGETS)}, "
+                         f"not {target}" + ("; bound ic-params parameters with parameters.<name>.bounds"
+                                            if target == "ic-params" else ""))
+    if not isinstance(ic_bounds, dict):
+        raise ValueError("ic_bounds must map state variables to [low, high]")
+    normalized = {}
+    for name, bounds in ic_bounds.items():
+        if not isinstance(bounds, list) or len(bounds) != 2 or isinstance(bounds[0], bool) or isinstance(bounds[1], bool):
+            raise ValueError(f"ic_bounds.{name} must be [low, high] (null for unbounded)")
+        low = -math.inf if bounds[0] is None else float(bounds[0])
+        high = math.inf if bounds[1] is None else float(bounds[1])
+        if not low < high:
+            raise ValueError(f"ic_bounds.{name} must satisfy low < high, got [{low}, {high}]")
+        normalized[str(name)] = [low, high]
+    return normalized
+
+
 def target_has_bounds(
     target: str,
     use_bounds: bool,
     parameter_specs: dict[str, dict[str, Any]] | None = None,
     default_bounds: dict[str, tuple[float, float]] | None = None,
+    ic_bounds: dict[str, list[float]] | None = None,
 ) -> bool:
     """Return True if an optimization target passes bounds to scipy.
 
@@ -447,7 +485,8 @@ def target_has_bounds(
       PARAMETER_BOUNDS, e.g. subsaturation in [0, 1]). At validation time only the spec bounds are
       known, since the workflow cannot import dimswe without Firedrake; Job.build_problem repeats
       the check with the defaults.
-    - ic-field: never bounded.
+    - ic-field: bounded when use_bounds is true and ic_bounds (per state variable, section 8.2 of
+      TODO-optimization-backends.md) has a finite bound.
     - steady (elliptic coefficients): bounded when use_bounds is true and a free parameter has spec
       bounds; the model's default coefficient bounds are only known to the job, which resolves a
       null method from the problem's actual bounds.
@@ -457,11 +496,14 @@ def target_has_bounds(
         use_bounds: optimizer.use_bounds.
         parameter_specs: normalized spec parameters ({path: {initial, bounds, scale, fixed}}).
         default_bounds: {path: (low, high)} default bounds of the initial condition.
+        ic_bounds: normalized ic_bounds ({state variable: [low, high]}), for ic-field.
     """
     if not use_bounds:
         return False
     if target == "coeffs":
         return True
+    if target == "ic-field":
+        return any(math.isfinite(value) for bounds in (ic_bounds or {}).values() for value in bounds)
     if target not in ("ic-params", "steady"):
         return False
     for path, entry in (parameter_specs or {}).items():
@@ -481,6 +523,7 @@ def bounded_method_message(method: str, target: str, backend: str = "scipy") -> 
     The remedy names the backend's bounded methods (METHOD_TABLES bounded_hint).
     """
     source = ("the model's coefficient bounds" if target == "coeffs"
+              else "ic_bounds" if target == "ic-field"
               else "its parameter bounds" if target == "steady"
               else "its parameter bounds (spec bounds, or the initial condition's defaults such as "
                    "initial-conditions.subsaturation in [0, 1])")
@@ -556,23 +599,26 @@ def check_initial_in_bounds(names: list[str], initial: Any, lb: Any, ub: Any, fr
         root_print(f"  warning: {on_bound} start exactly on a bound and may be unable to move; start strictly inside the bounds")
 
 
-def validate_optimizer_spec(optimizer_spec: dict[str, Any], target: str, parameter_specs: dict[str, dict[str, Any]]) -> None:
+def validate_optimizer_spec(optimizer_spec: dict[str, Any], target: str, parameter_specs: dict[str, dict[str, Any]],
+                            ic_bounds: dict[str, list[float]] | None = None) -> None:
     """Validate the optimizer section of a spec: each stage against its backend (section 8.1).
 
     A job with optimizer.stages validates every resolved stage (validate_stage_spec, with the
-    stage's index in the message); a single-stage job is its own one stage.
+    stage's index in the message); a single-stage job is its own one stage. ic_bounds is the
+    normalized spec ic_bounds (section 8.2), which makes an ic-field target bounded.
     """
     if "stages" not in optimizer_spec:
-        validate_stage_spec(optimizer_spec, target, parameter_specs)
+        validate_stage_spec(optimizer_spec, target, parameter_specs, ic_bounds)
         return
     for k, stage in enumerate(optimizer_spec["stages"]):
         try:
-            validate_stage_spec(stage, target, parameter_specs)
+            validate_stage_spec(stage, target, parameter_specs, ic_bounds)
         except ValueError as exc:
             raise ValueError(f"optimizer.stages[{k}]: {exc}") from exc
 
 
-def validate_stage_spec(optimizer_spec: dict[str, Any], target: str, parameter_specs: dict[str, dict[str, Any]]) -> None:
+def validate_stage_spec(optimizer_spec: dict[str, Any], target: str, parameter_specs: dict[str, dict[str, Any]],
+                        ic_bounds: dict[str, list[float]] | None = None) -> None:
     """Validate one stage's optimizer spec (or a single-stage job's) against its backend's method table.
 
     optimizer_spec must already include the defaults (apply_optimizer_defaults). Raises ValueError
@@ -589,7 +635,7 @@ def validate_stage_spec(optimizer_spec: dict[str, Any], target: str, parameter_s
     use_bounds = optimizer_spec["use_bounds"]
     if not isinstance(use_bounds, bool):
         raise ValueError("optimizer.use_bounds must be true or false")
-    bounded = target_has_bounds(target, use_bounds, parameter_specs)
+    bounded = target_has_bounds(target, use_bounds, parameter_specs, ic_bounds=ic_bounds)
     given = optimizer_spec["method"]
     method = resolve_method(optimizer_spec, bounded)
     if not isinstance(method, str) or normalize_method(table, method) not in table["known"]:
@@ -617,6 +663,8 @@ def validate_stage_spec(optimizer_spec: dict[str, Any], target: str, parameter_s
         bounded_paths = [path for path, entry in parameter_specs.items() if entry.get("bounds") is not None]
         if bounded_paths:
             raise ValueError(f"Parameters {bounded_paths} set bounds, but optimizer.use_bounds is false, so they would be ignored")
+        if ic_bounds:
+            raise ValueError(f"ic_bounds bounds {sorted(ic_bounds)}, but optimizer.use_bounds is false, so it would be ignored")
     if bounded and ignores_bounds(optimizer_spec, method):
         raise ValueError(bounded_method_message(method, target, backend))
 
@@ -794,7 +842,8 @@ def load_spec(path: Path) -> dict[str, Any]:
         for entry in spec["parameters"].values():
             if entry["bounds"] is not None or entry["scale"] is not None or entry["fixed"]:
                 raise ValueError("ic-field parameters only set the initial guess; bounds/scale/fixed are not used")
-    validate_optimizer_spec(spec["optimizer"], target, spec["parameters"])
+    spec["ic_bounds"] = normalize_ic_bounds(target, spec.get("ic_bounds"))
+    validate_optimizer_spec(spec["optimizer"], target, spec["parameters"], spec["ic_bounds"])
     return spec
 
 
@@ -1117,8 +1166,106 @@ class Job:
         self.initial_guess_state = project_initial_state(self.model, guess_parameters, "x0_guess")
         initial = create_flattened_numpy_arr_from_mixed_function(self.initial_guess_state).copy()
         scale = per_variable_scaling(self.model, self.truth_states[0][self.schedule["block_start_indices"][0]][0])
-        problem = self.optimizer.reduced_problem(initial, opt_type="ics", coeffs0=self.coeff, scaling_factors=scale)
+        bounds = None
+        if self.spec.get("ic_bounds") and self.spec["optimizer"]["use_bounds"]:
+            bounds = self.ic_field_bounds(initial.size)
+            initial = self.project_onto_ic_bounds(initial, bounds)
+        problem = self.optimizer.reduced_problem(initial, opt_type="ics", coeffs0=self.coeff, scaling_factors=scale,
+                                                 bounds=bounds)
         return problem, None, resolved
+
+    def ic_field_bounds(self, size: int) -> tuple[Any, Any]:
+        """Return the (lb, ub) arrays of ic_bounds over the ic-field vector (section 8.2).
+
+        Each listed state variable's dofs (dimswe.optimize_common.ic_component_slices) get its
+        bounds, in every data block of the vector; the other variables are unbounded.
+
+        Raises:
+            ValueError: a name in ic_bounds is not a state variable of the model.
+        """
+        import numpy as np
+
+        from dimswe.optimize_common import ic_component_slices
+
+        slices = ic_component_slices(self.model)
+        unknown = sorted(set(self.spec["ic_bounds"]) - set(slices))
+        if unknown:
+            raise ValueError(f"ic_bounds names {unknown}, which are not state variables of the model; "
+                             f"its state variables are {', '.join(slices)}")
+        block_size = max(piece.stop for piece in slices.values()) if slices else 0
+        if block_size == 0 or size % block_size:
+            raise ValueError(f"the ic-field vector ({size} dofs) is not a whole number of states ({block_size} dofs)")
+        lb, ub = np.full(size, -np.inf), np.full(size, np.inf)
+        for start in range(0, size, block_size):
+            for name, (low, high) in self.spec["ic_bounds"].items():
+                piece = slice(start + slices[name].start, start + slices[name].stop)
+                lb[piece], ub[piece] = low, high
+        self.ic_slices = slices
+        return lb, ub
+
+    def project_onto_ic_bounds(self, initial: Any, bounds: tuple[Any, Any]) -> Any:
+        """Project the initial guess onto ic_bounds, and record (and warn about) the dofs moved.
+
+        The number of dofs moved, over all ranks, is kept in ic_bounds_projected_dofs for
+        result.yaml; rank 0 prints a warning when it is not zero.
+        """
+        import numpy as np
+        from mpi4py import MPI
+
+        projected = np.clip(initial, bounds[0], bounds[1])
+        moved = int(np.count_nonzero(projected != initial))
+        self.ic_bounds_projected_dofs = int(self.mesh.comm.allreduce(moved, op=MPI.SUM))
+        if self.ic_bounds_projected_dofs:
+            root_print(f"  warning: the initial guess lies outside ic_bounds at {self.ic_bounds_projected_dofs} dof(s); "
+                       "they were projected onto the bounds")
+        return projected
+
+    def ic_bounds_report(self, state: Any, x_opt: Any) -> dict[str, Any]:
+        """Describe the optimal initial state against ic_bounds, per bounded state variable.
+
+        For every bounded variable: the global min and max of its dofs, how many dofs lie on the
+        lower and upper bound (to a relative 1e-12, the round-off of the scaling), and, for densities, the domain minima of <dens>_cellmean and (on
+        box cells) <dens>_cellmin (dimswe.positivity). A dof bound bounds the field pointwise only
+        where the basis is nonnegative (P0, P1/Q1, Bernstein); with higher-order nodal spaces the
+        field can dip below a lower bound between dofs, which the cellmin shows.
+        """
+        import numpy as np
+        from mpi4py import MPI
+
+        from dimswe.positivity import CellPositivity
+
+        comm = self.mesh.comm
+        report: dict[str, Any] = {}
+        x_opt = np.asarray(x_opt, dtype=float)
+        block_size = max(piece.stop for piece in self.ic_slices.values())
+        for name, (low, high) in self.spec["ic_bounds"].items():
+            values = np.concatenate([x_opt[start + self.ic_slices[name].start:start + self.ic_slices[name].stop]
+                                     for start in range(0, x_opt.size, block_size)])
+            report[name] = {
+                "bounds": [low, high],
+                "min": comm.allreduce(float(values.min()) if values.size else np.inf, op=MPI.MIN),
+                "max": comm.allreduce(float(values.max()) if values.size else -np.inf, op=MPI.MAX),
+                # on a bound up to round-off: the optimizer's scaled variable z = x / scale is on
+                # the bound exactly, and x = z * scale need not reproduce it to the last bit
+                "dofs_at_lower": int(comm.allreduce(int(np.count_nonzero(np.abs(values - low) <= 1e-12 * max(1.0, abs(low)))),
+                                                    op=MPI.SUM)) if math.isfinite(low) else 0,
+                "dofs_at_upper": int(comm.allreduce(int(np.count_nonzero(np.abs(values - high) <= 1e-12 * max(1.0, abs(high)))),
+                                                    op=MPI.SUM)) if math.isfinite(high) else 0,
+            }
+        # the model's variable set (workflow models are built without statistics objects)
+        dynamics = getattr(self.model, "dynamics", None)
+        variableset = getattr(dynamics, "vars", None) or getattr(dynamics, "variableset", None)
+        densities = [name for name in self.spec["ic_bounds"] if name in getattr(variableset, "density_names", [])]
+        if densities:
+            positivity = CellPositivity(self.model.spaces, variableset, densities, self.model.spaces.dx)
+            _, x_sub, _ = state
+            positivity.create(x_sub)
+            positivity.compute()
+            for statistic, value in positivity.domain_extrema().items():
+                density = statistic.split("_cell", 1)[0]
+                if statistic.endswith("_min"):
+                    report[density][statistic[len(density) + 1:]] = float(value)
+        return report
 
 
     def append_network_weights(self, initial: Any, lb: Any, ub: Any, scale: Any, free: Any) -> tuple:
@@ -1439,11 +1586,14 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         from workflows.opt_helpers import OPTIMAL_IC_NAME, save_state
 
         summary["initial_guess_parameters"] = {name: resolved[name]["initial"] for name in resolved}
-        x0_opt, _, _ = state.model.get_x_var(OPTIMAL_IC_NAME)
+        x0_opt, x0_opt_sub, _ = state.model.get_x_var(OPTIMAL_IC_NAME)
         set_mixed_function_from_flattened_array(x0_opt, x_opt)
         save_state(job_dir / "optimal_ic.h5", state.mesh, x0_opt, OPTIMAL_IC_NAME)
         save_state(job_dir / "initial_guess_ic.h5", state.mesh, state.initial_guess_state, OPTIMAL_IC_NAME)
         summary["optimal_ic"] = str(job_dir / "optimal_ic.h5")
+        if getattr(state, "ic_slices", None) is not None:
+            summary["ic_bounds"] = {"projected_dofs": state.ic_bounds_projected_dofs,
+                                    "variables": state.ic_bounds_report((x0_opt, x0_opt_sub, None), x_opt)}
         summary["initial_guess_ic"] = str(job_dir / "initial_guess_ic.h5")
         initial_parameters = deep_copy_parameters(state.parameters)
         for name in resolved:

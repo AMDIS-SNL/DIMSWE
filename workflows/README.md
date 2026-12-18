@@ -474,6 +474,20 @@ Default bounds of `ic-params` parameters come from the initial condition (`PARAM
 
 Other parameters (positions, offsets, amplitudes) have no default bounds. Spec `bounds` must lie inside the defaults and replace them. `examples/optimize_ic_params_subsaturation.cfg` recovers the initial saturation from `examples/truth_subsaturation_sweep.cfg` with bounds `[0, 0.05]`.
 
+`ic-field` takes bounds per state variable with the top-level `ic_bounds` key, for example a nonnegative depth:
+
+```yaml
+target: ic-field
+ic_bounds:                  # [lower, upper] on every dof of the variable; null = unbounded
+  h:  [0.0, null]
+```
+
+- The names must be state variables of the model (checked when the job builds its problem); the other variables are unbounded. `ic-params` bounds its parameters with `parameters.<name>.bounds` instead, so `ic_bounds` is only allowed with `ic-field`.
+- With `ic_bounds`, the target is bounded, and the usual method rules apply: SciPy `L-BFGS-B` or `trust-constr` (serial), TAO's bounded types (`blmvm`, `bnls`, `bntr`, ...) and PyROL `lbfgs`/`trust-region` (any rank count), optax's first-order methods (by projection). `method: null` picks the bounded default (TAO `blmvm`). Unbounded methods are rejected, as is `use_bounds: false`.
+- An initial guess outside the bounds is projected onto them, with a warning giving the number of dofs moved (`ic_bounds.projected_dofs` in `result.yaml`).
+- **What a dof bound guarantees.** The bounds act on dofs. That bounds the field pointwise only where the basis is nonnegative: P0, P1/Q1 Lagrange, and Bernstein coefficients. A higher-order nodal field can dip below a lower bound between its dofs. `result.yaml`'s `ic_bounds.variables.<name>` reports each bounded variable's dof `min`/`max`, how many dofs lie on each bound, and for densities the domain minima of the `<dens>_cellmean` and (on box cells) `<dens>_cellmin` diagnostics, so such a dip shows up.
+- Example: `examples/optimize_ic_field_tao_bounded.cfg` (TAO `blmvm`, `h >= 0`, on 4 ranks).
+
 For `ic-field`, the optimization vector is each rank's share of the dofs. TAO and PyROL work on that distributed vector; with SciPy or optax the script refuses to run on more than one rank. The scaling is per variable (each dof divided by the largest magnitude of its variable in the truth).
 
 ### Loss functions
