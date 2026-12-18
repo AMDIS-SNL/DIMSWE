@@ -94,15 +94,17 @@ def case_parameters(result: dict[str, Any], case: str, truth_parameters: dict[st
     from workflows.learned import parameters_for_case
 
     parameters = parameters_for_case(truth_parameters, result, case)
-    if result["target"] in ("coeffs", "ic-params"):
+    if result["target"] in ("coeffs", "ic-params", "coeffs+ic-field"):
         for name, entry in result["parameters"].items():
             value = entry["optimal"] if case == "optimal" else entry["initial"]
             set_by_dotted_path(parameters, name, value)
             section = name.split(".")[0]
-            if result["target"] == "coeffs":
+            if result["target"] in ("coeffs", "coeffs+ic-field"):
                 # validation runs use plain parameters, not coefficients
                 parameters[section]["treat_as_coeffs"] = False
-    elif case == "initial-guess":
+    if result["target"] in ("ic-field", "coeffs+ic-field") and case == "initial-guess":
+        # the state itself comes from initial_guess_ic.h5 (initial_state_setter); the parameters
+        # that seeded it are set too, so the run's cfg describes the guess
         for name, value in result["initial_guess_parameters"].items():
             set_by_dotted_path(parameters, name, value)
     return parameters
@@ -257,8 +259,12 @@ def field_groups(model: Any, compared: list[str]) -> dict[str, list[str]]:
 
 
 def initial_state_setter(result: dict[str, Any], case: str, job_dir: Path) -> Any:
-    """Return a run_model initial_state callback for ic-field jobs, or None."""
-    if result["target"] != "ic-field":
+    """Return a run_model initial_state callback for jobs that optimize the initial state, or None.
+
+    ic-field and coeffs+ic-field jobs start their validation runs from optimal_ic.h5 (or, for
+    the initial-guess case, initial_guess_ic.h5).
+    """
+    if result["target"] not in ("ic-field", "coeffs+ic-field"):
         return None
     from workflows.opt_helpers import OPTIMAL_IC_NAME, load_state_into
 

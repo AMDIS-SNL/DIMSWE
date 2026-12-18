@@ -990,6 +990,18 @@ order of §3.2. It is the main parallel use case for TAO and PyROL.
 - **Example:** `optimize_nn_hamiltonian_ic_field_tao.cfg`, the NN Hamiltonian teacher twin with a
   perturbed initial state, TAO `blmvm`, run with `bash workflows/optimize_params.sh 4 ...`.
 
+**As implemented (Phase 4d).**
+- `Job.build_problem` is split into `coefficient_arrays` and `ic_field_arrays`, shared by `coeffs`,
+  `ic-field` and the new target; `History` takes `state_size` (the state dofs after the
+  parameters, not recorded), and `initial_gradient_report` gives `segment_gradient_norms` for every
+  problem with more than one segment.
+- `truth.mode: joint` stays `coeffs`-only: an initial state belongs to one truth run, so the
+  example runs per truth run.
+- Integration tests: the double-vortex twin with the hyperviscosity coefficient and the state
+  (SciPy L-BFGS-B, TAO `blmvm`, PyROL `lbfgs`), validated with `validate.py`, and the
+  learned-Hamiltonian twin with weights, `residual_scale` and the state (TAO `blmvm`). The MPI rows
+  (TAO and PyROL on 2 ranks against a serial SciPy reference) are Phase 6's.
+
 ### 8.4 Steady Tikhonov term: L2 norm on DG0 fields (part of Phase 4)
 Today the steady regularization is `0.5 · regularization · ‖m − m_ref‖²` over the raw dof vector
 (`SteadyStateConstrainedOptimization._regularization_value`, `optimize.py:1594-1599`, with matching

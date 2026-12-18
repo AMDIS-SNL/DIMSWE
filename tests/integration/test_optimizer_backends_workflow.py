@@ -23,6 +23,7 @@ pytest.importorskip("firedrake")
 
 from tests.workflow_runs import (make_elliptic_truth_run, make_learned_truth_run, make_tswe_truth_run,  # noqa: E402
                                  run_optimization)
+from workflows.common import load_yaml  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
@@ -258,6 +259,49 @@ def test_bounded_ic_field_pyrol_lbfgs(tswe_truth, tmp_path, monkeypatch):
     assert loss_ratio(result) < 1.0, loss_ratio(result)
 
 
+# --- coeffs+ic-field (section 8.3): the coefficient and the initial state together -------------
+
+COMBINED = {"hyperviscosity.c0": {"initial": 0.05, "bounds": [0.01, 0.2]}, "hyperviscosity.s": {"fixed": True},
+            **IC_FIELD}
+
+
+def test_combined_target_tao_blmvm_and_scipy_lbfgsb_then_validate(tswe_truth, tmp_path, monkeypatch):
+    from tests.workflow_runs import run_workflow_main
+    from workflows import validate
+
+    scipy = optimize(monkeypatch, tmp_path / "scipy", tswe_truth, "coeffs+ic-field", COMBINED,
+                     {"gtol": 1.0e-8, "ftol": 1.0e-15, "maxiter": 40})
+    tao = optimize(monkeypatch, tmp_path / "tao", tswe_truth, "coeffs+ic-field", COMBINED,
+                   {"backend": "tao", "gtol": 1.0e-8, "maxiter": 40})
+    check_backend_result(tao, "tao", "blmvm", hessp=False)
+    for result in (scipy, tao):
+        assert loss_ratio(result) < 1.0, loss_ratio(result)
+        # the coefficient moved, and both parts of the vector have a gradient at the start
+        c0 = result["parameters"]["hyperviscosity.c0"]
+        assert c0["optimal"] != c0["initial"] and set(result["parameters"]) >= {"hyperviscosity.c0"}
+        norms = result["initial_gradient"]["segment_gradient_norms"]
+        assert set(norms) == {"coeffs", "ic:0"} and norms["coeffs"] > 0 and norms["ic:0"] > 0
+        assert result["initial_guess_parameters"] == {"initial-conditions.ox": 0.11, "initial-conditions.oy": 0.095}
+    job_dir = tmp_path / "tao" / "opt" / "opt" / "truth__trajectory-1"
+    for name in ("optimal_ic.h5", "initial_guess_ic.h5", "optimal.cfg", "history.csv"):
+        assert (job_dir / name).exists(), name
+    # validate.py reruns the optimal model (coefficient and initial state) and the initial guess;
+    # the optimum is closer to the truth over the training window
+    run_workflow_main(monkeypatch, validate, job_dir)
+    errors = {case: load_yaml(job_dir / "validation" / case / "errors-summary.yaml")["errors"]
+              for case in ("optimal", "initial-guess")}
+    assert errors["optimal"]["h__rel_l2"]["final"] < errors["initial-guess"]["h__rel_l2"]["final"], errors
+
+
+@pytest.mark.pyrol
+def test_combined_target_pyrol_lbfgs(tswe_truth, tmp_path, monkeypatch):
+    pytest.importorskip("pyrol")
+    result = optimize(monkeypatch, tmp_path, tswe_truth, "coeffs+ic-field", COMBINED,
+                      {"backend": "pyrol", "gtol": 1.0e-8, "maxiter": 40})
+    check_backend_result(result, "pyrol", "lbfgs", hessp=False)
+    assert loss_ratio(result) < 1.0, loss_ratio(result)
+
+
 # --- steady: TAO bntr against SciPy trust-constr; PyROL trust-region ---------------------------
 
 
@@ -430,3 +474,19 @@ def test_nn_weights_adam_then_bntr_stages(learned_truth, tmp_path, monkeypatch):
     # the last stage's weights are the optimal ones
     final = np.load(stages[-1]["weights_files"]["neural_hamiltonian"])["theta"]
     np.testing.assert_array_equal(final, np.load(result["networks"]["neural_hamiltonian"]["optimal_weights_file"])["theta"])
+
+
+@pytest.mark.jax
+@needs_learned_components
+def test_nn_weights_coefficient_and_initial_state_tao_blmvm(learned_truth, tmp_path, monkeypatch):
+    """The teacher twin with a perturbed initial state (section 8.3): weights, coefficient and state."""
+    parameters = {**NN_WITH_COEFFICIENT, "initial-conditions.ox": {"initial": 0.11}}
+    result = optimize(monkeypatch, tmp_path, learned_truth, "coeffs+ic-field", parameters,
+                      {"backend": "tao", "gtol": 1.0e-10, "maxiter": 5},
+                      window={"start_index": 0, "num_steps": NN_STEPS}, **NN_SPEC)
+    check_backend_result(result, "tao", "blmvm", hessp=False)
+    check_network_trained(result)
+    assert result["parameters"]["neural_hamiltonian.residual_scale"]["optimal"] != 1.5e-3
+    norms = result["initial_gradient"]["segment_gradient_norms"]
+    assert set(norms) == {"coeffs", "weights:neural_hamiltonian.weights", "ic:0"} and min(norms.values()) > 0
+    assert (tmp_path / "opt" / "opt" / "truth__trajectory-1" / "optimal_ic.h5").exists()

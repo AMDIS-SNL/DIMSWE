@@ -206,7 +206,7 @@ BACKEND_SECTION_DEFAULTS: dict[str, dict[str, Any]] = {
 # named after their coefficient (kappa, mu, c), so any label is accepted there, and dimswe checks
 # that it matches a segment when the job runs.
 PARTITION_KINDS = {"coeffs": ("coeffs", "weights"), "ic-params": ("ic-params",), "ic-field": ("ic",),
-                   "steady": ("steady-R", "steady-field")}
+                   "coeffs+ic-field": ("coeffs", "weights", "ic"), "steady": ("steady-R", "steady-field")}
 
 # The SciPy tables under their previous names (other code and tests read them)
 KNOWN_METHODS = METHOD_TABLES["scipy"]["known"]
@@ -433,7 +433,7 @@ def normalize_parameter_specs(target: str, parameter_specs: dict[str, Any]) -> d
 
 
 # targets that optimize the discrete initial state, and so may take ic_bounds (section 8.2)
-IC_BOUNDS_TARGETS = ("ic-field",)
+IC_BOUNDS_TARGETS = ("ic-field", "coeffs+ic-field")
 
 
 def normalize_ic_bounds(target: str, ic_bounds: Any) -> dict[str, list[float]]:
@@ -478,8 +478,8 @@ def target_has_bounds(
 ) -> bool:
     """Return True if an optimization target passes bounds to scipy.
 
-    - coeffs: always bounded (the model's coefficient bounds, possibly narrowed per parameter)
-      unless use_bounds is false.
+    - coeffs and coeffs+ic-field: always bounded (the model's coefficient bounds, possibly narrowed
+      per parameter) unless use_bounds is false.
     - ic-params: bounded when use_bounds is true and a free parameter has a finite bound, from
       its spec bounds or, when the spec sets none, from default_bounds (the initial condition's
       PARAMETER_BOUNDS, e.g. subsaturation in [0, 1]). At validation time only the spec bounds are
@@ -500,7 +500,7 @@ def target_has_bounds(
     """
     if not use_bounds:
         return False
-    if target == "coeffs":
+    if target in ("coeffs", "coeffs+ic-field"):
         return True
     if target == "ic-field":
         return any(math.isfinite(value) for bounds in (ic_bounds or {}).values() for value in bounds)
@@ -522,7 +522,7 @@ def bounded_method_message(method: str, target: str, backend: str = "scipy") -> 
 
     The remedy names the backend's bounded methods (METHOD_TABLES bounded_hint).
     """
-    source = ("the model's coefficient bounds" if target == "coeffs"
+    source = ("the model's coefficient bounds" if target in ("coeffs", "coeffs+ic-field")
               else "ic_bounds" if target == "ic-field"
               else "its parameter bounds" if target == "steady"
               else "its parameter bounds (spec bounds, or the initial condition's defaults such as "
@@ -813,7 +813,7 @@ def load_spec(path: Path) -> dict[str, Any]:
     if "window" not in spec or "num_steps" not in spec["window"]:
         raise ValueError("window.num_steps is required")
     spec["window"].setdefault("start_index", 0)
-    if target in ("ic-field", "ic-params") and spec["window"]["start_index"] != 0:
+    if target in ("ic-field", "ic-params", "coeffs+ic-field") and spec["window"]["start_index"] != 0:
         raise ValueError("Initial-condition targets must use window.start_index 0")
     spec["parameters"] = normalize_parameter_specs(target, spec.get("parameters"))
     from workflows.learned import normalize_model_changes, normalize_network_specs
@@ -822,26 +822,36 @@ def load_spec(path: Path) -> dict[str, Any]:
     spec["networks"] = normalize_network_specs(spec.get("networks"))
     # the coeffs target can train network weights alone; whether the model has any is only known
     # from the truth cfg, so check_spec_against_truth checks that something is free
-    learned = target == "coeffs" and bool(spec["model_changes"]["blocks"] or spec["networks"]
-                                          or spec["model_changes"]["overrides"])
+    learned = target in ("coeffs", "coeffs+ic-field") and bool(spec["model_changes"]["blocks"] or spec["networks"]
+                                                              or spec["model_changes"]["overrides"])
+    coefficient_entries = {path: entry for path, entry in spec["parameters"].items()
+                           if not path.startswith("initial-conditions.")}
 
     if target in ("coeffs", "ic-params") and not spec["parameters"] and not learned:
         raise ValueError(f"Target '{target}' needs a parameters section")
     if (target in ("coeffs", "ic-params") and spec["parameters"] and not learned
             and all(entry["fixed"] for entry in spec["parameters"].values())):
         raise ValueError("At least one parameter must be free")
+    # coeffs+ic-field optimizes coefficients or network weights next to the state; whether the
+    # model has networks is only known from the truth cfg (check_spec_against_truth)
+    if (target == "coeffs+ic-field" and not learned
+            and not any(not entry["fixed"] for entry in coefficient_entries.values())):
+        raise ValueError("Target 'coeffs+ic-field' needs a free coefficient or a trained network; "
+                         "to optimize the initial state alone use target ic-field")
     # parameter kinds are checked against each truth cfg in check_spec_against_truth
     for parameter_path in spec["parameters"]:
         if not parameter_path.count(".") == 1:
             raise ValueError(f"Parameter '{parameter_path}' must be a two-level dotted path")
         if target == "coeffs" and parameter_path.startswith("initial-conditions."):
             raise ValueError("Initial-condition parameters cannot be optimized with the coeffs target")
-        if target != "coeffs" and not parameter_path.startswith("initial-conditions."):
+        if target in ("ic-field", "ic-params") and not parameter_path.startswith("initial-conditions."):
             raise ValueError(f"Target '{target}' parameters must be initial-condition parameters")
-    if target == "ic-field":
-        for entry in spec["parameters"].values():
-            if entry["bounds"] is not None or entry["scale"] is not None or entry["fixed"]:
-                raise ValueError("ic-field parameters only set the initial guess; bounds/scale/fixed are not used")
+    if target in ("ic-field", "coeffs+ic-field"):
+        for path, entry in spec["parameters"].items():
+            if path.startswith("initial-conditions.") and (entry["bounds"] is not None or entry["scale"] is not None
+                                                           or entry["fixed"]):
+                raise ValueError(f"{target} initial-condition parameters only set the initial guess; "
+                                 f"bounds/scale/fixed are not used ('{path}')")
     spec["ic_bounds"] = normalize_ic_bounds(target, spec.get("ic_bounds"))
     validate_optimizer_spec(spec["optimizer"], target, spec["parameters"], spec["ic_bounds"])
     return spec
@@ -874,19 +884,22 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
     effective = deep_copy_parameters(model_parameters)
     for path, value in spec["overrides"].items():
         set_by_dotted_path(effective, path, value)
-    expected = "coeff" if spec["target"] == "coeffs" else "ic"
     for path in paths:
         kind = classify_parameter(path, model_parameters)
+        # coeffs+ic-field takes both: coefficients, and initial-condition parameters seeding the guess
+        expected = ("coeff" if spec["target"] == "coeffs" else "ic" if spec["target"] != "coeffs+ic-field"
+                    else "ic" if path.startswith("initial-conditions.") else "coeff")
         if kind != expected:
             raise ValueError(f"'{path}' is a '{kind}' parameter, but target '{spec['target']}' needs '{expected}'")
-        if spec["target"] == "coeffs":
+        if expected == "coeff":
             section = path.split(".")[0]
             if section not in coefficient_sections(effective):
                 raise ValueError(f"Coefficient '{path}' belongs to inactive forcing term '{section}'")
     networks = resolve_networks(spec, effective)
     check_learned_optimizer(spec["optimizer"], effective)
-    if spec["target"] == "coeffs":
-        free_coefficients = [path for path, entry in spec["parameters"].items() if not entry["fixed"]]
+    if spec["target"] in ("coeffs", "coeffs+ic-field"):
+        free_coefficients = [path for path, entry in spec["parameters"].items()
+                             if not entry["fixed"] and not path.startswith("initial-conditions.")]
         free_networks = [block for block, entry in networks.items() if entry["free"]]
         if not free_coefficients and not free_networks:
             raise ValueError("At least one parameter or network must be free")
@@ -984,13 +997,17 @@ class History:
     weights. Each network then gets the columns <block>.weights_norm and <block>.weights_change
     (||theta|| and ||theta - theta0||) instead of one column per weight. In a multi-stage job
     (dimswe.optimize_common.run_minimize_stages calls set_stage), a last column stage holds the
-    stage index; iteration numbers continue across stages.
+    stage index; iteration numbers continue across stages. state_size counts the initial-state
+    dofs that follow the parameters in a coeffs+ic-field vector (this rank's); they are not recorded.
     """
 
-    def __init__(self, names: list[str] | None, problem: Any = None, networks: list[tuple] | None = None):
+    def __init__(self, names: list[str] | None, problem: Any = None, networks: list[tuple] | None = None,
+                 state_size: int = 0):
         self.names = names
         self.problem = problem
         self.networks = networks or []
+        # rank-local initial-state dofs after the parameters (coeffs+ic-field), not recorded
+        self.state_size = state_size
         self.rows: list[dict[str, Any]] = []
         # the current stage of a multi-stage job (set_stage); None for a single-stage job
         self.stage: int | None = None
@@ -1007,7 +1024,7 @@ class History:
         }
         if self.names is not None:
             # the weights of trained networks follow the named coefficients
-            expected = len(self.names) + sum(stop - start for _, start, stop, _ in self.networks)
+            expected = len(self.names) + sum(stop - start for _, start, stop, _ in self.networks) + self.state_size
             if len(x_full) != expected:
                 raise ValueError(f"History expected {expected} parameter values, got {len(x_full)}")
             for name, value in zip(self.names, x_full[:len(self.names)], strict=True):
@@ -1058,8 +1075,9 @@ class Job:
         parameters = apply_model_changes(self.truth_parameters, spec.get("model_changes"))
         for path, value in spec["overrides"].items():
             set_by_dotted_path(parameters, path, value)
-        if self.target == "coeffs":
-            enable_coefficients(parameters, list(spec["parameters"]))
+        if self.target in ("coeffs", "coeffs+ic-field"):
+            enable_coefficients(parameters, [path for path in spec["parameters"]
+                                             if not path.startswith("initial-conditions.")])
         self.parameters = parameters
         self.networks = resolve_networks(spec, parameters)
         # filled by build_problem for models with network weights
@@ -1092,46 +1110,25 @@ class Job:
         self.optimizer.verbose = False
 
     def build_problem(self) -> tuple[Any, list[str] | None, dict[str, Any]]:
-        """Build the ReducedProblem, the parameter names, and the resolved parameter values."""
+        """Build the ReducedProblem, the parameter names, and the resolved parameter values.
+
+        - coeffs: the coefficients and network weights (coefficient_arrays);
+        - ic-params: the initial condition's parameters, through a ParametricInitialCondition;
+        - ic-field: the discrete initial state (ic_field_arrays);
+        - coeffs+ic-field: [coefficients, network weights, initial state] (section 8.3 of
+          TODO-optimization-backends.md), the driver's opt_type 'coeffs+ics'.
+
+        The names are the coefficient (or ic-params parameter) names, None for ic-field; the
+        initial-condition parameters seeding an ic-field guess are kept in ic_guess_resolved.
+        """
         import numpy as np
 
         if self.target == "coeffs":
-            from workflows.opt_helpers import coefficient_paths
-
-            names = coefficient_paths(self.model)
-            resolved = resolve_parameter_values(self.spec, self.parameters, names)
-            initial = np.array([resolved[name]["initial"] for name in names], dtype=float)
-            model_lb, model_ub = self.model.get_coeff_bounds()
-            lb = np.array(model_lb, dtype=float)
-            ub = np.array(model_ub, dtype=float)
-            for k, name in enumerate(names):
-                if resolved[name]["bounds"] is not None:
-                    lb[k], ub[k] = resolved[name]["bounds"]
-            # dtype: a model whose only parameters are network weights has no named coefficients
-            free = np.array([resolved[name]["free"] for name in names], dtype=bool)
-            # with optimizer.use_bounds false the bounds are never passed to scipy, so the start
-            # point need not lie inside them
-            if self.spec["optimizer"]["use_bounds"]:
-                check_initial_in_bounds(names, initial, lb, ub, free)
-            # fixed coefficients are excluded by free_mask, so their bounds must just contain them
-            lb[~free] = np.minimum(lb[~free], initial[~free])
-            ub[~free] = np.maximum(ub[~free], initial[~free])
-            scale = np.array([
-                resolved[name]["scale"] if resolved[name]["scale"] is not None else (abs(resolved[name]["initial"]) or 1.0)
-                for name in names
-            ], dtype=float)
-            weight_mask = np.zeros(len(names), dtype=bool)
-            if self.model.has_network_weights():
-                initial, lb, ub, scale, free, weight_mask = self.append_network_weights(
-                    initial, lb, ub, scale, free)
+            names, resolved, initial, lb, ub, scale, free, weight_mask = self.coefficient_arrays()
             problem = self.optimizer.reduced_problem(
                 initial, opt_type="coeffs", bounds=(lb, ub), scaling_factors=scale, free_mask=free
             )
-            if weight_mask.any():
-                from workflows.learned import add_weight_decay
-
-                add_weight_decay(problem, weight_mask, initial[weight_mask],
-                                 float(self.spec["optimizer"]["weight_decay"]))
+            self.add_weight_decay(problem, weight_mask, initial)
             return problem, names, resolved
 
         if self.target == "ic-params":
@@ -1154,14 +1151,88 @@ class Job:
             )
             return problem, names, resolved
 
-        # ic-field: the initial guess is the analytic IC with perturbed parameter values
+        ic_initial, ic_scale, ic_bounds = self.ic_field_arrays()
+        if self.target == "ic-field":
+            problem = self.optimizer.reduced_problem(ic_initial, opt_type="ics", coeffs0=self.coeff,
+                                                     scaling_factors=ic_scale, bounds=ic_bounds)
+            return problem, None, self.ic_guess_resolved
+
+        # coeffs+ic-field: [coefficients, network weights, initial state]; the state is free, and
+        # unbounded unless ic_bounds says otherwise
+        names, resolved, initial, lb, ub, scale, free, weight_mask = self.coefficient_arrays()
+        self.parameter_size = initial.size
+        if ic_bounds is None:
+            ic_bounds = (np.full(ic_initial.size, -np.inf), np.full(ic_initial.size, np.inf))
+        initial = np.concatenate([initial, ic_initial])
+        problem = self.optimizer.reduced_problem(
+            initial, opt_type="coeffs+ics",
+            bounds=(np.concatenate([lb, ic_bounds[0]]), np.concatenate([ub, ic_bounds[1]])),
+            scaling_factors=np.concatenate([scale, ic_scale]),
+            free_mask=np.concatenate([free, np.ones(ic_initial.size, dtype=bool)]),
+        )
+        self.add_weight_decay(problem, np.concatenate([weight_mask, np.zeros(ic_initial.size, dtype=bool)]), initial)
+        return problem, names, resolved
+
+    def coefficient_arrays(self) -> tuple:
+        """Return the coefficient part of the problem: (names, resolved, initial, lb, ub, scale, free, weight_mask).
+
+        The coefficients are the model's (coefficient_paths), with spec values, bounds and
+        scales; the network weights follow them (append_network_weights). weight_mask marks the
+        trained weights, for weight decay.
+        """
+        import numpy as np
+
+        from workflows.opt_helpers import coefficient_paths
+
+        names = coefficient_paths(self.model)
+        resolved = resolve_parameter_values(self.spec, self.parameters, names)
+        initial = np.array([resolved[name]["initial"] for name in names], dtype=float)
+        model_lb, model_ub = self.model.get_coeff_bounds()
+        lb = np.array(model_lb, dtype=float)
+        ub = np.array(model_ub, dtype=float)
+        for k, name in enumerate(names):
+            if resolved[name]["bounds"] is not None:
+                lb[k], ub[k] = resolved[name]["bounds"]
+        # dtype: a model whose only parameters are network weights has no named coefficients
+        free = np.array([resolved[name]["free"] for name in names], dtype=bool)
+        # with optimizer.use_bounds false the bounds are never passed to scipy, so the start
+        # point need not lie inside them
+        if self.spec["optimizer"]["use_bounds"]:
+            check_initial_in_bounds(names, initial, lb, ub, free)
+        # fixed coefficients are excluded by free_mask, so their bounds must just contain them
+        lb[~free] = np.minimum(lb[~free], initial[~free])
+        ub[~free] = np.maximum(ub[~free], initial[~free])
+        scale = np.array([
+            resolved[name]["scale"] if resolved[name]["scale"] is not None else (abs(resolved[name]["initial"]) or 1.0)
+            for name in names
+        ], dtype=float)
+        weight_mask = np.zeros(len(names), dtype=bool)
+        if self.model.has_network_weights():
+            initial, lb, ub, scale, free, weight_mask = self.append_network_weights(
+                initial, lb, ub, scale, free)
+        return names, resolved, initial, lb, ub, scale, free, weight_mask
+
+    def add_weight_decay(self, problem: Any, weight_mask: Any, initial: Any) -> None:
+        """Add optimizer.weight_decay on the trained network weights (no-op without any)."""
+        if weight_mask.any():
+            from workflows.learned import add_weight_decay
+
+            add_weight_decay(problem, weight_mask, initial[weight_mask], float(self.spec["optimizer"]["weight_decay"]))
+
+    def ic_field_arrays(self) -> tuple:
+        """Return the initial-state part of the problem: (initial, scale, bounds or None).
+
+        The guess is the analytic initial condition with the spec's initial-condition parameter
+        values (kept in ic_guess_resolved), projected onto ic_bounds when the spec sets them; the
+        scaling is per state variable (each dof divided by its variable's largest truth magnitude).
+        """
         from dimswe.numpy_helpers import create_flattened_numpy_arr_from_mixed_function
         from workflows.opt_helpers import parameters_with_values, per_variable_scaling, project_initial_state
 
-        names = list(self.spec["parameters"])
-        resolved = resolve_parameter_values(self.spec, self.parameters, names)
+        names = [path for path in self.spec["parameters"] if path.startswith("initial-conditions.")]
+        self.ic_guess_resolved = resolve_parameter_values(self.spec, self.parameters, names)
         guess_parameters = parameters_with_values(
-            self.parameters, {name: resolved[name]["initial"] for name in names}
+            self.parameters, {name: self.ic_guess_resolved[name]["initial"] for name in names}
         )
         self.initial_guess_state = project_initial_state(self.model, guess_parameters, "x0_guess")
         initial = create_flattened_numpy_arr_from_mixed_function(self.initial_guess_state).copy()
@@ -1170,9 +1241,7 @@ class Job:
         if self.spec.get("ic_bounds") and self.spec["optimizer"]["use_bounds"]:
             bounds = self.ic_field_bounds(initial.size)
             initial = self.project_onto_ic_bounds(initial, bounds)
-        problem = self.optimizer.reduced_problem(initial, opt_type="ics", coeffs0=self.coeff, scaling_factors=scale,
-                                                 bounds=bounds)
-        return problem, None, resolved
+        return initial, scale, bounds
 
     def ic_field_bounds(self, size: int) -> tuple[Any, Any]:
         """Return the (lb, ub) arrays of ic_bounds over the ic-field vector (section 8.2).
@@ -1363,7 +1432,9 @@ def initial_gradient_report(problem: Any, names: list[str] | None, networks: lis
     Gradient components are in the scaled optimizer variables (value / scale). grad_norm (2-norm)
     and grad_max (max-norm) are taken over the whole vector, on every rank, when it is distributed
     (ReducedProblem.global_norm / global_max_abs). Trained networks (History's networks entries)
-    are reported by the norm of their gradient part.
+    are reported by the norm of their gradient part, and a problem with several segments by each
+    segment's global 2-norm (segment_gradient_norms; for coeffs+ic-field the coefficients, each
+    network and the initial state).
     """
     import numpy as np
 
@@ -1385,11 +1456,18 @@ def initial_gradient_report(problem: Any, names: list[str] | None, networks: lis
         for block, start, stop, _ in networks or []:
             if np.any(problem.free_mask[start:stop]):
                 report.setdefault("network_gradient_norm", {})[block] = float(np.linalg.norm(full[start:stop]))
+    # the global 2-norm of each segment's part (coefficients, each network, each initial-state
+    # block), when the problem has more than one segment
+    segments = getattr(problem, "segments", None)
+    if segments is not None and len(segments) > 1:
+        report["segment_gradient_norms"] = {name: float(value) for name, value in problem.segment_norms(gradient).items()}
     root_print(f"  initial loss {report['loss']:.6e}, |grad| {report['grad_norm']:.3e}, max |grad_i| {report['grad_max']:.3e}")
     for name, value in report.get("gradient", {}).items():
         root_print(f"    dJ/d({name}/scale) = {value:.3e}")
     for block, value in report.get("network_gradient_norm", {}).items():
         root_print(f"    |dJ/d({block} weights/scale)| = {value:.3e}")
+    for name, value in report.get("segment_gradient_norms", {}).items():
+        root_print(f"    |dJ/d({name})| = {value:.3e}")
     return report
 
 
@@ -1482,6 +1560,7 @@ def optimizer_summary(optimizer_spec: dict[str, Any], result: Any, problem: Any,
 
 def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> None:
     """Run one optimization job and write its outputs."""
+    import numpy as np
     from mpi4py import MPI
 
     rank = MPI.COMM_WORLD.Get_rank()
@@ -1491,9 +1570,9 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
     serial = [stage.get("backend", "scipy") for stage in optimizer_stages(spec["optimizer"])
               if not method_table(stage)["distributed"]]
     backend = serial[0] if serial else None
-    if spec["target"] == "ic-field" and serial and MPI.COMM_WORLD.Get_size() > 1:
+    if spec["target"] in IC_BOUNDS_TARGETS and serial and MPI.COMM_WORLD.Get_size() > 1:
         raise RuntimeError(
-            f"The ic-field target with optimizer.backend {backend} is serial only: {backend} treats the rank-local "
+            f"The {spec['target']} target with optimizer.backend {backend} is serial only: {backend} treats the rank-local "
             "initial state as the whole optimization vector. Run it with 1 MPI rank, use a parallel backend "
             "(optimizer.backend: tao or pyrol), or use the ic-params target."
         )
@@ -1522,7 +1601,9 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
     if report["grad_max"] == 0.0:
         raise RuntimeError(ZERO_GRADIENT_MESSAGE.format(loss=report["loss"]))
 
-    history = History(names, problem=problem, networks=state.history_networks)
+    # coeffs+ic-field: the state follows the parameters in the vector, and History ignores it
+    state_size = problem.x0_full.size - state.parameter_size if hasattr(state, "parameter_size") else 0
+    history = History(names, problem=problem, networks=state.history_networks, state_size=state_size)
     # the checkpoint mode actually used (null in the spec resolves per timestepper) is recorded
     x_opt, result, optimizer_section, stages = run_optimizer(
         state.optimizer.optimize, problem, spec["optimizer"], report, history,
@@ -1551,6 +1632,7 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
     }
 
     optimal_parameters = deep_copy_parameters(state.parameters)
+    initial_parameters = deep_copy_parameters(state.parameters)
     if names is not None:
         initial_values = {name: resolved[name]["initial"] for name in names}
         optimal_values = {name: float(value) for name, value in zip(names, x_opt[:len(names)], strict=True)}
@@ -1572,7 +1654,6 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
                 entry["initial_abs_error"] = abs(entry["initial"] - truths[name])
         for name, value in optimal_values.items():
             set_by_dotted_path(optimal_parameters, name, value)
-        initial_parameters = deep_copy_parameters(state.parameters)
         for name, value in initial_values.items():
             set_by_dotted_path(initial_parameters, name, value)
         if state.layout:
@@ -1580,24 +1661,25 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
                                                         initial_parameters, optimal_parameters)
             if stages:
                 write_stage_weights(state, stages, len(names), job_dir)
-    else:
-        # ic-field: write the optimized initial state, and record which IC parameters seeded the guess
+    if spec["target"] in IC_BOUNDS_TARGETS:
+        # ic-field and coeffs+ic-field: write the optimized initial state (the end of the vector),
+        # and record which IC parameters seeded the guess
         from dimswe.numpy_helpers import set_mixed_function_from_flattened_array
         from workflows.opt_helpers import OPTIMAL_IC_NAME, save_state
 
-        summary["initial_guess_parameters"] = {name: resolved[name]["initial"] for name in resolved}
+        x_state = np.asarray(x_opt)[getattr(state, "parameter_size", 0):]
+        summary["initial_guess_parameters"] = {name: entry["initial"] for name, entry in state.ic_guess_resolved.items()}
         x0_opt, x0_opt_sub, _ = state.model.get_x_var(OPTIMAL_IC_NAME)
-        set_mixed_function_from_flattened_array(x0_opt, x_opt)
+        set_mixed_function_from_flattened_array(x0_opt, x_state)
         save_state(job_dir / "optimal_ic.h5", state.mesh, x0_opt, OPTIMAL_IC_NAME)
         save_state(job_dir / "initial_guess_ic.h5", state.mesh, state.initial_guess_state, OPTIMAL_IC_NAME)
         summary["optimal_ic"] = str(job_dir / "optimal_ic.h5")
         if getattr(state, "ic_slices", None) is not None:
             summary["ic_bounds"] = {"projected_dofs": state.ic_bounds_projected_dofs,
-                                    "variables": state.ic_bounds_report((x0_opt, x0_opt_sub, None), x_opt)}
+                                    "variables": state.ic_bounds_report((x0_opt, x0_opt_sub, None), x_state)}
         summary["initial_guess_ic"] = str(job_dir / "initial_guess_ic.h5")
-        initial_parameters = deep_copy_parameters(state.parameters)
-        for name in resolved:
-            set_by_dotted_path(initial_parameters, name, resolved[name]["initial"])
+        for name, entry in state.ic_guess_resolved.items():
+            set_by_dotted_path(initial_parameters, name, entry["initial"])
 
     if stages:
         summary["stages"] = [{key: value for key, value in entry.items() if key != "x_full"} for entry in stages]

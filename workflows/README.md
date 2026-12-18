@@ -303,7 +303,7 @@ truth:
   manifest: ../generated/truth-physics/manifest.yaml   # and/or runs: [...]
   mode: per-run                         # per-run: one optimization per truth run
                                         # joint: one optimization over all truth runs (coeffs only)
-target: coeffs                          # coeffs | ic-params | ic-field
+target: coeffs                          # coeffs | ic-params | ic-field | coeffs+ic-field
 parameters:
   threewayphysics.gamma_r: {initial: 0.0015, bounds: [1.0e-5, 0.01], scale: 0.001}
   threewayphysics.qprecip: {initial: 0.00007, bounds: [1.0e-6, 0.001], scale: 0.0001}
@@ -462,6 +462,7 @@ optimizer:
 | `coeffs` | forcing-term coefficients (`hyperviscosity.{s,c0}`, `threewayphysics.{gamma_r,qprecip,L}`), and the network weights of [learned components](#learned-components) | adjoint (weights: JAX vector-Jacobian products) | any rank count |
 | `ic-params` | numeric `initial-conditions.*` parameters (for example `ox`, `oy`) | adjoint, then UFL derivative of the IC expressions | any rank count |
 | `ic-field` | the full discrete initial state, starting from the analytic IC with the listed parameter values | adjoint | any rank count with `backend: tao` or `pyrol`; **1 rank only** with `scipy` or `optax` |
+| `coeffs+ic-field` | the coefficients and network weights of `coeffs` **and** the initial state of `ic-field`, together | adjoint (both parts) | as `ic-field` |
 
 For `ic-params`, the initial-condition expressions are rebuilt with the parameters as R-space Functions. The tangent `dx0/dp` is the projection of `ufl.derivative` of those expressions, and the parameter gradient is `(dx0/dp)^T dJ/dx0`. There are no finite differences. Only the prognostic variables depend on the parameters; coriolis and topography are fixed when the model is initialized.
 
@@ -487,6 +488,14 @@ ic_bounds:                  # [lower, upper] on every dof of the variable; null 
 - An initial guess outside the bounds is projected onto them, with a warning giving the number of dofs moved (`ic_bounds.projected_dofs` in `result.yaml`).
 - **What a dof bound guarantees.** The bounds act on dofs. That bounds the field pointwise only where the basis is nonnegative: P0, P1/Q1 Lagrange, and Bernstein coefficients. A higher-order nodal field can dip below a lower bound between its dofs. `result.yaml`'s `ic_bounds.variables.<name>` reports each bounded variable's dof `min`/`max`, how many dofs lie on each bound, and for densities the domain minima of the `<dens>_cellmean` and (on box cells) `<dens>_cellmin` diagnostics, so such a dip shows up.
 - Example: `examples/optimize_ic_field_tao_bounded.cfg` (TAO `blmvm`, `h >= 0`, on 4 ranks).
+
+`coeffs+ic-field` optimizes `[coefficients, network weights, initial state]` in one vector, for example a learned Hamiltonian together with an unknown initial state:
+
+- `parameters` takes both kinds of entries. Coefficient paths work as in `coeffs` (bounds, scale, fixed), and `initial-conditions.*` paths only seed the initial-state guess, as in `ic-field`. `networks` works as in `coeffs`. At least one free coefficient or trained network is required; otherwise use `ic-field`.
+- `ic_bounds` applies to the state part, `window.start_index` must be 0, and the losses are `final` or `trajectory`, per truth run.
+- The state is distributed, so SciPy and optax run it on 1 rank and TAO and PyROL on any rank count. optax's `partition` can give `coeffs`, `weights` and `ic` their own learning rates, and multi-stage runs work as usual.
+- Outputs: those of `coeffs` (parameter values, `weights/`, the cfgs) and of `ic-field` (`optimal_ic.h5`, `initial_guess_ic.h5`, `initial_guess_parameters`). `initial_gradient.segment_gradient_norms` gives the gradient norm of each part. `validate.py` re-applies both: the optimal coefficients and weights, and `optimal_ic.h5` as the initial state.
+- Example: `examples/optimize_nn_hamiltonian_ic_field_tao.cfg` (the learned-Hamiltonian twin with shifted vortices, TAO `blmvm`, `h >= 0`).
 
 For `ic-field`, the optimization vector is each rank's share of the dofs. TAO and PyROL work on that distributed vector; with SciPy or optax the script refuses to run on more than one rank. The scaling is per variable (each dof divided by the largest magnitude of its variable in the truth).
 
