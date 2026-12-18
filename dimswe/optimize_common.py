@@ -1001,6 +1001,7 @@ class MethodTable:
 # Modules are imported only when a backend is used, so optional dependencies stay optional.
 BACKENDS = {
     'scipy': ('.optimize_scipy', 'run_scipy_minimize', 'SCIPY_METHODS'),
+    'tao': ('.optimize_tao', 'run_tao_minimize', 'TAO_METHODS'),
 }
 
 
@@ -1178,6 +1179,19 @@ def run_minimize(problem, backend='scipy', **kwargs):
 
 # --- the reduced vector as a PETSc Vec (TAO and PyROL; section 3.6) ----------------------------
 
+class _SerialComm:
+    """The few communicator operations ReducedVecMap needs, for one rank without mpi4py."""
+    rank = 0
+    size = 1
+
+    def allreduce(self, value):
+        """Sum over one rank: value itself."""
+        return value
+
+    def Bcast(self, buffer, root=0):
+        """Broadcast from one rank: nothing to do."""
+
+
 class ReducedVecMap:
     """Lay out a ReducedProblem's vector z as a PETSc Vec on the problem's communicator.
 
@@ -1191,12 +1205,21 @@ class ReducedVecMap:
     """
 
     def __init__(self, problem):
-        """Precompute the index arrays between z and the local part of the Vec."""
+        """Precompute the index arrays between z and the local part of the Vec.
+
+        comm is the problem's communicator (used for the Python-side reductions) and
+        petsc_comm the one PETSc objects are created on. A serial problem (comm None) uses
+        PETSc.COMM_SELF and needs no mpi4py.
+        """
         from petsc4py import PETSc
-        from mpi4py import MPI
         self.PETSc = PETSc
         self.problem = problem
-        self.comm = problem.comm if problem.comm is not None else MPI.COMM_SELF
+        if problem.comm is None:
+            self.comm = _SerialComm()
+            self.petsc_comm = PETSc.COMM_SELF
+        else:
+            self.comm = problem.comm
+            self.petsc_comm = problem.comm
         nz = problem.z0.size
         distributed = problem._distributed_z
         positions = np.arange(nz)
@@ -1215,7 +1238,7 @@ class ReducedVecMap:
 
     def create_vec(self):
         """Return a new zero Vec with this layout."""
-        vec = self.PETSc.Vec().createMPI((self.local_size, self.global_size), comm=self.comm)
+        vec = self.PETSc.Vec().createMPI((self.local_size, self.global_size), comm=self.petsc_comm)
         vec.set(0.0)
         return vec
 

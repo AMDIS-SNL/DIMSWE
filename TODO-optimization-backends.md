@@ -4,8 +4,10 @@ Status: Phase 0 done (2026-12-10). The TAO, PyROL and optax spikes ran outside F
 Firedrake shared, TAO and PyROL spikes ran in the Firedrake `main` environment on 1 and 2 ranks.
 Results and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md` (§9).
 `jax_physics` merged into main (PR #21), and the plan was refreshed against main @ `406cec6`
-(2026-12-18). Phase 1 (rename and extract) is PR #28; Phase 2 (shared pieces) follows it, with the
-two-slot memo of §3.3 moved to Phase 3b. Phase 3 is next. Shampoo now comes from Google Research's
+(2026-12-18). Phase 1 (rename and extract) is PR #28; Phase 2 (shared pieces) is PR #29, with the
+two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py`) follows it.
+Each Phase 3 backend brings its own CI job with it where it needs one (PyROL, optax), rather
+than waiting for Phase 6, so its tests run from the start. Shampoo now comes from Google Research's
 `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). No backend code yet. Drafted 2026-12-09. This plan replaces
 [`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
 there was no earlier plan for it.
@@ -416,6 +418,25 @@ review, open question 4).
   Phase 0: with a `gatol` tighter than the line search can resolve, `lmvm`/`blmvm` reach the
   minimizer but stop with `DIVERGED_LS_FAILURE` (SciPy does the same), so the final gradient norm
   is what tells such a run apart from a real failure.
+- **LMVM defaults (Phase 3a, from CI).** On an `ics` problem in physical units (loss about 1e16 at
+  a 1% perturbation) `lmvm` stopped after two evaluations with `DIVERGED_LS_FAILURE`. TAO's LMVM
+  starts from the identity, so its first trial point is a unit step along the raw gradient; the
+  model returns inf there, and the More-Thuente line search gives up on an infinite value instead
+  of backtracking. Reproduced with serial PETSc 3.26.2 on a quadratic in physical units, then:
+  - `lmvm` scales its first step to min(1, 2|f0|/‖g0‖²), TAO's own estimate for its CG and BQN
+    types;
+  - `lmvm` and `blmvm` use scalar J0 rescaling (`mat_lmvm_scale_type: scalar`, sᵀy/yᵀy as in
+    SciPy's L-BFGS-B) instead of TAO's diagonal rescaling, which corrects only along the last
+    step and overshot on the next one. On well-scaled quadratics it also took 1.1 evaluations per
+    iteration instead of 1.7, with no failures (diagonal: 2 of 12 bounded runs).
+  - Rejected: the Armijo line search backtracks from inf, but took 7.7 evaluations per iteration
+    on well-scaled quadratics and stalled `blmvm` on bounded ones.
+  - `blmvm`'s first step can't be scaled: it resets the initial step to 1 before every line
+    search, and TAO clamps the LMVM's initial inverse-Hessian scale to [1e-7, 100]. Badly scaled
+    bounded problems therefore need parameter scales (`parameters.<name>.scale`); a strict
+    `xfail` test records the limitation.
+  - TAO gives `lmvm`'s matrix the bare options prefix `tao_lmvm_`, so its options are set
+    unprefixed for the solve and removed afterwards.
 - Destroy the Tao, the Vecs and the shell Mat at the end.
 
 ### 4.4 Methods
