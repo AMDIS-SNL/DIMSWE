@@ -255,7 +255,7 @@ def test_compare_optimizers_wrapper_runs_the_module_without_mpi():
     wrapper = (WORKFLOWS_DIR / "compare_optimizers.sh").read_text(encoding="utf-8")
     assert 'python -m workflows.compare_optimizers "$@"' in wrapper
     assert "mpiexec" not in wrapper
-    assert "source ~/venv-firedrake/bin/activate" in wrapper
+    assert 'source "${DIMSWE_VENV:-$HOME/venv-firedrake}/bin/activate"' in wrapper
 
 
 def test_verification_script_runs_existing_tests_and_examples():
