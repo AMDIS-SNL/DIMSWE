@@ -40,6 +40,8 @@ def test_hessp_method_tables_match():
     from dimswe import assembly as dimswe_assembly
     assert tuple(optimize_params.MASS_INVERSE_MODES) == tuple(dimswe_assembly.MASS_INVERSE_MODES)
     assert optimize_params.DEFAULT_OPTIMIZER["mass_inverse"] == "auto"
+    assert tuple(optimize_params.INNER_PRODUCTS) == tuple(dimswe_optimize_common.INNER_PRODUCTS)
+    assert optimize_params.DEFAULT_OPTIMIZER["inner_product"] == "l2"
     # the workflow default null is passed through and resolved by dimswe (stages when supported)
     assert optimize_params.DEFAULT_OPTIMIZER["checkpoint"] is None
 

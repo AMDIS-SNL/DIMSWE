@@ -923,6 +923,62 @@ def ic_component_slices(model):
     return slices
 
 
+# optimizer inner products (section 3.7 of TODO-optimization-backends.md)
+INNER_PRODUCTS = ('l2', 'auto')
+
+
+def lumped_l2_scaling(function, measure=None):
+    """Return per-dof factors that turn the Euclidean inner product into a lumped L2 one (section 3.7).
+
+    function is a (mixed) Function whose flattened rank-local dofs
+    (create_flattened_numpy_arr_from_mixed_function) are optimization variables. With m_i the
+    lumped mass of dof i (the row sum of its component's mass matrix, assemble(<test, 1> dx))
+    and |Omega| the domain's measure, the factor is sqrt(|Omega| / m_i). Used as a scaling factor
+    (z = x / scale), it gives sum_i z_i^2 = (1/|Omega|) sum_i m_i x_i^2: the mean square of the
+    field under the lumped mass, which does not depend on the mesh. Every backend then works in
+    the L2 geometry, its gradient is the L2 Riesz representative (with the lumped mass), and its
+    gtol tests the L2 dual norm.
+
+    The lumped mass is exact for DG0, and spectrally equivalent to the consistent mass for P1/Q1
+    and for Gauss-Lobatto-Legendre (spectral) elements, the bases whose row sums are positive. A
+    space with a nonpositive row sum (higher-order Lagrange on simplices, H(div)/H(curl) bases)
+    has no such lumped mass, so it raises ValueError.
+
+    Args:
+        function: the Function giving the layout (its values are not used).
+        measure: the integration measure, with its domain (default: dx on the function's mesh;
+            a model's own dx gives the same lumped mass as the model's quadrature).
+
+    Collective (assembly).
+    """
+    from firedrake import Constant, TestFunction, as_tensor, as_vector, dx, inner
+    from .numpy_helpers import component_dats
+
+    mesh = function.function_space().mesh()
+    unique = getattr(mesh, 'unique', None)
+    mesh = unique() if callable(unique) else mesh
+    measure = dx(mesh) if measure is None else measure
+    # a constant integrates exactly with any quadrature, so plain dx gives the domain's measure
+    # (a model's dx may carry no domain: its integrands supply it)
+    area = float(assemble(Constant(1.0) * dx(mesh)))
+    factors = []
+    for component in function.subfunctions:
+        space = component.function_space()
+        space = space.collapse() if getattr(space, 'index', None) is not None else space
+        test = TestFunction(space)
+        shape = test.ufl_shape
+        ones = 1.0 if shape == () else (as_vector([1.0] * shape[0]) if len(shape) == 1
+                                        else as_tensor(np.ones(shape).tolist()))
+        lumped = assemble(inner(test, ones) * measure if shape else test * measure)
+        masses = np.ravel(np.concatenate([np.ravel(dat.data_ro) for dat in component_dats(lumped)]))
+        if np.any(masses <= 0.0):
+            raise ValueError('the lumped L2 inner product needs positive row sums of the mass matrix, but '
+                             + str(space.ufl_element()) + ' has ' + str(int(np.count_nonzero(masses <= 0.0)))
+                             + ' nonpositive ones on this rank; use inner_product l2')
+        factors.append(np.sqrt(area / masses))
+    return np.concatenate(factors) if factors else np.zeros(0)
+
+
 def taylor_test(problem, direction, eps_list=None):
     """Taylor remainder test of a ReducedProblem gradient at its initial point.
 

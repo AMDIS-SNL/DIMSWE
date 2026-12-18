@@ -95,6 +95,11 @@ DEFAULT_OPTIMIZER = {
     # weight decay (lambda/2) ||theta - theta0||^2 on the trained network weights, with theta0 the
     # initial weights (workflows/learned.py); 0 switches it off
     "weight_decay": 0.0,
+    # inner product of the optimization variables (section 3.7 of TODO-optimization-backends.md):
+    # l2 is the Euclidean one of the scaled variables; auto uses the L2 inner product (with the
+    # lumped mass) on field variables, the initial state and steady field parameters, so the
+    # optimizer's steps, gradients and gtol test do not depend on the mesh; scalars stay l2
+    "inner_product": "l2",
 }
 
 # allowed optimizer.checkpoint values (dimswe.optimize_common.CHECKPOINT_MODES, kept in sync by
@@ -103,6 +108,9 @@ CHECKPOINT_MODES = ("states", "stages")
 # allowed optimizer.mass_inverse values (dimswe.assembly.MASS_INVERSE_MODES, kept in sync by
 # tests/unit/test_workflow_optimizer_tables.py)
 MASS_INVERSE_MODES = ("auto", "diagonal", "cellwise", "factor")
+# allowed optimizer.inner_product values (dimswe.optimize_common.INNER_PRODUCTS, kept in sync by
+# tests/unit/test_workflow_optimizer_tables.py)
+INNER_PRODUCTS = ("l2", "auto")
 
 # The optimizer backends' method tables, mirrored from dimswe.optimize_scipy/_tao/_pyrol/_optax
 # (SCIPY_METHODS, TAO_METHODS, PYROL_METHODS, OPTAX_METHODS), which cannot be imported here without
@@ -673,6 +681,10 @@ def validate_stage_spec(optimizer_spec: dict[str, Any], target: str, parameter_s
         raise ValueError(f"optimizer.checkpoint must be null or one of {', '.join(CHECKPOINT_MODES)}, "
                          f"not {optimizer_spec['checkpoint']!r}")
 
+    if optimizer_spec.get("inner_product", "l2") not in INNER_PRODUCTS:
+        raise ValueError(f"optimizer.inner_product must be one of {', '.join(INNER_PRODUCTS)}, "
+                         f"not {optimizer_spec.get('inner_product')!r}")
+
     if optimizer_spec["mass_inverse"] not in MASS_INVERSE_MODES:
         raise ValueError(f"optimizer.mass_inverse must be one of {', '.join(MASS_INVERSE_MODES)}, "
                          f"not {optimizer_spec['mass_inverse']!r}")
@@ -1224,7 +1236,8 @@ class Job:
 
         The guess is the analytic initial condition with the spec's initial-condition parameter
         values (kept in ic_guess_resolved), projected onto ic_bounds when the spec sets them; the
-        scaling is per state variable (each dof divided by its variable's largest truth magnitude).
+        scaling is per state variable (each dof divided by its variable's largest truth magnitude),
+        times the lumped-L2 factors with optimizer.inner_product: auto (l2_scaling).
         """
         from dimswe.numpy_helpers import create_flattened_numpy_arr_from_mixed_function
         from workflows.opt_helpers import parameters_with_values, per_variable_scaling, project_initial_state
@@ -1237,11 +1250,31 @@ class Job:
         self.initial_guess_state = project_initial_state(self.model, guess_parameters, "x0_guess")
         initial = create_flattened_numpy_arr_from_mixed_function(self.initial_guess_state).copy()
         scale = per_variable_scaling(self.model, self.truth_states[0][self.schedule["block_start_indices"][0]][0])
+        if self.spec["optimizer"].get("inner_product", "l2") == "auto":
+            # the L2 inner product with the lumped mass, as a scaling (section 3.7)
+            scale = scale * self.l2_scaling(initial.size)
         bounds = None
         if self.spec.get("ic_bounds") and self.spec["optimizer"]["use_bounds"]:
             bounds = self.ic_field_bounds(initial.size)
             initial = self.project_onto_ic_bounds(initial, bounds)
         return initial, scale, bounds
+
+    def l2_scaling(self, size: int) -> Any:
+        """Return the lumped-L2 factors of the state dofs, repeated for every block of a size-dof vector.
+
+        dimswe.optimize_common.lumped_l2_scaling on the model's state space with its own dx:
+        multiplied into the scaling factors, the optimizer's Euclidean inner product becomes the
+        L2 inner product of the (per-variable scaled) fields, for optimizer.inner_product: auto.
+        """
+        import numpy as np
+
+        from dimswe.optimize_common import lumped_l2_scaling
+
+        x, _, _ = self.model.get_x_var("l2_layout")
+        factors = lumped_l2_scaling(x, self.model.spaces.dx)
+        if factors.size == 0 or size % factors.size:
+            raise ValueError(f"the ic-field vector ({size} dofs) is not a whole number of states ({factors.size} dofs)")
+        return np.tile(factors, size // factors.size)
 
     def ic_field_bounds(self, size: int) -> tuple[Any, Any]:
         """Return the (lb, ub) arrays of ic_bounds over the ic-field vector (section 8.2).

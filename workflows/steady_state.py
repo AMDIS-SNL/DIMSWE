@@ -244,7 +244,15 @@ class SteadyStateJob:
             raise ValueError("initial values lie outside their bounds")
         bounds = None if (np.all(np.isinf(lb)) and np.all(np.isinf(ub))) else (lb, ub)
         self.x0 = x0
-        return self.optimizer.reduced_problem(x0, bounds=bounds, scaling_factors=self.model.get_coeff_scaling_factors(),
+        scaling = np.asarray(self.model.get_coeff_scaling_factors(), dtype=float)
+        if self.spec["optimizer"].get("inner_product", "l2") == "auto":
+            # the L2 inner product (with the lumped mass, the cell volumes for DG0) on field
+            # parameters; constant (R) parameters get factor 1 (section 3.7 of
+            # TODO-optimization-backends.md)
+            from dimswe.optimize_common import lumped_l2_scaling
+
+            scaling = scaling * lumped_l2_scaling(self.model.coefficients.coeff, self.model.dx)
+        return self.optimizer.reduced_problem(x0, bounds=bounds, scaling_factors=scaling,
                                               free_mask=free_mask, use_model_bounds=False)
 
     def summarize_values(self, x):
