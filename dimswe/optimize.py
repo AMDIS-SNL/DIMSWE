@@ -8,7 +8,8 @@ handles scaling, free masks and bounds for use with ``scipy.optimize.minimize``.
 """
 from firedrake import assemble, inner, norm, LinearVariationalProblem, LinearVariationalSolver, Constant, derivative, split
 import numpy as np
-from .numpy_helpers import set_mixed_function_from_flattened_array, create_flattened_numpy_arr_from_mixed_function
+from .numpy_helpers import (set_mixed_function_from_flattened_array, create_flattened_numpy_arr_from_mixed_function,
+                            create_global_numpy_arr_from_mixed_function)
 import scipy as sp
 from .profiling import region, timed
 
@@ -65,7 +66,7 @@ def compute_states_and_tangents(xns, tns, wns, timestepper, nsteps, dt, x0, w0, 
 
     x0 is the [x, aux] start state as for compute_states, w0 the x-space start tangent (a
     Function, or None for zero, as for coefficient-only directions), and t0 the start time. The
-    coefficient direction must already be set on the timestepper with set_numpy_coeff_direction.
+    parameter direction must already be set on the timestepper with set_numpy_parameters_direction.
     take_tangent_step also writes the forward update, so the states cost no extra forward solves.
     With checkpoint_prefix, step n restores its stage values from the slot
     (checkpoint_prefix, n) stored by compute_states instead of solving them,
@@ -427,6 +428,8 @@ class ParametricInitialCondition():
         for name, func in zip(self.param_names, self.param_funcs):
             symbolic_parameters['initial-conditions'][name] = func
         varexpr = model.get_initial_expressions(symbolic_parameters, model.get_t_var())
+        # the same (well-balanced) expressions Model.initialize projects; b is fixed model data
+        varexpr = model.initial_state_expressions(varexpr)
 
         self.x_var_list = list(model.get_x_var_list())
         self.exprs = {}
@@ -486,6 +489,25 @@ class ParametricInitialCondition():
     def get_initial_values(self, parameters):
         """Return the parameter values in parameters['initial-conditions'] as an array."""
         return np.array([float(parameters['initial-conditions'][name]) for name in self.param_names])
+
+    def default_bounds(self):
+        """Return the initial condition's default bounds (lb, ub) for param_names, as arrays.
+
+        Initial-condition classes may declare ``PARAMETER_BOUNDS = {name: (low, high)}``; the
+        thermal shallow-water cases bound ``subsaturation`` to [0, 1] and ``q0`` to [0, inf)
+        (TODO-thermal-sw-initial-conditions.md §4a). Parameters without a declaration are unbounded
+        (-inf, inf), so positions, offsets and amplitudes keep working with unbounded methods.
+
+        Returns:
+            (lb, ub): float arrays of length len(param_names).
+        """
+        declared = getattr(self.model.initcond, 'PARAMETER_BOUNDS', None) or {}
+        lb = np.full(len(self.param_names), -np.inf)
+        ub = np.full(len(self.param_names), np.inf)
+        for k, name in enumerate(self.param_names):
+            if name in declared:
+                lb[k], ub[k] = (float(value) for value in declared[name])
+        return lb, ub
 
     def set_param_values(self, params):
         """Assign parameter values to the R-space Functions; a new point clears the point cache.
@@ -941,7 +963,8 @@ class _ODEConstrainedOptimization():
 
         # flattened arrays only hold rank-local dofs, so size them locally rather than globally
         self.local_x_size = create_flattened_numpy_arr_from_mixed_function(self.ic).size
-        self.grad_coeffs = np.zeros(self.model.get_coeff_size())
+        # gradient in the parameter vector [scalar coefficients, network weights]
+        self.grad_coeffs = np.zeros(self.model.get_parameter_size())
         self.grad_ics = np.zeros((self.objective.num_data_blocks, self.local_x_size))
 
         self.mismatch, _, self.mismatch_split = self.model.get_x_var('mismatch')
@@ -968,7 +991,8 @@ class _ODEConstrainedOptimization():
         """Build the ReducedProblem for an optimization type.
 
         opt_type is one of
-        - 'coeffs': optimize model coefficients (default bounds from the model)
+        - 'coeffs': optimize the model parameters, the scalar coefficients followed by any network
+          weights (default bounds from the model; weights are unbounded)
         - 'ics': optimize the full discrete initial state of every block
         - 'coeffs+ics': both of the above
         - 'ic-params': optimize parameters of the analytic initial condition through ic_map
@@ -980,7 +1004,7 @@ class _ODEConstrainedOptimization():
             full_fun = lambda coeffs: self.obj(coeffs, None)
             full_jac = lambda coeffs: self.jac(coeffs, None)
             if bounds is None:
-                bounds = self.model.get_coeff_bounds()
+                bounds = self.model.get_parameter_bounds()
             #scaling_factors = self.coeff_scaling_factors
         elif opt_type == 'ics':
             full_fun = lambda ics: self.obj(None, np.reshape(ics, (nblocks, self.local_x_size)), coeffs0=coeffs0)
@@ -988,7 +1012,7 @@ class _ODEConstrainedOptimization():
 #FIX THESE PROBABLY...
             #bounds = self.model.get_ic_bounds() * self.objective.num_data_blocks
         elif opt_type == 'coeffs+ics':
-            ncoeff = self.model.get_coeff_size()
+            ncoeff = self.model.get_parameter_size()
             full_fun = lambda coeffs_plus_ic: self.obj(coeffs_plus_ic[:ncoeff], np.reshape(coeffs_plus_ic[ncoeff:], (nblocks, self.local_x_size)))
             full_jac = lambda coeffs_plus_ic: self.jac(coeffs_plus_ic[:ncoeff], np.reshape(coeffs_plus_ic[ncoeff:], (nblocks, self.local_x_size)))
             #bounds = self.model.get_coeff_bounds() + self.model.get_ic_bounds() * self.objective.num_data_blocks
@@ -1002,8 +1026,11 @@ class _ODEConstrainedOptimization():
             full_jac = lambda params: ic_map.backward(self.jac(None, ic_map.forward(params)[None, :], coeffs0=coeffs0))
         else:
             raise ValueError('unknown opt_type ' + str(opt_type))
-        # Hessian-vector products are always available; they cost nothing until scipy calls hessp
-        full_hessp = self.full_hessp(opt_type, coeffs0=coeffs0, ic_map=ic_map) if hasattr(self, 'full_hessp') else None
+        # Hessian-vector products are always available (network weights included, by JAX
+        # vector-Jacobian products of their directional derivatives); they cost nothing until
+        # scipy calls hessp
+        full_hessp = self.full_hessp(opt_type, coeffs0=coeffs0, ic_map=ic_map) \
+            if hasattr(self, 'full_hessp') else None
         return ReducedProblem(full_fun, full_jac, initial_guess, free_mask=free_mask, scaling_factors=scaling_factors, bounds=bounds, full_hessp=full_hessp)
 
     def optimize(self, initial_guess, method='L-BFGS-B', opt_type='coeffs', use_jacobian=True, coeffs0=None, gtol=1e-5, ftol=1e-5, #cg, bfgs
@@ -1039,12 +1066,16 @@ class _ODEConstrainedOptimization():
                                   verbose=self.verbose, use_hessp=use_hessp, use_bounds=use_bounds, xtol=xtol)
 
     def _set_coeffs(self, coeffs_arr, coeffs0):
-        """Set the timestepper coefficients from a numpy array, or from coeffs0 if it is None."""
+        """Set the model parameters from a parameter-vector array, or from coeffs0 if it is None.
+
+        coeffs_arr is [scalar coefficients, network weights]. With coeffs0 (a coefficient
+        Function), the network weights keep their current values.
+        """
         if coeffs_arr is None:
             self.timestepper.set_coeff(coeffs0)
         else:
             #self.timestepper.set_numpy_coeff(coeffs_arr * self.coeff_scaling_factors)
-            self.timestepper.set_numpy_coeff(coeffs_arr)
+            self.timestepper.set_numpy_parameters(coeffs_arr)
 
     @timed("forward pass")
     def _compute_block_states(self, block_id, ics_arr, store_prefix=None):
@@ -1068,12 +1099,17 @@ class _ODEConstrainedOptimization():
         start states). None is returned if coeffs0 cannot be flattened, so nothing is cached.
         """
         coeffs = None
-        if self.model.has_coeff():
+        if self.model.has_parameters():
             if coeffs_arr is not None:
                 coeffs = np.array(coeffs_arr, dtype=float, copy=True)
             else:
+                # coeffs0 for the scalar coefficients, the current values for the network weights
                 try:
-                    coeffs = np.array(create_flattened_numpy_arr_from_mixed_function(coeffs0), dtype=float, copy=True)
+                    parts = []
+                    if self.model.has_coeff():
+                        parts.append(create_global_numpy_arr_from_mixed_function(coeffs0))
+                    parts.append(self.model.get_numpy_weights())
+                    coeffs = np.array(np.concatenate(parts), dtype=float, copy=True)
                 except (AttributeError, TypeError):
                     return None
         ics = None if ics_arr is None else np.array(ics_arr, dtype=float, copy=True)
@@ -1153,8 +1189,9 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
             # a failed or partial sweep must not leave a valid-looking checkpoint behind
             self.clear_checkpoint()
             key = self._point_key(coeffs_arr, ics_arr, coeffs0)
-        if self.model.has_coeff():
+        if self.model.has_parameters():
             self.grad_coeffs[:] = 0.0
+        if self.model.has_coeff():
             self.delta_grad_coeff.assign(0)
         self.grad_ics[:] = 0.0
         self.grad_ic.assign(0)
@@ -1204,7 +1241,7 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
                     delta_lambda_rhs, delta_grad_rhs = self.timestepper.take_adjoint_step(self.delta_grad_coeff, self.delta_lambda, self.lambda_np1, self.states[n-1], self.tns[n], self.dt, **slots)
                     self.lambda_np1.assign(self.lambda_np1 + self.delta_lambda)
 
-                    if self.model.has_coeff():
+                    if self.model.has_parameters():
                         #self.grad_coeffs[:] = self.grad_coeffs[:] + delta_grad_rhs * self.coeff_scaling_factors
                         self.grad_coeffs[:] = self.grad_coeffs[:] + delta_grad_rhs
 
@@ -1258,7 +1295,7 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         self.delta_lambda_dot, _, _ = self.model.get_x_var('delta_lambda_dot')
         self.lambda_dot_source, _, _ = self.model.get_x_var('lambda_dot_source')
         self.obs_tangent_sources = [self.model.get_x_var('obs_tangent_source_' + str(step))[0] for step in self.obs_steps]
-        self.hess_coeffs = np.zeros(self.model.get_coeff_size())
+        self.hess_coeffs = np.zeros(self.model.get_parameter_size())
         self.hess_ics = np.zeros((self.objective.num_data_blocks, self.local_x_size))
 
         # second variation of the observation loss: sdot_n = d(source_form)/d(mismatch)[w_n]. For
@@ -1273,9 +1310,13 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
             solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'}, options_prefix='opt-proj-tangent')
 
     def _set_coeff_direction(self, coeffs_dir_arr):
-        """Set the timestepper coefficient direction theta_dot (None means zero)."""
-        if self.model.has_coeff():
-            self.timestepper.set_numpy_coeff_direction(coeffs_dir_arr)
+        """Set the timestepper parameter direction (None means zero).
+
+        coeffs_dir_arr is in parameter-vector order, [coefficients, network weights]; the weight
+        part becomes the model's weight directions.
+        """
+        if self.model.has_parameters():
+            self.timestepper.set_numpy_parameters_direction(coeffs_dir_arr)
 
     @timed("forward+tangent pass")
     def _compute_block_states_and_tangents(self, block_id, ics_arr, ics_dir_arr, checkpoint_prefix=None):
@@ -1347,9 +1388,10 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         # collective: every rank must call _checkpoint_matches
         reuse = self.checkpoint == 'stages' and self._checkpoint_matches(key)
         nblocks = self.objective.num_data_blocks
-        has_coeff = self.model.has_coeff()
-        grad_coeffs = np.zeros(self.model.get_coeff_size())
-        hess_coeffs = np.zeros(self.model.get_coeff_size())
+        # the coefficient blocks are in parameter-vector order, [coefficients, network weights]
+        has_coeff = self.model.has_parameters()
+        grad_coeffs = np.zeros(self.model.get_parameter_size())
+        hess_coeffs = np.zeros(self.model.get_parameter_size())
         grad_ics = np.zeros((nblocks, self.local_x_size))
         hess_ics = np.zeros((nblocks, self.local_x_size))
         self.delta_lambda.assign(0)
@@ -1471,7 +1513,8 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         elif opt_type == 'ics':
             return lambda ics, v: self.hessp(None, reshape(ics), ics_dir_arr=reshape(v), coeffs0=coeffs0)
         elif opt_type == 'coeffs+ics':
-            ncoeff = self.model.get_coeff_size()
+            # [coefficients, network weights] first, as in reduced_problem
+            ncoeff = self.model.get_parameter_size()
             return lambda x, v: self.hessp(x[:ncoeff], reshape(x[ncoeff:]), coeffs_dir_arr=v[:ncoeff], ics_dir_arr=reshape(v[ncoeff:]))
         elif opt_type == 'ic-params':
             if ic_map is None:

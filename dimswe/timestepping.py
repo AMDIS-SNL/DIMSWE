@@ -2,8 +2,10 @@
 
 This module provides forward, first-order adjoint, tangent-linear and second-order adjoint
 steps for every integrator. ``GeneralRK`` is the base for all explicit RK methods and builds
-the stage, adjoint and second-order-adjoint solvers from a Butcher tableau; ``Euler``, ``RK4``,
-``SSPRK3`` and ``SSPRK43`` are concrete explicit-RK subclasses. ``LieSplittingIntegrator``
+the stage, adjoint and second-order-adjoint solvers from a Butcher tableau. ``TableauRK`` takes
+the tableau from :mod:`dimswe.rk_tableaux`; its subclasses are the selectable methods (classical
+``Euler`` and ``RK4``, the SSP methods ``SSPRK..``, the Kinnmark-Gray methods ``KG..`` and the SSP
+Kinnmark-Gray hybrids ``SSPKG..``), collected in ``INTEGRATORS``. ``LieSplittingIntegrator``
 composes any number of ``GeneralRK`` sub-integrators, each advancing its own subset of model
 terms with optional subcycling.
 """
@@ -12,10 +14,12 @@ from .parameters import overall_solver_parameters
 import itertools
 import numpy as np
 from firedrake import Constant, inner, grad, TestFunction, derivative, norm, assemble, Function, TestFunctions, split, TrialFunction, adjoint, action, replace
-from .numpy_helpers import set_mixed_function_from_flattened_array, create_flattened_numpy_arr_from_mixed_function, copy_function_values
+from .numpy_helpers import copy_function_values, global_array_from_flattened, set_mixed_function_from_global_array
+from .firedrake_compat import zero_function
 from ufl.algorithms import extract_coefficients, expand_derivatives
 from .profiling import region
 from .assembly import AffineSolver, PersistentAssembler, is_direct_solver, petsc_solver_parameters, shared_mass_solver
+from .rk_tableaux import EXPLICIT_TABLEAUX
 
 def add_stage_substitution(mapping, key, value):
     """Add key -> value to a UFL replace() mapping, together with every fixed component of key.
@@ -48,17 +52,40 @@ def depends_on(form, func):
     return any(coefficient is func for coefficient in extract_coefficients(form))
 
 
+def _coefficient_ids(form):
+    """Return the ids of the Functions a form depends on, including operands of its operators.
+
+    Network weights (dimswe.ml) appear only as operands of external operators; they are
+    collected explicitly here, so their (weights, direction) pairs are not skipped.
+    """
+    present = {id(coefficient) for coefficient in extract_coefficients(form)}
+    for operator in _base_form_operators(form):
+        for operand in operator.ufl_operands:
+            present.update(id(coefficient) for coefficient in extract_coefficients(operand))
+    return present
+
+
+def _base_form_operators(form):
+    """Return the external (base-form) operators of a form; none for analytic models."""
+    try:
+        from ufl.algorithms.analysis import extract_base_form_operators
+    except ImportError:  # older UFL: no base-form operators to find
+        return []
+    return extract_base_form_operators(form)
+
+
 def directional_derivative(form, pairs):
     """Return the Gateaux derivative of form in the direction given by (Function, direction) pairs.
 
     The result is sum_k derivative(form, u_k, du_k) over the pairs whose Function u_k actually
-    appears in form, with derivatives expanded so that the directions du_k appear explicitly
-    (later derivatives with respect to a direction, as done when extracting a linear solve for
-    it, then work). Returns None if form depends on none of the Functions.
+    appears in form (directly or as an operand of an external operator, as network weights do),
+    with derivatives expanded so that the directions du_k appear explicitly (later derivatives
+    with respect to a direction, as done when extracting a linear solve for it, then work).
+    Returns None if form depends on none of the Functions.
     """
     # one walk of the form for its coefficients, instead of one per pair (depends_on); the
     # second-order setup calls this for large forms with 2 x nstages + 3 pairs
-    present = {id(coefficient) for coefficient in extract_coefficients(form)}
+    present = _coefficient_ids(form)
     result = None
     for func, direction in pairs:
         if func is None or id(func) not in present:
@@ -68,6 +95,21 @@ def directional_derivative(form, pairs):
     if result is None:
         return None
     return expand_derivatives(result)
+
+
+def split_parameter_vector(model, values):
+    """Split a parameter vector into (coefficients, network weights) numpy arrays.
+
+    The parameter vector is the global coefficient values (create_global_numpy_arr_from_mixed_function
+    of the coefficient Function) followed by all network weights (model.get_weights_size()
+    entries); the whole vector is the same on every rank.
+    """
+    values = np.asarray(values, dtype=float).reshape(-1)
+    nweights = model.get_weights_size()
+    if nweights > values.size:
+        raise ValueError("a parameter vector of " + str(values.size) + " entries cannot hold "
+                         + str(nweights) + " network weights")
+    return values[:values.size - nweights], values[values.size - nweights:]
 
 
 def accumulate(total, increment):
@@ -81,30 +123,33 @@ def accumulate(total, increment):
 def get_time_integrator(name, parameters, solver_parameters):
     """Return the integrator class (or factory callable) for the named time-stepping method.
 
-    name must be one of 'RK4', 'Euler', 'SSPRK3', 'SSPRK43' or 'LieSplit'. For 'LieSplit',
-    the sub-integrator list, term list and subcycle list are read from parameters and the result
-    is a lambda that constructs a ``LieSplittingIntegrator``.
+    name must be a key of ``INTEGRATORS`` (an explicit Runge-Kutta method of
+    :mod:`dimswe.rk_tableaux`, e.g. 'RK4', 'SSPRK33', 'KG53', 'SSPKG64P') or 'LieSplit'. For
+    'LieSplit', the sub-integrator list, term list and subcycle list are read from parameters and
+    the result is a lambda that constructs a ``LieSplittingIntegrator``.
 
     Args:
         name: name of the time-stepping method.
-        parameters: full parameters dict (only used by 'LieSplit').
+        parameters: full parameters dict (only used by 'LieSplit'); None for the sub-integrators
+            of a LieSplit, which cannot themselves be 'LieSplit'.
         solver_parameters: solver parameters dict passed to every integrator.
 
     Returns:
         A callable with signature (model, logger, solver_parameters) -> integrator.
 
     Raises:
-        ValueError: if name is not a known method.
+        ValueError: if name is unknown, was renamed (``RENAMED_METHODS``), or is 'LieSplit' inside
+            a LieSplit.
     """
-    if name == 'RK4':
-        return RK4
-    elif name == 'Euler':
-        return Euler
-    elif name == 'SSPRK3':
-        return SSPRK3
-    elif name == 'SSPRK43':
-        return SSPRK43
-    elif name == 'LieSplit':
+    if name in INTEGRATORS:
+        return INTEGRATORS[name]
+    if name in RENAMED_METHODS:
+        raise ValueError("timestepping method '" + name + "' was renamed '" + RENAMED_METHODS[name]
+                         + "'; change it in the cfg")
+    if name == 'LieSplit':
+        if parameters is None:
+            raise ValueError("'LieSplit' cannot be an entry of timestepping.timestepper_list; "
+                             "list Runge-Kutta methods there")
         timestepper_list = parameters['timestepping']['timestepper_list']
         termlist = parameters['timestepping']['termlist']
         subcycle_list = parameters['timestepping']['subcycle_list']
@@ -112,8 +157,8 @@ def get_time_integrator(name, parameters, solver_parameters):
         reuse_stages = parameters['timestepping'].get('reuse_stages', True)
 
         return lambda model, logger, coeffs: LieSplittingIntegrator(model, logger, timestepper_list, termlist, subcycle_list, solver_parameters, reuse_stages=reuse_stages)
-    else:
-        raise ValueError("time step method " + name + " is unknown")
+    raise ValueError("time step method " + str(name) + " is unknown; valid methods are "
+                     + ", ".join(sorted(INTEGRATORS)) + " and LieSplit")
 
 def get_timestepper(parameters, model, logger, solver_parameters):
     """Build and return the time integrator for the method named in parameters.
@@ -194,8 +239,35 @@ class TimeStepper():
             self.coeff.assign(coeff_val)
 
     def set_numpy_coeff(self, coeff_val_arr):
-        """Assign model coefficients from a rank-local flattened numpy array."""
-        set_mixed_function_from_flattened_array(self.coeff, coeff_val_arr)
+        """Assign model coefficients from their global values (the same array on every rank)."""
+        set_mixed_function_from_global_array(self.coeff, coeff_val_arr)
+
+    def set_numpy_parameters(self, values):
+        """Set the scalar coefficients and the network weights from a parameter vector.
+
+        values is [global coefficient values, network weights] (model.get_parameter_size).
+        """
+        coeff_part, weights_part = split_parameter_vector(self.model, values)
+        if self.model.has_coeff():
+            self.set_numpy_coeff(coeff_part)
+        if self.model.has_network_weights():
+            self.model.set_numpy_weights(weights_part)
+
+    def set_numpy_parameters_direction(self, values):
+        """Set the parameter direction (tangent/HVP) from a parameter vector (None zeroes it).
+
+        values is [global coefficient direction, network-weight direction]; the
+        coefficient part goes to coeff_dir and the weight part to the model's weight-direction
+        Functions (shared by all integrators, like the weights).
+        """
+        if values is None:
+            self.set_numpy_coeff_direction(None)
+            self.model.set_numpy_weight_directions(None)
+            return
+        coeff_part, weights_part = split_parameter_vector(self.model, values)
+        self.set_numpy_coeff_direction(coeff_part if self.model.has_coeff() else None)
+        if self.model.has_network_weights():
+            self.model.set_numpy_weight_directions(weights_part)
 
     def set_coeff_direction(self, coeff_dir_val):
         """Set the coefficient direction theta_dot from a Function, or zero it if coeff_dir_val is None."""
@@ -206,12 +278,12 @@ class TimeStepper():
                 self.coeff_dir.assign(coeff_dir_val)
 
     def set_numpy_coeff_direction(self, coeff_dir_arr):
-        """Set the coefficient direction theta_dot from a flattened array (None zeroes it)."""
+        """Set the coefficient direction theta_dot from its global values (None zeroes it)."""
         if self.model.has_coeff():
             if coeff_dir_arr is None:
                 self.coeff_dir.assign(0)
             else:
-                set_mixed_function_from_flattened_array(self.coeff_dir, coeff_dir_arr)
+                set_mixed_function_from_global_array(self.coeff_dir, coeff_dir_arr)
 
 class AdditiveGeneralRK(TimeStepper):
     """General additive Runge-Kutta integrator with two separate Butcher tableaux.
@@ -290,6 +362,9 @@ class GeneralRK(TimeStepper):
         self.b = b
         self.c = c
         self.nstages = nstages
+        # stages with a nonzero weight b_i: only these enter the step update (zero-weight stages,
+        # as in the nested Kinnmark-Gray methods, only feed later stages)
+        self._weighted_stages = [i for i in range(nstages) if self.b[i] != 0]
 
         zero_diag = not np.any(np.diagonal(self.A))
         triangular = np.allclose(self.A, np.tril(self.A))
@@ -374,9 +449,17 @@ class GeneralRK(TimeStepper):
 #THIS MIGHT NEED TO MODIFIED FOR DIRK/IRK?
         if model.has_coeff():
             residual_grad = inner(self.delta_grad, self.grad_test)*self.dx
+        # the network-weight gradient is d/dtheta of sum_i <mu_i, rhs_Fi> - <muaux_i, R_W^i>, with
+        # R_W^i = lhs_W^i - rhs_W^i the full aux residual: the functional whose coefficient
+        # derivative is -residual_grad (L_delta_grad); the weights have no Argument (vector Real
+        # spaces), so it is differentiated by JAX VJPs instead
+        weight_terms = []
         for i in range(nstages):
             residual_mu = inner(self.mui[i][0][0], xhat[0])*self.dx
-            residual_mu = residual_mu - self.dt * float(self.b[i])*inner(self.lambda_var, xhat[0])*self.dx
+            # a zero weight (the Kinnmark-Gray methods' nested stages) contributes no lambda term:
+            # 0.0*inner(...) simplifies to a UFL Zero, which cannot be integrated
+            if self.b[i] != 0:
+                residual_mu = residual_mu - self.dt * float(self.b[i])*inner(self.lambda_var, xhat[0])*self.dx
             residual_muaux = 0
 
             for j in range(nstages):
@@ -395,6 +478,7 @@ class GeneralRK(TimeStepper):
 
             rhs_Fi = -model.rhs(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=terms)
             rhs_Fi = replace(rhs_Fi, xi_splits[i])
+            weight_terms.append(action(rhs_Fi, self.mui[i][0][0]))
             derivT_Fi_xk = adjoint(derivative(rhs_Fi, self.xk[0], xtrial[0]))
             if not derivT_Fi_xk.empty():
                 residual_xk = residual_xk -  action(derivT_Fi_xk, self.mui[i][0][0])
@@ -408,6 +492,9 @@ class GeneralRK(TimeStepper):
                 # depend on W_i). A_i may depend on the state (the q variant), on W_i itself
                 # (a nonlinear left-hand side) and on the coefficients; directional derivatives
                 # of this residual (the second-order adjoint) then differentiate it too.
+                # the weight functional gets -<R_W^i, nu_i> = <rhs_W^i - lhs_W^i, nu_i>, whose
+                # coefficient derivative is the aux part of -residual_grad (see weight_terms)
+                weight_terms.append(-action(residuals_aux[i], self.mui[i][0][1]))
                 aux_operator = expand_derivatives(derivative(aux_lhss[i], self.Fi[i][0][1], xtrial[1]))
                 residual_muaux = action(adjoint(aux_operator), self.mui[i][0][1])
                 derivT_Fi_wi = adjoint(derivative(rhs_Fi, self.Fi[i][0][1], xtrial[1]))
@@ -433,6 +520,11 @@ class GeneralRK(TimeStepper):
         self.residuals_muaux = residuals_muaux
         self.residual_xk = residual_xk
         self.residual_grad = residual_grad if model.has_coeff() else None
+        # adjoint-weighted stage residuals for the network-weight gradient (see weight_terms); the
+        # ParameterGradient is built on first use, so analytic models never import dimswe.ml
+        self.weights_functional = sum(weight_terms[1:], weight_terms[0]) \
+            if (model.has_network_weights() and weight_terms) else None
+        self._weights_gradient = None
         self.xtrial = xtrial
         self._create_second_order_vars()
         self._second_order_ready = False
@@ -671,8 +763,10 @@ class GeneralRK(TimeStepper):
     def _forward_pairs(self):
         """Return (Function, direction) pairs for all forward quantities a stage form depends on.
 
-        These are the step start state xk, every stage value F_j and aux value W_j, and the
-        coefficients, paired with their tangents.
+        These are the step start state xk, every stage value F_j and aux value W_j, the
+        coefficients and the network weights, paired with their tangents. A derivative of a
+        network operator in a weight direction is a JVP operator, so the weight pairs need no
+        special treatment in the forms.
         """
         pairs = [(self.xk[0], self.wk)]
         for i in range(self.nstages):
@@ -681,6 +775,8 @@ class GeneralRK(TimeStepper):
                 pairs.append((self.Fi[i][0][1], self.Fdoti[i][0][1]))
         if self.model.has_coeff():
             pairs.append((self.coeff, self.coeff_dir))
+        if self.model.has_network_weights():
+            pairs.extend(zip(self.model.get_network_weights(), self.model.get_network_weight_directions()))
         return pairs
 
     def _adjoint_pairs(self):
@@ -768,6 +864,16 @@ class GeneralRK(TimeStepper):
         if self.model.has_coeff():
             residual = directional_derivative(self.residual_grad, all_pairs)
             self.L_delta_grad_dot = -residual
+
+        # network-weight Hessian-vector-product increment: the weight gradient (JAX VJP) of the
+        # directional derivative of the adjoint-weighted stage residuals. The weight gradient of
+        # weights_functional is the first-order increment, so this is its derivative along the
+        # tangents (x, stages, coefficients, weights) and the second-order adjoints, by
+        # symmetry of the mixed second derivatives
+        self.weights_functional_dot = None
+        if self.weights_functional is not None:
+            self.weights_functional_dot = directional_derivative(self.weights_functional, all_pairs)
+        self._weights_hvp = None
 
     def _operator_is_constant(self, form):
         """Return True if the operator form does not change during a run.
@@ -895,8 +1001,9 @@ class GeneralRK(TimeStepper):
         name is 'L_delta_grad' or 'L_delta_grad_dot' (the lambda increments are assembled by their
         AffineSolvers, see _solve_increment). A bare assemble() of these large forms repeats its per-call setup and
         cost 0.1-0.5 s per substep, so each form gets one PersistentAssembler that reuses its
-        assembler and output. The result is a new
-        array, as create_flattened_numpy_arr_from_mixed_function(assemble(form)) returned before.
+        assembler and output. These are dual coefficients, so the result is returned as the global
+        coefficient array, the same on every rank (global_array_from_flattened; collective): on
+        Firedrake main a coefficient's value lives on one rank.
         """
         assembler = self._increment_assemblers.get(name)
         if assembler is None:
@@ -906,8 +1013,9 @@ class GeneralRK(TimeStepper):
         # (the unknowns are never solved for, so this only guards that invariant)
         unknown = {'L_delta_grad': self.delta_grad, 'L_delta_grad_dot': self.delta_grad_dot}.get(name)
         if unknown is not None:
-            unknown.dat.zero()
-        return assembler.assemble_flat()
+            zero_function(unknown)
+        local = assembler.assemble_flat()  # creates assembler.tensor on the first call
+        return global_array_from_flattened(assembler.tensor, local)
 
     def _solve_increment(self, name):
         """Solve the increment equation of right-hand side name; return that right-hand side flattened.
@@ -982,7 +1090,7 @@ class GeneralRK(TimeStepper):
 #the general solution is to assign each variable separately using sub
 #this is maybe slower? probably not actually though...
         with region("update"):
-            xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
+            xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in self._weighted_stages))
 
 #this gives a good initial guess at least?
             if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
@@ -992,6 +1100,49 @@ class GeneralRK(TimeStepper):
         #if len(xnp1) > 1:
 #IDEALLY THIS IS AUX VARS EVALUATED AT XNP1- provides a good initial guess at least?
         #    xnp1[1].assign(self.Fi[-1][0][1])
+
+    def _weights_increment(self):
+        """Return this step's network-weight gradient increment (numpy), or None without weights.
+
+        Differentiates the adjoint-weighted stage residuals (weights_functional) at the current
+        stage values and stage adjoints, by JAX vector-Jacobian products (ParameterGradient).
+        Call after the first-order stage adjoints are solved.
+        """
+        if self.weights_functional is None:
+            return None
+        if self._weights_gradient is None:
+            from .ml.pointwise_operator import ParameterGradient
+            self._weights_gradient = ParameterGradient(self.weights_functional, self.model.get_network_weights())
+        with region("weights gradient increments"):
+            return np.concatenate(self._weights_gradient.compute())
+
+    def _weights_hvp_increment(self):
+        """Return this step's network-weight HVP increment (numpy), or None without weights.
+
+        The weight gradient of weights_functional_dot at the current stage values, tangents,
+        first-order and second-order stage adjoints (ParameterGradient). Call after the
+        second-order stage adjoints are solved.
+        """
+        if self.weights_functional is None:
+            return None
+        if self.weights_functional_dot is None:
+            return np.zeros(self.model.get_weights_size())
+        if self._weights_hvp is None:
+            from .ml.pointwise_operator import ParameterGradient
+            self._weights_hvp = ParameterGradient(self.weights_functional_dot, self.model.get_network_weights())
+        with region("weights hessian increments"):
+            return np.concatenate(self._weights_hvp.compute())
+
+    def _parameter_increment(self, coeff_rhs, weights_rhs):
+        """Join coefficient and weight increments in parameter-vector order (None without parameters)."""
+        if not self.model.has_parameters():
+            return None
+        parts = []
+        if self.model.has_coeff():
+            parts.append(np.asarray(coeff_rhs, dtype=float).reshape(-1))
+        if self.model.has_network_weights():
+            parts.append(np.zeros(self.model.get_weights_size()) if weights_rhs is None else weights_rhs)
+        return np.concatenate(parts)
 
     def take_adjoint_step(self, delta_grad, delta_lambda, lambda_np1, xn, tnp1, dt, stages_slot=None,
                           store_slot=None, checkpoint_slot=None):
@@ -1043,10 +1194,8 @@ class GeneralRK(TimeStepper):
         if store_slot is not None:
             # stage adjoints, lambda_{n+1} and the solved delta_lambda, for adjoint_slot
             self._store_stage_kind(store_slot, 'adjoint')
-        if self.model.has_coeff():
-            return delta_lambda_rhs, delta_grad_rhs
-        else:
-            return delta_lambda_rhs, None
+        coeff_rhs = delta_grad_rhs if self.model.has_coeff() else None
+        return delta_lambda_rhs, self._parameter_increment(coeff_rhs, self._weights_increment())
 
     def take_tangent_step(self, wnp1, wn, xn, tn, dt, xnp1=None, stages_slot=None, store_slot=None, checkpoint_slot=None):
         """Propagate a tangent-linear perturbation through one step (the boxed terms of eq. 2.11).
@@ -1080,9 +1229,9 @@ class GeneralRK(TimeStepper):
         if store_slot is not None:
             self._store_stage_kind(store_slot, 'tangent')
         with region("update"):
-            wnp1[0].assign(wn[0] + self.dt * sum(float(self.b[i]) * self.Fdoti[i][0][0] for i in range(self.nstages)))
+            wnp1[0].assign(wn[0] + self.dt * sum(float(self.b[i]) * self.Fdoti[i][0][0] for i in self._weighted_stages))
             if xnp1 is not None:
-                xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
+                xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in self._weighted_stages))
                 # same aux initial guess as take_forward_step
                 if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
                     xnp1[1].assign(self.Fi[-1][0][1])
@@ -1101,8 +1250,9 @@ class GeneralRK(TimeStepper):
         and lambda_dot_n - lambda_dot_{n+1}. Returns the flattened dual increments
         (delta_lambda_rhs, delta_grad_rhs, delta_lambda_dot_rhs, delta_hess_coeff_rhs): the first
         two equal the outputs of take_adjoint_step, the last two are their directional
-        derivatives, i.e. this step's contributions to H_x0 v and H_theta v. The coefficient
-        entries are None when the model has no coefficients.
+        derivatives, i.e. this step's contributions to H_x0 v and H_theta v. The parameter
+        entries are in parameter-vector order, [coefficients, network weights], and None when the
+        model has neither. The direction is set with set_numpy_parameters_direction.
 
         If stages_slot is given, the forward and tangent stages are restored from values saved
         for exactly this step (store_stages(stages_slot, tangents=True), or the
@@ -1150,15 +1300,18 @@ class GeneralRK(TimeStepper):
 
         # first-order increments, identical to take_adjoint_step (skipped with adjoint_slot)
         first_order = adjoint_slot is None
-        delta_grad_rhs = None
-        delta_hess_coeff_rhs = None
+        coeff_grad_rhs = None
+        coeff_hess_rhs = None
         delta_lambda_rhs = None
         if self.model.has_coeff():
             if first_order:
                 with region("gradient increments"):
-                    delta_grad_rhs = self._assemble_increment('L_delta_grad')
+                    coeff_grad_rhs = self._assemble_increment('L_delta_grad')
             with region("hessian increments"):
-                delta_hess_coeff_rhs = self._assemble_increment('L_delta_grad_dot')
+                coeff_hess_rhs = self._assemble_increment('L_delta_grad_dot')
+        # parameter-vector increments, [coefficients, network weights] (the weight parts by VJPs)
+        delta_grad_rhs = self._parameter_increment(coeff_grad_rhs, self._weights_increment()) if first_order else None
+        delta_hess_coeff_rhs = self._parameter_increment(coeff_hess_rhs, self._weights_hvp_increment())
         if first_order:
             with region("lambda increment solve"):
                 delta_lambda_rhs = self._solve_increment('L_delta_lambda')
@@ -1173,108 +1326,152 @@ class GeneralRK(TimeStepper):
         return delta_lambda_rhs, delta_grad_rhs, delta_lambda_dot_rhs, delta_hess_coeff_rhs
 
 
-class Euler(GeneralRK):
-    """Forward Euler integrator (1 stage, 1st-order explicit Runge-Kutta)."""
+class TableauRK(GeneralRK):
+    """Explicit Runge-Kutta integrator whose Butcher tableau is an entry of ``rk_tableaux.EXPLICIT_TABLEAUX``.
 
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Initialize with the 1-stage forward Euler Butcher tableau."""
-        A = np.array([[0.0,],])
-        b = np.array([1.0,])
-        c = np.array([0.0,])
-        GeneralRK.__init__(self, model, logger, A, b, c, 1, solver_parameters, terms=terms)
-
-class RK4(GeneralRK):
-    """Classic 4-stage, 4th-order Runge-Kutta integrator."""
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Initialize with the 4-stage, 4th-order classic Runge-Kutta Butcher tableau."""
-        A = np.array([[0.0, 0.0, 0.0, 0.0,], [0.5, 0.0, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]])
-        b = np.array([1./6., 1./3., 1./3., 1./6.])
-        c = np.array([0.0, 0.5, 0.5, 1.0])
-        GeneralRK.__init__(self, model, logger, A, b, c, 4, solver_parameters, terms=terms)
-
-class SSPRK3(GeneralRK):
-    """3-stage, 3rd-order strong stability-preserving Runge-Kutta integrator (Shu-Osher)."""
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Initialize with the 3-stage SSPRK3 Butcher tableau."""
-        A = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.25, 0.25, 0.0]])
-        b = np.array([1./6., 1./6., 2./3.])
-        c = np.array([0.0, 1.0, 0.5])
-        GeneralRK.__init__(self, model, logger, A, b, c, 3, solver_parameters, terms=terms)
-
-
-class SSPRK43(GeneralRK):
-    """4-stage, 3rd-order strong stability-preserving Runge-Kutta integrator (SSP(4,3))."""
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Initialize with the 4-stage SSPRK43 Butcher tableau."""
-        A = np.array([[0.0, 0.0, 0.0, 0.0,], [0.5, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0], [1.0/6.0, 1.0/6.0, 1.0/6.0, 0.0]])
-        b = np.array([1./6., 1./6., 1./6., 3./6.])
-        c = np.array([0.0, 0.5, 1.0, 0.5])
-        GeneralRK.__init__(self, model, logger, A, b, c, 4, solver_parameters, terms=terms)
-
-
-#ADD THESE!!!
-class KGRK2(GeneralRK):
-    """Placeholder for a 2nd-order kinetic-energy-preserving RK integrator (not yet implemented).
-
-    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
+    Subclasses only set ``tableau_name``; the coefficients, their order and their stability and SSP
+    properties live in :mod:`dimswe.rk_tableaux`, where they are documented and tested. The
+    constructor signature is that of every selectable integrator: ``(model, logger,
+    solver_parameters, terms='all')``.
     """
 
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
-        A = SOMETHING
-        b = SOMETHING
-        c = SOMETHING
-        nstages = SOMETHING
-        GeneralRK.__init__(self, model, logger, A, b, c, nstages, solver_parameters, terms=terms)
-
-
-class KGRK3(GeneralRK):
-    """Placeholder for a 3rd-order kinetic-energy-preserving RK integrator (not yet implemented).
-
-    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
-    """
+    #: Key of the method in ``EXPLICIT_TABLEAUX`` (set by every subclass).
+    tableau_name = None
 
     def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
-        A = SOMETHING
-        b = SOMETHING
-        c = SOMETHING
-        nstages = SOMETHING
-        GeneralRK.__init__(self, model, logger, A, b, c, nstages, solver_parameters, terms=terms)
-
-class SOMEDIRK(GeneralRK):
-    """Placeholder for a diagonally implicit RK integrator (not yet implemented).
-
-    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
-    """
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
-        A = SOMETHING
-        b = SOMETHING
-        c = SOMETHING
-        nstages = SOMETHING
-        GeneralRK.__init__(self, model, logger, A, b, c, nstages, solver_parameters, terms=terms)
+        """Build the GeneralRK solvers from the registered tableau of ``tableau_name``."""
+        if self.tableau_name is None:
+            raise TypeError("TableauRK is a base class; use one of its subclasses")
+        self.tableau = EXPLICIT_TABLEAUX[self.tableau_name]
+        GeneralRK.__init__(self, model, logger, self.tableau.A, self.tableau.b, self.tableau.c,
+                           self.tableau.nstages, solver_parameters, terms=terms)
 
 
-class SOMEIMPLICITRK(GeneralRK):
-    """Placeholder for a fully implicit RK integrator (not yet implemented).
+# Classical methods
 
-    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
-    """
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
-        A = SOMETHING
-        b = SOMETHING
-        c = SOMETHING
-        nstages = SOMETHING
-        GeneralRK.__init__(self, model, logger,  A, b, c, nstages, solver_parameters, terms=terms)
+class Euler(TableauRK):
+    """Forward Euler (1 stage, 1st order)."""
+    tableau_name = 'Euler'
 
 
+class RK4(TableauRK):
+    """Classic 4-stage, 4th-order Runge-Kutta method."""
+    tableau_name = 'RK4'
+
+
+# Strong-stability-preserving (SSP) methods; C is the SSP coefficient (see dimswe.rk_tableaux)
+
+class SSPRK22(TableauRK):
+    """SSPRK(2,2) (Heun): 2 stages, 2nd order, C = 1; no imaginary-axis stability."""
+    tableau_name = 'SSPRK22'
+
+
+class SSPRK33(TableauRK):
+    """SSPRK(3,3) of Shu and Osher: 3 stages, 3rd order, C = 1 (named ``SSPRK3`` before)."""
+    tableau_name = 'SSPRK33'
+
+
+class SSPRK43(TableauRK):
+    """SSPRK(4,3): 4 stages, 3rd order, C = 2."""
+    tableau_name = 'SSPRK43'
+
+
+class SSPRK53(TableauRK):
+    """SSPRK(5,3) of Spiteri and Ruuth: 5 stages, 3rd order, C = 2.65."""
+    tableau_name = 'SSPRK53'
+
+
+class SSPRK63(TableauRK):
+    """SSPRK(6,3) of Ruuth (2006): 6 stages, 3rd order, C = 3.52."""
+    tableau_name = 'SSPRK63'
+
+
+class SSPRK93(TableauRK):
+    """SSPRK(9,3) of Ketcheson (n^2 family, n = 3): 9 stages, 3rd order, C = 6."""
+    tableau_name = 'SSPRK93'
+
+
+class SSPRK54(TableauRK):
+    """SSPRK(5,4) of Spiteri and Ruuth: 5 stages, 4th order, C = 1.51."""
+    tableau_name = 'SSPRK54'
+
+
+class SSPRK104(TableauRK):
+    """SSPRK(10,4) of Ketcheson: 10 stages, 4th order, C = 6."""
+    tableau_name = 'SSPRK104'
+
+
+# Kinnmark-Gray methods: the largest imaginary-axis stability interval for their stages and order
+
+class KG32(TableauRK):
+    """Kinnmark-Gray, 3 stages, 2nd order, imaginary-axis limit 2 (optimal)."""
+    tableau_name = 'KG32'
+
+
+class KG52(TableauRK):
+    """Kinnmark-Gray, 5 stages, 2nd order, imaginary-axis limit 4 (optimal)."""
+    tableau_name = 'KG52'
+
+
+class KG53(TableauRK):
+    """Kinnmark-Gray, 5 stages, 3rd order, imaginary-axis limit sqrt(15)."""
+    tableau_name = 'KG53'
+
+
+class KG64(TableauRK):
+    """Kinnmark-Gray polynomial, 6 stages, 4th order, imaginary-axis limit sqrt(24)."""
+    tableau_name = 'KG64'
+
+
+# SSP Kinnmark-Gray hybrids: the Kinnmark-Gray stability polynomial realized with the largest SSP
+# coefficient; the 'P' variants keep the abscissas non-decreasing in [0, 1]
+
+class SSPKG32(TableauRK):
+    """SSP realization of the KG32 polynomial: C = 2/3, abscissas up to 3/2."""
+    tableau_name = 'SSPKG32'
+
+
+class SSPKG32P(TableauRK):
+    """SSP realization of the KG32 polynomial with abscissas in [0, 1]: C = 1/2."""
+    tableau_name = 'SSPKG32P'
+
+
+class SSPKG52(TableauRK):
+    """SSP realization of the KG52 polynomial: C = 4/5, abscissas up to 5/4."""
+    tableau_name = 'SSPKG52'
+
+
+class SSPKG52P(TableauRK):
+    """SSP realization of the KG52 polynomial with abscissas in [0, 1]: C = 3/4."""
+    tableau_name = 'SSPKG52P'
+
+
+class SSPKG53(TableauRK):
+    """eSSPKG(5,3) of Isherwood, Grant and Gottlieb: the KG53 polynomial with C = 1."""
+    tableau_name = 'SSPKG53'
+
+
+class SSPKG53P(TableauRK):
+    """eSSPKG+(5,3): the KG53 polynomial with abscissas in [0, 1], C = 7/8."""
+    tableau_name = 'SSPKG53P'
+
+
+class SSPKG64(TableauRK):
+    """eSSPKG(6,4) of Isherwood, Grant and Gottlieb: the KG64 polynomial with C = 0.990."""
+    tableau_name = 'SSPKG64'
+
+
+class SSPKG64P(TableauRK):
+    """eSSPKG+(6,4): the KG64 polynomial with abscissas in [0, 1], C = 0.785."""
+    tableau_name = 'SSPKG64P'
+
+
+#: Integrator class of every explicit method name accepted by ``timestepping.method`` and in
+#: ``timestepping.timestepper_list``; the keys are those of ``rk_tableaux.EXPLICIT_TABLEAUX``.
+INTEGRATORS = {cls.tableau_name: cls for cls in TableauRK.__subclasses__()}
+
+#: Method names that were renamed: using an old name is an error that names the new one.
+RENAMED_METHODS = {'SSPRK3': 'SSPRK33'}
 
 
 class LieSplittingIntegrator():
@@ -1634,6 +1831,23 @@ class LieSplittingIntegrator():
         """Set the model coefficients from a flattened numpy array on every sub-integrator."""
         for time_integrator in self.time_integrators:
             time_integrator.set_numpy_coeff(coeff_val_arr)
+
+    def set_numpy_parameters(self, values):
+        """Set the coefficients on every sub-integrator and the network weights (once, on the model).
+
+        values is [global coefficient values, network weights]. The weights Functions are
+        owned by the model's components and shared by all sub-integrators.
+        """
+        coeff_part, weights_part = split_parameter_vector(self.model, values)
+        if self.model.has_coeff():
+            self.set_numpy_coeff(coeff_part)
+        if self.model.has_network_weights():
+            self.model.set_numpy_weights(weights_part)
+
+    def set_numpy_parameters_direction(self, values):
+        """Set the parameter direction on every sub-integrator (see TimeStepper.set_numpy_parameters_direction)."""
+        for time_integrator in self.time_integrators:
+            time_integrator.set_numpy_parameters_direction(values)
 
     def set_coeff_direction(self, coeff_dir_val):
         """Set the coefficient direction theta_dot on every sub-integrator (None zeroes it)."""

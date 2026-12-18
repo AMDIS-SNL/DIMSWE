@@ -149,14 +149,16 @@ def output_time(parameters: dict[str, Any], model: Any, output_index: int) -> fl
 def coefficient_paths(model: Any) -> list[str]:
     """Return the dotted cfg path of every model coefficient, in coefficient-vector order.
 
-    The order matches how the dynamics builds its mixed coefficient space: forcing terms in order,
-    and within a term the order of term.get_coeff(). All coefficients are R-space scalars.
+    The order matches how the dynamics builds its mixed coefficient space: its coefficient owners
+    in order (the Hamiltonian, then the forcing terms), and within an owner the order of
+    get_coeff(). All coefficients are R-space scalars. Network weights (dimswe.ml) have no cfg
+    path: they follow these coefficients in the model's parameter vector, and the workflow handles
+    them per network (workflows/learned.py).
     """
     paths = []
-    for term in model.dynamics.forcing_terms:
-        if term.has_coeff():
-            for name, _ in term.get_coeff():
-                paths.append(f"{term.name}.{name}")
+    for owner in model.dynamics.get_coefficient_owners():
+        for name, _ in owner.get_coeff():
+            paths.append(f"{owner.name}.{name}")
     if len(paths) != model.get_coeff_size():
         raise ValueError(
             f"Expected {model.get_coeff_size()} scalar coefficients, found paths {paths}; "
@@ -166,12 +168,19 @@ def coefficient_paths(model: Any) -> list[str]:
 
 
 def enable_coefficients(parameters: dict[str, Any], dotted_paths: list[str]) -> None:
-    """Set treat_as_coeffs on every forcing-term section containing an optimized coefficient."""
+    """Set treat_as_coeffs on every section containing an optimized coefficient.
+
+    The sections are active forcing terms and, with a learned Hamiltonian (tswe-nn, mtswe-nn), the
+    neural_hamiltonian block (workflows.learned.coefficient_sections).
+    """
+    from workflows.learned import coefficient_sections
+
+    sections = coefficient_sections(parameters)
     for path in dotted_paths:
         section = path.split(".")[0]
         if not isinstance(parameters.get(section), dict) or "treat_as_coeffs" not in parameters[section]:
             raise ValueError(f"'{path}' is not a coefficient of a forcing term with treat_as_coeffs")
-        if section not in parameters["model"].get("forcing_terms", []):
+        if section not in sections:
             raise ValueError(f"'{path}' belongs to forcing term '{section}', which is not active in model.forcing_terms")
         parameters[section]["treat_as_coeffs"] = True
 
@@ -260,14 +269,21 @@ def project_initial_state(model: Any, parameters: dict[str, Any], name: str) -> 
 
     This repeats the prognostic part of model.initialize (each x variable is projected from its
     initial-condition expression) without touching the forcing-term data of the model, so it can
-    be used to build an initial guess from perturbed initial-condition parameters.
+    be used to build an initial guess from perturbed initial-condition parameters. Like
+    model.initialize it projects the well-balanced expressions (model.initial_state_expressions)
+    against the model's own (unperturbed) topography.
     """
-    varexpr = model.get_initial_expressions(parameters, model.get_t_var())
+    analytic = model.get_initial_expressions(parameters, model.get_t_var())
+    varexpr = model.initial_state_expressions(analytic)
+    solver_parameters = model.initial_projection_parameters(analytic)
     state, state_sub, _ = model.get_x_var(name)
     for var in model.get_x_var_list():
         expr = varexpr.get(var, 0)
         if not (isinstance(expr, (int, float)) and expr == 0):
-            state_sub[var].project(expr)
+            if var in solver_parameters:
+                state_sub[var].project(expr, solver_parameters=solver_parameters[var])
+            else:
+                state_sub[var].project(expr)
     return state
 
 

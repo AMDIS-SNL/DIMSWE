@@ -139,6 +139,38 @@ def test_smooth_switch_is_differentiable_at_stagnation():
         assert assemble((slope - expected) ** 2 * dS) < 1e-20 * jump_sq / 0.05 ** 2
 
 
+@pytest.mark.parametrize('speed_value', [0.3, 5.0, 10.0, 80.0])
+def test_tanh_switch_derivative_is_finite_at_large_speeds(speed_value):
+    """The tanh switch's UFL derivative is finite and correct for any v . n (default width 1e-2).
+
+    UFL differentiates tanh(x) as (2 cosh x / (cosh 2x + 1))**2, which is NaN for |x| > 710 (v . n >
+    7.1 at delta = 1e-2): every adjoint of the double vortex was NaN. The switch clamps x to +-30
+    (dg_forms.TANH_CLAMP), where tanh is exactly +-1 in double precision, so the values are unchanged.
+    """
+    from firedrake import derivative, tanh
+    from ufl.algorithms import expand_derivatives
+    from dimswe.dg_forms import TANH_CLAMP
+    mesh, spaces = periodic_mesh_and_spaces(1, simplicial=False)
+    n = FacetNormal(mesh)
+    R = FunctionSpace(mesh, 'R', 0)
+    speed = Function(R).assign(speed_value)
+    direction = Function(R).assign(1.0)
+    a = random_dg_field(spaces, True, numpy.random.default_rng(4))
+    switch = UpwindSwitch(1.0, 'tanh', 1e-2)
+    trace = upwind_trace(a, speed, n, switch)
+    # the values are those of the unclamped tanh
+    x = speed * n('+')[0] / 1e-2
+    unclamped = 0.5 * ((1.0 + tanh(x)) * a('+') + (1.0 - tanh(x)) * a('-'))
+    size = assemble((a('+') ** 2 + a('-') ** 2) * dS)
+    assert assemble((trace - unclamped) ** 2 * dS) <= 1e-28 * size
+    # the derivative is finite; it is (a+ - a-)/2 n+ sech²(x)/delta, which is below round-off here
+    # except for the slowest speed (x = 30 is the clamp, sech²(30) ~ 3.5e-26)
+    slope = assemble(expand_derivatives(derivative(trace, speed, direction)) ** 2 * dS)
+    assert numpy.isfinite(slope)
+    if speed_value / 1e-2 > TANH_CLAMP:
+        assert slope == 0.0
+
+
 def test_exterior_upwind_trace_with_switch():
     """On exterior facets the smooth switch gives ((1 + alpha) a + (1 - alpha) a_ext) / 2 with alpha = tanh(v . n / delta)."""
     from firedrake import UnitSquareMesh, ds, tanh
@@ -152,6 +184,41 @@ def test_exterior_upwind_trace_with_switch():
     alpha = 0.8 * tanh(dot(v, n) / 0.2)
     expected = 0.5 * ((1.0 + alpha) * a + (1.0 - alpha) * a_ext)
     assert assemble((exterior_upwind_trace(a, a_ext, v, n, switch) - expected) ** 2 * ds) < 1e-28
+
+
+@pytest.mark.parametrize("kind", ['tanh', 'algebraic'])
+def test_smooth_switch_derivatives_are_finite_at_large_normal_velocities(kind):
+    """First and second velocity derivatives of the smooth switch stay finite for |v . n| >> delta.
+
+    UFL writes the derivative of tanh(y) with cosh(y) and cosh(2 y), which overflow to inf / inf =
+    NaN for |y| > ~710: with the default width 1e-2 every adjoint and HVP through an upwinded term
+    was NaN above |v . n| ~ 7. The clamped tanh switch (dg_forms.TANH_CLAMP) keeps them finite and
+    equal to the exact values, which are ~0 (sech^2 is exponentially small, the algebraic slope
+    delta^2 / |y|^3 small) at |v . n| = 10, 1000 widths. Complements
+    test_tanh_switch_derivative_is_finite_at_large_speeds with the second derivative (which the
+    HVPs need) and the algebraic switch.
+    """
+    from firedrake import derivative
+    from ufl.algorithms import expand_derivatives
+    mesh, spaces = periodic_mesh_and_spaces(1, simplicial=False)
+    n = FacetNormal(mesh)
+    R = FunctionSpace(mesh, 'R', 0)
+    direction = Function(R).assign(1.0)
+    a = random_dg_field(spaces, True, numpy.random.default_rng(5))
+    jump_sq = assemble((a('+') - a('-')) ** 2 * dS)
+    switch = UpwindSwitch(1.0, kind, 1e-2)
+    for speed_value in (10.0, -10.0, 1e3):
+        speed = Function(R).assign(speed_value)
+        trace = upwind_trace(a, speed, n, switch)
+        # far from stagnation the trace is the sign-switch (upwind) trace
+        upwind = upwind_trace(a, speed, n, UpwindSwitch(1.0, 'sign'))
+        assert assemble((trace - upwind) ** 2 * dS) < 1e-12 * jump_sq
+        first = expand_derivatives(derivative(trace, speed, direction))
+        second = expand_derivatives(derivative(first, speed, direction))
+        for slope in (first, second):
+            value = assemble(slope ** 2 * dS)
+            assert numpy.isfinite(value)
+            assert value < 1e-6 * jump_sq / 1e-2 ** 2
 
 
 def test_upwind_switch_validation():

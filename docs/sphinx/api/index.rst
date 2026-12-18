@@ -35,6 +35,7 @@ act on, and the models and dynamics assembled from them.
    dimswe.poisson_brackets
    dimswe.metric_brackets
    dimswe.hamiltonians
+   dimswe.neural_hamiltonians
    dimswe.entropies
    dimswe.dynamics
    dimswe.dissipation
@@ -60,16 +61,44 @@ outside the geometric-mechanics framework.
    dimswe.bernstein
    dimswe.assembly
    dimswe.initial_conditions
+   dimswe.tswe_initial_conditions
+   dimswe.tswe_ic_helpers
    dimswe.advection_initial_conditions
    dimswe.physics
+   dimswe.neural_physics
    dimswe.positivity
    dimswe.wavespeeds
+
+Learned components
+------------------
+
+The JAX building blocks of the learned Hamiltonians and learned physics: the feature gate, the
+networks and their weight files, the pointwise operators evaluated at quadrature points, and the
+energy and rate networks. These modules need JAX and Firedrake/UFL main at run time (the docs are
+built without them); see :doc:`../theory/neural_operators` for the design.
+
+.. autosummary::
+   :toctree: generated
+   :template: autosummary/module.rst
+   :nosignatures:
+
+   dimswe.ml.compat
+   dimswe.ml.jax_setup
+   dimswe.ml.networks
+   dimswe.ml.weights
+   dimswe.ml.point_spaces
+   dimswe.ml.kernels
+   dimswe.ml.pointwise_operator
+   dimswe.ml.operator_cache
+   dimswe.ml.energies
+   dimswe.ml.rates
 
 Time stepping
 -------------
 
 Explicit Runge–Kutta and LieSplit integrators with forward, adjoint, tangent-linear and
-second-order adjoint steps.
+second-order adjoint steps, and the Butcher tableaux of the Runge–Kutta methods with their stability and
+SSP analysis.
 
 .. autosummary::
    :toctree: generated
@@ -77,6 +106,7 @@ second-order adjoint steps.
    :nosignatures:
 
    dimswe.timestepping
+   dimswe.rk_tableaux
 
 Optimization
 ------------
@@ -168,6 +198,9 @@ together.
    workflows.optimize_params
    workflows.steady_state
    workflows.validate
+   workflows.learned
+   workflows.pretrain_nn
+   workflows.make_teacher_weights
    workflows.plot_validation
    workflows.compare_optimizers
    workflows.profile_hvp

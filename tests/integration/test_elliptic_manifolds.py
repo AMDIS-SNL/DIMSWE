@@ -134,14 +134,27 @@ def test_sphere_mms(k, complex):
 
 
 def test_sphere_laplace_beltrami_spectrum():
-    """k = 0 eigenvalues on the unit sphere: 0 (x1), 2 (x3), 6 (x5), within discretization error."""
+    """k = 0 eigenvalues on the unit sphere: 0 (x1), 2 (x3), 6 (x5), within discretization error.
+
+    The sphere's eigenvalues l (l + 1) have multiplicity 2 l + 1, and on the icosahedral mesh the
+    copies are degenerate to about 1e-11. A Krylov method finds such copies only through
+    rounding, so a cluster at the end of the requested window can come back incomplete: with
+    nev = 9 the five-fold l = 2 cluster ended the window, and on some CI machines one of its
+    copies was missed and the 9th value was l = 3 (about 12) instead. The window therefore
+    covers the whole l = 3 cluster as well (nev = 16: 1 + 3 + 5 + 7), and only the first three
+    clusters, which then end well inside it, are checked.
+    """
     parameters = elliptic_parameters('icosahedral-sphere', 0, 'grad-curl', order=2, refinement=3, degree=2)
     parameters['model']['type'] = 'elliptic-eigen'
-    parameters['elliptic']['eigen'] = {'nev': 9, 'target': -1.0, 'tolerance': 1e-10}
+    parameters['elliptic']['eigen'] = {'nev': 16, 'target': -1.0, 'tolerance': 1e-10}
     model = HodgeLaplacianEigenproblem(parameters)
     model.solve()
     expected = [0.0, 2.0, 2.0, 2.0, 6.0, 6.0, 6.0, 6.0, 6.0]
-    assert numpy.allclose(model.eigenvalues, expected, atol=2e-2), model.eigenvalues
+    # the full output on failure: every eigenvalue, the residuals and the number converged
+    details = {'eigenvalues': model.eigenvalues, 'residuals': model.residuals,
+               'num_converged': model.num_converged}
+    assert len(model.eigenvalues) >= len(expected), details
+    assert numpy.allclose(model.eigenvalues[:len(expected)], expected, atol=2e-2), details
 
 
 def test_cylinder_surface_faces():

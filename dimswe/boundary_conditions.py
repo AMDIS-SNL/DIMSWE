@@ -31,6 +31,7 @@ geometrically against the installed Firedrake.
 
 Each face carries exactly one BC type, 'essential' or 'natural'.
 """
+import weakref
 from dataclasses import dataclass
 from typing import Tuple, Union
 
@@ -292,34 +293,80 @@ def _coordinate_bounds(mesh, dim):
                   mesh.comm.allreduce(float(coords[:, i].max()), op=MPI.MAX)) for i in range(dim))
 
 
-def _boundary_markers(mesh):
-    """All exterior facet markers of the mesh (side facets on extruded meshes), or None."""
+# DMPlex label holding Firedrake's exterior facet markers (dmcommon.FACE_SETS_LABEL).
+FACE_SETS_LABEL = "Face Sets"
+# _exterior_marker_counts per mesh (the scan is collective, and callers ask one marker at a time).
+_MARKER_COUNTS = weakref.WeakKeyDictionary()
+
+
+def _facet_plex(mesh):
+    """The DMPlex whose 'Face Sets' label holds the boundary markers used by ds / ds_v.
+
+    For extruded meshes that is the base mesh's plex: its exterior facet markers are the side
+    (ds_v) markers, in both Firedrake data layers (on Firedrake main the extruded topology has
+    its own extruded plex, whose labels are not the side markers).
+    """
+    if is_extruded(mesh):
+        return mesh._base_mesh.topology_dm
+    return mesh.topology_dm
+
+
+def _exterior_marker_counts(mesh):
+    """Return {marker: global number of owned exterior facets carrying it} for every marker.
+
+    Read from the plex directly, which is the same in every Firedrake version (the facet-set
+    APIs differ: exterior_facets.unique_markers / subset() with PyOP2, facet_markers with pyop3,
+    which also rejects exterior_facets on extruded meshes). A facet is exterior if it bounds one
+    cell (periodic identification gives the faces of periodic directions two cells, so their
+    labels count as empty, as before); ghost points (leaves of the point SF) are not owned.
+    Markers present on any rank are reported on all ranks, with zero counts if they are empty.
+    Cached per mesh.
+    """
     try:
-        markers = mesh.exterior_facets.unique_markers
-    except AttributeError:
-        return None
-    return sorted(int(m) for m in markers)
+        return _MARKER_COUNTS[mesh]
+    except (KeyError, TypeError):
+        pass
+    plex = _facet_plex(mesh)
+    local_ids = []
+    if plex.hasLabel(FACE_SETS_LABEL):
+        local_ids = [int(i) for i in plex.getLabelIdIS(FACE_SETS_LABEL).indices]
+    markers = sorted({m for ids in mesh.comm.allgather(local_ids) for m in ids})
+    ghosts = set()
+    try:
+        _, leaves, _ = plex.getPointSF().getGraph()
+        if leaves is not None:
+            ghosts = set(int(p) for p in leaves)
+    except Exception:  # an SF that is not set up (serial meshes): no ghosts
+        ghosts = set()
+    counts = {}
+    for marker in markers:
+        local = 0
+        if plex.hasLabel(FACE_SETS_LABEL) and plex.getStratumSize(FACE_SETS_LABEL, marker):
+            for point in plex.getStratumIS(FACE_SETS_LABEL, marker).indices:
+                if int(point) not in ghosts and plex.getSupportSize(point) == 1:
+                    local += 1
+        counts[marker] = mesh.comm.allreduce(local)
+    try:
+        _MARKER_COUNTS[mesh] = counts
+    except TypeError:  # mesh not weak-referenceable: no caching
+        pass
+    return counts
+
+
+def _boundary_markers(mesh):
+    """All exterior facet markers of the mesh (side facets on extruded meshes), or None if there are none."""
+    markers = sorted(_exterior_marker_counts(mesh))
+    return markers or None
 
 
 def _marker_facet_count(mesh, marker):
-    """Global number of exterior facets carrying marker, or None if it cannot be determined.
+    """Global number of owned exterior facets carrying marker (0 for unknown markers).
 
     Used to skip empty labels (the faces of periodic directions in newer Firedrake) before any
     kernel is compiled for them: assembling over an empty facet set makes loopy emit an
     'overflow encountered in scalar negative' RuntimeWarning.
     """
-    import logging
-    logger = logging.getLogger('firedrake')
-    level = logger.level
-    # subset() itself warns "Subdomain ... is empty" for the labels we are trying to skip.
-    logger.setLevel(logging.ERROR)
-    try:
-        subset = mesh.exterior_facets.subset(marker)
-    except Exception:  # API differs between Firedrake versions: fall back to the area check
-        return None
-    finally:
-        logger.setLevel(level)
-    return mesh.comm.allreduce(int(subset.size))
+    return _exterior_marker_counts(mesh).get(int(marker), 0)
 
 
 def detect_face_ids(mesh, registry, bounds, rel_tol=1e-8):

@@ -28,6 +28,7 @@ every module are still being added.
 :caption: Introduction
 
 getting_started
+install_firedrake_main
 overview
 ```
 
@@ -46,10 +47,12 @@ user_guide/workflows
 theory/metriplectic
 theory/advection
 theory/advdens_h1
+theory/tswe_test_cases
 theory/time_stepping
 theory/optimization
 theory/hodge_laplacian
 theory/hessian_vector_products
+theory/neural_operators
 ```
 
 ```{toctree}

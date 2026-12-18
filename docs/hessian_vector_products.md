@@ -286,7 +286,7 @@ substeps, calling each sub-integrator's SOA step.
   `lambda_{n+1}` and stage adjoints `mu_i`, `nu_i` (recomputed in the same reverse sweep, so
   there is no extra storage).
 - Supported scope for the first implementation: explicit `GeneralRK` methods (`Euler`, `RK4`,
-  `SSPRK3`, `SSPRK43`) and `LieSplit` built from them. That is the same scope as `jac`.
+  `SSPRK33`, `SSPRK43`) and `LieSplit` built from them. That is the same scope as `jac`.
 
 ---
 
@@ -420,11 +420,11 @@ optimizer:
 - unknown method names, and `dogleg`/`trust-exact`, which need a full Hessian;
 - non-boolean `use_hessp`/`use_bounds`;
 - `use_hessp: true` with a method that does not use HVPs, and `use_hessp: false` with `trust-ncg`/`trust-krylov`;
-- `Newton-CG`/`trust-ncg`/`trust-krylov` on the `coeffs` target while bounds are on. That target is always bounded by the model's coefficient bounds, so the message suggests `trust-constr` or `use_bounds: false`;
+- `Newton-CG`/`trust-ncg`/`trust-krylov` on a bounded target while bounds are on: `coeffs` is always bounded by the model's coefficient bounds, and `ic-params` when a free parameter has a finite bound. The message suggests `trust-constr` or `use_bounds: false`;
 - `use_bounds: false` when parameters set explicit bounds, which would otherwise be ignored silently;
 - an invalid `xtol`, or `xtol` with a method that does not use it.
 
-First-order methods are only checked for a known name. `ic-params` (bounds are rejected) and `ic-field` (no bounds) accept every HVP method. With `use_bounds: false`, `build_problem` skips the start-inside-bounds checks for coefficients.
+First-order methods are only checked for a known name. `ic-field` (no bounds) accepts every HVP method. `ic-params` is bounded when a free parameter has a finite bound, from the spec or from the initial condition's default bounds (`subsaturation` in `[0, 1]`, TODO-thermal-sw-initial-conditions.md §4a). Spec bounds are checked when the spec is loaded, and the defaults in `build_problem` before the job starts. With `use_bounds: false`, `build_problem` skips the start-inside-bounds checks for both targets.
 
 **Validation location.** The workflow validates without Firedrake, so it keeps pure-Python copies of the method tables (`HESSP_METHODS`, `BOUNDED_METHODS`, ...). `tests/unit/test_workflow_optimizer_tables.py` keeps them in sync with `dimswe.optimize`, and checks that anything the workflow accepts also passes the runtime `resolve_hessp_use`. `run_job` forwards `use_hessp`, `use_bounds` and `xtol` to `optimize()`, so the runtime check still applies too.
 
@@ -492,7 +492,7 @@ Pure-Python tests in `tests/integration/test_optimization_workflows.py`:
 Each L-BFGS-B example in `workflows/examples/` has a second-order counterpart that solves the same problem. Only `optimization_name` and the `optimizer` section differ:
 
 - `optimize_coeff_trust_constr.cfg` (`coeffs`) uses `trust-constr`, the only HVP method that handles the coefficient bounds. It stops on `gtol` (projected gradient) or `xtol` (trust radius).
-- `optimize_ic_params_newton_cg.cfg` (`ic-params`) uses `Newton-CG`. The target has no bounds. Newton-CG stops on `xtol`, and `gtol` is not passed to it.
+- `optimize_ic_params_newton_cg.cfg` (`ic-params`) uses `Newton-CG`. Its parameters (`ox`, `oy`) have no bounds, so the problem is unbounded. Newton-CG stops on `xtol`, and `gtol` is not passed to it.
 
 Both set `use_hessp: true` explicitly. Tests check that each pair matches outside the optimizer settings and name, that the second-order examples use HVPs, and that `workflows/README.md` lists them.
 
@@ -721,3 +721,13 @@ The shared `MassSolver` of section 26 LU-factored its matrix with MUMPS. With `l
 - `mass_inverse` is not a PETSc option: `petsc_solver_parameters` removes it before parameters reach a PETSc solver (the fallback `LinearVariationalSolver`s and projections).
 - Tests: `tests/unit/test_mass_inverse.py` (choice per space and mode, mixed and coupled spaces, agreement with LU to 1e-11).
 
+
+## 29. Network weights (plans/jax-nn-plan.md section 8)
+
+Learned components (`dimswe/ml`, see the neural operator notes in the Sphinx theory pages) add network weights to the parameter vector: `[global coefficient values, θ_1, θ_2, ...]` (`get_parameter_size`), the same on every rank (on Firedrake main a coefficient lives on one rank, so its values are gathered, `create_global_numpy_arr_from_mixed_function`). Each `θ` is one Function on a vector Real space, and Firedrake has no `Argument` on such a space, so the weight gradient cannot come from `derivative(residual, θ, trial)` like the coefficient gradient. Everything else in sections 2-7 is unchanged.
+
+- **First order.** `weights_functional` is the sum of the adjoint-weighted stage residuals of a step. Its weight gradient, a JAX vector-Jacobian product of the cotangents at the quadrature points (`ParameterGradient` in `dimswe/ml/pointwise_operator.py`, an MPI allreduce at the end), is the step's weight increment, next to `delta_grad_rhs` (`_weights_increment`).
+- **Tangents.** The weight directions `δθ` are Functions (`<weights>_direction`, `model.get_network_weight_directions()`) and join the forward pairs (`_forward_pairs`), so the tangent-linear and second-order adjoint forms are built by `directional_derivative` as before. The derivative of a network operator in a `Function` weight direction is a JVP operator, so the `n_points x n_θ` Jacobian is never formed.
+- **Second order.** `weights_functional_dot = directional_derivative(weights_functional, all_pairs)`, along all tangents and second-order adjoints. Its weight gradient (`_weights_hvp_increment`) is the weight part of the HVP increment, by symmetry of the mixed second derivatives. `take_second_order_adjoint_step` returns the coefficient and weight parts in parameter-vector order (`_parameter_increment`).
+- **Optimizer.** `set_numpy_parameters_direction` splits a parameter direction into the coefficient direction and the weight directions, `hessp` buffers have the parameter size, and the combined coefficients + initial-state `hessp` splits at `get_parameter_size()`. So every method of section 7 trains the weights.
+- Tests: `tests/unit/test_parameter_plumbing.py` (gradient and HVP Taylor tests with weights, HVP symmetry, the HVP sweep's gradient against `jac`), the HVP tests in `tests/unit/test_neural_hamiltonian.py` and `tests/unit/test_neural_physics.py`, and `tests/integration/test_learned_components_mpi.py` (gradients and HVPs on two ranks).

@@ -19,8 +19,12 @@ This directory contains helper scripts for generating simulation cfg files, runn
 - `optimizer_baseline.sh`: run the representative L-BFGS-B vs Newton-CG problem and save or check the optimizer regression baseline (see [Comparing optimizer methods](#comparing-optimizer-methods)).
 - `profile_hvp.sh`: profile the objective, gradient and Hessian-vector-product evaluations of one optimization job, with an optional PETSc flamegraph (see [Profiling evaluations](#profiling-evaluations)).
 - `verify_hessp.sh`: staged verification of the second-order (Hessian-vector-product) optimization support, from unit tests to an optional full workflow run (see [Checking gradients](#checking-gradients)).
-- `common.py`, `opt_helpers.py`, `losses.py`: shared helpers (pure-Python, Firedrake-side, and loss construction).
-- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `optimize_params.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`: thin Firedrake-environment wrappers for the Python scripts.
+- `pretrain_nn.py`: fit a learned component offline to the analytic model it replaces, on truth states, as a warm start (see [Learned components](#learned-components)).
+- `make_teacher_weights.py`: write "teacher" network weights, the truth of a learned-component twin experiment (see [Learned components](#learned-components)).
+- `rk_methods/stability_table.py`: regenerate the stability and SSP table of the Runge–Kutta methods in `docs/sphinx/theory/time_stepping.md` from `dimswe.rk_tableaux` (`--write`); a unit test checks that the committed table is current.
+- `rk_methods/optimize_sspkg.py`: provenance of the generated `KG64` and SSP Kinnmark–Gray (`SSPKG..`) coefficients in `dimswe/rk_tableaux.py` (seeded optimization; takes minutes, not run by the tests).
+- `common.py`, `opt_helpers.py`, `losses.py`, `learned.py`: shared helpers (pure-Python, Firedrake-side, loss construction, and learned components).
+- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `optimize_params.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`, `pretrain_nn.sh`, `make_teacher_weights.sh`: thin Firedrake-environment wrappers for the Python scripts. They activate `~/venv-firedrake`, or the environment in `DIMSWE_VENV` if it is set (for example `export DIMSWE_VENV=~/venv-firedrake-main` for learned components, which need Firedrake main).
 
 The Python entrypoints can also be called directly as scripts from the repository root, for example `python -I workflows/generate_cfgs.py ...`, which keeps imports isolated while still allowing the scripts to add the project root to `sys.path` explicitly.
 
@@ -224,13 +228,15 @@ Examples for every target:
 | `examples/truth_coeff_sweep.cfg` | `examples/optimize_coeff.cfg` | `coeffs` |
 | `examples/truth_ic_sweep.cfg` | `examples/optimize_ic_params.cfg` | `ic-params` |
 | `examples/truth_ic_sweep.cfg` | `examples/optimize_ic_field.cfg` | `ic-field` (serial only) |
+| `examples/truth_subsaturation_sweep.cfg` | `examples/optimize_ic_params_subsaturation.cfg` | `ic-params`, bounded (initial saturation) |
 
 Second-order counterparts solve the same problems with Hessian-vector products. Each one differs from its L-BFGS-B example only in `optimization_name` and the `optimizer` section, so the two output roots can be compared job by job using `nit`, `nfev`, `njev` and `nhvp` in `result.yaml`:
 
 | First-order example | Second-order example | Method | Target |
 |---|---|---|---|
 | `examples/optimize_coeff.cfg` | `examples/optimize_coeff_trust_constr.cfg` | `trust-constr` (handles the coefficient bounds) | `coeffs` |
-| `examples/optimize_ic_params.cfg` | `examples/optimize_ic_params_newton_cg.cfg` | `Newton-CG` (no bounds) | `ic-params` |
+| `examples/optimize_ic_params.cfg` | `examples/optimize_ic_params_newton_cg.cfg` | `Newton-CG` (`ox`, `oy` have no bounds) | `ic-params` |
+| `examples/optimize_nn_hamiltonian.cfg` | `examples/optimize_nn_hamiltonian_newton_cg.cfg`, `examples/optimize_nn_hamiltonian_trust_constr.cfg` | `Newton-CG` (`use_bounds: false`), `trust-constr` | `coeffs` with network weights ([learned components](#learned-components)) |
 
 ## Step 1: truth data
 
@@ -258,6 +264,7 @@ Things to keep in mind for truth runs:
 - Run the truth with `treat_as_coeffs: false`. The optimizer turns on `treat_as_coeffs` for the sections it optimizes; both settings give the same equations.
 - Use **short runs saved often**. The losses compare against saved outputs, so every observation step must be a multiple of `output.output_freq`. Each optimizer iteration integrates the training window forward and backward and holds every state of the window in memory.
 - Optimization and validation reuse the truth run's discretization, mesh and time step. Truth and optimization at different resolutions are not supported.
+- In parallel, truth runs that are optimized jointly (or loaded together, as `profile_hvp.py` does) must share one mesh layout. `run_batch.py` builds one mesh per distinct mesh configuration and reuses it for every run of the batch (`dimswe.meshes.reuse_meshes`), because two meshes built separately in one process need not be distributed over the ranks in the same way (the partitioner keeps a random state across calls). So produce such truth runs in one `run_batch.py` call, with the rank count used later. Truth runs written before this change, or by separate processes, can fail with "Truth runs do not share the same mesh layout"; rerun them together (delete their run directories, or run without `--skip-existing`).
 
 **Existing runs as truth.** Any run directory containing `run.cfg` and `sim.h5` (for example one written by `run_batch.py`) can be used as truth, either through a manifest or by listing it in the optimization spec:
 
@@ -306,7 +313,7 @@ optimizer:
   check_gradient: false
   tolerance: relative                   # gtol relative to the initial gradient (default), or absolute
   use_hessp: null                       # Hessian-vector products: null = use them when the method can
-  use_bounds: true                      # false: optimize coeffs without bounds (allows Newton-CG etc.)
+  use_bounds: true                      # false: optimize without bounds, including the defaults (allows Newton-CG etc.)
   xtol: null                            # step/trust-radius tolerance for Newton-CG and trust-constr
   checkpoint: null                      # null = stages when the timestepper allows it; states: less memory, slower
   mass_inverse: auto                    # mass-matrix inverse of the RK stage solves: auto, diagonal, cellwise or factor
@@ -316,7 +323,7 @@ output_root: runs/optimizations
 Parameter entries:
 
 - `initial`: the starting value (defaults to the truth cfg value).
-- `bounds`: `[low, high]` (`null` for unbounded). Only `coeffs` supports bounds; they replace the forcing term's built-in bounds, and the starting value must lie inside them.
+- `bounds`: `[low, high]` (`null` for unbounded), for `coeffs` and `ic-params`. They replace the forcing term's built-in coefficient bounds, or the initial condition's default bounds (see [Targets](#targets)), and must lie inside the latter. The starting value must lie inside them. `ic-field` does not take bounds.
 - `scale`: the optimizer works with `value / scale`. Pick something like the parameter's typical size, so parameters of very different magnitude (`qprecip` ~ 1e-4 next to `L` ~ 10) are equally well conditioned. Defaults to `|initial|`.
 - `fixed: <value>` (or `fixed: true`): hold the parameter at that value.
 - For `coeffs`, every coefficient of a section being optimized is part of the problem. Coefficients you don't list keep their truth value and stay fixed.
@@ -342,7 +349,7 @@ The tangent-linear and second-order adjoint forms are UFL directional derivative
 
 Restrictions, all checked when the spec is loaded (also with `--dry-run`):
 
-- **Bounds.** The `coeffs` target is always bounded by the model's coefficient bounds, and per-parameter `bounds` can narrow them. Of the second-order methods, only `trust-constr` handles bounds. `Newton-CG`, `trust-ncg` and `trust-krylov` are rejected for `coeffs` unless you set `use_bounds: false`. That setting drops the bounds entirely, and is itself rejected if any parameter sets `bounds`. `ic-params` and `ic-field` have no bounds, so every method works for them.
+- **Bounds.** The `coeffs` target is always bounded by the model's coefficient bounds, and per-parameter `bounds` can narrow them. The `ic-params` target is bounded when a free parameter has a finite bound: its spec `bounds`, or otherwise the initial condition's default bounds (for example `initial-conditions.subsaturation` in `[0, 1]`). `ic-field` has no bounds. Of the second-order methods, only `trust-constr` handles bounds. `Newton-CG`, `trust-ncg` and `trust-krylov` are rejected for a bounded target unless you set `use_bounds: false`. That setting drops the bounds entirely, defaults included, and is itself rejected if any parameter sets `bounds`. For `ic-params`, spec bounds are checked when the spec is loaded, and the default bounds when the job builds its problem, before it starts.
 - **No full Hessian.** `dogleg` and `trust-exact` need the full Hessian matrix, which DIMSWE does not form. Use an HVP method instead.
 - **`use_hessp`.** The default `null` uses HVPs for the second-order methods and leaves first-order methods unchanged. `true` with a first-order method is an error. `false` with `trust-ncg` or `trust-krylov`, which require HVPs, is an error too.
 - **`xtol`.** Only `Newton-CG` and `trust-constr` accept `xtol`. Newton-CG stops only on `xtol` and ignores `gtol`.
@@ -365,11 +372,20 @@ The examples `examples/optimize_ic_params_newton_cg.cfg` and `examples/optimize_
 
 | Target | What is optimized | Gradient | MPI |
 |---|---|---|---|
-| `coeffs` | forcing-term coefficients (`hyperviscosity.{s,c0}`, `threewayphysics.{gamma_r,qprecip,L}`) | adjoint | any rank count |
+| `coeffs` | forcing-term coefficients (`hyperviscosity.{s,c0}`, `threewayphysics.{gamma_r,qprecip,L}`), and the network weights of [learned components](#learned-components) | adjoint (weights: JAX vector-Jacobian products) | any rank count |
 | `ic-params` | numeric `initial-conditions.*` parameters (for example `ox`, `oy`) | adjoint, then UFL derivative of the IC expressions | any rank count |
 | `ic-field` | the full discrete initial state, starting from the analytic IC with the listed parameter values | adjoint | **1 rank only** |
 
 For `ic-params`, the initial-condition expressions are rebuilt with the parameters as R-space Functions. The tangent `dx0/dp` is the projection of `ufl.derivative` of those expressions, and the parameter gradient is `(dx0/dp)^T dJ/dx0`. There are no finite differences. Only the prognostic variables depend on the parameters; coriolis and topography are fixed when the model is initialized.
+
+Default bounds of `ic-params` parameters come from the initial condition (`PARAMETER_BOUNDS`). Every thermal shallow-water case (`doublevortex`, `TC2`, `TC5`, `densitywave`, `gaussian`, `isolatedvortices`, `galewsky`, `gravitywave`, `geostrophicturbulence`, `vortexovertopography`) declares:
+
+| Parameter | Default bounds | Why |
+|---|---|---|
+| `initial-conditions.subsaturation` | `[0, 1]` | `Qv = (1 - subsaturation) h qsat`; negative values would supersaturate, and 1 is a dry state |
+| `initial-conditions.q0` | `[0, inf)` | the reference saturation humidity is positive |
+
+Other parameters (positions, offsets, amplitudes) have no default bounds. Spec `bounds` must lie inside the defaults and replace them. `examples/optimize_ic_params_subsaturation.cfg` recovers the initial saturation from `examples/truth_subsaturation_sweep.cfg` with bounds `[0, 0.05]`.
 
 For `ic-field`, the optimization vector is the rank-local array of dofs, so the script refuses to run on more than one rank. The scaling is per variable (each dof divided by the largest magnitude of its variable in the truth).
 
@@ -556,6 +572,75 @@ With `--sweep`, under `<optimization-root>/plots/`:
 
 Run `plot_validation.sh` on one process; it reads whole checkpoints.
 
+## Learned components
+
+Models with learned components (`dimswe.ml`, Firedrake main with JAX only) are trained with the same workflow and the `coeffs` target. The learned components are:
+
+- `neural_hamiltonian`: a learned internal or potential energy, selected by `model.hamiltonian: tswe-nn` or `mtswe-nn`;
+- `neuralthreewayphysics`: learned condensation, evaporation and autoconversion rates, listed in `model.forcing_terms`.
+
+Their parameter vector is the named coefficients followed by the network weights. Two spec sections describe them:
+
+```yaml
+model_changes:                 # applied to the truth cfg, for optimization AND validation
+  overrides: {model.forcing_terms: [hyperviscosity, dg1limiter, neuralthreewayphysics]}
+  blocks:                      # whole cfg blocks to add (or replace), before the overrides
+    neuralthreewayphysics: {mode: residual, hidden: [16, 16], gamma_r: 0.001, qprecip: 0.0001, L: 9.0, treat_as_coeffs: true}
+networks:                      # optional: every active network is trained by default
+  neuralthreewayphysics: {scale: 1.0}   # {fixed: true} keeps the weights
+optimizer:
+  weight_decay: 1.0e-4         # optional (lambda/2) ||theta - theta0||^2 on the trained weights
+```
+
+- `model_changes` turn the truth cfg into the model being trained. The spec's `overrides` still apply to the optimization only, as before. `model_changes` are recorded in `result.yaml` and applied again by `validate.py`, since the validation runs must use the trained model.
+- `parameters` can list the coefficients of a learned block (for example `neuralthreewayphysics.L`, or `neural_hamiltonian.residual_scale`) like any coefficient. With trained networks, `parameters` may be empty or all fixed.
+- Network weights are unbounded. `networks.<block>.scale` sets their optimizer scaling.
+- Initial-condition targets keep the networks fixed.
+- **Every optimizer method works**, second-order ones included: the Hessian-vector products cover the network weights. Their weight part is a JAX vector-Jacobian product of the directional derivative of the adjoint-weighted residual. Weight decay adds `λ v` to the weight part of each product. An HVP costs one forward tangent sweep and one combined adjoint sweep, as for coefficients, plus the networks' third derivatives for a learned energy.
+
+Outputs, in addition to the usual ones:
+
+- `weights/initial__<block>.npz` and `weights/optimal__<block>.npz`: the weights, saved with the network configuration.
+- `initial_guess.cfg` and `optimal.cfg` set `<block>.weights_file` to them.
+- `result.yaml`:
+  - a `networks` section per block with the number of weights, whether they were trained, the files, and the norms of the weights and of their change;
+  - `model_changes`;
+  - `initial_gradient.network_gradient_norm`.
+- `history.csv`: `<block>.weights_norm` and `<block>.weights_change` columns instead of one column per weight.
+- `summary.csv`: a `<block>__weights_change` column.
+
+Coefficients of a block added by `model_changes` have no true value.
+
+**Twin experiments.**
+
+*Learned Hamiltonian.* The truth is the learned model itself with "teacher" weights: the residual network of `tswe-nn.cfg` with a random last layer, written by `make_teacher_weights.py`. The trained model starts from the analytic energy and can represent the truth exactly:
+
+```bash
+export DIMSWE_VENV=~/venv-firedrake-main
+bash workflows/make_teacher_weights.sh tswe-nn.cfg --block neural_hamiltonian --seed 11 --scale 1.0 \
+    --output runs/teachers/tswe-energy.npz
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_nn_hamiltonian.cfg workflows/examples/optimize_nn_hamiltonian.cfg
+```
+
+*Learned physics.* `examples/optimize_nn_physics.cfg` fits the analytic `threewayphysics` truth sweep of `examples/truth_coeff_sweep.cfg` (L = 6, 9, 12). It uses `neuralthreewayphysics` in residual mode, training `L` together with a multiplicative correction of the rates:
+
+```bash
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_coeff_sweep.cfg workflows/examples/optimize_nn_physics.cfg
+```
+
+**Offline pretraining.** `pretrain_nn.py` fits a fully learned component to the analytic model it replaces, pointwise at the quadrature points of truth states. This gives a warm start before the PDE-constrained optimization:
+
+- an `mlp` or `icnn` energy against `hS/2` (or `hS/2 + S b`) and its `h`, `S` derivatives (never the kinetic energy);
+- `rates`-mode physics against the analytic rates.
+
+Residual networks already start at the analytic model, so they are rejected.
+
+```bash
+bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_nn_hamiltonian.cfg
+```
+
+This writes `runs/pretrain/<pretrain_name>/weights.npz`, to use as the block's `weights_file`, and `pretrain.yaml` with the loss before and after.
+
 ## Changes to the DIMSWE package used by the workflow
 
 - `dimswe.optimize.ObservationL2Objective` compares with data at any set of steps within each block, with optional per-variable weights. The adjoint sweep adds `M^{-1} r_n` to the adjoint at every observation step. `L2Objective` is unchanged and remains the final-state special case.
@@ -583,7 +668,6 @@ Run `plot_validation.sh` on one process; it reads whole checkpoints.
 
 - These scripts assume the Firedrake environment is activated through the provided shell wrappers.
 - The repository guidance says `runs/` holds generated data and should not be committed.
-<<<<<<< HEAD
 - The comparison workflow (`compare_runs.py`) is designed around comparing one quantity across multiple runs side-by-side; for truth-vs-optimized comparisons use `plot_validation.py`, which shares colour scales across panels.
 
 ## Elliptic convergence sweeps
@@ -693,6 +777,3 @@ losses:
 - Outputs per job are those of the time-dependent jobs (`optimize.cfg`, `history.csv`,
   `result.yaml`, `optimal.cfg`, `taylor-test.yaml` with `--check-gradient`), plus
   `optimal_coefficients.h5` when a field is optimized.
-=======
-- The comparison workflow (`compare_runs.py`) is designed around comparing one quantity across multiple runs side-by-side; for truth-vs-optimized comparisons use `plot_validation.py`.
->>>>>>> main
