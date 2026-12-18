@@ -2,8 +2,10 @@
 
 This module provides forward, first-order adjoint, tangent-linear and second-order adjoint
 steps for every integrator. ``GeneralRK`` is the base for all explicit RK methods and builds
-the stage, adjoint and second-order-adjoint solvers from a Butcher tableau; ``Euler``, ``RK4``,
-``SSPRK3`` and ``SSPRK43`` are concrete explicit-RK subclasses. ``LieSplittingIntegrator``
+the stage, adjoint and second-order-adjoint solvers from a Butcher tableau. ``TableauRK`` takes
+the tableau from :mod:`dimswe.rk_tableaux`; its subclasses are the selectable methods (classical
+``Euler`` and ``RK4``, the SSP methods ``SSPRK..``, the Kinnmark-Gray methods ``KG..`` and the SSP
+Kinnmark-Gray hybrids ``SSPKG..``), collected in ``INTEGRATORS``. ``LieSplittingIntegrator``
 composes any number of ``GeneralRK`` sub-integrators, each advancing its own subset of model
 terms with optional subcycling.
 """
@@ -17,6 +19,7 @@ from .firedrake_compat import zero_function
 from ufl.algorithms import extract_coefficients, expand_derivatives
 from .profiling import region
 from .assembly import AffineSolver, PersistentAssembler, is_direct_solver, petsc_solver_parameters, shared_mass_solver
+from .rk_tableaux import EXPLICIT_TABLEAUX
 
 def add_stage_substitution(mapping, key, value):
     """Add key -> value to a UFL replace() mapping, together with every fixed component of key.
@@ -82,30 +85,33 @@ def accumulate(total, increment):
 def get_time_integrator(name, parameters, solver_parameters):
     """Return the integrator class (or factory callable) for the named time-stepping method.
 
-    name must be one of 'RK4', 'Euler', 'SSPRK3', 'SSPRK43' or 'LieSplit'. For 'LieSplit',
-    the sub-integrator list, term list and subcycle list are read from parameters and the result
-    is a lambda that constructs a ``LieSplittingIntegrator``.
+    name must be a key of ``INTEGRATORS`` (an explicit Runge-Kutta method of
+    :mod:`dimswe.rk_tableaux`, e.g. 'RK4', 'SSPRK33', 'KG53', 'SSPKG64P') or 'LieSplit'. For
+    'LieSplit', the sub-integrator list, term list and subcycle list are read from parameters and
+    the result is a lambda that constructs a ``LieSplittingIntegrator``.
 
     Args:
         name: name of the time-stepping method.
-        parameters: full parameters dict (only used by 'LieSplit').
+        parameters: full parameters dict (only used by 'LieSplit'); None for the sub-integrators
+            of a LieSplit, which cannot themselves be 'LieSplit'.
         solver_parameters: solver parameters dict passed to every integrator.
 
     Returns:
         A callable with signature (model, logger, solver_parameters) -> integrator.
 
     Raises:
-        ValueError: if name is not a known method.
+        ValueError: if name is unknown, was renamed (``RENAMED_METHODS``), or is 'LieSplit' inside
+            a LieSplit.
     """
-    if name == 'RK4':
-        return RK4
-    elif name == 'Euler':
-        return Euler
-    elif name == 'SSPRK3':
-        return SSPRK3
-    elif name == 'SSPRK43':
-        return SSPRK43
-    elif name == 'LieSplit':
+    if name in INTEGRATORS:
+        return INTEGRATORS[name]
+    if name in RENAMED_METHODS:
+        raise ValueError("timestepping method '" + name + "' was renamed '" + RENAMED_METHODS[name]
+                         + "'; change it in the cfg")
+    if name == 'LieSplit':
+        if parameters is None:
+            raise ValueError("'LieSplit' cannot be an entry of timestepping.timestepper_list; "
+                             "list Runge-Kutta methods there")
         timestepper_list = parameters['timestepping']['timestepper_list']
         termlist = parameters['timestepping']['termlist']
         subcycle_list = parameters['timestepping']['subcycle_list']
@@ -113,8 +119,8 @@ def get_time_integrator(name, parameters, solver_parameters):
         reuse_stages = parameters['timestepping'].get('reuse_stages', True)
 
         return lambda model, logger, coeffs: LieSplittingIntegrator(model, logger, timestepper_list, termlist, subcycle_list, solver_parameters, reuse_stages=reuse_stages)
-    else:
-        raise ValueError("time step method " + name + " is unknown")
+    raise ValueError("time step method " + str(name) + " is unknown; valid methods are "
+                     + ", ".join(sorted(INTEGRATORS)) + " and LieSplit")
 
 def get_timestepper(parameters, model, logger, solver_parameters):
     """Build and return the time integrator for the method named in parameters.
@@ -291,6 +297,9 @@ class GeneralRK(TimeStepper):
         self.b = b
         self.c = c
         self.nstages = nstages
+        # stages with a nonzero weight b_i: only these enter the step update (zero-weight stages,
+        # as in the nested Kinnmark-Gray methods, only feed later stages)
+        self._weighted_stages = [i for i in range(nstages) if self.b[i] != 0]
 
         zero_diag = not np.any(np.diagonal(self.A))
         triangular = np.allclose(self.A, np.tril(self.A))
@@ -377,7 +386,10 @@ class GeneralRK(TimeStepper):
             residual_grad = inner(self.delta_grad, self.grad_test)*self.dx
         for i in range(nstages):
             residual_mu = inner(self.mui[i][0][0], xhat[0])*self.dx
-            residual_mu = residual_mu - self.dt * float(self.b[i])*inner(self.lambda_var, xhat[0])*self.dx
+            # a zero weight (the Kinnmark-Gray methods' nested stages) contributes no lambda term:
+            # 0.0*inner(...) simplifies to a UFL Zero, which cannot be integrated
+            if self.b[i] != 0:
+                residual_mu = residual_mu - self.dt * float(self.b[i])*inner(self.lambda_var, xhat[0])*self.dx
             residual_muaux = 0
 
             for j in range(nstages):
@@ -983,7 +995,7 @@ class GeneralRK(TimeStepper):
 #the general solution is to assign each variable separately using sub
 #this is maybe slower? probably not actually though...
         with region("update"):
-            xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
+            xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in self._weighted_stages))
 
 #this gives a good initial guess at least?
             if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
@@ -1081,9 +1093,9 @@ class GeneralRK(TimeStepper):
         if store_slot is not None:
             self._store_stage_kind(store_slot, 'tangent')
         with region("update"):
-            wnp1[0].assign(wn[0] + self.dt * sum(float(self.b[i]) * self.Fdoti[i][0][0] for i in range(self.nstages)))
+            wnp1[0].assign(wn[0] + self.dt * sum(float(self.b[i]) * self.Fdoti[i][0][0] for i in self._weighted_stages))
             if xnp1 is not None:
-                xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in range(self.nstages)))
+                xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in self._weighted_stages))
                 # same aux initial guess as take_forward_step
                 if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
                     xnp1[1].assign(self.Fi[-1][0][1])
@@ -1174,108 +1186,152 @@ class GeneralRK(TimeStepper):
         return delta_lambda_rhs, delta_grad_rhs, delta_lambda_dot_rhs, delta_hess_coeff_rhs
 
 
-class Euler(GeneralRK):
-    """Forward Euler integrator (1 stage, 1st-order explicit Runge-Kutta)."""
+class TableauRK(GeneralRK):
+    """Explicit Runge-Kutta integrator whose Butcher tableau is an entry of ``rk_tableaux.EXPLICIT_TABLEAUX``.
 
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Initialize with the 1-stage forward Euler Butcher tableau."""
-        A = np.array([[0.0,],])
-        b = np.array([1.0,])
-        c = np.array([0.0,])
-        GeneralRK.__init__(self, model, logger, A, b, c, 1, solver_parameters, terms=terms)
-
-class RK4(GeneralRK):
-    """Classic 4-stage, 4th-order Runge-Kutta integrator."""
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Initialize with the 4-stage, 4th-order classic Runge-Kutta Butcher tableau."""
-        A = np.array([[0.0, 0.0, 0.0, 0.0,], [0.5, 0.0, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]])
-        b = np.array([1./6., 1./3., 1./3., 1./6.])
-        c = np.array([0.0, 0.5, 0.5, 1.0])
-        GeneralRK.__init__(self, model, logger, A, b, c, 4, solver_parameters, terms=terms)
-
-class SSPRK3(GeneralRK):
-    """3-stage, 3rd-order strong stability-preserving Runge-Kutta integrator (Shu-Osher)."""
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Initialize with the 3-stage SSPRK3 Butcher tableau."""
-        A = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.25, 0.25, 0.0]])
-        b = np.array([1./6., 1./6., 2./3.])
-        c = np.array([0.0, 1.0, 0.5])
-        GeneralRK.__init__(self, model, logger, A, b, c, 3, solver_parameters, terms=terms)
-
-
-class SSPRK43(GeneralRK):
-    """4-stage, 3rd-order strong stability-preserving Runge-Kutta integrator (SSP(4,3))."""
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Initialize with the 4-stage SSPRK43 Butcher tableau."""
-        A = np.array([[0.0, 0.0, 0.0, 0.0,], [0.5, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0], [1.0/6.0, 1.0/6.0, 1.0/6.0, 0.0]])
-        b = np.array([1./6., 1./6., 1./6., 3./6.])
-        c = np.array([0.0, 0.5, 1.0, 0.5])
-        GeneralRK.__init__(self, model, logger, A, b, c, 4, solver_parameters, terms=terms)
-
-
-#ADD THESE!!!
-class KGRK2(GeneralRK):
-    """Placeholder for a 2nd-order kinetic-energy-preserving RK integrator (not yet implemented).
-
-    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
+    Subclasses only set ``tableau_name``; the coefficients, their order and their stability and SSP
+    properties live in :mod:`dimswe.rk_tableaux`, where they are documented and tested. The
+    constructor signature is that of every selectable integrator: ``(model, logger,
+    solver_parameters, terms='all')``.
     """
 
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
-        A = SOMETHING
-        b = SOMETHING
-        c = SOMETHING
-        nstages = SOMETHING
-        GeneralRK.__init__(self, model, logger, A, b, c, nstages, solver_parameters, terms=terms)
-
-
-class KGRK3(GeneralRK):
-    """Placeholder for a 3rd-order kinetic-energy-preserving RK integrator (not yet implemented).
-
-    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
-    """
+    #: Key of the method in ``EXPLICIT_TABLEAUX`` (set by every subclass).
+    tableau_name = None
 
     def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
-        A = SOMETHING
-        b = SOMETHING
-        c = SOMETHING
-        nstages = SOMETHING
-        GeneralRK.__init__(self, model, logger, A, b, c, nstages, solver_parameters, terms=terms)
-
-class SOMEDIRK(GeneralRK):
-    """Placeholder for a diagonally implicit RK integrator (not yet implemented).
-
-    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
-    """
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
-        A = SOMETHING
-        b = SOMETHING
-        c = SOMETHING
-        nstages = SOMETHING
-        GeneralRK.__init__(self, model, logger, A, b, c, nstages, solver_parameters, terms=terms)
+        """Build the GeneralRK solvers from the registered tableau of ``tableau_name``."""
+        if self.tableau_name is None:
+            raise TypeError("TableauRK is a base class; use one of its subclasses")
+        self.tableau = EXPLICIT_TABLEAUX[self.tableau_name]
+        GeneralRK.__init__(self, model, logger, self.tableau.A, self.tableau.b, self.tableau.c,
+                           self.tableau.nstages, solver_parameters, terms=terms)
 
 
-class SOMEIMPLICITRK(GeneralRK):
-    """Placeholder for a fully implicit RK integrator (not yet implemented).
+# Classical methods
 
-    The Butcher tableau entries are unset; constructing this class raises ``NameError``.
-    """
-
-    def __init__(self, model, logger, solver_parameters, terms='all'):
-        """Not implemented: raises NameError when the placeholder tableau is evaluated."""
-        A = SOMETHING
-        b = SOMETHING
-        c = SOMETHING
-        nstages = SOMETHING
-        GeneralRK.__init__(self, model, logger,  A, b, c, nstages, solver_parameters, terms=terms)
+class Euler(TableauRK):
+    """Forward Euler (1 stage, 1st order)."""
+    tableau_name = 'Euler'
 
 
+class RK4(TableauRK):
+    """Classic 4-stage, 4th-order Runge-Kutta method."""
+    tableau_name = 'RK4'
+
+
+# Strong-stability-preserving (SSP) methods; C is the SSP coefficient (see dimswe.rk_tableaux)
+
+class SSPRK22(TableauRK):
+    """SSPRK(2,2) (Heun): 2 stages, 2nd order, C = 1; no imaginary-axis stability."""
+    tableau_name = 'SSPRK22'
+
+
+class SSPRK33(TableauRK):
+    """SSPRK(3,3) of Shu and Osher: 3 stages, 3rd order, C = 1 (named ``SSPRK3`` before)."""
+    tableau_name = 'SSPRK33'
+
+
+class SSPRK43(TableauRK):
+    """SSPRK(4,3): 4 stages, 3rd order, C = 2."""
+    tableau_name = 'SSPRK43'
+
+
+class SSPRK53(TableauRK):
+    """SSPRK(5,3) of Spiteri and Ruuth: 5 stages, 3rd order, C = 2.65."""
+    tableau_name = 'SSPRK53'
+
+
+class SSPRK63(TableauRK):
+    """SSPRK(6,3) of Ruuth (2006): 6 stages, 3rd order, C = 3.52."""
+    tableau_name = 'SSPRK63'
+
+
+class SSPRK93(TableauRK):
+    """SSPRK(9,3) of Ketcheson (n^2 family, n = 3): 9 stages, 3rd order, C = 6."""
+    tableau_name = 'SSPRK93'
+
+
+class SSPRK54(TableauRK):
+    """SSPRK(5,4) of Spiteri and Ruuth: 5 stages, 4th order, C = 1.51."""
+    tableau_name = 'SSPRK54'
+
+
+class SSPRK104(TableauRK):
+    """SSPRK(10,4) of Ketcheson: 10 stages, 4th order, C = 6."""
+    tableau_name = 'SSPRK104'
+
+
+# Kinnmark-Gray methods: the largest imaginary-axis stability interval for their stages and order
+
+class KG32(TableauRK):
+    """Kinnmark-Gray, 3 stages, 2nd order, imaginary-axis limit 2 (optimal)."""
+    tableau_name = 'KG32'
+
+
+class KG52(TableauRK):
+    """Kinnmark-Gray, 5 stages, 2nd order, imaginary-axis limit 4 (optimal)."""
+    tableau_name = 'KG52'
+
+
+class KG53(TableauRK):
+    """Kinnmark-Gray, 5 stages, 3rd order, imaginary-axis limit sqrt(15)."""
+    tableau_name = 'KG53'
+
+
+class KG64(TableauRK):
+    """Kinnmark-Gray polynomial, 6 stages, 4th order, imaginary-axis limit sqrt(24)."""
+    tableau_name = 'KG64'
+
+
+# SSP Kinnmark-Gray hybrids: the Kinnmark-Gray stability polynomial realized with the largest SSP
+# coefficient; the 'P' variants keep the abscissas non-decreasing in [0, 1]
+
+class SSPKG32(TableauRK):
+    """SSP realization of the KG32 polynomial: C = 2/3, abscissas up to 3/2."""
+    tableau_name = 'SSPKG32'
+
+
+class SSPKG32P(TableauRK):
+    """SSP realization of the KG32 polynomial with abscissas in [0, 1]: C = 1/2."""
+    tableau_name = 'SSPKG32P'
+
+
+class SSPKG52(TableauRK):
+    """SSP realization of the KG52 polynomial: C = 4/5, abscissas up to 5/4."""
+    tableau_name = 'SSPKG52'
+
+
+class SSPKG52P(TableauRK):
+    """SSP realization of the KG52 polynomial with abscissas in [0, 1]: C = 3/4."""
+    tableau_name = 'SSPKG52P'
+
+
+class SSPKG53(TableauRK):
+    """eSSPKG(5,3) of Isherwood, Grant and Gottlieb: the KG53 polynomial with C = 1."""
+    tableau_name = 'SSPKG53'
+
+
+class SSPKG53P(TableauRK):
+    """eSSPKG+(5,3): the KG53 polynomial with abscissas in [0, 1], C = 7/8."""
+    tableau_name = 'SSPKG53P'
+
+
+class SSPKG64(TableauRK):
+    """eSSPKG(6,4) of Isherwood, Grant and Gottlieb: the KG64 polynomial with C = 0.990."""
+    tableau_name = 'SSPKG64'
+
+
+class SSPKG64P(TableauRK):
+    """eSSPKG+(6,4): the KG64 polynomial with abscissas in [0, 1], C = 0.785."""
+    tableau_name = 'SSPKG64P'
+
+
+#: Integrator class of every explicit method name accepted by ``timestepping.method`` and in
+#: ``timestepping.timestepper_list``; the keys are those of ``rk_tableaux.EXPLICIT_TABLEAUX``.
+INTEGRATORS = {cls.tableau_name: cls for cls in TableauRK.__subclasses__()}
+
+#: Method names that were renamed: using an old name is an error that names the new one.
+RENAMED_METHODS = {'SSPRK3': 'SSPRK33'}
 
 
 class LieSplittingIntegrator():

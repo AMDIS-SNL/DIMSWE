@@ -71,7 +71,8 @@ Time stepping
 -------------
 
 Explicit Runge–Kutta and LieSplit integrators with forward, adjoint, tangent-linear and
-second-order adjoint steps.
+second-order adjoint steps, and the Butcher tableaux of the Runge–Kutta methods with their stability and
+SSP analysis.
 
 .. autosummary::
    :toctree: generated
@@ -79,6 +80,7 @@ second-order adjoint steps.
    :nosignatures:
 
    dimswe.timestepping
+   dimswe.rk_tableaux
 
 Optimization
 ------------
