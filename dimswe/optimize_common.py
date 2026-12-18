@@ -16,6 +16,7 @@ import dataclasses
 import importlib
 import math
 import os
+import time
 
 from firedrake import assemble, inner, norm, LinearVariationalProblem, LinearVariationalSolver, Constant, derivative, split
 import numpy as np
@@ -484,6 +485,17 @@ class ReducedProblem():
     def to_reduced(self, x):
         """Map a full parameter vector to reduced, scaled variables."""
         return np.asarray(x)[self.free_mask] / self.scale[self.free_mask]
+
+    def restart(self, z):
+        """Make the reduced point z the start of the next optimization (multi-stage runs, section 8.1).
+
+        Every backend starts from z0, so this is all a new stage needs. The memo is kept: when z is
+        the point the previous stage evaluated last, the next stage's first evaluation is free.
+        """
+        z = np.array(z, dtype=float)
+        if z.shape != self.z0.shape:
+            raise ValueError('restart point has ' + str(z.size) + ' entries, the problem has ' + str(self.z0.size))
+        self.z0 = z
 
     # --- objective, gradient and Hessian-vector products ---------------------------------------
 
@@ -1188,6 +1200,98 @@ def run_minimize(problem, backend='scipy', **kwargs):
         bounded = kwargs.get('use_bounds', True) and problem.reduced_bounds() is not None
         kwargs['method'] = table.default_method(bounded)
     return minimize(problem, **kwargs)
+
+
+class _StageCallback:
+    """A callback(iteration, x_full, f, gnorm) that continues iteration numbers across stages.
+
+    Each stage's backend counts from 0, and its iteration 0 is the previous stage's last point,
+    so that row is dropped and the stage's iterations continue after the last reported number.
+    If the wrapped callback has set_stage(k), it is told the stage index before each stage (the
+    workflow's History uses it for its stage column).
+    """
+
+    def __init__(self, callback):
+        """Wrap callback (None: nothing is reported)."""
+        self.callback = callback
+        self.stage = 0
+        self.offset = 0
+        self.last = None
+
+    def start(self, stage):
+        """Begin stage number stage (0-based)."""
+        self.stage = stage
+        self.offset = 0 if self.last is None else self.last
+        set_stage = getattr(self.callback, 'set_stage', None)
+        if callable(set_stage):
+            set_stage(stage)
+
+    def __call__(self, iteration, x_full, f, gnorm):
+        """Report a stage's iteration under its continued number."""
+        if self.callback is None or (self.stage > 0 and iteration == 0):
+            return
+        number = self.offset + iteration
+        self.last = number
+        self.callback(number, x_full, f, gnorm)
+
+
+# run_minimize keyword arguments a stage may set
+STAGE_KEYS = ('backend', 'method', 'use_jacobian', 'gtol', 'ftol', 'maxiter', 'use_hessp', 'use_bounds', 'xtol',
+              'backend_options')
+
+
+def run_minimize_stages(problem, stages, callback=None, verbose=False):
+    """Run optimizers one after another on one ReducedProblem (multi-stage runs, section 8.1).
+
+    stages is a list of dicts of run_minimize keyword arguments (STAGE_KEYS; 'backend' defaults
+    to scipy, 'method' to the backend's default). Each stage starts where the previous one
+    stopped (its result's x, through problem.restart), and every stage runs, even after an
+    earlier one converged: a converged start stops at once, after one memoized evaluation.
+
+    Before anything runs, every stage's backend is imported (with its optional dependencies) and
+    checked against the problem's layout, so a run never fails halfway for a reason known at the
+    start. callback(iteration, x_full, f, gnorm) sees one sequence of iterations (_StageCallback).
+
+    Returns (x_full, OptimizeResult): the last stage's result, with stages added, one entry per
+    stage: backend, method, nit, success, status, message, fun, hessp_used, seconds (wall time),
+    the stage's own nfev, njev and nhvp, and x_full (the stage's result as a full parameter
+    vector, for example to save network weights after each stage). problem_nfev/njev/nhvp are
+    the totals.
+    """
+    if not stages:
+        raise ValueError('run_minimize_stages needs at least one stage')
+    for k, stage in enumerate(stages):
+        unknown = sorted(set(stage) - set(STAGE_KEYS))
+        if unknown:
+            raise ValueError('stage ' + str(k) + ' has unknown keys ' + str(unknown) + '; allowed: '
+                             + ', '.join(STAGE_KEYS))
+        _, table = get_backend(stage.get('backend', 'scipy'))
+        require_layout_supported(problem, table)
+    reporter = _StageCallback(callback)
+    entries = []
+    x_full, res = None, None
+    for k, stage in enumerate(stages):
+        reporter.start(k)
+        before = (problem.nfev, problem.njev, problem.nhvp)
+        start = time.perf_counter()
+        x_full, res = run_minimize(problem, callback=reporter, return_result=True, verbose=verbose,
+                                   **{'backend': 'scipy', **stage})
+        seconds = time.perf_counter() - start
+        _, table = get_backend(stage.get('backend', 'scipy'), require_dependencies=False)
+        method = stage.get('method')
+        if method is None:
+            bounded = stage.get('use_bounds', True) and problem.reduced_bounds() is not None
+            method = table.default_method(bounded)
+        entries.append({
+            'backend': stage.get('backend', 'scipy'), 'method': method, 'nit': int(getattr(res, 'nit', -1)),
+            'success': bool(res.success), 'status': int(res.status), 'message': str(res.message),
+            'fun': float(res.fun), 'hessp_used': bool(getattr(res, 'hessp_used', False)), 'seconds': seconds,
+            'nfev': problem.nfev - before[0], 'njev': problem.njev - before[1], 'nhvp': problem.nhvp - before[2],
+            'x_full': np.array(x_full, dtype=float),
+        })
+        problem.restart(res.x)
+    res.stages = entries
+    return x_full, res
 
 
 # --- the reduced vector as a PETSc Vec (TAO and PyROL; section 3.6) ----------------------------

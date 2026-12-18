@@ -16,6 +16,7 @@ comes with Firedrake; PyROL and optax tests are marked pyrol / optax and run in 
 (elsewhere they skip). These tests are serial; the parallel ones are Phase 6's.
 """
 
+import numpy as np
 import pytest
 
 pytest.importorskip("firedrake")
@@ -110,6 +111,40 @@ def test_ic_params_optax_adam(tswe_truth, tmp_path, monkeypatch):
     assert result["optimizer"]["backend_result"]["optax_method"] == "adam"
     # first order with a fixed learning rate: progress, not convergence, is what is checked
     assert loss_ratio(result) < 0.1, loss_ratio(result)
+
+
+def test_ic_params_scipy_then_tao_stages(tswe_truth, tmp_path, monkeypatch):
+    """Two stages on one problem (section 8.1): three L-BFGS-B iterations, then TAO nls polishes."""
+    from workflows.common import read_csv
+
+    result = optimize(monkeypatch, tmp_path, tswe_truth, "ic-params", IC_PARAMS,
+                      {"gtol": 1.0e-8, "ftol": 0.0,
+                       "stages": [{"method": "L-BFGS-B", "maxiter": 3},
+                                  {"backend": "tao", "method": "nls", "maxiter": 15}]})
+    optimizer, stages = result["optimizer"], result["stages"]
+    assert (optimizer["backend"], optimizer["method"], optimizer["nstages"]) == ("scipy+tao", "L-BFGS-B+nls", 2)
+    assert [(stage["backend"], stage["method"]) for stage in stages] == [("scipy", "L-BFGS-B"), ("tao", "nls")]
+    # the first stage stops at its maxiter at the latest; L-BFGS-B may stop sooner (on CI it took 2
+    # of its 3 iterations), and the second stage still has work: it uses HVPs and iterates
+    assert 0 < stages[0]["nit"] <= 3, stages[0]["message"]
+    assert stages[1]["nit"] > 0 and stages[1]["nhvp"] > 0 and stages[0]["nhvp"] == 0
+    # the stages' own counts add up to the totals, apart from the initial gradient report, which
+    # evaluates the start (one objective and one gradient) before the first stage
+    before = {"nfev": 1, "njev": 1, "nhvp": 0}
+    for counter in ("nfev", "njev", "nhvp"):
+        assert sum(stage[counter] for stage in stages) == optimizer[counter] - before[counter], counter
+    assert optimizer["nit"] == stages[0]["nit"] + stages[1]["nit"]
+    # one relative gtol in each stage's norm: the max-norm for scipy, the 2-norm for TAO
+    report = result["initial_gradient"]
+    assert stages[0]["gtol_used"] == pytest.approx(1.0e-8 * report["grad_max"])
+    assert stages[1]["gtol_used"] == pytest.approx(1.0e-8 * report["grad_norm"])
+    assert stages[1]["fun"] <= stages[0]["fun"]
+    assert max(relative_errors(result).values()) < 1.0e-4, relative_errors(result)
+    # history: one iteration sequence, with the stage of each row
+    rows = read_csv(tmp_path / "opt" / "opt" / "truth__trajectory-1" / "history.csv")
+    assert [int(row["iteration"]) for row in rows] == list(range(len(rows)))
+    assert [int(row["stage"]) for row in rows] == sorted(int(row["stage"]) for row in rows)
+    assert {int(row["stage"]) for row in rows} == {0, 1}
 
 
 # --- coeffs (bounded): TAO blmvm against SciPy L-BFGS-B; PyROL lbfgs; optax adam (projection) ---
@@ -335,3 +370,27 @@ def test_nn_weights_and_coefficient_optax_partitioned_adam(learned_truth, tmp_pa
     check_backend_result(result, "optax", "adam", hessp=False)
     assert result["optimizer"]["optax"]["partition"] == {"coeffs": {"kwargs": {"learning_rate": 1.0e-2}}}
     check_network_trained(result)
+
+
+@pytest.mark.jax
+@pytest.mark.optax
+@needs_learned_components
+def test_nn_weights_adam_then_bntr_stages(learned_truth, tmp_path, monkeypatch):
+    """The chained example's optimizers (section 8.1): weights are written after every stage."""
+    pytest.importorskip("optax")
+    result = optimize_nn(monkeypatch, tmp_path, learned_truth, NN_WEIGHTS_ONLY,
+                         {"gtol": 1.0e-10, "stages": [
+                             {"backend": "optax", "method": "adam", "maxiter": 5, "ftol": 0.0,
+                              "optax": {"learning_rate": 1.0e-3}},
+                             {"backend": "tao", "method": "bntr", "maxiter": 3}]})
+    stages = result["stages"]
+    assert [(stage["backend"], stage["method"]) for stage in stages] == [("optax", "adam"), ("tao", "bntr")]
+    assert stages[0]["nhvp"] == 0 and stages[1]["nhvp"] > 0 and result["optimizer"]["hessp_used"]
+    check_network_trained(result)
+    for k, stage in enumerate(stages):
+        path = stage["weights_files"]["neural_hamiltonian"]
+        assert path.endswith(f"stage{k}__neural_hamiltonian.npz")
+        assert np.load(path)["theta"].size == result["networks"]["neural_hamiltonian"]["n_params"]
+    # the last stage's weights are the optimal ones
+    final = np.load(stages[-1]["weights_files"]["neural_hamiltonian"])["theta"]
+    np.testing.assert_array_equal(final, np.load(result["networks"]["neural_hamiltonian"]["optimal_weights_file"])["theta"])

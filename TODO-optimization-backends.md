@@ -8,7 +8,8 @@ Results and the plan changes they caused are in `spikes/optimization_backends/RE
 two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py`) is PR #30, and
 Phase 3c (optax, `dimswe/optimize_optax.py`, with its dedicated CI job) is PR #31, Phase 3b (PyROL,
 `dimswe/optimize_pyrol.py`, with its CI job) is PR #32, and Phase 3d (Shampoo and SOAP in the optax
-backend, §7.6) is PR #33. Phase 4 (workflows and config, §8 without §8.1-8.4) is stacked on it. Each Phase 3 backend brings its own CI job with it where it needs
+backend, §7.6) is PR #33. Phase 4 (workflows and config, §8 without §8.1-8.4) is PR #34, and
+Phases 4b-4e follow it as stacked PRs. Each Phase 3 backend brings its own CI job with it where it needs
 one (PyROL, optax), rather than waiting for Phase 6, so its tests run from the start. Shampoo comes
 from Google Research's `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). Drafted 2026-12-09. This plan replaces
 [`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
@@ -889,6 +890,20 @@ optimizer:
   `compare_optimizers.py` labels chained runs `<optimization>/<backend>:<method>+<backend>:<method>`.
 - **Example:** `optimize_nn_hamiltonian_adam_then_bntr.cfg` (optax `adam`, then TAO `bntr`), next to
   the single-stage NN examples, so `compare_optimizers.sh` compares chained and single-optimizer runs.
+
+**As implemented (Phase 4b).**
+- A stage may set `STAGE_KEYS` (`backend`, `method`, `gtol`, `ftol`, `maxiter`, `tolerance`,
+  `use_hessp`, `use_bounds`, `xtol` and backend sections); `check_gradient`, `checkpoint`,
+  `mass_inverse` and `weight_decay` change the job's problem, not its optimizer, so they are
+  top-level only. A top-level backend section is the default for the stages of that backend; one
+  that no stage uses is an error, as is a stage section for another backend than the stage's.
+- `run_minimize_stages` checks every stage's backend (dependencies and layout) before the first
+  runs, and its stage entries carry `x_full` (the stage's result), which the workflow uses for
+  the per-stage weights files and leaves out of `result.yaml`.
+- `result.yaml`'s optimizer section for a chain: `backend`/`method` joined with `+`, `nstages`,
+  total `nit`/`nfev`/`njev`/`nhvp`, `hessp_used` if any stage used HVPs; per-stage settings and
+  outcomes (with `gtol_used`) are in `stages`.
+- One runner (`run_optimizer`) serves single- and multi-stage jobs, steady jobs included.
 
 ### 8.2 Bounds on initial-condition components (Phase 4c)
 Bounded solves now run in parallel (TAO, PyROL), so the IC-field targets get bounds per state

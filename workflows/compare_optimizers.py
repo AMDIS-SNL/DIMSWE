@@ -12,7 +12,8 @@ only in optimization_name and optimizer settings. Each row records::
     optimization, job, problem          where the job came from and which problem it solves
     target, loss, truth_runs
     backend, method                     optimizer backend (scipy for results written before
-                                        backends) and method
+                                        backends) and method; a multi-stage job joins its
+                                        stages' backends and methods with '+' 
     use_hessp, hessp_used               whether HVPs were requested and reached the backend
     success, status, message            the backend's outcome
     nit, nfev, njev, nhvp               optimizer iterations, and actual objective, gradient and
@@ -212,8 +213,15 @@ def rows_for_job_dirs(job_dirs: list[Path]) -> list[dict[str, Any]]:
 
 
 def job_label(row: dict[str, Any]) -> str:
-    """Return a job's label in the rankings: '<optimization>/<backend>:<method>'."""
-    return f"{row['optimization']}/{row['backend']}:{row['method']}"
+    """Return a job's label in the rankings: '<optimization>/<backend>:<method>'.
+
+    A multi-stage job (section 8.1 of TODO-optimization-backends.md) records its backends and
+    methods joined by '+', and is labelled '<optimization>/<backend>:<method>+<backend>:<method>'.
+    """
+    backends, methods = str(row["backend"]).split("+"), str(row["method"]).split("+")
+    if len(backends) != len(methods):
+        return f"{row['optimization']}/{row['backend']}:{row['method']}"
+    return f"{row['optimization']}/" + "+".join(f"{b}:{m}" for b, m in zip(backends, methods))
 
 
 def best_by(problem_rows: list[dict[str, Any]], column: str) -> list[str]:
