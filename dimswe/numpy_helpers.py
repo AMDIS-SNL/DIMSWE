@@ -101,6 +101,24 @@ def _component_layouts(func):
     return comm, layouts
 
 
+def component_layouts(func):
+    """Return, per component of func, (rank-local size, replicated) (collective).
+
+    A thin public view of _component_layouts for code that lays out optimization vectors: a
+    replicated component has all its values on every rank (Real spaces on Firedrake releases), a
+    distributed one has each value on one rank (fields; Real spaces on Firedrake main). On one
+    rank every component counts as replicated.
+
+    Args:
+        func: a (mixed) Function or Cofunction.
+
+    Returns:
+        A list of (local_size, replicated) tuples, in the order of func.subfunctions.
+    """
+    _, layouts = _component_layouts(func)
+    return [(int(local.size), bool(replicated)) for local, _, _, replicated in layouts]
+
+
 def create_global_numpy_arr_from_mixed_function(func):
     """Return all DoF values of a (mixed) Function or Cofunction as one 1-D array, the same on every rank.
 

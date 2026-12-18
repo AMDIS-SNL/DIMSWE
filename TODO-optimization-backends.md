@@ -4,7 +4,8 @@ Status: Phase 0 done (2026-12-10). The TAO, PyROL and optax spikes ran outside F
 Firedrake shared, TAO and PyROL spikes ran in the Firedrake `main` environment on 1 and 2 ranks.
 Results and the plan changes they caused are in `spikes/optimization_backends/RESULTS.md` (§9).
 `jax_physics` merged into main (PR #21), and the plan was refreshed against main @ `406cec6`
-(2026-12-18). Phase 1 is next. Shampoo now comes from Google Research's
+(2026-12-18). Phase 1 (rename and extract) is PR #28; Phase 2 (shared pieces) follows it, with the
+two-slot memo of §3.3 moved to Phase 3b. Phase 3 is next. Shampoo now comes from Google Research's
 `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). No backend code yet. Drafted 2026-12-09. This plan replaces
 [`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
 there was no earlier plan for it.
@@ -272,6 +273,14 @@ A frozen dataclass of capabilities per backend.
 
   Steady `reduced_problem` (`:1655`) gets one segment per coefficient block, in
   `coefficients.flatten` order: R constants replicated, DG0 fields distributed.
+  - As implemented (Phase 2), a steady block's layout is read from its rank-local sizes
+    (`numpy_helpers.component_layouts`), not assumed from its space: on Firedrake main an R
+    constant is owned by rank 0, so its block is a distributed segment of size 1 on rank 0 and 0
+    elsewhere, and is still counted once. ODE coefficients are already gathered into a global array,
+    so they stay replicated.
+  - Reductions over ranks use `allreduce` for sums and `allgather` for max and logical and, so
+    `ReducedProblem` needs no `mpi4py` op objects and takes any object with `rank`, `size`,
+    `allreduce`, `allgather` and `bcast` as `comm` (the unit tests use a fake one).
 - The problem derives per-segment free counts (`free_mask` is rank-local for distributed segments).
   From them it offers:
   - `global_dot`, `global_norm` and `global_max_abs`: replicated parts are counted once,
@@ -297,7 +306,7 @@ which deadlocks. Apply the same fix to the steady memo (`:1621-1622`).
 
 Add a two-slot variant as an option: the accepted point plus the latest trial. PyROL's
 `update(type=Revert)` and TAO's line-search backtracking then avoid a repeated forward solve.
-Measure the gain in Phase 3b.
+Moved to Phase 3b, where it can be measured with PyROL (Phase 2 has the one-slot collective memo).
 
 ### 3.4 `IterationReporter` and `finish_result`
 - `IterationReporter(problem, callback)` is the `report` closure of `run_scipy_minimize`
