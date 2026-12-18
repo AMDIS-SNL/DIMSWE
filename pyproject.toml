@@ -36,8 +36,9 @@ testpaths = [
 ]
 # Parallel runs: `pip install pytest-xdist`, then `pytest -n auto` (or `-n 8`). Every test writes to
 # its own tmp_path and runs serially (one MPI rank per worker), so tests are independent; the
-# Firedrake kernel cache is shared safely between workers. Use `--dist loadgroup` only if tests are
-# ever grouped with `@pytest.mark.xdist_group`.
+# Firedrake kernel cache is shared safely between workers. CI adds `--dist loadgroup
+# --spread-files-over=450` (see tests/file_groups.py), which groups tests by file with
+# `xdist_group` marks except in the longest files.
 markers = [
     "integration: short integration tests that exercise multiple components",
     "slow: longer tests (e.g. 3D elliptic convergence); deselect with -m 'not slow'",
