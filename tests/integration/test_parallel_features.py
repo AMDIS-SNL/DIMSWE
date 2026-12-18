@@ -45,6 +45,16 @@ def parallel_only():
         pytest.skip("run with mpiexec -n 2 pytest -m mpi")
 
 
+@pytest.fixture(autouse=True)
+def check_replicated_values(monkeypatch):
+    """Make every ReducedProblem check that its replicated entries agree on all ranks.
+
+    The coefficients and network weights are replicated, so a difference between ranks in a
+    point or gradient means a missed reduction (TODO-optimization-backends.md section 3.2).
+    """
+    monkeypatch.setenv("DIMSWE_CHECK_REPLICATED", "1")
+
+
 def learned_components_problems():
     """The reasons the learned components are unsupported here ([] if they are supported)."""
     from dimswe.ml.compat import learned_components_problems as problems

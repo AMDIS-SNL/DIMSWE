@@ -1,12 +1,16 @@
 """SciPy optimizer backend: ``scipy.optimize.minimize`` on a ``ReducedProblem``.
 
-This module holds only the translation to SciPy: the method tables (which methods consume
-Hessian-vector products or accept bounds), ``resolve_hessp_use``, ``scipy_options``,
-``scipy_bounds`` and ``run_scipy_minimize``. The problem layer it drives (``ReducedProblem`` and
-the time-dependent and steady-state drivers) is in ``dimswe.optimize_common``.
+This module holds only the translation to SciPy: the method table ``SCIPY_METHODS`` (which
+methods consume Hessian-vector products or accept bounds) and the constants derived from it,
+``scipy_options``, ``scipy_bounds`` and ``run_scipy_minimize``. The problem layer it drives
+(``ReducedProblem``, the time-dependent and steady-state drivers) and the pieces shared by every
+backend (``resolve_hessp_use``, ``IterationReporter``, ``finish_result``) are in
+``dimswe.optimize_common``; run_scipy_minimize is reached through ``run_minimize(backend='scipy')``.
 """
-import numpy as np
 import scipy as sp
+
+from .optimize_common import (IterationReporter, MethodTable, finish_result, method_supports_bounds,  # noqa: F401
+                              method_uses_hessp, resolve_hessp_use)
 
 
 # scipy.optimize.minimize methods that consume Hessian-vector products (hessp)
@@ -20,47 +24,31 @@ BOUNDED_METHODS = ('L-BFGS-B', 'TNC', 'SLSQP', 'TRUST-CONSTR', 'NELDER-MEAD', 'P
 GRADIENT_METHODS = ('NEWTON-CG', 'TRUST-NCG', 'TRUST-KRYLOV', 'DOGLEG', 'TRUST-EXACT')
 
 
-def method_uses_hessp(method):
-    """Return True if a scipy.optimize.minimize method consumes Hessian-vector products."""
-    return method.upper() in HESSP_METHODS
+# every scipy.optimize.minimize method, upper case
+KNOWN_METHODS = ('NELDER-MEAD', 'POWELL', 'CG', 'BFGS', 'NEWTON-CG', 'L-BFGS-B', 'TNC', 'COBYLA', 'COBYQA',
+                 'SLSQP', 'TRUST-CONSTR', 'DOGLEG', 'TRUST-NCG', 'TRUST-EXACT', 'TRUST-KRYLOV')
 
-
-def method_supports_bounds(method):
-    """Return True if a scipy.optimize.minimize method honours bounds."""
-    return method.upper() in BOUNDED_METHODS
-
-
-def resolve_hessp_use(method, use_hessp, use_jacobian, has_hessp, has_bounds):
-    """Validate a method choice and decide whether Hessian-vector products are passed to scipy.
-
-    use_hessp is True (require HVPs), False (never pass them) or None (pass them whenever the
-    method consumes them and the problem provides them). has_hessp says whether the problem can
-    compute HVPs, and has_bounds whether bounds would be passed to scipy. Raises ValueError for
-    combinations scipy would reject or silently mishandle:
-
-    - HVPs requested for a method that does not use them, or for a problem without them,
-    - HVPs (or a gradient-based method) without a gradient,
-    - trust-ncg / trust-krylov without HVPs,
-    - bounds with an HVP-enabled method that ignores them (Newton-CG, trust-ncg, trust-krylov).
-
-    First-order methods keep their previous behaviour: scipy warns about, and ignores, bounds it
-    cannot handle (for example CG or BFGS), so existing configurations keep running unchanged.
-    Returns True if hessp should be passed to scipy.
-    """
-    name = method.upper()
-    if use_hessp and not method_uses_hessp(method):
-        raise ValueError('method ' + method + ' does not use Hessian-vector products; HVP-enabled methods are ' + ', '.join(HESSP_METHODS))
-    if use_hessp and not has_hessp:
-        raise ValueError('Hessian-vector products were requested, but this problem does not provide them')
-    if not use_jacobian and (use_hessp or name in GRADIENT_METHODS):
-        raise ValueError('method ' + method + ' needs the gradient; do not set use_jacobian=False')
-    hessp = method_uses_hessp(method) and has_hessp and use_hessp is not False
-    if name in HESSP_REQUIRED_METHODS and not hessp:
-        raise ValueError('method ' + method + ' requires Hessian-vector products')
-    if has_bounds and method_uses_hessp(method) and not method_supports_bounds(method):
-        raise ValueError('method ' + method + ' cannot handle bounds (scipy would ignore them); use a bounded method such as '
-            'L-BFGS-B or, for Hessian-vector products, trust-constr, or optimize without bounds (use_bounds=False)')
-    return hessp
+# SciPy's capabilities for the shared validation (dimswe.optimize_common.resolve_hessp_use). The
+# module constants above stay the source of truth, since tests and the workflow mirror them.
+SCIPY_METHODS = MethodTable(
+    backend='scipy',
+    known=KNOWN_METHODS,
+    hessp=HESSP_METHODS,
+    hessp_required=HESSP_REQUIRED_METHODS,
+    bounded=BOUNDED_METHODS,
+    gradient_required=GRADIENT_METHODS,
+    # legacy: scipy warns about, and ignores, bounds for first-order methods it cannot bound
+    strict_bounds=False,
+    # scipy keeps the whole vector on every rank
+    distributed=False,
+    # L-BFGS-B's gtol tests the projected gradient's max-norm
+    gtol_norm='max',
+    default_unbounded='L-BFGS-B',
+    default_bounded='L-BFGS-B',
+    case='upper',
+    bounds_hint=('use a bounded method such as L-BFGS-B or, for Hessian-vector products, trust-constr, '
+                 'or optimize without bounds (use_bounds=False)'),
+)
 
 
 def _lbfgsb_accepts_disp():
@@ -127,7 +115,7 @@ def scipy_bounds(problem):
 
 def run_scipy_minimize(problem, method='L-BFGS-B', use_jacobian=True, gtol=1e-5, ftol=1e-5, maxiter=200000,
                        callback=None, return_result=False, verbose=True, use_hessp=None, use_bounds=True,
-                       xtol=None):
+                       xtol=None, backend_options=None):
     """Minimize a ReducedProblem with scipy.optimize.minimize; return the optimal full parameter vector.
 
     Shared by the time-dependent (_ODEConstrainedOptimization.optimize) and steady-state
@@ -139,31 +127,30 @@ def run_scipy_minimize(problem, method='L-BFGS-B', use_jacobian=True, gtol=1e-5,
     in the reduced, scaled optimizer variables. If return_result is True, returns
     (x_full, scipy OptimizeResult). use_hessp/use_bounds/xtol: see _ODEConstrainedOptimization.optimize
     (Hessian-vector products are passed only if the problem provides them, see resolve_hessp_use).
-    The OptimizeResult additionally carries problem_nfev, problem_njev, problem_nhvp and hessp_used.
+    The OptimizeResult additionally carries problem_nfev, problem_njev, problem_nhvp, hessp_used
+    and backend ('scipy'), see finish_result. backend_options must be empty: SciPy takes its
+    settings from the arguments above.
     """
+    if backend_options:
+        raise ValueError('the scipy backend takes no backend_options, got ' + str(sorted(backend_options)))
     bounds = scipy_bounds(problem) if use_bounds else None
-    pass_hessp = resolve_hessp_use(method, use_hessp, use_jacobian, problem.has_hessp(), bounds is not None)
+    pass_hessp = resolve_hessp_use(method, use_hessp, use_jacobian, problem.has_hessp(), bounds is not None,
+                                   table=SCIPY_METHODS)
 
+    reporter = IterationReporter(problem, callback)
     iteration = [0]
-    def report(zk):
-        if callback is None:
-            return
-        f = problem.cached_fun(zk)
-        g = problem.cached_jac(zk)
-        gnorm = None if g is None else float(np.linalg.norm(g))
-        callback(iteration[0], problem.to_full(zk), f, gnorm)
 
     # trust-constr calls legacy callbacks as callback(xk, state), the other methods as callback(xk)
     def scipy_callback(zk, *args):
         iteration[0] += 1
-        report(zk)
+        reporter.report(iteration[0], zk)
 
     # evaluate the starting point up front (memoized, so this costs nothing extra)
     if callback is not None:
         problem.fun(problem.z0)
         if use_jacobian:
             problem.jac(problem.z0)
-        report(problem.z0)
+        reporter.report(0, problem.z0)
 
     options = scipy_options(method, maxiter, gtol, ftol, verbose, xtol=xtol)
     kwargs = {}
@@ -176,20 +163,9 @@ def run_scipy_minimize(problem, method='L-BFGS-B', use_jacobian=True, gtol=1e-5,
         options=options, callback=scipy_callback, **kwargs)
 
     # scipy's counters differ between methods (and some lack njev/nhev), so also record the
-    # problem's counts of actual model evaluations
-    res.problem_nfev = problem.nfev
-    res.problem_njev = problem.njev
-    res.problem_nhvp = problem.nhvp
-    # whether hessp was actually passed to scipy (use_hessp=None resolves per method)
-    res.hessp_used = bool(pass_hessp)
-    if verbose:
-        print('optimizer success', res.success, res.status, res.message)
-        print('optimizer nits', getattr(res, 'nit', None))
-        print('optimizer num func evals', problem.nfev)
-        if use_jacobian:
-            print('optimizer num jac evals', problem.njev)
-        if pass_hessp:
-            print('optimizer num hessp evals', problem.nhvp)
+    # problem's counts of actual model evaluations; hessp_used says whether hessp was actually
+    # passed to scipy (use_hessp=None resolves per method)
+    finish_result(res, problem, 'scipy', pass_hessp, verbose, use_jacobian=use_jacobian)
     x_opt = problem.to_full(res.x)
     if return_result:
         return x_opt, res
