@@ -121,8 +121,11 @@ def test_preconditioned_methods_beat_adam_on_a_kronecker_problem(method):
     x, res = run(kron.problem(), method, 1000)
     assert kron.relative_weights_loss(x_adam) > ADAM_FLOOR, 'the problem no longer separates the methods'
     assert kron.relative_weights_loss(x) < PRECOND_THRESHOLDS[method], (method, kron.relative_weights_loss(x))
-    # the coefficients' own quadratic is solved by the Adam half of the run
-    np.testing.assert_allclose(x[:2], COEFF_TARGET, atol=1e-8)
+    # the coefficients' own quadratic is solved by the Adam half of the run. Checked on the last
+    # iterate: x is the best iterate by the *total* loss, and SOAP's network loss is not monotone,
+    # so its best iterate can come early (625 of 1000 locally, earlier on CI, where the
+    # coefficients were 2e-6 from their target), while the last iterate's coefficients are Adam's
+    np.testing.assert_allclose(res.x_last[:2], COEFF_TARGET, atol=1e-8)
     assert res.optax_method == method and res.nit == 1000 and res.status == 1
 
 
