@@ -208,6 +208,8 @@ class SegmentTree:
         self.kinds = {seg.name: seg.kind for seg in problem.segments if seg.name in self.slices}
         self.unravels = {seg.name: seg.unravel for seg in problem.segments
                          if layered and seg.name in self.slices and seg.kind == 'weights' and seg.unravel is not None}
+        # every segment name and kind, free or not: what a partition label may refer to
+        self.known_labels = {seg.name for seg in problem.segments} | {seg.kind for seg in problem.segments}
 
     def to_tree(self, jnp, z):
         """Return {segment name: jnp float64 array, or a layer pytree for layered weights} for z."""
@@ -272,7 +274,8 @@ def build_first_order(optax, method, options, tree):
     """Return the optax transformation for a first-order run: partition, method and clipping.
 
     Without options['partition'] it is the method itself; with it, optax.partition applies each
-    label's transform to its segments, and segments without a label get the main method.
+    label's transform to its segments, and segments without a label get the main method. A label
+    must be a segment name or kind of the problem (ValueError otherwise).
     clip_by_global_norm(options['clip_norm']) is chained in front when set.
     """
     main = make_transform(optax, method, options.get('kwargs'), options.get('schedule'))
@@ -303,6 +306,11 @@ def build_first_order(optax, method, options, tree):
         transform = optax.partition(transforms, tree.labels(partition))
     else:
         transform = main
+    # a label that matches no segment would silently do nothing, so it is an error
+    unmatched = sorted(str(label) for label in partition if label not in tree.known_labels)
+    if unmatched:
+        raise ValueError('optax partition labels ' + str(unmatched) + ' match no segment name or kind; this '
+                         'problem has ' + ', '.join(sorted(tree.known_labels)))
     if options.get('clip_norm') is not None:
         transform = optax.chain(optax.clip_by_global_norm(float(options['clip_norm'])), transform)
     return transform

@@ -14,6 +14,7 @@
  "tests/integration/test_metriplectic_forms.py": 1197.1,
  "tests/integration/test_numerical_harmonic_forms.py": 219.3,
  "tests/integration/test_optimization_workflows.py": 0.7,
+ "tests/integration/test_optimizer_backends_workflow.py": 1271.6,
  "tests/integration/test_optimizer_end_to_end.py": 46.3,
  "tests/integration/test_profile_hvp.py": 336.7,
  "tests/integration/test_run_model_cfl.py": 111.5,

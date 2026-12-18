@@ -1,0 +1,337 @@
+"""Targets x optimizer backends through optimize_params (TODO-optimization-backends.md sections 8 and 10).
+
+Each test runs workflows/optimize_params.main on a small twin problem, so the whole path is
+covered: spec validation with optimizer.backend, method resolution, backend_options, the backend
+run, and result.yaml. The problems:
+
+- a 3-step double-vortex truth run (tests/tswe_small.cfg: ox = oy = 0.1, hyperviscosity c0 = 0.07)
+  for the coeffs, ic-params and ic-field targets;
+- an elliptic truth run with kappa = 2, for the steady target;
+- a learned-Hamiltonian twin (teacher network weights) for network weights, alone and with the
+  coefficient residual_scale (Firedrake main and JAX only).
+
+Parity with SciPy is checked by the final loss and the optimum, never iteration by iteration:
+the backends stop differently (2-norm against max-norm gtol, no ftol test in TAO and PyROL). TAO
+comes with Firedrake; PyROL and optax tests are marked pyrol / optax and run in their CI jobs
+(elsewhere they skip). These tests are serial; the parallel ones are Phase 6's.
+"""
+
+import pytest
+
+pytest.importorskip("firedrake")
+
+from tests.workflow_runs import (make_elliptic_truth_run, make_learned_truth_run, make_tswe_truth_run,  # noqa: E402
+                                 run_optimization)
+
+pytestmark = pytest.mark.integration
+
+NUM_STEPS = 3
+WINDOW = {"start_index": 0, "num_steps": NUM_STEPS}
+TRAJECTORY = [{"type": "trajectory", "obs_every": 1}]
+# ic-params start: off the truth ox = oy = 0.1, as in tests/integration/test_optimizer_end_to_end.py
+IC_PARAMS = {"initial-conditions.ox": {"initial": 0.11, "scale": 0.1},
+             "initial-conditions.oy": {"initial": 0.095, "scale": 0.1}}
+# coeffs start: c0 = 0.05 against the truth 0.07, inside explicit bounds so every backend sees them
+COEFFS = {"hyperviscosity.c0": {"initial": 0.05, "bounds": [0.01, 0.2]}, "hyperviscosity.s": {"fixed": True}}
+
+
+@pytest.fixture(scope="module")
+def tswe_truth(tmp_path_factory):
+    """The double-vortex truth run directory."""
+    run_dir = tmp_path_factory.mktemp("tswe-truth") / "truth"
+    make_tswe_truth_run(run_dir, NUM_STEPS)
+    return run_dir
+
+
+def optimize(monkeypatch, tmp_path, truth, target, parameters, optimizer, losses=TRAJECTORY, **spec):
+    """Run one optimization on the truth run and return its single job's result.yaml."""
+    spec = {"optimization_name": "opt", "truth": {"runs": [str(truth)]}, "target": target, "parameters": parameters,
+            "window": WINDOW, "losses": losses, "optimizer": optimizer, **spec}
+    results = run_optimization(monkeypatch, tmp_path, spec)
+    assert len(results) == 1, list(results)
+    result, = results.values()
+    print(target, optimizer, "initial loss", result["initial_loss"], "final loss", result["final_loss"],
+          "optimizer", {key: result["optimizer"].get(key) for key in ("backend", "method", "nit", "nfev", "njev", "nhvp",
+                                                                       "message")})
+    return result
+
+
+def check_backend_result(result, backend, method, hessp):
+    """The optimizer section records the backend, the method used, the HVP use and the ftol rule."""
+    optimizer = result["optimizer"]
+    assert (optimizer["backend"], optimizer["method"]) == (backend, method)
+    assert optimizer["hessp_used"] is hessp and (optimizer["nhvp"] > 0) is hessp
+    # TAO and PyROL have no function-value test
+    assert (optimizer["ftol"] is None) is (backend in ("tao", "pyrol"))
+
+
+def loss_ratio(result):
+    """final_loss / initial_loss."""
+    return result["final_loss"] / result["initial_loss"]
+
+
+def relative_errors(result):
+    """{parameter: rel_error} of the free parameters with a known truth."""
+    return {name: entry["rel_error"] for name, entry in result["parameters"].items() if entry["free"] and "true" in entry}
+
+
+# --- ic-params: second-order parity (TAO nls / PyROL newton-krylov against SciPy Newton-CG) ----
+
+
+def test_ic_params_tao_nls_matches_scipy_newton_cg(tswe_truth, tmp_path, monkeypatch):
+    scipy = optimize(monkeypatch, tmp_path / "scipy", tswe_truth, "ic-params", IC_PARAMS,
+                     {"method": "Newton-CG", "xtol": 1.0e-8, "maxiter": 15})
+    tao = optimize(monkeypatch, tmp_path / "tao", tswe_truth, "ic-params", IC_PARAMS,
+                   {"backend": "tao", "method": "nls", "gtol": 1.0e-8, "maxiter": 15})
+    check_backend_result(tao, "tao", "nls", hessp=True)
+    assert tao["optimizer"]["backend_result"]["tao_type"] == "nls"
+    # both recover the truth (the twin's optimum) to the optimizer tolerance
+    for result in (scipy, tao):
+        assert max(relative_errors(result).values()) < 1.0e-4, relative_errors(result)
+        assert loss_ratio(result) < 1.0e-8, loss_ratio(result)
+
+
+@pytest.mark.pyrol
+def test_ic_params_pyrol_newton_krylov(tswe_truth, tmp_path, monkeypatch):
+    pytest.importorskip("pyrol")
+    result = optimize(monkeypatch, tmp_path, tswe_truth, "ic-params", IC_PARAMS,
+                      {"backend": "pyrol", "method": "newton-krylov", "gtol": 1.0e-8, "maxiter": 15})
+    check_backend_result(result, "pyrol", "newton-krylov", hessp=True)
+    assert max(relative_errors(result).values()) < 1.0e-4, relative_errors(result)
+
+
+@pytest.mark.optax
+def test_ic_params_optax_adam(tswe_truth, tmp_path, monkeypatch):
+    pytest.importorskip("optax")
+    result = optimize(monkeypatch, tmp_path, tswe_truth, "ic-params", IC_PARAMS,
+                      {"backend": "optax", "method": "adam", "gtol": 1.0e-8, "ftol": 0.0, "maxiter": 60,
+                       "optax": {"learning_rate": 3.0e-3}})
+    check_backend_result(result, "optax", "adam", hessp=False)
+    assert result["optimizer"]["backend_result"]["optax_method"] == "adam"
+    # first order with a fixed learning rate: progress, not convergence, is what is checked
+    assert loss_ratio(result) < 0.1, loss_ratio(result)
+
+
+# --- coeffs (bounded): TAO blmvm against SciPy L-BFGS-B; PyROL lbfgs; optax adam (projection) ---
+
+
+def test_coeffs_tao_blmvm_matches_scipy_lbfgsb(tswe_truth, tmp_path, monkeypatch):
+    scipy = optimize(monkeypatch, tmp_path / "scipy", tswe_truth, "coeffs", COEFFS,
+                     {"gtol": 1.0e-8, "ftol": 1.0e-15, "maxiter": 40})
+    # method: null resolves to TAO's bounded default for the bounded coeffs target
+    tao = optimize(monkeypatch, tmp_path / "tao", tswe_truth, "coeffs", COEFFS,
+                   {"backend": "tao", "gtol": 1.0e-8, "maxiter": 40})
+    check_backend_result(tao, "tao", "blmvm", hessp=False)
+    c0 = {name: result["parameters"]["hyperviscosity.c0"]["optimal"] for name, result in (("scipy", scipy),
+                                                                                             ("tao", tao))}
+    assert c0["tao"] == pytest.approx(c0["scipy"], rel=1.0e-4), c0
+    assert loss_ratio(tao) < 1.0e-6, (loss_ratio(scipy), loss_ratio(tao))
+
+
+@pytest.mark.pyrol
+def test_coeffs_pyrol_lbfgs(tswe_truth, tmp_path, monkeypatch):
+    pytest.importorskip("pyrol")
+    result = optimize(monkeypatch, tmp_path, tswe_truth, "coeffs", COEFFS,
+                      {"backend": "pyrol", "gtol": 1.0e-8, "maxiter": 40})
+    check_backend_result(result, "pyrol", "lbfgs", hessp=False)
+    assert loss_ratio(result) < 1.0e-6, loss_ratio(result)
+
+
+@pytest.mark.optax
+def test_coeffs_optax_adam_projected(tswe_truth, tmp_path, monkeypatch):
+    pytest.importorskip("optax")
+    # the lower bound 0.075 lies above the truth 0.07, so the constrained optimum is on the bound:
+    # projected Adam must end there exactly (about 7 steps of 1e-2 in c0 / 0.08 reach it)
+    bounded = {**COEFFS, "hyperviscosity.c0": {"initial": 0.08, "bounds": [0.075, 0.2]}}
+    result = optimize(monkeypatch, tmp_path, tswe_truth, "coeffs", bounded,
+                      {"backend": "optax", "gtol": 1.0e-8, "ftol": 0.0, "maxiter": 40,
+                       "optax": {"learning_rate": 1.0e-2}})
+    check_backend_result(result, "optax", "adam", hessp=False)
+    assert result["parameters"]["hyperviscosity.c0"]["optimal"] == pytest.approx(0.075, rel=1.0e-12)
+    assert result["final_loss"] < result["initial_loss"]
+
+
+# --- ic-field: TAO lmvm and PyROL lbfgs against SciPy L-BFGS-B; optax adam -------------------
+
+
+IC_FIELD = {"initial-conditions.ox": {"initial": 0.11}, "initial-conditions.oy": {"initial": 0.095}}
+
+
+def test_ic_field_tao_lmvm_matches_scipy_lbfgsb(tswe_truth, tmp_path, monkeypatch):
+    scipy = optimize(monkeypatch, tmp_path / "scipy", tswe_truth, "ic-field", IC_FIELD,
+                     {"gtol": 1.0e-8, "ftol": 1.0e-15, "maxiter": 40})
+    tao = optimize(monkeypatch, tmp_path / "tao", tswe_truth, "ic-field", IC_FIELD,
+                   {"backend": "tao", "gtol": 1.0e-8, "maxiter": 40})
+    check_backend_result(tao, "tao", "lmvm", hessp=False)
+    assert (tmp_path / "tao" / "opt" / "opt" / "truth__trajectory-1" / "optimal_ic.h5").exists()
+    assert loss_ratio(tao) < 1.0e-3, (loss_ratio(scipy), loss_ratio(tao))
+    assert loss_ratio(scipy) < 1.0e-3, (loss_ratio(scipy), loss_ratio(tao))
+
+
+@pytest.mark.pyrol
+def test_ic_field_pyrol_lbfgs(tswe_truth, tmp_path, monkeypatch):
+    pytest.importorskip("pyrol")
+    result = optimize(monkeypatch, tmp_path, tswe_truth, "ic-field", IC_FIELD,
+                      {"backend": "pyrol", "gtol": 1.0e-8, "maxiter": 40})
+    check_backend_result(result, "pyrol", "lbfgs", hessp=False)
+    assert loss_ratio(result) < 1.0e-3, loss_ratio(result)
+
+
+@pytest.mark.optax
+def test_ic_field_optax_adam(tswe_truth, tmp_path, monkeypatch):
+    pytest.importorskip("optax")
+    result = optimize(monkeypatch, tmp_path, tswe_truth, "ic-field", IC_FIELD,
+                      {"backend": "optax", "gtol": 1.0e-8, "ftol": 0.0, "maxiter": 40,
+                       "optax": {"learning_rate": 1.0e-3}})
+    check_backend_result(result, "optax", "adam", hessp=False)
+    assert loss_ratio(result) < 1.0, loss_ratio(result)
+
+
+# --- steady: TAO bntr against SciPy trust-constr; PyROL trust-region ---------------------------
+
+
+STEADY_PARAMETERS = {"elliptic.coefficients.kappa": {"initial": 1.0, "bounds": [0.1, 10.0], "log": True}}
+STEADY_LOSSES = [{"type": "steady", "fields": ["u"]}]
+
+
+@pytest.fixture(scope="module")
+def elliptic_truth(tmp_path_factory):
+    """An elliptic truth run with kappa = 2."""
+    run_dir = tmp_path_factory.mktemp("elliptic-truth") / "truth"
+    make_elliptic_truth_run(run_dir, 2.0)
+    return run_dir
+
+
+def test_steady_tao_bntr_matches_scipy_trust_constr(elliptic_truth, tmp_path, monkeypatch):
+    scipy = optimize(monkeypatch, tmp_path / "scipy", elliptic_truth, "coeffs", STEADY_PARAMETERS,
+                     {"method": "trust-constr", "gtol": 1.0e-10, "maxiter": 100}, losses=STEADY_LOSSES)
+    tao = optimize(monkeypatch, tmp_path / "tao", elliptic_truth, "coeffs", STEADY_PARAMETERS,
+                   {"backend": "tao", "method": "bntr", "gtol": 1.0e-10, "maxiter": 100}, losses=STEADY_LOSSES)
+    check_backend_result(tao, "tao", "bntr", hessp=True)
+    for result in (scipy, tao):
+        assert result["steady_state"]
+        assert result["parameters"]["kappa"]["rel_error"] < 1.0e-3, (scipy["parameters"], tao["parameters"])
+
+
+@pytest.mark.pyrol
+def test_steady_pyrol_trust_region(elliptic_truth, tmp_path, monkeypatch):
+    pytest.importorskip("pyrol")
+    result = optimize(monkeypatch, tmp_path, elliptic_truth, "coeffs", STEADY_PARAMETERS,
+                      {"backend": "pyrol", "method": "trust-region", "gtol": 1.0e-10, "maxiter": 100},
+                      losses=STEADY_LOSSES)
+    check_backend_result(result, "pyrol", "trust-region", hessp=True)
+    assert result["parameters"]["kappa"]["rel_error"] < 1.0e-3
+
+
+# --- network weights (learned-Hamiltonian twin; Firedrake main and JAX) ------------------------
+
+
+def _learned_components_problems():
+    """The reasons learned components are unsupported here (empty if they are supported)."""
+    from dimswe.ml.compat import learned_components_problems
+
+    return learned_components_problems()
+
+
+needs_learned_components = pytest.mark.skipif(bool(_learned_components_problems()),
+                                              reason="learned components unsupported here (Firedrake main needed)")
+NN_STEPS = 4
+NN_SPEC = {"model_changes": {"overrides": {"neural_hamiltonian.weights_file": None}},
+           "networks": {"neural_hamiltonian": {}}}
+NN_WEIGHTS_ONLY = {"neural_hamiltonian.residual_scale": {"fixed": True}}
+# residual_scale free, from 1.5e-3 against the truth's 1e-3
+NN_WITH_COEFFICIENT = {"neural_hamiltonian.residual_scale": {"initial": 1.5e-3, "bounds": [1.0e-4, 1.0e-2]}}
+
+
+@pytest.fixture(scope="module")
+def learned_truth(tmp_path_factory):
+    """The learned-Hamiltonian truth run directory (teacher weights)."""
+    run_dir, _ = make_learned_truth_run(tmp_path_factory.mktemp("learned-truth"), NN_STEPS)
+    return run_dir
+
+
+def optimize_nn(monkeypatch, tmp_path, truth, parameters, optimizer):
+    """Train the network (and the free coefficients) of the twin; returns result.yaml."""
+    return optimize(monkeypatch, tmp_path, truth, "coeffs", parameters, optimizer,
+                    window={"start_index": 0, "num_steps": NN_STEPS}, **NN_SPEC)
+
+
+def check_network_trained(result):
+    """The loss decreased and the weights moved."""
+    assert 0 < result["final_loss"] < result["initial_loss"]
+    assert result["networks"]["neural_hamiltonian"]["change_norm"] > 0
+
+
+@pytest.mark.jax
+@needs_learned_components
+@pytest.mark.parametrize("method, hessp", [("lmvm", False), ("bntr", True)])
+def test_nn_weights_tao(learned_truth, tmp_path, monkeypatch, method, hessp):
+    optimizer = {"backend": "tao", "method": method, "gtol": 1.0e-10, "maxiter": 5}
+    # lmvm is unbounded, and the coeffs target is bounded by the (fixed) coefficients' bounds
+    if method == "lmvm":
+        optimizer["use_bounds"] = False
+    result = optimize_nn(monkeypatch, tmp_path, learned_truth, NN_WEIGHTS_ONLY, optimizer)
+    check_backend_result(result, "tao", method, hessp=hessp)
+    check_network_trained(result)
+
+
+@pytest.mark.jax
+@pytest.mark.pyrol
+@needs_learned_components
+def test_nn_weights_pyrol_trust_region(learned_truth, tmp_path, monkeypatch):
+    pytest.importorskip("pyrol")
+    result = optimize_nn(monkeypatch, tmp_path, learned_truth, NN_WEIGHTS_ONLY,
+                         {"backend": "pyrol", "method": "trust-region", "gtol": 1.0e-10, "maxiter": 5})
+    check_backend_result(result, "pyrol", "trust-region", hessp=True)
+    check_network_trained(result)
+
+
+@pytest.mark.jax
+@pytest.mark.optax
+@needs_learned_components
+@pytest.mark.parametrize("method, module", [("adam", None), ("soap", "soap_jax"), ("shampoo", "flax")])
+def test_nn_weights_optax(learned_truth, tmp_path, monkeypatch, method, module):
+    pytest.importorskip("optax")
+    if module is not None:
+        pytest.importorskip(module)
+    result = optimize_nn(monkeypatch, tmp_path, learned_truth, NN_WEIGHTS_ONLY,
+                         {"backend": "optax", "method": method, "gtol": 1.0e-10, "ftol": 0.0, "maxiter": 10,
+                          "optax": {"learning_rate": 1.0e-3}})
+    check_backend_result(result, "optax", method, hessp=False)
+    check_network_trained(result)
+
+
+@pytest.mark.jax
+@needs_learned_components
+def test_nn_weights_and_coefficient_tao_blmvm(learned_truth, tmp_path, monkeypatch):
+    result = optimize_nn(monkeypatch, tmp_path, learned_truth, NN_WITH_COEFFICIENT,
+                         {"backend": "tao", "gtol": 1.0e-10, "maxiter": 5})
+    check_backend_result(result, "tao", "blmvm", hessp=False)
+    check_network_trained(result)
+    assert result["parameters"]["neural_hamiltonian.residual_scale"]["optimal"] != 1.5e-3
+
+
+@pytest.mark.jax
+@pytest.mark.pyrol
+@needs_learned_components
+def test_nn_weights_and_coefficient_pyrol_lbfgs(learned_truth, tmp_path, monkeypatch):
+    pytest.importorskip("pyrol")
+    result = optimize_nn(monkeypatch, tmp_path, learned_truth, NN_WITH_COEFFICIENT,
+                         {"backend": "pyrol", "gtol": 1.0e-10, "maxiter": 5})
+    check_backend_result(result, "pyrol", "lbfgs", hessp=False)
+    check_network_trained(result)
+
+
+@pytest.mark.jax
+@pytest.mark.optax
+@needs_learned_components
+def test_nn_weights_and_coefficient_optax_partitioned_adam(learned_truth, tmp_path, monkeypatch):
+    pytest.importorskip("optax")
+    # the coefficient gets a 10x larger learning rate than the weights (both in scaled variables)
+    result = optimize_nn(monkeypatch, tmp_path, learned_truth, NN_WITH_COEFFICIENT,
+                         {"backend": "optax", "gtol": 1.0e-10, "ftol": 0.0, "maxiter": 10,
+                          "optax": {"learning_rate": 1.0e-3,
+                                    "partition": {"coeffs": {"kwargs": {"learning_rate": 1.0e-2}}}}})
+    check_backend_result(result, "optax", "adam", hessp=False)
+    assert result["optimizer"]["optax"]["partition"] == {"coeffs": {"kwargs": {"learning_rate": 1.0e-2}}}
+    check_network_trained(result)

@@ -347,7 +347,8 @@ def summary_row(result: dict[str, Any], plan: dict[str, Any], summary: dict[str,
     evaluation counts (nit, nfev, njev, nhvp, hessp_used), so first- and second-order runs can be
     compared from summary.csv alone. The previously existing columns keep their names and order;
     the method and HVP columns are appended after nfev. Results written before HVP support have no
-    method, njev, nhvp or hessp_used entries; they default to empty, 0, 0 and False.
+    method, njev, nhvp or hessp_used entries; they default to empty, 0, 0 and False. Results written
+    before optimizer backends have no backend entry; it defaults to scipy.
     """
     optimizer = result["optimizer"]
     row: dict[str, Any] = {
@@ -365,6 +366,8 @@ def summary_row(result: dict[str, Any], plan: dict[str, Any], summary: dict[str,
         "njev": optimizer.get("njev", 0),
         "nhvp": optimizer.get("nhvp", 0),
         "hessp_used": optimizer.get("hessp_used", False),
+        # the optimizer backend; results written before backends ran scipy
+        "backend": optimizer.get("backend", "scipy"),
     }
     for block, entry in (result.get("networks") or {}).items():
         row[f"{block}__weights_change"] = entry["change_norm"] if plan["case"] == "optimal" else 0.0
