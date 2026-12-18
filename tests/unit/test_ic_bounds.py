@@ -85,7 +85,8 @@ def test_unknown_variables_and_partial_vectors_are_rejected(setup):
 def test_an_infeasible_guess_is_projected_and_counted(setup, capsys):
     from mpi4py import MPI
 
-    guess = create_flattened_numpy_arr_from_mixed_function(setup.x0).copy()
+    # setup.x0 is [state, auxiliary variables] (get_full_var with split_x_and_aux)
+    guess = create_flattened_numpy_arr_from_mixed_function(setup.x0[0]).copy()
     slices = ic_component_slices(setup.model)
     job = bounded_job(setup, {"h": [700.0, math.inf]})
     lb, ub = job.ic_field_bounds(guess.size)
