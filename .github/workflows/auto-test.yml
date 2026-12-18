@@ -88,6 +88,12 @@ jobs:
           - group: slow
             paths: tests
             markers: "slow and not mpi"
+          # optax backend (TODO-optimization-backends.md section 7): optax is installed only in this
+          # dedicated job, which runs the optax-marked tests; every other job skips them.
+          - group: optax
+            firedrake: main
+            paths: tests
+            markers: "optax and not mpi"
 
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
@@ -127,6 +133,8 @@ jobs:
         # jax: the neural-network operator tests (marker jax, plans/jax-nn-plan.md). The main image
         # already has pytest, pytest-xdist, matplotlib and vtk (Firedrake's [docker] extra).
         pip install pytest pytest-xdist pyyaml jax
+        # the optimizer backends with optional dependencies get their own job each
+        if [ "${{ matrix.group }}" = optax ]; then pip install optax; fi
 
     - name: Report Firedrake versions (main)
       if: matrix.firedrake == 'main'

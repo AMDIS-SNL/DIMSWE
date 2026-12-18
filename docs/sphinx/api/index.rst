@@ -113,8 +113,8 @@ Optimization
 
 PDE-constrained optimization: reduced problems, discrete-adjoint gradients and
 forward-over-adjoint Hessian-vector products, and the pieces every optimizer backend shares
-(``optimize_common``), minimized with ``scipy.optimize`` (``optimize_scipy``) or PETSc TAO in
-parallel (``optimize_tao``).
+(``optimize_common``), minimized with ``scipy.optimize`` (``optimize_scipy``), PETSc TAO in
+parallel (``optimize_tao``) or optax (``optimize_optax``).
 
 .. autosummary::
    :toctree: generated
@@ -124,6 +124,7 @@ parallel (``optimize_tao``).
    dimswe.optimize_common
    dimswe.optimize_scipy
    dimswe.optimize_tao
+   dimswe.optimize_optax
 
 Elliptic problems
 -----------------
