@@ -494,5 +494,8 @@ def test_nn_weights_coefficient_and_initial_state_tao_blmvm(learned_truth, tmp_p
     check_network_trained(result)
     assert result["parameters"]["neural_hamiltonian.residual_scale"]["optimal"] != 1.5e-3
     norms = result["initial_gradient"]["segment_gradient_norms"]
-    assert set(norms) == {"coeffs", "weights:neural_hamiltonian.weights", "ic:0"} and min(norms.values()) > 0
+    assert set(norms) == {"coeffs", "weights:neural_hamiltonian.weights", "ic:0"}
+    # at the analytic start the network's last layer is zero, so its output, and with it the
+    # gradient in residual_scale (which multiplies it), is exactly zero; it moves once the weights do
+    assert norms["coeffs"] == 0.0 and norms["weights:neural_hamiltonian.weights"] > 0 and norms["ic:0"] > 0
     assert (tmp_path / "opt" / "opt" / "truth__trajectory-1" / "optimal_ic.h5").exists()
