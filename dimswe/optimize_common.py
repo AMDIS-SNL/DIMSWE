@@ -2138,8 +2138,16 @@ class SteadyStateConstrainedOptimization():
 
     Objective: J = sum_{v in fields} w_v * loss_scale * 0.5 * ||x_v - data_v||^2_{L2}, with x_v
     the solution fields ('sigma', 'u'; p is a derived quantity and not supported here) and data a
-    dict of Functions in the matching spaces, plus an optional Tikhonov term
-    0.5 * regularization * ||m - m_ref||^2 in the flattened (theta) parameters.
+    dict of Functions in the matching spaces, plus an optional Tikhonov term on the (theta)
+    parameters m against the reference m_ref (TODO-optimization-backends.md section 8.4):
+
+    - a field parameter (a DG0 field) contributes 0.5 * regularization * int (m - m_ref)^2 dx, so
+      the term does not depend on the mesh. The DG0 mass is diagonal (the cell volumes), so the
+      value is a weighted sum, the gradient regularization * M (m - m_ref) and the HVP
+      regularization * M v. For another scalar field space the same weights are the lumped mass
+      (assemble(TestFunction(V) * dx)), an approximation of the L2 term;
+    - a constant (R) parameter keeps the plain 0.5 * regularization * (m - m_ref)^2, so
+      scalar-coefficient jobs are unchanged.
     """
 
     def __init__(self, model, data, fields=('u',), var_weights=None, loss_scale=1.0, regularization=0.0,
@@ -2173,6 +2181,7 @@ class SteadyStateConstrainedOptimization():
         self.index = {'sigma': model.sigma_index, 'u': model.u_index}
         self.x0 = model.get_numpy_coeff().copy()
         self.reference = self.x0.copy() if reference is None else np.asarray(reference, dtype=float)
+        self._regularization_weights = None
 
         # J(w) as a UFL form in the model solution, and its derivative with respect to w.
         pieces = split(model.solution) if model.num_blocks > 1 else (model.solution,)
@@ -2193,11 +2202,50 @@ class SteadyStateConstrainedOptimization():
         self.model.solve()
         self.nsolves += 1
 
+    def regularization_weights(self):
+        """Return (value weights, gradient weights) of the Tikhonov term per rank-local parameter dof.
+
+        The term is 0.5 * regularization * sum over all ranks of value_w * (m - m_ref)^2, and its
+        gradient (and HVP) on this rank's entries is regularization * grad_w * (m - m_ref) (and
+        * v), in coefficients.flatten order (section 8.4):
+
+        - field blocks: both weights are the lumped mass assemble(TestFunction(V) * dx), the cell
+          volumes for DG0, so the term is the L2 norm of m - m_ref;
+        - constant (R) blocks: the gradient weight is 1. A value held by one rank (Real spaces on
+          Firedrake main) counts once; a replicated one (Real spaces on Firedrake releases, on
+          several ranks) is on every rank, so its value weight is 1 / ranks.
+
+        Computed once (collective: the masses are assembled and the layout is checked).
+        """
+        if self._regularization_weights is None:
+            from firedrake import TestFunction
+            from .numpy_helpers import component_layouts
+
+            coefficients = self.model.coefficients
+            comm = self.model.mesh.comm
+            layouts = component_layouts(coefficients.coeff)
+            value_w, grad_w = [], []
+            for coef, space, (n, replicated) in zip(coefficients.parameters, coefficients.coeffspacelist, layouts):
+                if coef.kind == 'field':
+                    mass = np.asarray(assemble(TestFunction(space) * self.model.dx).dat.data_ro, dtype=float).ravel()
+                    if mass.size != n:
+                        raise ValueError('the mass of field parameter ' + coef.name + ' has ' + str(mass.size)
+                                         + ' local entries, the parameter ' + str(n))
+                    value_w.append(mass)
+                    grad_w.append(mass)
+                else:
+                    value_w.append(np.full(n, 1.0 / comm.size if replicated and comm.size > 1 else 1.0))
+                    grad_w.append(np.ones(n))
+            self._regularization_weights = (np.concatenate(value_w) if value_w else np.zeros(0),
+                                            np.concatenate(grad_w) if grad_w else np.zeros(0))
+        return self._regularization_weights
+
     def _regularization_value(self, coeffs_arr):
-        """0.5 * regularization * ||m - m_ref||^2 (parallel-safe sum over rank-local dofs)."""
+        """The Tikhonov term (see regularization_weights): one weighted sum over all ranks."""
         if self.regularization == 0.0:
             return 0.0
-        local = float(np.sum((np.asarray(coeffs_arr) - self.reference) ** 2))
+        value_w, _ = self.regularization_weights()
+        local = float(np.sum(value_w * (np.asarray(coeffs_arr) - self.reference) ** 2))
         return 0.5 * self.regularization * self.model.mesh.comm.allreduce(local)
 
     def obj(self, coeffs_arr):
@@ -2214,7 +2262,8 @@ class SteadyStateConstrainedOptimization():
         self._forward_and_adjoint(coeffs_arr)
         gradient = self.model.coefficients.flatten(self.model.coefficient_gradient(self._adjoint))
         if self.regularization != 0.0:
-            gradient = gradient + self.regularization * (np.asarray(coeffs_arr) - self.reference)
+            _, grad_w = self.regularization_weights()
+            gradient = gradient + self.regularization * grad_w * (np.asarray(coeffs_arr) - self.reference)
         return gradient
 
     def _forward_and_adjoint(self, coeffs_arr):
@@ -2243,7 +2292,7 @@ class SteadyStateConstrainedOptimization():
         1. tangent:               A dw      = -(dR/dm)[dm]
         2. second-order adjoint:  A dlambda = J_ww dw - (dA/dm)[dm] lambda
         3. HVP = directional derivative of the gradient form -(dR/dm)^T lambda along
-           (dlambda, dw, dm), plus regularization * dm.
+           (dlambda, dw, dm), plus the Tikhonov term's regularization * grad_w * dm.
 
         The forward solution and the adjoint are reused from jac at the same point.
         """
@@ -2257,7 +2306,8 @@ class SteadyStateConstrainedOptimization():
         result = model.coefficients.flatten(model.coefficient_hessian_action(self._adjoint, tangent, second, dm))
         self.nhvp_solves += 2
         if self.regularization != 0.0:
-            result = result + self.regularization * np.asarray(direction, dtype=float)
+            _, grad_w = self.regularization_weights()
+            result = result + self.regularization * grad_w * np.asarray(direction, dtype=float)
         return result
 
     def reduced_problem(self, initial_guess=None, bounds=None, scaling_factors=None, free_mask=None,

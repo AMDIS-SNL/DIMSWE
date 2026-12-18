@@ -1019,6 +1019,21 @@ equally whatever its size, so the term depends on the mesh. As decided in review
   results. The docs and `workflows/README.md` say so; the affected steady tests update their
   expected values, and a new test checks that the term converges under mesh refinement.
 
+**As implemented (Phase 4e).**
+- `SteadyStateConstrainedOptimization.regularization_weights()` gives per-dof weights for the value
+  and for the gradient/HVP: the lumped mass `assemble(TestFunction(V) * dx)` for field blocks (the
+  cell volumes for DG0, exact; an approximation for another field space), 1 for constant blocks.
+  A constant's value held on every rank (Real spaces on the Firedrake release, in parallel) is
+  weighted 1/ranks, so the allreduced sum counts it once; the previous plain sum counted it once
+  per rank there.
+- The affected tests needed no new expected values: `test_recover_mu_field` asserts the loss
+  decrease and the recovered field (both still hold), and the HVP Taylor test with
+  `regularization: 1e-3` now checks the weighted term. `tests/unit/test_steady_regularization.py`
+  checks the value against the integral, its convergence under refinement, the gradient and HVP
+  terms against the cell volumes, a Taylor test, and the unchanged constant term.
+- Docs: `docs/sphinx/theory/optimization.md` (steady-state section) and `workflows/README.md`
+  (the behaviour change).
+
 ## 9. Phase 0 spikes (in the project's Firedrake `main` environment)
 
 The spikes are in `spikes/optimization_backends/` (`bash run_spikes.sh mpi` runs them all), with

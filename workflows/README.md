@@ -870,7 +870,7 @@ target: coeffs
 truth: {runs: [runs/elliptic-kappa-truth], mode: per-run}
 parameters:
   elliptic.coefficients.kappa: {initial: 1.0, bounds: [0.1, 10.0], log: true}
-  elliptic.coefficients.mu:    {initial: 1.0, field: DG0, log: true}   # a DG0 field (serial only)
+  elliptic.coefficients.mu:    {initial: 1.0, field: DG0, log: true}   # a DG0 field (serial with SciPy; any rank count with TAO/PyROL)
 losses:
   - {type: steady, fields: [u]}
   - {type: steady, fields: [sigma, u], label: sigma-and-u, regularization: 1.0e-8}
@@ -878,6 +878,14 @@ losses:
 
 - Parameters are the elliptic coefficients `mu`, `kappa`, `c` (scalars in `R`, or `field: <space>`).
   `log: true` optimizes `log(coefficient)`; initial values and bounds are always in coefficient units.
+- A loss's `regularization` adds `0.5 * regularization * (m - m_ref)^2` for a scalar parameter, and the
+  L2 norm `0.5 * regularization * int (m - m_ref)^2 dx` for a field parameter (cell volumes as weights
+  for DG0; the lumped mass for another space), with `m_ref` the initial values (in `log` units for `log:
+  true`). **Behaviour change** (TODO-optimization-backends.md section 8.4): before, a field was
+  regularized by the plain sum of squares of its dofs, which weighs every cell alike and grows with
+  the number of cells; jobs with field parameters and a nonzero `regularization` now give different
+  results (for the same strength, divide the old value by a typical cell volume). Scalar-coefficient
+  jobs are unchanged.
 - The model is built from the truth cfg with the listed coefficients marked as parameters, so the
   source and boundary data are exactly those of the truth.
 - Only `truth.mode: per-run`; each truth run is its own inverse problem. Mixing elliptic and

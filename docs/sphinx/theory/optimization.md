@@ -204,13 +204,19 @@ For the time-invariant elliptic models ({doc}`hodge_laplacian`),
 linear problem $R(w; m) = A(m)\,w - L = 0$, with the objective
 $J = \sum_v w_v\,\tfrac{\sigma}{2}\lVert x_v - d_v\rVert^2 + \tfrac{\rho}{2}\lVert m - m_{\mathrm{ref}}\rVert^2$
 over the solution fields $\sigma$ and $u$ (the regularization acts on the optimization parameters, which are
-the logarithms of log-parametrized coefficients). There is no time stepping:
+the logarithms of log-parametrized coefficients). For a field parameter (a DG0 field) the regularization norm
+is the $L^2$ norm, $\tfrac{\rho}{2}\int (m - m_{\mathrm{ref}})^2\,\mathrm{d}x$, so the term does not depend on
+the mesh: the DG0 mass is diagonal (the cell volumes $|K|$), so the term is
+$\tfrac{\rho}{2}\sum_K |K|\,(m_K - m_{\mathrm{ref},K})^2$, its gradient $\rho\,M(m - m_{\mathrm{ref}})$ and its
+Hessian $\rho M$. A constant (Real) parameter keeps the plain square $\tfrac{\rho}{2}(m - m_{\mathrm{ref}})^2$.
+There is no time stepping:
 
 - **gradient:** one forward solve, one adjoint solve $A^T\lambda = \partial J/\partial w$ (the operator is
   symmetric), and $\mathrm{d}J/\mathrm{d}m = -\lambda^T\,\partial R/\partial m$;
 - **HVP:** one tangent solve $A\,\delta w = -(\partial R/\partial m)[\delta m]$, one second-order adjoint solve
   $A\,\delta\lambda = J_{ww}\delta w - (\partial A/\partial m)[\delta m]\,\lambda$, and the directional derivative of
-  $-(\partial R/\partial m)^T\lambda$ along $(\delta\lambda, \delta w, \delta m)$, plus $\rho\,\delta m$.
+  $-(\partial R/\partial m)^T\lambda$ along $(\delta\lambda, \delta w, \delta m)$, plus $\rho\,M\,\delta m$ (with
+  $M$ the identity for constant parameters).
 
 Coefficients with `log_parametrization` are optimized as $\vartheta$ with coefficient $e^\vartheta$. It uses the
 same `ReducedProblem`, scipy methods and Taylor test as the time-dependent case.
