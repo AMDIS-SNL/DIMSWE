@@ -252,7 +252,13 @@ def load_state_into(path: str | Path, name: str, destination: Any) -> None:
 
     with CheckpointFile(str(path), "r") as checkpoint_file:
         mesh = checkpoint_file.load_mesh()
-        if not meshes_match(mesh, destination.function_space().mesh()):
+        destination_mesh = destination.function_space().mesh()
+        # a mixed space's mesh is a sequence of meshes on Firedrake main (MeshSequenceGeometry),
+        # one per component, all the same here; unique() returns it
+        unique = getattr(destination_mesh, "unique", None)
+        if callable(unique):
+            destination_mesh = unique()
+        if not meshes_match(mesh, destination_mesh):
             raise ValueError(
                 f"The mesh in {path} does not match the truth mesh; load it with the same number "
                 "of MPI ranks used to save it"
