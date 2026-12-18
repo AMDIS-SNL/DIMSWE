@@ -30,7 +30,9 @@ def make_tswe_truth_run(run_dir, num_steps, base="tests/tswe_small.cfg"):
     with open(base) as handle:
         parameters = yaml.safe_load(handle)
     parameters["timestepping"]["num_steps"] = num_steps
-    parameters["output"].update({"outfile_name": str(run_dir / "sim"), "output_freq": 1, "stat_freq": 1})
+    # tests/tswe_small.cfg has no output section; get_parameters fills in the other defaults
+    parameters.setdefault("output", {}).update({"outfile_name": str(run_dir / "sim"), "output_freq": 1,
+                                                "stat_freq": 1})
     run_dir.mkdir(parents=True, exist_ok=True)
     dump_yaml(parameters, run_dir / "run.cfg")
     run_model(get_parameters(str(run_dir / "run.cfg")))
