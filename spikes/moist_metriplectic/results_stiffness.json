@@ -1,0 +1,504 @@
+{
+  "methods": {
+    "Euler": {
+      "stages": 1,
+      "beta_R": 2.0,
+      "positivity_limit": 1.0,
+      "ssp_coefficient": 1.0000000000000995
+    },
+    "SSPRK33": {
+      "stages": 3,
+      "beta_R": 2.512745326618329,
+      "positivity_limit": 1.5960716379833213,
+      "ssp_coefficient": 1.0000000000000995
+    },
+    "RK4": {
+      "stages": 4,
+      "beta_R": 2.7852935634052853,
+      "positivity_limit": Infinity,
+      "ssp_coefficient": 0.0
+    },
+    "SSPRK63": {
+      "stages": 6,
+      "beta_R": 7.2130336718922194,
+      "positivity_limit": Infinity,
+      "ssp_coefficient": 3.5183923089971927
+    },
+    "SSPRK104": {
+      "stages": 10,
+      "beta_R": 13.917047459958269,
+      "positivity_limit": 9.378717343250699,
+      "ssp_coefficient": 6.000000000000568
+    }
+  },
+  "jacobian_scan": {
+    "mtswe-{cf,lp,h1}-physics.cfg (doublevortex)": {
+      "max lambda*gamma/k (condensing)": 1.0000000008896124,
+      "max lambda*gamma/k (weight transition, no cloud)": 1.7767864217582565,
+      "max lambda*q_eps/(k*Delta) (evaporating thin cloud)": 1.057996819732023,
+      "relative switch kappa=1: max lambda*min(gamma, kappa)/k (subsaturated, any cloud)": 0.8627992374131781,
+      "relative switch kappa=0.25: max lambda*min(gamma, kappa)/k (subsaturated, any cloud)": 0.9987182493690444
+    },
+    "mtswe-vortexovertopography-physics.cfg": {
+      "max lambda*gamma/k (condensing)": 1.0000531860747732,
+      "max lambda*gamma/k (weight transition, no cloud)": 1.775627824310211,
+      "max lambda*q_eps/(k*Delta) (evaporating thin cloud)": 1.1533120795047875,
+      "relative switch kappa=1: max lambda*min(gamma, kappa)/k (subsaturated, any cloud)": 0.8473158526799325,
+      "relative switch kappa=0.25: max lambda*min(gamma, kappa)/k (subsaturated, any cloud)": 0.9988051806812581
+    },
+    "TC2/TC5 (q0 = 0.007, H0 = 5960 m)": {
+      "max lambda*gamma/k (condensing)": 1.0093353743340587,
+      "max lambda*gamma/k (weight transition, no cloud)": 1.7771602247303437,
+      "max lambda*q_eps/(k*Delta) (evaporating thin cloud)": 1.442218507511599,
+      "relative switch kappa=1: max lambda*min(gamma, kappa)/k (subsaturated, any cloud)": 0.8295009339620393,
+      "relative switch kappa=0.25: max lambda*min(gamma, kappa)/k (subsaturated, any cloud)": 0.9988528015427925
+    },
+    "c_w = max(S + s S')": 1.7777777776296295
+  },
+  "nonlinear_limits (H0=750, q0=0.002; absolute switch q_eps=1e-4, q_w=1e-7)": {
+    "Euler": {
+      "condensing: max k dt/gamma, 1 step": 0.9979578372408857,
+      "condensing: max k dt/gamma, 100 steps": 0.9979578372408857,
+      "evaporating (rational): max k dt Delta/q_eps, 1 step": 1.0999999999999999,
+      "evaporating (rational): max k dt Delta/q_eps, 100 steps": 1.0752457090486165,
+      "evaporating (tanh): max k dt Delta/q_eps, 1 step": 1.0033311132253988,
+      "evaporating (tanh): max k dt Delta/q_eps, 100 steps": 1.0033311132253988,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 1.0005007009773628,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 1.0005813413426052,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=1 Delta: max k dt, 100 steps": 0.7225556538517861,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=10 Delta: max k dt, 100 steps": 0.7202092627044905,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 1.0000556334383641,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 1.000064546087288,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=1 Delta: max k dt, 100 steps": 0.7667373611424518,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=10 Delta: max k dt, 100 steps": 0.7654609496248602
+    },
+    "SSPRK33": {
+      "condensing: max k dt/gamma, 1 step": 1.6298308395090415,
+      "condensing: max k dt/gamma, 100 steps": 1.6298308395090415,
+      "evaporating (rational): max k dt Delta/q_eps, 1 step": 2.154710397335573,
+      "evaporating (rational): max k dt Delta/q_eps, 100 steps": 2.1504914180971864,
+      "evaporating (tanh): max k dt Delta/q_eps, 1 step": 2.1766079867954224,
+      "evaporating (tanh): max k dt Delta/q_eps, 100 steps": 2.150350868305737,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 1.9986676172897235,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 2.000956480430524,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=1 Delta: max k dt, 100 steps": 1.1524017797239496,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=10 Delta: max k dt, 100 steps": 1.149462057734758,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 1.9995329887866422,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 2.000104116547012,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=1 Delta: max k dt, 100 steps": 1.2220997434585052,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=10 Delta: max k dt, 100 steps": 1.2217211212347927
+    },
+    "RK4": {
+      "condensing: max k dt/gamma, 1 step": 4.031659643605682,
+      "condensing: max k dt/gamma, 100 steps": 3.072759662085005,
+      "evaporating (rational): max k dt Delta/q_eps, 1 step": 2.2000000000000006,
+      "evaporating (rational): max k dt Delta/q_eps, 100 steps": 2.1504914180973334,
+      "evaporating (tanh): max k dt Delta/q_eps, 1 step": 2.0066622264507976,
+      "evaporating (tanh): max k dt Delta/q_eps, 100 steps": 2.0066622264507976,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 2.0009920221755326,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 2.0010090888474727,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=1 Delta: max k dt, 100 steps": 3.493991482021922,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=10 Delta: max k dt, 100 steps": 3.0704847549010843,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 1.9992250046408746,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 2.0001236789797967,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=1 Delta: max k dt, 100 steps": 3.4510537620099018,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=10 Delta: max k dt, 100 steps": 2.7797466266297977
+    },
+    "SSPRK63": {
+      "condensing: max k dt/gamma, 1 step": 3.507446106658556,
+      "condensing: max k dt/gamma, 100 steps": 3.507446106658556,
+      "evaporating (rational): max k dt Delta/q_eps, 1 step": 3.784320549638257,
+      "evaporating (rational): max k dt Delta/q_eps, 100 steps": 3.7659999982406753,
+      "evaporating (tanh): max k dt Delta/q_eps, 1 step": 3.5467795514976115,
+      "evaporating (tanh): max k dt Delta/q_eps, 100 steps": 3.5467795514976115,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 3.3981255238221695,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 3.5126909036892235,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=1 Delta: max k dt, 100 steps": 2.6162903999006146,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=10 Delta: max k dt, 100 steps": 2.5459844418402113,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 3.407340250260083,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 3.4568446363587038,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=1 Delta: max k dt, 100 steps": 2.7768925325210527,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=10 Delta: max k dt, 100 steps": 2.6995243259521553
+    },
+    "SSPRK104": {
+      "condensing: max k dt/gamma, 1 step": 10.686782447836912,
+      "condensing: max k dt/gamma, 100 steps": 10.686782447836912,
+      "evaporating (rational): max k dt Delta/q_eps, 1 step": 6.941906909946462,
+      "evaporating (rational): max k dt Delta/q_eps, 100 steps": 6.81255612779434,
+      "evaporating (tanh): max k dt Delta/q_eps, 1 step": 6.4501343879408415,
+      "evaporating (tanh): max k dt Delta/q_eps, 100 steps": 6.4501343879408415,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 6.342421166914483,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 6.343232993114081,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=1 Delta: max k dt, 100 steps": 6.767531193361717,
+      "relative kappa=1, Delta=0.1 q_sat, q_c=10 Delta: max k dt, 100 steps": 6.755476389700017,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.001 Delta: max k dt, 100 steps": 6.3365218505849255,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=0.1 Delta: max k dt, 100 steps": 6.335822477882926,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=1 Delta: max k dt, 100 steps": 7.1832450680644495,
+      "relative kappa=1, Delta=0.9 q_sat, q_c=10 Delta: max k dt, 100 steps": 7.180058502966446
+    }
+  },
+  "cases (tau_cv = 600 s, Delta = 10% q_sat)": {
+    "mtswe-{cf,lp,h1}-physics.cfg (doublevortex)": {
+      "gamma": 0.7142857142857142,
+      "q_sat": 0.002,
+      "dt": 400.0,
+      "relaxation time gamma*tau_cv [s]": 428.5714285714285,
+      "SSPRK33": {
+        "max dt_sub, condensing [s]": 384.7672698709792,
+        "subcycles for dt, condensing": 2,
+        "min q_eps at 4 subcycles (Delta = 10% q_sat)": 2.0884609775693333e-05,
+        "max dt_sub at q_eps = 1e-7 [s]": 0.4788214913949963,
+        "relative switch kappa=1: max dt_sub [s]": 384.76726987097925,
+        "relative switch kappa=1: subcycles for dt": 2
+      },
+      "RK4": {
+        "max dt_sub, condensing [s]": 671.4546983209169,
+        "subcycles for dt, condensing": 1,
+        "min q_eps at 4 subcycles (Delta = 10% q_sat)": 1.1967619417674661e-05,
+        "max dt_sub at q_eps = 1e-7 [s]": 0.8355880690215854,
+        "relative switch kappa=1: max dt_sub [s]": 671.454698320917,
+        "relative switch kappa=1: subcycles for dt": 1
+      },
+      "SSPRK63": {
+        "max dt_sub, condensing [s]": 1738.856331616874,
+        "subcycles for dt, condensing": 1,
+        "min q_eps at 4 subcycles (Delta = 10% q_sat)": 4.621264068574478e-06,
+        "max dt_sub at q_eps = 1e-7 [s]": 2.1639101015676654,
+        "relative switch kappa=1: max dt_sub [s]": 1738.8563316168743,
+        "relative switch kappa=1: subcycles for dt": 1
+      }
+    },
+    "mtswe-vortexovertopography-physics.cfg": {
+      "gamma": 0.7142857142857142,
+      "q_sat": 0.002,
+      "dt": 200.0,
+      "relaxation time gamma*tau_cv [s]": 428.5714285714285,
+      "SSPRK33": {
+        "max dt_sub, condensing [s]": 384.7672698709792,
+        "subcycles for dt, condensing": 1,
+        "min q_eps at 4 subcycles (Delta = 10% q_sat)": 1.0442304887846667e-05,
+        "max dt_sub at q_eps = 1e-7 [s]": 0.4788214913949963,
+        "relative switch kappa=1: max dt_sub [s]": 384.76726987097925,
+        "relative switch kappa=1: subcycles for dt": 1
+      },
+      "RK4": {
+        "max dt_sub, condensing [s]": 671.4546983209169,
+        "subcycles for dt, condensing": 1,
+        "min q_eps at 4 subcycles (Delta = 10% q_sat)": 5.9838097088373305e-06,
+        "max dt_sub at q_eps = 1e-7 [s]": 0.8355880690215854,
+        "relative switch kappa=1: max dt_sub [s]": 671.454698320917,
+        "relative switch kappa=1: subcycles for dt": 1
+      },
+      "SSPRK63": {
+        "max dt_sub, condensing [s]": 1738.856331616874,
+        "subcycles for dt, condensing": 1,
+        "min q_eps at 4 subcycles (Delta = 10% q_sat)": 2.310632034287239e-06,
+        "max dt_sub at q_eps = 1e-7 [s]": 2.1639101015676654,
+        "relative switch kappa=1: max dt_sub [s]": 1738.8563316168743,
+        "relative switch kappa=1: subcycles for dt": 1
+      }
+    },
+    "TC2/TC5 (q0 = 0.007, H0 = 5960 m)": {
+      "gamma": 0.4166666666666667,
+      "q_sat": 0.007,
+      "dt": 400.0,
+      "relaxation time gamma*tau_cv [s]": 250.0,
+      "SSPRK33": {
+        "max dt_sub, condensing [s]": 224.44757409140456,
+        "subcycles for dt, condensing": 2,
+        "min q_eps at 4 subcycles (Delta = 10% q_sat)": 7.309613421492667e-05,
+        "max dt_sub at q_eps = 1e-7 [s]": 0.13680614039857034,
+        "relative switch kappa=1: max dt_sub [s]": 224.44757409140453,
+        "relative switch kappa=1: subcycles for dt": 2
+      },
+      "RK4": {
+        "max dt_sub, condensing [s]": 391.68190735386827,
+        "subcycles for dt, condensing": 2,
+        "min q_eps at 4 subcycles (Delta = 10% q_sat)": 4.188666796186131e-05,
+        "max dt_sub at q_eps = 1e-7 [s]": 0.2387394482918815,
+        "relative switch kappa=1: max dt_sub [s]": 391.6819073538682,
+        "relative switch kappa=1: subcycles for dt": 2
+      },
+      "SSPRK63": {
+        "max dt_sub, condensing [s]": 1014.3328601098434,
+        "subcycles for dt, condensing": 1,
+        "min q_eps at 4 subcycles (Delta = 10% q_sat)": 1.617442424001067e-05,
+        "max dt_sub at q_eps = 1e-7 [s]": 0.6182600290193329,
+        "relative switch kappa=1: max dt_sub [s]": 1014.3328601098433,
+        "relative switch kappa=1: subcycles for dt": 1
+      }
+    }
+  },
+  "newton_counts": {
+    "mtswe-{cf,lp,h1}-physics.cfg (doublevortex)": {
+      "+0.0001": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          2.915465091086842e-10,
+          2.1234454243175267e-15,
+          7.294806560431645e-16,
+          2.6483014491497734e-16,
+          1.0994222957564801e-16,
+          1.0994222957564801e-16
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "+0.001": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          2.915491519864755e-08,
+          7.752469049744984e-16,
+          1.5574818317638447e-16,
+          8.470329472543003e-19,
+          8.470329472543003e-19,
+          8.470329472543003e-19
+        ],
+        "iterations to 1e-15 q_sat": 2
+      },
+      "+0.01": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          2.915847301110047e-06,
+          4.864069758948875e-13,
+          4.667151539371195e-16,
+          1.5754812818929986e-16,
+          2.541098841762901e-18,
+          2.541098841762901e-18
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "+0.05": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          7.293509562216572e-05,
+          3.070823218105645e-10,
+          1.5178830414797062e-15,
+          4.404571325722362e-16,
+          1.2874900798265365e-16,
+          2.710505431213761e-17
+        ],
+        "iterations to 1e-15 q_sat": 4
+      },
+      "+0.1": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.0002919293009282978,
+          4.96966710676356e-09,
+          2.303929616531697e-16,
+          2.303929616531697e-16,
+          2.995108501491206e-15,
+          5.421010862427522e-16
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "+0.3": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.002633600371421401,
+          4.2089052227733785e-07,
+          1.0652286344670081e-14,
+          8.131516293641283e-17,
+          8.131516293641283e-17,
+          8.131516293641283e-17
+        ],
+        "iterations to 1e-15 q_sat": 4
+      },
+      "-0.05": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          7.283593073483164e-05,
+          3.000583722462258e-10,
+          1.4907779871675686e-16,
+          3.1848438816761693e-16,
+          2.947674656444965e-15,
+          4.607859233063394e-16
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "-0.3": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.0026121818602223646,
+          3.663586973937441e-07,
+          6.776263578034403e-15,
+          1.2468324983583301e-15,
+          2.981555974335137e-16,
+          5.421010862427522e-17
+        ],
+        "iterations to 1e-15 q_sat": 5
+      }
+    },
+    "mtswe-vortexovertopography-physics.cfg": {
+      "+0.0001": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          2.915465091086842e-10,
+          2.1234454243175267e-15,
+          7.294806560431645e-16,
+          2.6483014491497734e-16,
+          1.0994222957564801e-16,
+          1.0994222957564801e-16
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "+0.001": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          2.915491519864755e-08,
+          7.752469049744984e-16,
+          1.5574818317638447e-16,
+          8.470329472543003e-19,
+          8.470329472543003e-19,
+          8.470329472543003e-19
+        ],
+        "iterations to 1e-15 q_sat": 2
+      },
+      "+0.01": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          2.915847301110047e-06,
+          4.864069758948875e-13,
+          4.667151539371195e-16,
+          1.5754812818929986e-16,
+          2.541098841762901e-18,
+          2.541098841762901e-18
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "+0.05": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          7.293509562216572e-05,
+          3.070823218105645e-10,
+          1.5178830414797062e-15,
+          4.404571325722362e-16,
+          1.2874900798265365e-16,
+          2.710505431213761e-17
+        ],
+        "iterations to 1e-15 q_sat": 4
+      },
+      "+0.1": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.0002919293009282978,
+          4.96966710676356e-09,
+          2.303929616531697e-16,
+          2.303929616531697e-16,
+          2.995108501491206e-15,
+          5.421010862427522e-16
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "+0.3": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.002633600371421401,
+          4.2089052227733785e-07,
+          1.0652286344670081e-14,
+          8.131516293641283e-17,
+          8.131516293641283e-17,
+          8.131516293641283e-17
+        ],
+        "iterations to 1e-15 q_sat": 4
+      },
+      "-0.05": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          7.283593073483164e-05,
+          3.000583722462258e-10,
+          1.4907779871675686e-16,
+          3.1848438816761693e-16,
+          2.947674656444965e-15,
+          4.607859233063394e-16
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "-0.3": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.0026121818602223646,
+          3.663586973937441e-07,
+          6.776263578034403e-15,
+          1.2468324983583301e-15,
+          2.981555974335137e-16,
+          5.421010862427522e-17
+        ],
+        "iterations to 1e-15 q_sat": 5
+      }
+    },
+    "TC2/TC5 (q0 = 0.007, H0 = 5960 m)": {
+      "+0.0001": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          7.089015775249291e-10,
+          6.962383942605192e-16,
+          4.395571600657785e-16,
+          7.47862027278e-16,
+          3.8793352704829763e-16,
+          7.47862027278e-16
+        ],
+        "iterations to 1e-15 q_sat": 2
+      },
+      "+0.001": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          7.088086506468739e-08,
+          1.3498680061564781e-15,
+          1.024244340290575e-15,
+          5.081592659992048e-16,
+          1.985082214243828e-16,
+          4.3682699136971776e-17
+        ],
+        "iterations to 1e-15 q_sat": 4
+      },
+      "+0.01": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          7.07878754452803e-06,
+          2.0510524799058993e-11,
+          2.4684960177125323e-17,
+          2.4684960177125323e-17,
+          2.4684960177125323e-17,
+          2.4684960177125323e-17
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "+0.05": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.00017593921799066695,
+          1.279197408109192e-08,
+          2.904112962014744e-16,
+          6.737542071874206e-16,
+          3.17516350513612e-16,
+          1.1616451848058975e-16
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "+0.1": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.0006986311122414301,
+          2.0405435863458545e-07,
+          1.713039432527097e-14,
+          1.0842021724855044e-15,
+          6.35032701027224e-16,
+          3.872150616019659e-16
+        ],
+        "iterations to 1e-15 q_sat": 5
+      },
+      "+0.3": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.0061061390359561755,
+          1.6269719554777053e-05,
+          1.1546491379588979e-10,
+          1.7037462710486497e-16,
+          8.518731355243249e-16,
+          5.421010862427522e-16
+        ],
+        "iterations to 1e-15 q_sat": 4
+      },
+      "-0.05": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.00017852360197640716,
+          1.2854259645013217e-08,
+          2.6717839250535644e-16,
+          1.0067591601651112e-16,
+          1.47528938470349e-15,
+          5.808225924029488e-16
+        ],
+        "iterations to 1e-15 q_sat": 3
+      },
+      "-0.3": {
+        "|eps_n - eps*|/q_sat, n=1..6": [
+          0.006662910964067191,
+          1.673771183227237e-05,
+          1.0549775029261577e-10,
+          6.814985084194599e-16,
+          3.4074925420972994e-16,
+          1.7037462710486497e-16
+        ],
+        "iterations to 1e-15 q_sat": 4
+      }
+    }
+  }
+}
