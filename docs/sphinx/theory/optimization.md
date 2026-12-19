@@ -1,13 +1,15 @@
 # PDE-constrained optimization
 
-% Written from dimswe/optimize_common.py, dimswe/optimize_scipy.py, dimswe/timestepping.py and the design notes in
+% Written from dimswe/optimize_common.py, dimswe/optimize_scipy.py, dimswe/optimize_tao.py,
+% dimswe/optimize_pyrol.py, dimswe/optimize_optax.py, dimswe/timestepping.py and the design notes in
 % docs/hessian_vector_products.md. Keep in sync with them. Labels are prefixed "opt-".
 
 DIMSWE fits model parameters to data by minimizing a misfit between model trajectories and observations,
 subject to the discrete model equations. Gradients come from the **discrete adjoint**, and Hessian-vector
 products from a **forward-over-adjoint** sweep (tangent-linear forward, combined first- and second-order
-adjoint backward). Both are exact derivatives of the discrete objective, so any first- or second-order method
-of `scipy.optimize.minimize` can be used. The per-step building blocks are described in
+adjoint backward). Both are exact derivatives of the discrete objective, so first- and second-order methods
+of four optimizer backends can use them: SciPy, PETSc TAO, PyROL and optax ({ref}`opt-methods`), the second
+two also with controls distributed over MPI ranks ({ref}`opt-parallel`). The per-step building blocks are described in
 {doc}`time_stepping`; the full derivation, mapped to the code step by step, is in
 {doc}`hessian_vector_products`. The optimization workflow that drives all of this from spec files is
 described in {doc}`../user_guide/workflows`.
@@ -50,7 +52,7 @@ the state space, so $x_0(p)$ and its derivatives in $p$ come from UFL.
 (opt-reduced)=
 ## Reduced problem
 
-scipy sees a vector $z$ of **free, scaled** parameters. {py:class}`~dimswe.optimize_common.ReducedProblem` maps it to the
+The optimizer sees a vector $z$ of **free, scaled** parameters. {py:class}`~dimswe.optimize_common.ReducedProblem` maps it to the
 full parameter vector $X$ with a mask $P$ of free entries and scaling factors $S$:
 
 $$
@@ -122,7 +124,7 @@ tolerance of the stage solves.
 
 **Primal and dual.** In the code, $\lambda_n$ is stored as a primal Function, and its dual vector is
 $M\lambda_n$, which is what the reverse sweep accumulates: the observation sources $s_n$ are assembled as dual
-vectors (`source_form`) and added to $\lambda$ after a mass solve. The initial-state gradient returned to scipy
+vectors (`source_form`) and added to $\lambda$ after a mass solve. The initial-state gradient returned to the optimizer
 is the dual vector $M\lambda_0$, the gradient with respect to the degrees of freedom of $x_0$.
 For `ic-params`, the chain rule through $x_0(p)$ gives $\nabla_p J = T^T M\lambda_0$, with the tangents
 $T = \partial x_0/\partial p$ ({py:meth}`~dimswe.optimize_common.ParametricInitialCondition.backward`).
@@ -186,7 +188,7 @@ supported.
 ## Implementation
 
 {py:class}`~dimswe.optimize_common.Lagrangian_ODEConstrainedOptimization` implements `obj`, `jac` and `hessp` on the
-full parameter vector, and `full_hessp` / `reduced_problem` connect them to scipy:
+full parameter vector, and `full_hessp` / `reduced_problem` connect them to the optimizer backends:
 
 - **`obj`** integrates every block with `compute_states`, storing every state $x_0,\dots,x_N$ (full
   trajectory storage), and assembles the loss at the observation steps.
@@ -207,14 +209,89 @@ only the tangent and second-order adjoint stages. Optimizers such as Newton-CG e
 by many HVPs at each point, which is the case this targets. For `ic-params`, the initial state, tangents and
 second tangents are cached per parameter point and projected with persistent, pre-factored projectors.
 
-**Parallel runs.** Initial-state gradients and HVPs are rank-local dual vectors; coefficient and `ic-params`
-results are summed over ranks, so they are identical on every rank.
+(opt-parallel)=
+## Parallel runs
+
+The model's fields are distributed over the MPI ranks, and so are the controls that live on them. The
+reduced vector $z$ is therefore made of **segments** ({py:class}`~dimswe.optimize_common.Segment`) of two
+layouts:
+
+| Control | Segment | Layout |
+| --- | --- | --- |
+| model coefficients (`coeffs`) | `coeffs` | replicated: every rank holds all of them |
+| network weights | `weights:<block>.weights` | replicated |
+| initial-condition parameters (`ic-params`) | `ic-params` | replicated |
+| initial states (`ics`, the workflow's `ic-field`) | `ic:<block>` | **distributed**: each rank holds its own dofs |
+| steady field parameters (DG0) | the field's | **distributed** |
+| combinations (`coeffs+ics`) | both kinds, in that order | mixed |
+
+Gradients and HVPs follow the same layouts: initial-state gradients are rank-local dual vectors, while the
+coefficient, weight and `ic-params` parts are summed over ranks and so identical on every rank. Every inner
+product, norm and maximum of $z$ is then a **global** reduction (`global_dot`, `global_norm`,
+`global_max_abs`, `segment_norms`), in which a replicated entry counts once and a distributed entry once on
+its own rank.
+
+Three rules keep the ranks in step. Every evaluation is collective, so the objective memo is too: a rank
+answers from its memo only if every rank has a hit, so a point that changed on one rank only is evaluated
+again everywhere instead of leaving one rank in a solve the others never enter. Replicated entries must
+stay identical on every rank; `DIMSWE_CHECK_REPLICATED=1` makes every evaluation check that, which the MPI
+tests switch on. And a backend that keeps the whole vector on every rank cannot optimize a distributed
+one: {py:func}`~dimswe.optimize_common.require_layout_supported` rejects that combination before any
+evaluation.
+
+The parallel speed-up is in the PDE solves; the optimizer's own linear algebra is negligible. What the
+parallel backends add is that problems with distributed controls can use those parallel solves at all.
+Run one MPI rank per core, with `OPENBLAS_NUM_THREADS=1`, so that BLAS threads do not compete with the ranks.
 
 (opt-methods)=
-## Optimizer methods
+## Optimizer backends
 
-`optimize()` (defined on the base class of {py:class}`~dimswe.optimize_common.Lagrangian_ODEConstrainedOptimization`) calls
-`scipy.optimize.minimize` once, passing `jac` and, for methods that use them, `hessp`
+{py:func}`~dimswe.optimize_common.run_minimize` runs a {py:class}`~dimswe.optimize_common.ReducedProblem` with
+one of four backends, each in its own module. Method names, options and stopping tests are the backend's
+own; each backend's {py:class}`~dimswe.optimize_common.MethodTable` lists its methods, which of them use or
+require HVPs and which take bounds, and a method that cannot honour the problem's bounds is an error
+(SciPy keeps its own behaviour, below).
+
+| Backend | Module | Distributed controls | Second-order methods (HVPs) | Notes |
+| --- | --- | --- | --- | --- |
+| SciPy | {py:mod}`~dimswe.optimize_scipy` | no | `Newton-CG`, `trust-ncg`, `trust-krylov`, `trust-constr` | the default; only `trust-constr` combines HVPs and bounds |
+| PETSc TAO | {py:mod}`~dimswe.optimize_tao` | yes | `nls`, `ntr`, `ntl` and the bounded `bnls`, `bntr`, `bntl`, `tron` | comes with Firedrake |
+| PyROL | {py:mod}`~dimswe.optimize_pyrol` | yes | `newton-krylov`, `trust-region` (Lin-More with bounds) | optional `rol-python` |
+| optax | {py:mod}`~dimswe.optimize_optax` | no | none | first-order methods, `lbfgs`, `shampoo`, `soap`; needs JAX |
+
+**Distributed controls.** TAO and PyROL work on a PETSc `Vec` on the problem's communicator
+({py:class}`~dimswe.optimize_common.ReducedVecMap`): each rank owns its distributed entries, and rank 0 also
+owns the replicated ones, so the Vec's own dot products and norms are the global ones above. Initial states,
+steady DG0 fields and combinations with coefficients and network weights therefore run on any number of
+ranks. SciPy and optax keep the whole vector on every rank: they run replicated-only problems (coefficients,
+weights, `ic-params`) redundantly on every rank, which gives identical iterates because the gradients are
+identical, and refuse distributed ones on more than one rank.
+
+**Stopping.** The backends stop differently, so the same tolerances are not the same tests:
+
+- `gtol` is a max-norm test for SciPy and a 2-norm test for the others. With the workflow's
+  `tolerance: relative` it is a fraction of the initial gradient in that norm.
+- TAO and PyROL have no function-value test: `gtol`, `xtol` (their step test) and `maxiter` do the stopping,
+  and an `ftol` is reported as unused.
+- optax's first-order methods are not monotone. They stop when the loss has not improved by `ftol` (relative)
+  for `patience` iterations and return the **best** iterate, not the last.
+
+Iteration counts therefore differ between backends on the same problem; the tests compare the final loss and
+the optimum.
+
+**optax learning rates and partitioning.** optax steps in the scaled variables $z$, so a learning rate is a
+step in units of each parameter's scale, which makes one rate reasonable for parameters of very different
+sizes. `partition` gives segments their own transformation (for example a larger rate for the coefficients
+than for the weights): its keys are segment kinds (`coeffs`, `weights`, `ic-params`, `ic`) or segment names.
+`shampoo` and `soap` precondition each network layer with Kronecker factors, which needs the weights in their
+layer shapes; every other segment gets `adam` unless `partition` says otherwise.
+
+**Multi-stage runs.** {py:func}`~dimswe.optimize_common.run_minimize_stages` runs several backends one after the
+other on one problem, each stage starting where the last stopped, for example Adam as a warm start and
+then a Newton method with HVPs. The problem's memo survives a stage boundary (`restart`), so the next stage's
+first evaluation costs nothing, and iteration numbers continue across the stages.
+
+**SciPy methods.** SciPy's `minimize` gets `jac` and, for methods that use them, `hessp`
 ({py:func}`~dimswe.optimize_scipy.resolve_hessp_use` validates the combination):
 
 | Methods | HVPs | Bounds |
@@ -224,8 +301,9 @@ results are summed over ranks, so they are identical on every rank.
 | `trust-ncg`, `trust-krylov` | required | rejected |
 | `trust-constr` | used when available | supported |
 
-The `coeffs` type always applies the model's coefficient bounds unless `use_bounds=False`, so among the HVP
-methods only `trust-constr` can run on it with bounds.
+The `coeffs` type always applies the model's coefficient bounds unless `use_bounds=False`, so among SciPy's
+HVP methods only `trust-constr` can run on it with bounds; TAO's `b*` Newton methods and PyROL's
+`trust-region` are the other choices.
 
 (opt-steady)=
 ## Steady-state optimization
@@ -250,7 +328,7 @@ There is no time stepping:
   $M$ the identity for constant parameters).
 
 Coefficients with `log_parametrization` are optimized as $\vartheta$ with coefficient $e^\vartheta$. It uses the
-same `ReducedProblem`, scipy methods and Taylor test as the time-dependent case.
+same `ReducedProblem`, backends and Taylor test as the time-dependent case.
 
 (opt-verification)=
 ## Verification

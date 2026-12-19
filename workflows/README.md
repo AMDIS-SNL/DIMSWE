@@ -365,7 +365,7 @@ The tangent-linear and second-order adjoint forms are UFL directional derivative
 
 Restrictions, all checked when the spec is loaded (also with `--dry-run`):
 
-- **Bounds.** The `coeffs` target is always bounded by the model's coefficient bounds, and per-parameter `bounds` can narrow them. The `ic-params` target is bounded when a free parameter has a finite bound: its spec `bounds`, or otherwise the initial condition's default bounds (for example `initial-conditions.subsaturation` in `[0, 1]`). `ic-field` has no bounds. Of the second-order methods, only `trust-constr` handles bounds. `Newton-CG`, `trust-ncg` and `trust-krylov` are rejected for a bounded target unless you set `use_bounds: false`. That setting drops the bounds entirely, defaults included, and is itself rejected if any parameter sets `bounds`. For `ic-params`, spec bounds are checked when the spec is loaded, and the default bounds when the job builds its problem, before it starts.
+- **Bounds.** The `coeffs` target is always bounded by the model's coefficient bounds, and per-parameter `bounds` can narrow them. The `ic-params` target is bounded when a free parameter has a finite bound: its spec `bounds`, or otherwise the initial condition's default bounds (for example `initial-conditions.subsaturation` in `[0, 1]`). `ic-field` and `coeffs+ic-field` are bounded only on the state variables `ic_bounds` lists (the `ic_bounds` key, under "Targets"). Of SciPy's second-order methods, only `trust-constr` handles bounds (TAO's `b*` Newton methods and PyROL's `trust-region` do too, see "Optimizer backends"). `Newton-CG`, `trust-ncg` and `trust-krylov` are rejected for a bounded target unless you set `use_bounds: false`. That setting drops the bounds entirely, defaults included, and is itself rejected if any parameter sets `bounds`. For `ic-params`, spec bounds are checked when the spec is loaded, and the default bounds when the job builds its problem, before it starts.
 - **No full Hessian.** `dogleg` and `trust-exact` need the full Hessian matrix, which DIMSWE does not form. Use an HVP method instead.
 - **`use_hessp`.** The default `null` uses HVPs for the second-order methods and leaves first-order methods unchanged. `true` with a first-order method is an error. `false` with `trust-ncg` or `trust-krylov`, which require HVPs, is an error too.
 - **`xtol`.** Only `Newton-CG` and `trust-constr` accept `xtol`. Newton-CG stops only on `xtol` and ignores `gtol`.
@@ -432,7 +432,7 @@ optimizer:
     patience: null                      # iterations without an ftol improvement before stopping (default 20)
 ```
 
-- **Parallel field controls.** `ic-field` (and steady `field` parameters) keep each rank's share of the field. SciPy and optax treat the vector as a whole and run on 1 rank only. TAO and PyROL work on the distributed vector, so run them with `bash workflows/optimize_params.sh 4 ...`.
+- **Parallel field controls.** `ic-field`, `coeffs+ic-field` (and steady `field` parameters) keep each rank's share of the field. SciPy and optax treat the vector as a whole and run on 1 rank only; on more ranks the job stops before it starts. TAO and PyROL work on the distributed vector, so run them with `bash workflows/optimize_params.sh 4 ...`. Coefficients, network weights and `ic-params` are the same on every rank, so every backend runs them on any number of ranks (SciPy and optax redundantly, with identical iterates). Set `OPENBLAS_NUM_THREADS=1` (and bind the ranks to cores when JAX networks are involved), so threads do not compete with the ranks. Setting `DIMSWE_CHECK_REPLICATED=1` makes every evaluation check that the replicated parameters agree on all ranks, which is what the MPI tests do (`tests/integration/test_optimizer_backends_mpi.py`).
 - **Network weights and weight decay.** `adamw`, and `shampoo`/`soap` with a nonzero `weight_decay` in `kwargs`, decay the weights themselves. They cannot be combined with `optimizer.weight_decay`, which would decay them twice. `shampoo` and `soap` precondition the network weights per layer and give every other parameter `adam`, unless `partition` says otherwise.
 - **Inner product.** `optimizer.inner_product: auto` gives the field variables, the initial state of `ic-field` and `coeffs+ic-field` and steady `field` parameters, the L2 inner product, with the lumped mass, instead of the Euclidean one of their dofs. Scalars and network weights keep the Euclidean one. It works with every backend: the factors `sqrt(|Omega| / m_i)` (`m_i` the lumped mass of dof `i`) multiply the scaling factors, so a backend's steps, its gradient (the L2 Riesz representative) and its `gtol` test (the L2 dual norm) no longer depend on the mesh, and a quasi-Newton method needs about the same number of iterations on a fine mesh as on a coarse one. It needs positive row sums of the mass matrix: DG0 and DG on Gauss-Legendre points (exact; the LP state at any order), P1/Q1 and spectral (Gauss-Lobatto-Legendre) elements. Other spaces are rejected when the job builds its problem: higher-order Lagrange on simplices, and H(div)/H(curl) spaces such as the CF velocity (RTCF), which have no lumped mass. `optimizer.inner_product: diagonal` covers those too: it uses the diagonal of the consistent mass matrix, `m_i = M_ii`, which is positive for every basis and spectrally equivalent to the mass on shape-regular meshes, so iteration counts again do not grow with the mesh. Where the mass matrix is diagonal (DG0, the LP state) `auto` and `diagonal` give the same factors; for the CF state use `diagonal`. The inner product is set once per job (not per stage), and the default `l2` keeps the previous behaviour.
 - `result.yaml` records `optimizer.backend`, the method actually used, and the backend's own result fields under `optimizer.backend_result` (for example `tao_reason`, or `best_iteration` for optax).
@@ -477,7 +477,7 @@ Default bounds of `ic-params` parameters come from the initial condition (`PARAM
 
 Other parameters (positions, offsets, amplitudes) have no default bounds. Spec `bounds` must lie inside the defaults and replace them. `examples/optimize_ic_params_subsaturation.cfg` recovers the initial saturation from `examples/truth_subsaturation_sweep.cfg` with bounds `[0, 0.05]`.
 
-`ic-field` takes bounds per state variable with the top-level `ic_bounds` key, for example a nonnegative depth:
+`ic-field` and `coeffs+ic-field` take bounds per state variable with the top-level `ic_bounds` key, for example a nonnegative depth:
 
 ```yaml
 target: ic-field
@@ -485,7 +485,7 @@ ic_bounds:                  # [lower, upper] on every dof of the variable; null 
   h:  [0.0, null]
 ```
 
-- The names must be state variables of the model (checked when the job builds its problem); the other variables are unbounded. `ic-params` bounds its parameters with `parameters.<name>.bounds` instead, so `ic_bounds` is only allowed with `ic-field`.
+- The names must be state variables of the model (checked when the job builds its problem); the other variables are unbounded. `ic-params` bounds its parameters with `parameters.<name>.bounds` instead, so `ic_bounds` is only allowed with `ic-field` and `coeffs+ic-field` (where it bounds the state part; the coefficients keep their own bounds).
 - With `ic_bounds`, the target is bounded, and the usual method rules apply: SciPy `L-BFGS-B` or `trust-constr` (serial), TAO's bounded types (`blmvm`, `bnls`, `bntr`, ...) and PyROL `lbfgs`/`trust-region` (any rank count), optax's first-order methods (by projection). `method: null` picks the bounded default (TAO `blmvm`). Unbounded methods are rejected, as is `use_bounds: false`.
 - An initial guess outside the bounds is projected onto them, with a warning giving the number of dofs moved (`ic_bounds.projected_dofs` in `result.yaml`).
 - **What a dof bound guarantees.** The bounds act on dofs. That bounds the field pointwise only where the basis is nonnegative: P0, P1/Q1 Lagrange, and Bernstein coefficients. A higher-order nodal field can dip below a lower bound between its dofs. `result.yaml`'s `ic_bounds.variables.<name>` reports each bounded variable's dof `min`/`max`, how many dofs lie on each bound, and for densities the domain minima of the `<dens>_cellmean` and (on box cells) `<dens>_cellmin` diagnostics, so such a dip shows up.
@@ -772,10 +772,10 @@ This writes `runs/pretrain/<pretrain_name>/weights.npz`, to use as the block's `
 
 - Truth and optimization must use the same resolution and discretization.
 - Coefficients must be R-space scalars (all current forcing-term coefficients are).
-- `ic-field` is serial only. `ic-params` and `coeffs` run with MPI.
+- `ic-field` and `coeffs+ic-field` run with MPI only with `backend: tao` or `pyrol`; with SciPy or optax they are serial only. `ic-params` and `coeffs` run with MPI with every backend.
 - Checkpoints that pair a saved state with the truth mesh (`optimal_ic.h5`) must be loaded with the MPI rank count that wrote them.
 - Every state of a training window is kept in memory, so keep `window.num_steps` modest. A Hessian-vector product also keeps the tangent state of every step, which doubles this.
-- Hessian-vector products are implemented for the explicit RK and LieSplit time steppers (DIRK and implicit RK are not implemented at all). Second-order methods other than `trust-constr` cannot be used with bounds.
+- Hessian-vector products are implemented for the explicit RK and LieSplit time steppers (DIRK and implicit RK are not implemented at all). Of SciPy's second-order methods only `trust-constr` takes bounds; TAO's `b*` Newton methods, `tron` and PyROL's `trust-region` do too.
 
 ## Notes
 

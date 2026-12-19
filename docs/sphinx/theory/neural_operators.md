@@ -276,6 +276,29 @@ later runs load with `weights_file`. `workflows/pretrain_nn.py` fits a network o
 replaces, and `workflows/make_teacher_weights.py` writes the truth of a twin experiment. See "Learned
 components" in {doc}`../user_guide/workflows`.
 
+**Which optimizer.** The weights are replicated parameters, so every optimizer backend can train them, on any
+number of ranks ({ref}`opt-methods`):
+
+- **optax** first-order methods (`adam` and its relatives) for warm starts and for many weights: they are cheap
+  per iteration and robust far from the optimum. Their learning rate is in the scaled variables, and
+  `partition` gives the scalar coefficients of a learned block their own rate. `shampoo` and `soap`
+  precondition each layer with Kronecker factors and are experimental.
+- **L-BFGS** (SciPy `L-BFGS-B`, TAO `lmvm`/`blmvm`, PyROL `lbfgs`) for polishing a trained network.
+- **Newton methods with weight HVPs** (TAO `bntr`, PyROL `trust-region`, SciPy `trust-constr`) when a few
+  accurate steps are worth an HVP sweep each, near the optimum or for small networks.
+
+`stages` chains them in one job, for example Adam for a few hundred steps and then TAO `bntr`, each stage
+starting from the weights the last one reached. Training the weights together with an initial-state field
+(`coeffs+ic-field`) needs TAO or PyROL on more than one rank, since the state is distributed.
+
+**Weight decay.** `weight_decay` adds $\tfrac{\lambda}{2}\lVert\theta - \theta_0\rVert^2$ to the loss, so every
+backend sees it, in the gradient and in the HVPs, and it pulls the weights towards their initial values
+$\theta_0$ (zero for the residual architectures' last layer). optax's `adamw` (and `shampoo`/`soap` with a
+nonzero `weight_decay` of their own) instead apply a decoupled decay inside the update: they shrink every
+parameter they update (in the scaled variables, towards zero) without changing the loss, so the reported loss
+does not include it, and `partition` decides which segments they apply to. The two cannot be combined in one job:
+the weights would be decayed twice.
+
 The tests check every piece against an analytic reference:
 
 - Taylor tests of the operators' derivatives, and of the gradients and Hessian-vector products in the
@@ -287,6 +310,6 @@ The tests check every piece against an analytic reference:
 - the same gradients and HVPs on several MPI ranks.
 
 Limitations: the H1 model (`advdens-cf-h1`) takes gradients of raw functional derivatives, not projected
-ones, so it cannot use the learned Hamiltonians. Optimizing initial-condition fields still needs a single
-rank, as for the analytic models. JAX's CPU threads are limited by binding the MPI ranks to cores, not by
+ones, so it cannot use the learned Hamiltonians. Optimizing initial-condition fields on more than one rank
+needs the TAO or PyROL backend, as for the analytic models. JAX's CPU threads are limited by binding the MPI ranks to cores, not by
 `OMP_NUM_THREADS` (see {doc}`../getting_started`).

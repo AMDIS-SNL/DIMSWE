@@ -151,6 +151,10 @@ if _use_mocked_imports():
         "mpi4py",
         "h5py",
         "pyvista",
+        # the optional optimizer backends (dimswe.optimize_pyrol, dimswe.optimize_optax) import
+        # these inside their functions; mocked in case a module-level import is added
+        "pyrol",
+        "optax",
     ]
 else:
     # Real imports load Firedrake, which initializes PETSc from sys.argv. Sphinx's make mode passes
