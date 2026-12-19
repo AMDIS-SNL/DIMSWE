@@ -9,7 +9,7 @@ two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py
 Phase 3c (optax, `dimswe/optimize_optax.py`, with its dedicated CI job) is PR #31, Phase 3b (PyROL,
 `dimswe/optimize_pyrol.py`, with its CI job) is PR #32, and Phase 3d (Shampoo and SOAP in the optax
 backend, §7.6) is PR #33. Phase 4 (workflows and config, §8 without §8.1-8.4) is PR #34, and
-Phases 4b-4e are PRs #35-#38; all are merged. Phase 5 (the L2 inner product, §3.7) follows. Each Phase 3 backend brings its own CI job with it where it needs
+Phases 4b-4e are PRs #35-#38; all are merged. Phase 5 (the L2 inner product, §3.7) is PR #39, with `inner_product: diagonal` added in PR #40. Phase 6 is split in two: the MPI tests and CI (§10, this PR) and then the docs (§11). Each Phase 3 backend brings its own CI job with it where it needs
 one (PyROL, optax), rather than waiting for Phase 6, so its tests run from the start. Shampoo comes
 from Google Research's `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). Drafted 2026-12-09. This plan replaces
 [`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
@@ -1191,11 +1191,28 @@ comes from Google Research's `scalable_shampoo/optax` with a float64 patch
   - a steady DG0 field with TAO;
   - SciPy and optax with `ic-field` on 2 ranks raise the layout error;
   - the collective-memo test with a point that differs on one rank only.
+- **As implemented (Phase 6, MPI tests).** `tests/integration/test_optimizer_backends_mpi.py`
+  runs the workflow on 2 ranks for every row above, on the twins of `tests/backend_twins.py`
+  (shared with the serial tests), with `DIMSWE_CHECK_REPLICATED=1` throughout: `ic-field` with
+  TAO and PyROL (TAO also with `inner_product: diagonal`), bounded `ic-field` and
+  `coeffs+ic-field` with TAO `blmvm` and PyROL `lbfgs`, SciPy and optax refusing both distributed
+  targets, coefficients with every backend (TAO against SciPy, both on 2 ranks), a steady DG0
+  field with TAO, network weights with TAO `lmvm`/`bntr` and PyROL `trust-region`, and optax
+  `adam` then TAO `bntr`, each checking that the optimal weights are identical on every rank. The
+  collective-memo test with a point that differs on one rank only is in
+  `tests/unit/test_optimize_common.py`. Deviation: the reference for the distributed targets is
+  the twin's truth (loss exactly zero), not a serial run: a serial Firedrake run cannot be started
+  inside an mpiexec job (the model and mesh builders take no communicator, and a second MPI
+  initialization under the process manager is not portable), so the tests assert the serial
+  tests' loss reductions (`ic-field` below 1e-3 of the start) instead of a 1e-6 match with a
+  serial run. The truth-run helpers (`tests/workflow_runs.py`) write their files on rank 0 only.
 - **CI:** TAO tests run in every job. `rol-python` and `optax` (with `optax-precond` in the optax
   job) are installed only in **dedicated**
   Firedrake-`main` jobs, one per backend, each running that backend's unit, integration and MPI
   tests (decided in review, open question 7). Every other job has neither installed and skips
-  those tests through `importorskip`, which also checks that the skips work.
+  those tests through `importorskip`, which also checks that the skips work. As implemented: the
+  pyrol and optax jobs each run `mpiexec -n 2 pytest -m "<backend> and mpi"` after their serial
+  tests, and the mpi job (both images, `OPENBLAS_NUM_THREADS=1`, a 60-minute limit) runs the rest.
 
 ## 11. Docs
 - `docs/sphinx/theory/optimization.md`: a "Backends" section covering:

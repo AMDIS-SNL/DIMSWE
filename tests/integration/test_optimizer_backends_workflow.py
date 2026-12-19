@@ -21,21 +21,15 @@ import pytest
 
 pytest.importorskip("firedrake")
 
+from tests.backend_twins import (COEFFS, COMBINED, IC_BOUNDS, IC_FIELD, IC_PARAMS, NN_SPEC, NN_STEPS,  # noqa: E402
+                                 NN_WEIGHTS_ONLY, NN_WITH_COEFFICIENT, NUM_STEPS, STEADY_LOSSES, STEADY_PARAMETERS,
+                                 TRAJECTORY, WINDOW, check_backend_result, check_ic_bounds, check_network_trained,
+                                 loss_ratio, needs_learned_components)
 from tests.workflow_runs import (make_elliptic_truth_run, make_learned_truth_run, make_tswe_truth_run,  # noqa: E402
                                  run_optimization)
 from workflows.common import load_yaml  # noqa: E402
 
 pytestmark = pytest.mark.integration
-
-NUM_STEPS = 3
-WINDOW = {"start_index": 0, "num_steps": NUM_STEPS}
-TRAJECTORY = [{"type": "trajectory", "obs_every": 1}]
-# ic-params start: off the truth ox = oy = 0.1, as in tests/integration/test_optimizer_end_to_end.py
-IC_PARAMS = {"initial-conditions.ox": {"initial": 0.11, "scale": 0.1},
-             "initial-conditions.oy": {"initial": 0.095, "scale": 0.1}}
-# coeffs start: c0 = 0.05 against the truth 0.07, inside explicit bounds so every backend sees them
-COEFFS = {"hyperviscosity.c0": {"initial": 0.05, "bounds": [0.01, 0.2]}, "hyperviscosity.s": {"fixed": True}}
-
 
 @pytest.fixture(scope="module")
 def tswe_truth(tmp_path_factory):
@@ -56,20 +50,6 @@ def optimize(monkeypatch, tmp_path, truth, target, parameters, optimizer, losses
           "optimizer", {key: result["optimizer"].get(key) for key in ("backend", "method", "nit", "nfev", "njev", "nhvp",
                                                                        "message")})
     return result
-
-
-def check_backend_result(result, backend, method, hessp):
-    """The optimizer section records the backend, the method used, the HVP use and the ftol rule."""
-    optimizer = result["optimizer"]
-    assert (optimizer["backend"], optimizer["method"]) == (backend, method)
-    assert optimizer["hessp_used"] is hessp and (optimizer["nhvp"] > 0) is hessp
-    # TAO and PyROL have no function-value test
-    assert (optimizer["ftol"] is None) is (backend in ("tao", "pyrol"))
-
-
-def loss_ratio(result):
-    """final_loss / initial_loss."""
-    return result["final_loss"] / result["initial_loss"]
 
 
 def relative_errors(result):
@@ -190,9 +170,6 @@ def test_coeffs_optax_adam_projected(tswe_truth, tmp_path, monkeypatch):
 # --- ic-field: TAO lmvm and PyROL lbfgs against SciPy L-BFGS-B; optax adam -------------------
 
 
-IC_FIELD = {"initial-conditions.ox": {"initial": 0.11}, "initial-conditions.oy": {"initial": 0.095}}
-
-
 def test_ic_field_tao_lmvm_matches_scipy_lbfgsb(tswe_truth, tmp_path, monkeypatch):
     scipy = optimize(monkeypatch, tmp_path / "scipy", tswe_truth, "ic-field", IC_FIELD,
                      {"gtol": 1.0e-8, "ftol": 1.0e-15, "maxiter": 40})
@@ -225,21 +202,6 @@ def test_ic_field_optax_adam(tswe_truth, tmp_path, monkeypatch):
 
 # --- ic-field with ic_bounds (section 8.2): the bound is active at the optimum -----------------
 
-# the double vortex's depressions reach about h = 680 (truth and guess alike), so h >= 700 cuts
-# them off: the guess is projected, and the constrained optimum has dofs on the bound
-IC_BOUNDS = {"h": [700.0, None]}
-
-
-def check_ic_bounds(result):
-    """The guess was projected, every bounded dof is feasible, and the bound is active."""
-    report = result["ic_bounds"]
-    assert report["projected_dofs"] > 0
-    h = report["variables"]["h"]
-    assert h["min"] >= 700.0 * (1.0 - 1.0e-12), h
-    assert h["dofs_at_lower"] > 0, h
-    assert "cellmin_min" in h and "cellmean_min" in h
-
-
 def test_bounded_ic_field_tao_blmvm_and_scipy_lbfgsb(tswe_truth, tmp_path, monkeypatch):
     scipy = optimize(monkeypatch, tmp_path / "scipy", tswe_truth, "ic-field", IC_FIELD,
                      {"gtol": 1.0e-8, "ftol": 1.0e-15, "maxiter": 40}, ic_bounds=IC_BOUNDS)
@@ -266,10 +228,6 @@ def test_bounded_ic_field_pyrol_lbfgs(tswe_truth, tmp_path, monkeypatch):
 
 
 # --- coeffs+ic-field (section 8.3): the coefficient and the initial state together -------------
-
-COMBINED = {"hyperviscosity.c0": {"initial": 0.05, "bounds": [0.01, 0.2]}, "hyperviscosity.s": {"fixed": True},
-            **IC_FIELD}
-
 
 def test_combined_target_tao_blmvm_and_scipy_lbfgsb_then_validate(tswe_truth, tmp_path, monkeypatch):
     from tests.workflow_runs import run_workflow_main
@@ -368,10 +326,6 @@ def test_steady_dg0_field_with_the_l2_inner_product(elliptic_truth, tmp_path, mo
 # --- steady: TAO bntr against SciPy trust-constr; PyROL trust-region ---------------------------
 
 
-STEADY_PARAMETERS = {"elliptic.coefficients.kappa": {"initial": 1.0, "bounds": [0.1, 10.0], "log": True}}
-STEADY_LOSSES = [{"type": "steady", "fields": ["u"]}]
-
-
 @pytest.fixture(scope="module")
 def elliptic_truth(tmp_path_factory):
     """An elliptic truth run with kappa = 2."""
@@ -404,23 +358,6 @@ def test_steady_pyrol_trust_region(elliptic_truth, tmp_path, monkeypatch):
 # --- network weights (learned-Hamiltonian twin; Firedrake main and JAX) ------------------------
 
 
-def _learned_components_problems():
-    """The reasons learned components are unsupported here (empty if they are supported)."""
-    from dimswe.ml.compat import learned_components_problems
-
-    return learned_components_problems()
-
-
-needs_learned_components = pytest.mark.skipif(bool(_learned_components_problems()),
-                                              reason="learned components unsupported here (Firedrake main needed)")
-NN_STEPS = 4
-NN_SPEC = {"model_changes": {"overrides": {"neural_hamiltonian.weights_file": None}},
-           "networks": {"neural_hamiltonian": {}}}
-NN_WEIGHTS_ONLY = {"neural_hamiltonian.residual_scale": {"fixed": True}}
-# residual_scale free, from 1.5e-3 against the truth's 1e-3
-NN_WITH_COEFFICIENT = {"neural_hamiltonian.residual_scale": {"initial": 1.5e-3, "bounds": [1.0e-4, 1.0e-2]}}
-
-
 @pytest.fixture(scope="module")
 def learned_truth(tmp_path_factory):
     """The learned-Hamiltonian truth run directory (teacher weights)."""
@@ -432,12 +369,6 @@ def optimize_nn(monkeypatch, tmp_path, truth, parameters, optimizer):
     """Train the network (and the free coefficients) of the twin; returns result.yaml."""
     return optimize(monkeypatch, tmp_path, truth, "coeffs", parameters, optimizer,
                     window={"start_index": 0, "num_steps": NN_STEPS}, **NN_SPEC)
-
-
-def check_network_trained(result):
-    """The loss decreased and the weights moved."""
-    assert 0 < result["final_loss"] < result["initial_loss"]
-    assert result["networks"]["neural_hamiltonian"]["change_norm"] > 0
 
 
 @pytest.mark.jax
