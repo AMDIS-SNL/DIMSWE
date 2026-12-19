@@ -334,10 +334,13 @@ def test_ic_field_iterations_with_the_l2_inner_product_do_not_grow_with_the_mesh
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("order", [1, 2, 3])
+# orders 1 and 2 only: each run takes 2-5 minutes, and order 3 (about 4-5 minutes per model) adds
+# no new code path; the factors at orders 1-3 are checked cheaply in
+# tests/unit/test_l2_inner_product_models.py
+@pytest.mark.parametrize("order", [1, 2])
 @pytest.mark.parametrize("bracket", ["lp", "cf"])
 def test_metriplectic_ic_field_with_the_mass_diagonal_inner_product(bracket, order, tmp_path, monkeypatch):
-    """ic-field on the metriplectic LP and CF models at orders 1-3 with inner_product: diagonal.
+    """ic-field on the metriplectic LP and CF models at orders 1 and 2 with inner_product: diagonal.
 
     The CF velocity is in H(div) (RTCF), which auto rejects; diagonal scales every state variable
     by its mass diagonal (for LP the same factors as auto, tests/unit/test_l2_inner_product_models.py).
