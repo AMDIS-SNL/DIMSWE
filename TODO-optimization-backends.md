@@ -406,7 +406,7 @@ shape-regular meshes with mesh-independent constants. It equals `auto` where the
 covers higher-order Lagrange on simplices. Checks: `tests/unit/test_l2_inner_product_models.py`
 (LP and CF states at orders 1-3), a consistent-P2-mass misfit on graded meshes in
 `tests/unit/test_l2_inner_product.py` (L-BFGS needs at most 10 iterations with `diagonal` on every
-mesh), and ic-field on the LP and CF models at orders 1-3 (`slow`,
+mesh), and ic-field on the LP and CF models at orders 1 and 2 (`slow`,
 `tests/integration/test_optimizer_backends_workflow.py`).
 
 ### 3.8 Stopping helpers
