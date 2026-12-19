@@ -9,7 +9,7 @@ two-slot memo of §3.3 moved to Phase 3b. Phase 3a (TAO, `dimswe/optimize_tao.py
 Phase 3c (optax, `dimswe/optimize_optax.py`, with its dedicated CI job) is PR #31, Phase 3b (PyROL,
 `dimswe/optimize_pyrol.py`, with its CI job) is PR #32, and Phase 3d (Shampoo and SOAP in the optax
 backend, §7.6) is PR #33. Phase 4 (workflows and config, §8 without §8.1-8.4) is PR #34, and
-Phases 4b-4e are PRs #35-#38; all are merged. Phase 5 (the L2 inner product, §3.7) is PR #39, with `inner_product: diagonal` added in PR #40. Phase 6 is split in two: the MPI tests and CI (§10, this PR) and then the docs (§11). Each Phase 3 backend brings its own CI job with it where it needs
+Phases 4b-4e are PRs #35-#38; all are merged. Phase 5 (the L2 inner product, §3.7) is PR #39, with `inner_product: diagonal` added in PR #40. Phase 6 is split in two: the MPI tests and CI (§10, PR #42) and the docs (§11, the PR after it). Each Phase 3 backend brings its own CI job with it where it needs
 one (PyROL, optax), rather than waiting for Phase 6, so its tests run from the start. Shampoo comes
 from Google Research's `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). Drafted 2026-12-09. This plan replaces
 [`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
@@ -1231,6 +1231,23 @@ comes from Google Research's `scalable_shampoo/optax` with a float64 patch
   and the steady L2 regularization change.
 - `README.md`, `workflows/README.md` (the `backend` key, `stages`, the MPI column, the new examples), and the
   path references listed in §2.
+
+**As implemented (Phase 6, docs).**
+- `docs/sphinx/theory/optimization.md`: a "Parallel runs" section (segments and their layouts,
+  global reductions, the collective memo, `DIMSWE_CHECK_REPLICATED`, the layout check, threads) and
+  "Optimizer backends" in place of "Optimizer methods" (the capability table, distributed controls
+  with TAO/PyROL through `ReducedVecMap`, the stopping-rule differences, optax learning rates in
+  scaled variables and `partition`, multi-stage runs, and SciPy's method table); the remaining
+  scipy-only wording is gone.
+- `docs/sphinx/theory/neural_operators.md`: which backend to use for networks, `weight_decay`
+  against decoupled decay (`adamw`, `shampoo`/`soap`), `stages`, and the corrected limitation
+  (initial-state fields run on several ranks with TAO and PyROL).
+- `docs/sphinx/conf.py`: `pyrol` and `optax` in `autodoc_mock_imports`. `docs/sphinx/api/index.rst`
+  already listed the five modules and named the four backends (Phase 4).
+- `workflows/README.md` already had the backends, `stages`, `coeffs+ic-field`, `ic_bounds` and the
+  steady L2 regularization (Phases 4-4e); Phase 6 corrected the bounds and parallel notes and the
+  limitations, which still said `ic-field` was serial only. `README.md` now names the four backends,
+  the MPI split, `stages`, `ic_bounds`, `coeffs+ic-field` and `inner_product`.
 
 ## 12. Phases and effort
 
