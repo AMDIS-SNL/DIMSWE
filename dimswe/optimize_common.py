@@ -923,36 +923,20 @@ def ic_component_slices(model):
     return slices
 
 
-# optimizer inner products (section 3.7 of TODO-optimization-backends.md)
-INNER_PRODUCTS = ('l2', 'auto')
+# optimizer inner products (section 3.7 of TODO-optimization-backends.md): 'l2' is the Euclidean
+# one of the scaled variables, 'auto' the L2 one with the lumped mass (row sums, lumped_l2_scaling)
+# and 'diagonal' the L2 one with the diagonal of the consistent mass (diagonal_l2_scaling)
+INNER_PRODUCTS = ('l2', 'auto', 'diagonal')
 
 
-def lumped_l2_scaling(function, measure=None):
-    """Return per-dof factors that turn the Euclidean inner product into a lumped L2 one (section 3.7).
+def _l2_scaling_factors(function, measure, masses_of):
+    """Per-dof factors ``sqrt(|Omega| / w_i)`` of a (mixed) Function, with w_i = masses_of(space, measure).
 
-    function is a (mixed) Function whose flattened rank-local dofs
-    (create_flattened_numpy_arr_from_mixed_function) are optimization variables. With m_i the
-    lumped mass of dof i (the row sum of its component's mass matrix, ``assemble(<test, 1> dx)``)
-    and ``|Omega|`` the domain's measure, the factor is ``sqrt(|Omega| / m_i)``. Used as a scaling factor
-    (z = x / scale), it gives ``sum_i z_i^2 = (1/|Omega|) sum_i m_i x_i^2``: the mean square of the
-    field under the lumped mass, which does not depend on the mesh. Every backend then works in
-    the L2 geometry, its gradient is the L2 Riesz representative (with the lumped mass), and its
-    gtol tests the L2 dual norm.
-
-    The lumped mass is exact for DG0, and spectrally equivalent to the consistent mass for P1/Q1
-    and for Gauss-Lobatto-Legendre (spectral) elements, the bases whose row sums are positive. A
-    space with a nonpositive row sum (higher-order Lagrange on simplices, H(div)/H(curl) bases)
-    has no such lumped mass, so it raises ValueError.
-
-    Args:
-        function: the Function giving the layout (its values are not used).
-        measure: the integration measure, with its domain (default: dx on the function's mesh;
-            a model's own dx gives the same lumped mass as the model's quadrature).
-
-    Collective (assembly).
+    Shared by lumped_l2_scaling and diagonal_l2_scaling: masses_of returns the rank-local
+    weights of one (collapsed) component space as a flat array in dof order. Raises ValueError
+    if a weight is not positive. Collective (assembly).
     """
-    from firedrake import Constant, TestFunction, as_tensor, as_vector, dx, inner
-    from .numpy_helpers import component_dats
+    from firedrake import Constant, dx
 
     mesh = function.function_space().mesh()
     unique = getattr(mesh, 'unique', None)
@@ -965,18 +949,136 @@ def lumped_l2_scaling(function, measure=None):
     for component in function.subfunctions:
         space = component.function_space()
         space = space.collapse() if getattr(space, 'index', None) is not None else space
-        test = TestFunction(space)
-        shape = test.ufl_shape
-        ones = 1.0 if shape == () else (as_vector([1.0] * shape[0]) if len(shape) == 1
-                                        else as_tensor(np.ones(shape).tolist()))
-        lumped = assemble(inner(test, ones) * measure if shape else test * measure)
-        masses = np.ravel(np.concatenate([np.ravel(dat.data_ro) for dat in component_dats(lumped)]))
+        masses = masses_of(space, measure)
         if np.any(masses <= 0.0):
             raise ValueError('the lumped L2 inner product needs positive row sums of the mass matrix, but '
                              + str(space.ufl_element()) + ' has ' + str(int(np.count_nonzero(masses <= 0.0)))
-                             + ' nonpositive ones on this rank; use inner_product l2')
+                             + ' nonpositive ones on this rank; use inner_product diagonal (or l2)')
         factors.append(np.sqrt(area / masses))
     return np.concatenate(factors) if factors else np.zeros(0)
+
+
+def _flat_dats(func):
+    """The rank-local values of a (mixed) Function or Cofunction as one flat array, in dof order."""
+    from .numpy_helpers import component_dats
+
+    return np.ravel(np.concatenate([np.ravel(dat.data_ro) for dat in component_dats(func)]))
+
+
+def _piola_mapped(element):
+    """Whether a UFL element is mapped with a (co/contravariant, double) Piola transform: H(div), H(curl)."""
+    pullback = getattr(element, 'pullback', None)
+    name = type(pullback).__name__ if pullback is not None else str(element.mapping())
+    return any(kind in name.lower() for kind in ('covariant', 'contravariant'))
+
+
+def _lumped_masses(space, measure):
+    """Row sums of the mass matrix of space, assemble(<test, (1, ..., 1)> measure).
+
+    Raises ValueError for a Piola-mapped space (H(div), H(curl)): <phi_i, (1, ..., 1)> is the
+    integral of a vector basis function along a fixed direction, not a mass, and its sign
+    depends on the facet and cell orientations of the mesh (on the reference quadrilateral
+    half of the RTCF basis functions give negative values), so it is rejected whatever the
+    signs on a given mesh turn out to be.
+    """
+    from firedrake import TestFunction, as_tensor, as_vector, inner
+
+    if _piola_mapped(space.ufl_element()):
+        raise ValueError('the lumped L2 inner product (inner_product auto) has no lumped mass for the '
+                         'Piola-mapped space ' + str(space.ufl_element()) + ' (H(div)/H(curl)); '
+                         'use inner_product diagonal (or l2)')
+    test = TestFunction(space)
+    shape = test.ufl_shape
+    if not shape:
+        return _flat_dats(assemble(test * measure))
+    ones = as_vector([1.0] * shape[0]) if len(shape) == 1 else as_tensor(np.ones(shape).tolist())
+    return _flat_dats(assemble(inner(test, ones) * measure))
+
+
+def _diagonal_masses(space, measure):
+    """Diagonal of the consistent mass matrix of space, assemble(<trial, test> measure, diagonal=True).
+
+    A Real (R) space has the single entry ``|Omega|`` (its mass is the constant's), computed
+    directly, which gives a constant parameter the factor 1.
+    """
+    from firedrake import Constant, Function, TestFunction, TrialFunction, dx, inner
+
+    if space.ufl_element().family() == 'Real':
+        mesh = space.mesh()
+        unique = getattr(mesh, 'unique', None)
+        mesh = unique() if callable(unique) else mesh
+        size = int(np.asarray(Function(space).dat.data_ro).size)
+        return np.full(size, float(assemble(Constant(1.0) * dx(mesh))))
+    return _flat_dats(assemble(inner(TrialFunction(space), TestFunction(space)) * measure, diagonal=True))
+
+
+def lumped_l2_scaling(function, measure=None):
+    """Return per-dof factors that turn the Euclidean inner product into a lumped L2 one (section 3.7).
+
+    function is a (mixed) Function whose flattened rank-local dofs
+    (create_flattened_numpy_arr_from_mixed_function) are optimization variables. With m_i the
+    lumped mass of dof i (the row sum of its component's mass matrix, ``assemble(<test, 1> dx)``)
+    and ``|Omega|`` the domain's measure, the factor is ``sqrt(|Omega| / m_i)``. Used as a scaling factor
+    (z = x / scale), it gives ``sum_i z_i^2 = (1/|Omega|) sum_i m_i x_i^2``: the mean square of the
+    field under the lumped mass, which does not depend on the mesh. Every backend then works in
+    the L2 geometry, its gradient is the L2 Riesz representative (with the lumped mass), and its
+    gtol tests the L2 dual norm. This is optimizer.inner_product: auto.
+
+    The lumped mass is exact for DG0 and for DG on Gauss-Legendre points (the spectral variant)
+    on affine cells, whose mass matrix is diagonal, and spectrally equivalent to the consistent
+    mass for P1/Q1 and for Gauss-Lobatto-Legendre (spectral) elements, the bases whose row sums
+    are positive. A space with a nonpositive row sum (higher-order Lagrange on simplices,
+    H(div)/H(curl) bases, whose row sums <phi_i, (1, ..., 1)> have no fixed sign) has no such
+    lumped mass, so it raises ValueError; diagonal_l2_scaling covers those spaces.
+
+    Args:
+        function: the Function giving the layout (its values are not used).
+        measure: the integration measure, with its domain (default: dx on the function's mesh;
+            a model's own dx gives the same lumped mass as the model's quadrature).
+
+    Collective (assembly).
+    """
+    return _l2_scaling_factors(function, measure, _lumped_masses)
+
+
+def diagonal_l2_scaling(function, measure=None):
+    """Return per-dof factors ``sqrt(|Omega| / M_ii)``, with M_ii the diagonal of the consistent mass matrix.
+
+    The scaling of optimizer.inner_product: diagonal (section 3.7), for every space, including
+    those lumped_l2_scaling rejects: H(div) (the CF velocity: RTCF/NCF, RT, BDM, BDMCF), H(curl)
+    and higher-order Lagrange on simplices. M_ii = int phi_i . phi_i is positive for any basis
+    (with or without sign flips from the mesh's facet orientations), and on shape-regular meshes
+    the diagonal is spectrally equivalent to the mass matrix with constants that depend on the
+    element and its degree but not on the mesh, so the optimizer's geometry is again mesh
+    independent. Unlike the lumped mass it is not exact for constants, so sum_i z_i^2 is the
+    field's mean square only up to such a constant.
+
+    Where the mass matrix is diagonal (DG0, DG on Gauss-Legendre points on affine cells, GLL
+    elements with a model's lump_mass GLL measure) M_ii is the row sum and the factors equal
+    lumped_l2_scaling's. A Real (R) component gets the factor 1.
+
+    Args:
+        function: the Function giving the layout (its values are not used).
+        measure: the integration measure, as for lumped_l2_scaling.
+
+    Collective (assembly).
+    """
+    return _l2_scaling_factors(function, measure, _diagonal_masses)
+
+
+def l2_scaling(function, inner_product, measure=None):
+    """Return the scaling factors of an optimizer.inner_product for a (mixed) Function, or None for 'l2'.
+
+    'auto' gives lumped_l2_scaling, 'diagonal' diagonal_l2_scaling; any other value raises
+    ValueError. Collective (assembly) unless inner_product is 'l2'.
+    """
+    if inner_product == 'l2':
+        return None
+    if inner_product == 'auto':
+        return lumped_l2_scaling(function, measure)
+    if inner_product == 'diagonal':
+        return diagonal_l2_scaling(function, measure)
+    raise ValueError('inner_product must be one of ' + ', '.join(INNER_PRODUCTS) + ', not ' + repr(inner_product))
 
 
 def taylor_test(problem, direction, eps_list=None):

@@ -19,11 +19,12 @@ import yaml
 from workflows.common import dump_yaml
 
 
-def make_tswe_truth_run(run_dir, num_steps, base="tests/tswe_small.cfg", mesh_cells=None):
+def make_tswe_truth_run(run_dir, num_steps, base="tests/tswe_small.cfg", mesh_cells=None, order=None):
     """A double-vortex truth run of num_steps steps, saving every step; returns its parameters.
 
     Built from tests/tswe_small.cfg (ox = oy = 0.1, hyperviscosity c0 = 0.07 as a coefficient, an
-    8 x 8 mesh); mesh_cells, if given, sets the cells per direction instead.
+    8 x 8 mesh) or another base cfg (e.g. tests/mtswe-lp.cfg, tests/mtswe-cf.cfg); mesh_cells, if
+    given, sets the cells per direction instead, and order the spatial order.
     """
     from dimswe.parameters import get_parameters
     from run_model import run_model
@@ -39,6 +40,8 @@ def make_tswe_truth_run(run_dir, num_steps, base="tests/tswe_small.cfg", mesh_ce
     parameters["timestepping"]["num_steps"] = num_steps
     if mesh_cells is not None:
         parameters["mesh"].update({"nx": mesh_cells, "ny": mesh_cells})
+    if order is not None:
+        parameters["spatial-discretization"]["order"] = order
     parameters["output"].update({"outfile_name": str(run_dir / "sim"), "output_freq": 1, "stat_freq": 1})
     run_dir.mkdir(parents=True, exist_ok=True)
     dump_yaml(parameters, run_dir / "run.cfg")

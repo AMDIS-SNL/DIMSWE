@@ -245,13 +245,14 @@ class SteadyStateJob:
         bounds = None if (np.all(np.isinf(lb)) and np.all(np.isinf(ub))) else (lb, ub)
         self.x0 = x0
         scaling = np.asarray(self.model.get_coeff_scaling_factors(), dtype=float)
-        if self.spec["optimizer"].get("inner_product", "l2") == "auto":
-            # the L2 inner product (with the lumped mass, the cell volumes for DG0) on field
-            # parameters; constant (R) parameters get factor 1 (section 3.7 of
-            # TODO-optimization-backends.md)
-            from dimswe.optimize_common import lumped_l2_scaling
+        inner_product = self.spec["optimizer"].get("inner_product", "l2")
+        if inner_product != "l2":
+            # the L2 inner product on field parameters (auto: the lumped mass, diagonal: the
+            # diagonal of the consistent mass; both the cell volumes for DG0); constant (R)
+            # parameters get factor 1 (section 3.7 of TODO-optimization-backends.md)
+            from dimswe.optimize_common import l2_scaling
 
-            scaling = scaling * lumped_l2_scaling(self.model.coefficients.coeff, self.model.dx)
+            scaling = scaling * l2_scaling(self.model.coefficients.coeff, inner_product, self.model.dx)
         return self.optimizer.reduced_problem(x0, bounds=bounds, scaling_factors=scaling,
                                               free_mask=free_mask, use_model_bounds=False)
 

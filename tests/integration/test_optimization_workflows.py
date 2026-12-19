@@ -1306,12 +1306,14 @@ def test_combined_example_and_readme():
 def test_inner_product_is_a_job_level_choice():
     from workflows.optimize_params import apply_optimizer_defaults, validate_optimizer_spec
 
-    for value in ("l2", "auto"):
+    for value in ("l2", "auto", "diagonal"):
         validate_optimizer_spec(optimizer_spec_with(inner_product=value, backend="tao"), "ic-field", {})
-    with pytest.raises(ValueError, match="optimizer.inner_product must be one of l2, auto"):
+    with pytest.raises(ValueError, match="optimizer.inner_product must be one of l2, auto, diagonal"):
         validate_optimizer_spec(optimizer_spec_with(inner_product="L2"), "ic-field", {})
     # it changes the problem's variables, so it is set once for all stages
     with pytest.raises(ValueError, match="stages\\[0\\] has unknown keys \\['inner_product'\\]"):
         apply_optimizer_defaults({"stages": [{"backend": "tao", "inner_product": "auto"}]})
     staged = apply_optimizer_defaults({"inner_product": "auto", "stages": [{"backend": "tao"}, {"backend": "pyrol"}]})
     assert all(stage["inner_product"] == "auto" for stage in staged["stages"])
+    staged = apply_optimizer_defaults({"inner_product": "diagonal", "stages": [{"backend": "tao"}, {"backend": "scipy"}]})
+    assert all(stage["inner_product"] == "diagonal" for stage in staged["stages"])
