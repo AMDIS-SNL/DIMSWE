@@ -334,3 +334,37 @@ def test_reduced_vec_map_round_trip_parallel():
     assert np.allclose(vmap.from_vec(vec), z)
     assert vec.dot(vec) == pytest.approx(problem.global_dot(z, z))
     assert problem.check_replicated(z) == 0.0
+
+
+@pytest.mark.mpi
+def test_collective_memo_with_a_point_that_differs_on_one_rank_only():
+    """Under mpiexec -n 2: a memo hit on one rank and a miss on another still evaluates on both.
+
+    The objective is collective (an allreduce), as every distributed DIMSWE objective is. If the
+    rank whose point is unchanged answered from its memo, the other rank's allreduce would wait
+    forever; the collective memo makes every rank evaluate when any rank misses (section 3.2).
+    """
+    from mpi4py import MPI
+    comm = MPI.COMM_WORLD
+    if comm.size < 2:
+        pytest.skip("run with mpiexec -n 2 pytest -m mpi")
+
+    def fun(x):
+        """0.5 |x - 1|^2 over all ranks' entries: a collective call."""
+        return 0.5 * comm.allreduce(float(np.sum((x - 1.0) ** 2)), op=MPI.SUM)
+
+    def jac(x):
+        """Rank-local gradient of the distributed entries."""
+        return x - 1.0
+
+    problem = ReducedProblem(fun, jac, np.zeros(3), comm=comm, segments=[Segment('ic:0', 'ic', 3, True)])
+    z = np.full(3, 0.5)
+    f0 = problem.fun(z)
+    assert problem.fun(z) == f0 and problem.nfev == 1          # a hit on every rank: no evaluation
+    # the last rank moves its own entries only: a miss there, a hit everywhere else
+    moved = z + (0.25 if comm.rank == comm.size - 1 else 0.0)
+    f1 = problem.fun(moved)
+    assert problem.nfev == 2, problem.nfev                     # every rank evaluated again
+    assert f1 != f0 and comm.allgather(f1) == [f1] * comm.size
+    expected = 0.5 * (3 * (comm.size - 1) * 0.25 + 3 * 0.0625)
+    assert f1 == pytest.approx(expected)

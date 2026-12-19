@@ -95,6 +95,7 @@ jobs:
             paths: tests
             markers: "optax and not mpi"
           # PyROL backend (section 5): rol-python only in this job, which also runs its MPI tests
+          # (as the optax job runs optax's: redundant optax on replicated parameters, section 10)
           - group: pyrol
             firedrake: main
             paths: tests
@@ -179,10 +180,11 @@ jobs:
           -n logical --dist loadgroup --spread-files-over=450 -rfEs --durations=20 \
           --file-durations=file-durations-${{ matrix.firedrake }}-${{ matrix.group }}.json
 
-    - name: Run the PyROL MPI tests (pyrol)
-      if: matrix.group == 'pyrol'
+    - name: Run the backend's MPI tests (pyrol, optax)
+      if: matrix.group == 'pyrol' || matrix.group == 'optax'
       env:
         PYTHONPATH: ${{ github.workspace }}
+        # one BLAS thread per rank: the ranks share the runner's cores (TODO-optimization-backends.md, risks)
         OPENBLAS_NUM_THREADS: 1
       run: |
         mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
@@ -194,7 +196,7 @@ jobs:
         else
           MPI_FLAGS=""
         fi
-        mpiexec $MPI_FLAGS -n 2 pytest tests -m "pyrol and mpi" -rfEs -s
+        mpiexec $MPI_FLAGS -n 2 pytest tests -m "${{ matrix.group }} and mpi" -rfEs -s --durations=20
 
     - name: Check for newly compiled kernels
       id: grew
@@ -228,8 +230,9 @@ jobs:
     # provide, so they run in their own job under mpiexec, against the release and main.
     name: ${{ matrix.firedrake == 'main' && 'tests main (mpi)' || 'tests (mpi)' }}
     runs-on: ubuntu-latest
-    # The MPI smoke tests take a minute or two; a hung rank should not hold the runner for hours.
-    timeout-minutes: 30
+    # The MPI tests take about 10-20 minutes (the optimizer backends' workflow runs on 2 ranks,
+    # tests/integration/test_optimizer_backends_mpi.py); a hung rank should not hold the runner for hours.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -271,9 +274,11 @@ jobs:
         # The learned components must be supported here, or their tests would only skip.
         python3 -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
 
-    - name: Run MPI smoke tests
+    - name: Run MPI tests
       env:
         PYTHONPATH: ${{ github.workspace }}
+        # one BLAS thread per rank: the ranks share the runner's cores (TODO-optimization-backends.md, risks)
+        OPENBLAS_NUM_THREADS: 1
       run: |
         mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
         if [ "${{ matrix.firedrake }}" = main ]; then
@@ -289,4 +294,6 @@ jobs:
         fi
         # -s (no output capture): a PETSc abort (caught signal, error 59) reports the signal on
         # stderr, which pytest would capture and lose when MPI_ABORT kills the ranks.
-        mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs -s
+        # The pyrol- and optax-marked MPI tests skip here (importorskip: neither package is
+        # installed), which checks the skips; they run in the pyrol and optax jobs.
+        mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs -s --durations=20
