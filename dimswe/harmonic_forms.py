@@ -298,7 +298,8 @@ def project_rhs_orthogonal_to_harmonic(rhs, basis, u_index=None, bcs=(), measure
             Mh = assemble(inner(h, TestFunction(h.function_space())) * measure)
             for bc in bcs:
                 # Leave the BC rows of the rhs alone.
-                Mh.dat.data[bc.nodes] = 0.0
+                # (bc.nodes includes halo nodes in parallel: index the data with halos)
+                Mh.dat.data_with_halos[bc.nodes] = 0.0
             _axpy(block, -c, Mh)
         projected = rhs
     else:

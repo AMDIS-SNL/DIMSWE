@@ -19,6 +19,8 @@ is the twin's truth instead, whose loss is exactly zero: the same loss reduction
 tests are asserted, and TAO and PyROL each reach them.
 """
 
+import re
+
 import numpy as np
 import pytest
 
@@ -154,7 +156,8 @@ def test_serial_backends_refuse_distributed_targets_on_two_ranks(tswe_truth, tmp
 
     The check uses the workflow's method tables, so it needs no optax install.
     """
-    with pytest.raises(RuntimeError, match=f"{target} target with optimizer.backend {backend} is serial only"):
+    # re.escape: the target name coeffs+ic-field contains a regex metacharacter
+    with pytest.raises(RuntimeError, match=re.escape(f"{target} target with optimizer.backend {backend} is serial only")):
         optimize(monkeypatch, tmp_path, tswe_truth, target, parameters, {"backend": backend, "maxiter": 2})
 
 
