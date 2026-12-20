@@ -226,7 +226,8 @@ def analytic_physics(setup):
     assert setup.parameters['threewayphysics'].get('newton_iterations', 1) == 1
     # the learned term's variable set (H1 dynamics do not keep one)
     return ThreeWayPhysics(setup.parameters, physics_term(model).vars, model.spaces, model.initcond,
-                           hamiltonian=model.dynamics.hamiltonian, thermodynamics=model.dynamics.thermodynamics)
+                           hamiltonian=model.dynamics.hamiltonian, thermodynamics=model.dynamics.thermodynamics,
+                           derivatives=physics_term(model).derivatives)
 
 
 def jax_analytic_rates(monkeypatch, parameters):
