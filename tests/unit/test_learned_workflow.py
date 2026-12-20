@@ -337,6 +337,11 @@ def test_root_learned_cfgs_select_learned_components():
     """tswe-nn.cfg and mtswe-cf-nnphysics.cfg activate their learned blocks."""
     assert active_learned_blocks(load_yaml(PROJECT_ROOT / "tswe-nn.cfg")) == ["neural_hamiltonian"]
     assert active_learned_blocks(load_yaml(PROJECT_ROOT / "mtswe-cf-nnphysics.cfg")) == ["neuralthreewayphysics"]
+    # entropy-form learned energy with a learned mobility (CF), and a learned energy on H1
+    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "mtswe-cf-entropy-nn.cfg")) == ["neural_hamiltonian",
+                                                                                      "threewaymetric"]
+    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "mtswe-h1-nn.cfg")) == ["neural_hamiltonian"]
+    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "mtswe-lp-entropy-threewaymetric.cfg")) == []
 
 
 @pytest.mark.parametrize("name", ["pretrain_nn", "make_teacher_weights", "optimize_params", "run_pipeline"])

@@ -19,10 +19,10 @@ densities, the case the code implements ({ref}`metri-densities`), and describes 
 ({ref}`metri-discrete`).
 
 ```{note}
-No metric bracket is implemented yet: {py:class}`~dimswe.models.MetriplecticModel` always uses an empty
-list of metric brackets and {py:class}`~dimswe.entropies.EmptyEntropy`
-(the classes in {py:mod}`dimswe.metric_brackets` are placeholders). The models are therefore currently
-Hamiltonian dynamics plus forcing terms; dissipation comes only from forcing terms.
+One metric bracket is implemented: the moist phase change `threewaymetric`
+(`model.metric_bracket: threewaymetric`, {ref}`metri-threewaymetric`), with the moist entropy
+{py:class}`~dimswe.entropies.MoistEntropy`. Its thermodynamics is derived in {doc}`moist_thermodynamics`. Without it
+the models use {py:class}`~dimswe.entropies.EmptyEntropy` and are Hamiltonian dynamics plus forcing terms.
 ```
 
 Both formulations work in 1D, 2D and 3D: the brackets and diagnostics are written with the differential-forms
@@ -519,7 +519,8 @@ parameters are optimized).
 
 {py:class}`~dimswe.metric_brackets.ThreeWayMetricBracket` (`model.metric_bracket: threewaymetric`, `mtswe` on CF and
 LP) is the dissipative part of the metriplectic moist model: the phase change between vapour, cloud and rain at
-finite rates. For the reactions $\rho \in \{cv, rv\}$ (cloud ⇌ vapour, rain → vapour) with stoichiometry $\nu^\rho$
+finite rates. Its continuous derivation (energy, entropy, affinities, fast limit) is in {doc}`moist_thermodynamics`;
+this section describes the discrete bracket. For the reactions $\rho \in \{cv, rv\}$ (cloud ⇌ vapour, rain → vapour) with stoichiometry $\nu^\rho$
 ($\nu_v = 1$, $\nu_c = -1$ or $\nu_r = -1$) the bracket is
 
 $$

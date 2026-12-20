@@ -45,6 +45,7 @@ user_guide/workflows
 :caption: Theory
 
 theory/metriplectic
+theory/moist_thermodynamics
 theory/advection
 theory/advdens_h1
 theory/tswe_test_cases

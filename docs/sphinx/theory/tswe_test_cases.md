@@ -233,8 +233,12 @@ shallow-water initial condition sets
 :label: tswe-vapour
 
 Q_v = (1 - \zeta)\, h\, q_{sat}(h, s, B) , \qquad Q_c = Q_r = 0 ,
-\qquad q_{sat} = q_0 \frac{H_0}{h + B}\, e^{20 (1 - s/g)} ,
+\qquad q_{sat} = q_0 \frac{H_0}{h + 2B}\, e^{20 (1 - s/g)} ,
 ```
+
+the saturation curve of the model's entropy ({ref}`moist-dimswe-entropy`). Without topography it is the
+Zerroukat–Allen function $q_0 H_0 e^{20(1 - s/g)}/(h + B)$; over topography the thermodynamically consistent depth is
+$h + 2B$, so a lake at rest with uniform $s$ starts with non-uniform vapour (as `vortexovertopography` does).
 
 with $\zeta$ = `initial-conditions.subsaturation` in $[0, 1)$, so the initial relative humidity is
 $1 - \zeta$ everywhere (the `rh` diagnostic shows $100 (1 - \zeta)$). $\zeta = 0$, the default, is exactly
