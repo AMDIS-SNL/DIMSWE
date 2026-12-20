@@ -1,7 +1,9 @@
 """The moist examples of the metriplectic moist TSWE plan (phase 7): root cfgs and optimization specs.
 
-- Each moist root cfg with ``threewaymetric`` (CF, LP in entropy form, H1; and the learned ones on Firedrake main) builds
-  on a small mesh and runs two steps: the state stays finite and total water is conserved.
+- Each new moist root cfg (LP in entropy form; and the learned ones on Firedrake main) builds on a small mesh and
+  runs one step: the state stays finite and total water is conserved. (``mtswe-cf-threewaymetric.cfg`` and
+  ``mtswe-h1-threewaymetric.cfg`` have test copies, ``tests/mtswe-{cf,h1}-threewaymetric.cfg``, run by the unit tests.)
+  The test meshes are 4 x 4 and the windows short: form compilation dominates these tests.
 - ``workflows/examples/optimize_threewaymetric.cfg`` (and, on Firedrake main, ``optimize_nn_mobility.cfg``) run end
   to end on a small H1 ``threewayphysics`` truth run: the fast-limit truth is fitted by the finite-rate bracket (and
   its learned mobility), the loss decreases, and validation reruns the trained model (the mobility weights file is
@@ -30,8 +32,6 @@ needs_learned_components = pytest.mark.skipif(
 learned = [needs_learned_components, pytest.mark.jax]
 
 ROOT_CFGS = [
-    pytest.param('mtswe-cf-threewaymetric.cfg', id='cf'),
-    pytest.param('mtswe-h1-threewaymetric.cfg', id='h1'),
     pytest.param('mtswe-lp-entropy-threewaymetric.cfg', id='lp-entropy'),
     pytest.param('mtswe-cf-entropy-nn.cfg', id='cf-entropy-nn', marks=learned),
     pytest.param('mtswe-h1-nn.cfg', id='h1-nn', marks=learned),
@@ -40,17 +40,17 @@ ROOT_CFGS = [
 
 @pytest.mark.parametrize('cfg', ROOT_CFGS)
 def test_root_cfg_runs(cfg):
-    """The root cfg on a 6 x 6 mesh: two steps, finite state, total water conserved."""
+    """The root cfg on a 4 x 4 mesh: one step, finite state, total water conserved."""
     parameters = get_parameters(cfg)
-    parameters['mesh'].update({'nx': 6, 'ny': 6})
-    parameters['timestepping']['num_steps'] = 2
+    parameters['mesh'].update({'nx': 4, 'ny': 4})
+    parameters['timestepping']['num_steps'] = 1
     setup = build_model(parameters=parameters)
     model = setup.model
-    xns, xn_subs, tns = create_states(model, 2)
-    compute_states(xns, xn_subs, tns, model, setup.timestepper, 2, setup.dt, setup.x0, setup.t0)
-    assert np.all(np.isfinite(flat(xns[2][0])))
+    xns, xn_subs, tns = create_states(model, 1)
+    compute_states(xns, xn_subs, tns, model, setup.timestepper, 1, setup.dt, setup.x0, setup.t0)
+    assert np.all(np.isfinite(flat(xns[1][0])))
     dx = model.spaces.dx
-    water = [float(assemble((sub['Qv'] + sub['Qc'] + sub['Qr']) * dx)) for sub in (xn_subs[0], xn_subs[2])]
+    water = [float(assemble((sub['Qv'] + sub['Qc'] + sub['Qr']) * dx)) for sub in (xn_subs[0], xn_subs[1])]
     assert water[1] == pytest.approx(water[0], rel=1e-10)
 
 
@@ -58,17 +58,18 @@ def test_root_cfg_runs(cfg):
 # the optimization examples on a small H1 threewayphysics truth run
 # ---------------------------------------------------------------------------------------------
 
-NUM_STEPS = 4
+NUM_STEPS = 2
 
 
 @pytest.fixture(scope="module")
 def physics_truth(tmp_path_factory):
-    """A 4-step H1 truth run with threewayphysics (tests/mtswe-h1.cfg plus the physics stage); its directory."""
+    """A 2-step H1 truth run with threewayphysics (tests/mtswe-h1.cfg on 4 x 4, plus the physics stage)."""
     from tests.workflow_runs import make_tswe_truth_run
     from workflows.common import dump_yaml
 
     root = tmp_path_factory.mktemp("moist-examples")
     parameters = get_parameters('tests/mtswe-h1.cfg')
+    parameters['mesh'].update({'nx': 4, 'ny': 4})
     parameters['model']['forcing_terms'] = ['hyperviscosity', 'dg1limiter', 'threewayphysics']
     stepping = parameters['timestepping']
     stepping['termlist'] = [['model'], ['hyperviscosity'], ['dg1limiter'], ['threewayphysics']]
@@ -89,7 +90,7 @@ def example_spec(name, run_dir):
     spec["truth"] = {"runs": [str(run_dir)]}
     spec["window"] = {"start_index": 0, "num_steps": NUM_STEPS}
     spec["losses"] = [{"type": "trajectory", "obs_every": 1}]
-    spec["optimizer"].update({"maxiter": 3})
+    spec["optimizer"].update({"maxiter": 2})
     spec.pop("output_root", None)
     return spec
 

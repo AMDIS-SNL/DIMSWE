@@ -264,6 +264,25 @@ amplitude exceeds 5%.
 $\zeta \in [0, 1]$, $q_0 \in [0, \infty)$), which the `ic-params` target applies; see
 `workflows/examples/truth_subsaturation_sweep.cfg` and `optimize_ic_params_subsaturation.cfg`.
 
+(tswe-entropy-input)=
+### Supplying the entropy
+
+With `initial-conditions.thermo_input: entropy` the cases of {py:mod}`dimswe.tswe_initial_conditions` supply the
+entropy density instead of the buoyancy density: the case's buoyancy profile $s$ is read as a profile of the dry
+specific entropy, $\eta = \eta_d(s)$ (to first order the entropy anomaly is the buoyancy anomaly,
+{ref}`moist-dimswe-entropy`), and `Eta` $= h\eta$. At fixed entropy the buoyancy depends on the vapour,
+$\theta = \vartheta(\eta, q_v)$, so the vapour at relative humidity $1 - \zeta$ solves
+
+$$
+q_v = (1 - \zeta)\, q_{sat}\big(\vartheta(\eta, q_v), \tfrac12 h + B\big),
+$$
+
+which for the DIMSWE entropy is a quadratic in $q_v$ (closed form, `vapour_at_humidity`) and for the ideal-gas
+entropy is solved by Newton steps. The model then completes `S` $= h\vartheta(\mathrm{Eta}/h, q_v)$ with its entropy
+(`complete_thermo_expressions`), in either `model.thermo_variable` and on H1. Since $\eta_m < 0$, a moist state is
+slightly warmer than $s$ at the same entropy; a dry model gets exactly the buoyancy-input state. The CFL wave
+speed and the `ic-params` target use the completed state, and $\zeta$, $q_0$ and the case keys stay differentiable.
+
 (tswe-discrete)=
 ## Discrete balance
 

@@ -6,8 +6,10 @@ not depend on the partition (as tests/integration/test_elliptic_iterative_solver
 - a JAX copy of the analytic energy (hS/2) or of the analytic rates, run through the learned
   Hamiltonian or physics, integrates exactly like the analytic model on the same partition; a
   wrong treatment of quadrature-point values across ranks would break the match;
+- the same on the H1 model (``advdens-cf-h1``), where the learned parts of ``B_h``, ``B_S`` are CG
+  projections (``dB_h``, ``dB_S``) assembled over the ranks' quadrature points;
 - the gradient and the Hessian-vector product in the network weights pass Taylor tests on 2
-  ranks. The weights are replicated on every rank and their gradient and HVP are sums over the
+  ranks (CF, and the gradient on H1). The weights are replicated on every rank and their gradient and HVP are sums over the
   ranks' points, so a missing or doubled reduction would fail them.
 
 Skipped in serial and where learned components are unsupported.
@@ -120,6 +122,55 @@ def test_jax_analytic_energy_in_parallel(tmp_path, monkeypatch):
 
     assert_same_trajectory(*final_states([write_cfg(directory, 'tests/mtswe-cf.cfg', 'learned.cfg', learned),
                                           write_cfg(directory, 'tests/mtswe-cf.cfg', 'analytic.cfg', analytic)]))
+
+
+def test_jax_analytic_energy_on_h1_in_parallel(tmp_path, monkeypatch):
+    """H1: the learned Hamiltonian with a JAX hS/2 integrates like the analytic H1 model on 2 ranks.
+
+    The projections dB_h = P(S/2), dB_S = P(h/2) are exact in the CG spaces (lump_mass), so the trajectories
+    agree to round-off when the point-space values are reduced correctly over the ranks.
+    """
+    from dimswe.ml.energies import LearnedEnergyDensity
+
+    monkeypatch.setattr(LearnedEnergyDensity, '__call__', lambda self, z, theta: z[0] * z[1] / 2.)
+    directory = shared_tmp(tmp_path)
+
+    def learned(parameters):
+        """tswe-nn on H1 with a fully learned internal energy."""
+        parameters['model']['hamiltonian'] = 'tswe-nn'
+        parameters['neural_hamiltonian'] = {'architecture': 'mlp', 'hidden': [4], 'treat_as_coeffs': False}
+
+    assert_same_trajectory(*final_states([write_cfg(directory, 'tests/tswe_small.cfg', 'learned_h1.cfg', learned),
+                                          'tests/tswe_small.cfg']))
+
+
+def test_weight_gradient_on_h1_in_parallel(tmp_path):
+    """H1: Taylor test of the gradient in the energy network's weights on 2 ranks (no coefficients)."""
+    directory = shared_tmp(tmp_path)
+
+    def learned(parameters):
+        """tswe-nn on H1, residual, weights as the only parameters."""
+        parameters['model']['hamiltonian'] = 'tswe-nn'
+        parameters['neural_hamiltonian'] = {'hidden': [8], 'seed': 3, 'residual_scale': 0.05,
+                                            'treat_as_coeffs': False}
+
+    setup = setup_problem(3, obs_steps=[1, 3],
+                          cfg=write_cfg(directory, 'tests/tswe_small.cfg', 'weights_h1.cfg', learned))
+    model = setup.model
+    rng = np.random.default_rng(11)  # the same on every rank, like the replicated weights
+    x = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
+    assert np.allclose(COMM_WORLD.bcast(x, root=0), x), "the weights must be replicated"
+    scale = np.abs(x) + 1.0e-2
+    direction = rng.standard_normal(x.size)
+    eps_list = list(2.5e-3 * 0.5 ** np.arange(6))
+
+    def run_test():
+        make_problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale)
+        return reduced_taylor_test(make_problem, direction, eps_list=eps_list)
+
+    _, remainders, rates = assert_repeatable(run_test)
+    print(remainders, rates)
+    assert_taylor_convergence(rates)
 
 
 def test_jax_analytic_rates_in_parallel(tmp_path, monkeypatch):

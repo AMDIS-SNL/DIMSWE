@@ -550,6 +550,9 @@ class AdvDensModel(Model):
     def get_max_wavespeed(self):
         """The maximum of ``|v| + sqrt(S)`` of the initial condition at t0, sampled at DG nodes (all ranks).
 
+        An initial condition that supplies only the entropy density ``Eta`` is completed with the model's
+        entropy first (``S = h ϑ(Eta/h, Q_v/h)``), as the initial state is.
+
         run_model calls this before the model is initialized, so the wave speed is evaluated from
         the initial-condition expressions (as for the advection model), not from the state. The
         time step is fixed for the whole run, so cfl_const should leave room for faster flow later.
@@ -561,8 +564,13 @@ class AdvDensModel(Model):
             ValueError: the initial condition has no thermal shallow-water fields (the
                 compressible-Euler Riemann problems), or the speed is not positive.
         """
+        from .moist_thermodynamics import complete_thermo_expressions
         from .wavespeeds import max_thermal_shallow_water_wavespeed
         state = self.initcond.get_value(self.mesh, Constant(self.initcond.get_t0()))
+        thermodynamics = getattr(self.dynamics, 'thermodynamics', None)
+        if 'S' not in state and 'Eta' in state and thermodynamics is not None:
+            # an entropy-supplied initial condition: the speed needs the buoyancy density S = h ϑ(Eta/h, Q_v/h)
+            state = complete_thermo_expressions(state, thermodynamics.entropy, 'S', thermodynamics.moist)
         return max_thermal_shallow_water_wavespeed(state, self.mesh, self.spaces.dim, self.spaces.order)
 
     def get_cfl_spacing(self, cell_spacing):

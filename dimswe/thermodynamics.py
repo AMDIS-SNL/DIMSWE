@@ -59,6 +59,7 @@ class _NumpyMath:
     """numpy versions of the elementary functions used in this module."""
     exp = staticmethod(np.exp)
     ln = staticmethod(np.log)
+    sqrt = staticmethod(np.sqrt)
     tanh = staticmethod(np.tanh)
     max_value = staticmethod(np.maximum)
     min_value = staticmethod(np.minimum)
@@ -78,6 +79,7 @@ class _UflMath:
         self._ufl = ufl
         self.exp = ufl.exp
         self.ln = ufl.ln
+        self.sqrt = ufl.sqrt
         self.tanh = ufl.tanh
         self.max_value = ufl.max_value
         self.min_value = ufl.min_value
@@ -285,6 +287,33 @@ class MoistEntropy:
         """Positive ``Λ̄`` with ``Λ̄ A_cv ≈ q_sat − q_v`` near saturation (exact for the DIMSWE entropy)."""
         raise NotImplementedError
 
+    def vapour_at_humidity(self, eta, varpi, humidity, newton_iterations=8):
+        """The vapour ``q_v`` of a state of given specific entropy at relative humidity ``r``.
+
+        Solves ``q_v = r q_sat(ϑ(η, q_v), ϖ)``: the buoyancy depends on the vapour at fixed entropy (through
+        ``η_m``), so the vapour of an entropy-supplied initial condition is implicit. This base version takes
+        ``newton_iterations`` unrolled Newton steps from ``q_v = r q_sat(ϑ_d(η), ϖ)`` (the dry buoyancy); the
+        DIMSWE entropy overrides it with its closed form.
+
+        Args:
+            eta: specific entropy (number, array or UFL expression).
+            varpi: thermal potential ``h/2 + b``.
+            humidity: relative humidity ``r = 1 − ζ`` (``ζ`` the subsaturation), in [0, 1].
+            newton_iterations: Newton steps of the base version.
+
+        Returns:
+            The vapour mixing ratio (same kind as the arguments).
+        """
+        self._check_moist()
+        qv = humidity * self.qsat(self.vartheta_dry(eta), varpi)
+        for _ in range(newton_iterations):
+            theta = self.vartheta(eta, qv)
+            # d theta/d q_v at fixed eta is -eta_q/eta_theta
+            dtheta = -self.eta_moist_qv(qv) / self.eta_theta(theta)
+            residual = qv - humidity * self.qsat(theta, varpi)
+            qv = qv - residual / (1. - humidity * self.qsat_theta(theta, varpi) * dtheta)
+        return qv
+
 
 @dataclasses.dataclass(frozen=True)
 class DimsweEntropy(MoistEntropy):
@@ -380,6 +409,26 @@ class DimsweEntropy(MoistEntropy):
         """``Λ̄ = q0 H0/(2 c L)``, so that ``Λ̄ A_cv = q_sat − q_v`` exactly."""
         self._check_moist()
         return self.q0 * self.H0 / (2. * self.entropy_scale * self.L)
+
+    def vapour_at_humidity(self, eta, varpi, humidity, newton_iterations=None):
+        """Closed form of ``q_v = r q_sat(ϑ(η, q_v), ϖ)`` for the DIMSWE entropy.
+
+        With ``η_s = c g/α``, ``e^{α(1−ϑ/g)} = 1 − (η − η_m)/η_s``, so ``q_sat = A (1 − (η − η_m)/η_s)`` with
+        ``A = q0 H0/(2ϖ)``, and ``η_m = −c L q_v²/(q0 H0)`` makes the condition the quadratic
+        ``k q_v² + q_v − r A a = 0``, ``a = 1 − η/η_s``, ``k = r A c L/(q0 H0 η_s)``. Its positive root is written
+        ``2 r A a/(1 + sqrt(1 + 4 k r A a))`` (no cancellation). Needs ``η < η_s`` (``a > 0``).
+
+        Args:
+            eta: specific entropy.
+            varpi: thermal potential ``h/2 + b``.
+            humidity: relative humidity ``r = 1 − ζ``.
+            newton_iterations: unused (the solution is exact).
+        """
+        self._check_moist()
+        A = self.q0 * self.H0 / (2. * varpi)
+        rAa = humidity * A * (1. - eta / self.max_dry_entropy)
+        k = humidity * A * self.entropy_scale * self.L / (self.q0 * self.H0 * self.max_dry_entropy)
+        return 2. * rAa / (1. + math_for(eta, varpi, humidity).sqrt(1. + 4. * k * rAa))
 
 
 @dataclasses.dataclass(frozen=True)

@@ -18,6 +18,11 @@ With direct solves everywhere (``tests.gradient_helpers.SOLVER_PARAMETERS``):
 - the moist densities are rescaled with the depth, so ``Qv / h`` and ``S / h`` stay uniform for a
   uniform lake;
 - ``advdens-cf-h1`` rejects the option, and a non-bool value is an error.
+
+In entropy form (``model.thermo_variable: entropy``, prognostic ``Eta = h η``) the same holds with ``Eta = η0 h``:
+the diamond terms combine to ``-(B_h + η0 B_Eta, L h)`` and ``B_h + η0 B_Eta = P((h + b) θ0) = θ0 (h + P(b))``
+(plan ``metriplectic-moist-tswe-plan.md`` section 3.1); the ``-entropy`` kinds check the relations and the step,
+with the DIMSWE entropy on CF (``η0 = 0``) and the ideal-gas entropy on LP (``η0 = ln g``).
 """
 import math
 
@@ -35,7 +40,8 @@ from tests.gradient_helpers import build_model, flat
 
 #: model kinds: (cfg, hamiltonian); the walled channel is CF only
 KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tswe'),
-         'cf-walls': ('tests/tswe-cf-walls.cfg', 'tswe')}
+         'cf-walls': ('tests/tswe-cf-walls.cfg', 'tswe'),
+         'cf-entropy': ('tests/mtswe-cf.cfg', 'tswe'), 'lp-entropy': ('tests/mtswe-lp.cfg', 'tswe')}
 #: round-off bound of the balance relations, relative to the depth scale
 ROUNDOFF = 1e-11
 
@@ -52,6 +58,10 @@ def lake_parameters(kind, well_balanced=None, hamiltonian=None, **ic):
     cfg, default_hamiltonian = KINDS[kind]
     parameters = get_parameters(cfg)
     parameters['model']['hamiltonian'] = hamiltonian or default_hamiltonian
+    if kind.endswith('-entropy'):
+        parameters['model']['thermo_variable'] = 'entropy'
+        # LP with the ideal-gas entropy, so that the lake's entropy η0 = c ln g is not zero (DIMSWE: η_d(g) = 0)
+        parameters['model']['entropy'] = 'idealgas' if kind.startswith('lp') else 'dimswe'
     section = {'name': 'vortexovertopography', 'Ro': 0.0, 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
     section.update(ic)
     parameters['initial-conditions'] = section
@@ -82,14 +92,20 @@ def balance_defects(setup):
     s0 is the ratio of the means of S and h; P(b) is the direct projection of the Hamiltonian's CG
     topography into the depth's DG space.
     """
-    mesh, h, S = setup.model.mesh, setup.x0_sub['h'], setup.x0_sub['S']
+    # the prognostic thermodynamic density: S, or Eta in entropy form (Eta = η0 h for a uniform lake)
+    mesh, h = setup.model.mesh, setup.x0_sub['h']
+    S = setup.x0_sub['Eta'] if 'Eta' in setup.x0_sub else setup.x0_sub['S']
     b = setup.model.dynamics.hamiltonian.bottom_topography
     Pb = Function(h.function_space()).project(b, solver_parameters=WELL_BALANCED_PROJECTION)
     mean_depth = domain_mean(mesh, h)
     surface = h + Pb
     s0 = domain_mean(mesh, S) / mean_depth
+    # the DIMSWE lake has η0 = η_d(g) = 0: measure the Eta defect against the entropy scale c g/α as well
+    scale = abs(s0)
+    if 'Eta' in setup.x0_sub:
+        scale = max(scale, getattr(setup.model.dynamics.thermodynamics.entropy, 'max_dry_entropy', 0.0))
     return (rms(mesh, surface - domain_mean(mesh, surface)) / mean_depth,
-            rms(mesh, S - s0 * h) / (abs(s0) * mean_depth))
+            rms(mesh, S - s0 * h) / (scale * mean_depth))
 
 
 def speed_after_one_step(setup):
@@ -100,7 +116,8 @@ def speed_after_one_step(setup):
     return rms_speed(model.mesh, x1_sub)
 
 
-CASES = [('cf', 'seamount'), ('cf', 'ridge'), ('lp', 'seamount'), ('lp', 'ridge'), ('cf-walls', 'seamount')]
+CASES = [('cf', 'seamount'), ('cf', 'ridge'), ('lp', 'seamount'), ('lp', 'ridge'), ('cf-walls', 'seamount'),
+         ('cf-entropy', 'seamount'), ('lp-entropy', 'ridge')]
 
 
 @pytest.mark.parametrize('kind,topography', CASES)
