@@ -108,6 +108,9 @@ def test_entropy_production_statistic_is_the_bracket_production(cfg):
     """statistics['entropy_production'] at a state equals −rhs(dS/dx) of the bracket there (> 0)."""
     parameters = get_parameters(cfg)
     parameters['thermodynamics']['treat_as_coeffs'] = False
+    # the statistics arrays need a run length (the H1 test cfg has none)
+    parameters['timestepping'].setdefault('num_steps', 1)
+    parameters.setdefault('output', {}).setdefault('stat_freq', 1)
     setup = build_model(parameters=parameters)
     model = setup.model
     full, full_sub, full_split, xhats = state_with_aux(setup, ['threewaymetric'])
