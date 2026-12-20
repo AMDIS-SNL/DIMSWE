@@ -1846,7 +1846,7 @@ def write_network_weights(state: Job, optimal_weights: Any, job_dir: Path,
     """
     import numpy as np
 
-    from workflows.learned import save_weights, weight_file_paths
+    from workflows.learned import save_weights, set_weights_file, weight_file_paths
 
     optimal_weights = np.asarray(optimal_weights, dtype=float)
     paths = weight_file_paths(job_dir, [entry["block"] for entry in state.layout])
@@ -1856,8 +1856,8 @@ def write_network_weights(state: Job, optimal_weights: Any, job_dir: Path,
     for entry in state.layout:
         block = entry["block"]
         piece = slice(entry["offset"], entry["offset"] + entry["size"])
-        initial_parameters[block]["weights_file"] = paths[block]["initial"]
-        optimal_parameters[block]["weights_file"] = paths[block]["optimal"]
+        set_weights_file(initial_parameters, block, paths[block]["initial"])
+        set_weights_file(optimal_parameters, block, paths[block]["optimal"])
         networks[block] = {
             "n_params": entry["size"],
             "free": state.networks[block]["free"],

@@ -91,7 +91,7 @@ class ThreeWayMetricConfig:
         quadrature_degree: degree of the single physics measure (None: 2 * order + 2).
         treat_as_coeffs: the rates and the threshold (or the subset ``coeffs``) are optimizable.
         coeffs: subset of ('k_cv', 'k_rv', 'k_r', 'q_p'); empty: all.
-        networks: learned mobilities (plan phase 5); must be empty for now.
+        mobility: the learned mobility network (MobilityNetworkConfig) or None (analytic mobilities).
     """
 
     k_cv: float = 1.0 / 600.0
@@ -104,17 +104,62 @@ class ThreeWayMetricConfig:
     quadrature_degree: int = None
     treat_as_coeffs: bool = False
     coeffs: tuple = ()
-    networks: dict = None
+    mobility: object = None
 
 
-_TWM_KEYS = tuple(field.name for field in dataclasses.fields(ThreeWayMetricConfig))
+@dataclasses.dataclass(frozen=True)
+class MobilityNetworkConfig:
+    """``threewaymetric.networks.mobility``: the learned mobility factors (dimswe.ml.mobilities).
+
+    Attributes:
+        mode: 'residual' (factor exp(N), starts at the analytic mobility) or 'rates' (factor softplus(N)).
+        hidden: hidden-layer widths.
+        activation: MLP activation.
+        seed: seed of the weight initialization (when weights_file is None).
+        weights_file: .npz written by dimswe.ml.networks.save_params, or None.
+    """
+
+    mode: str = 'residual'
+    hidden: tuple = (16, 16)
+    activation: str = 'tanh'
+    seed: int = 0
+    weights_file: str = None
+
+
+_MOBILITY_KEYS = tuple(field.name for field in dataclasses.fields(MobilityNetworkConfig))
+_TWM_KEYS = tuple(field.name for field in dataclasses.fields(ThreeWayMetricConfig) if field.name != 'mobility') + ('networks',)
+
+
+def parse_mobility_network(networks):
+    """Parse ``threewaymetric.networks`` ({mobility: {...}} or empty) into a MobilityNetworkConfig or None."""
+    networks = dict(networks or {})
+    unknown = sorted(set(networks) - {'mobility'})
+    if unknown:
+        raise ValueError(THREEWAYMETRIC + ".networks has unknown entries " + str(unknown) + "; allowed: ['mobility']")
+    block = networks.get('mobility')
+    if block is None:
+        return None
+    block = dict(block)
+    unknown = sorted(set(block) - set(_MOBILITY_KEYS))
+    if unknown:
+        raise ValueError("unknown " + THREEWAYMETRIC + ".networks.mobility keys " + str(unknown) + "; allowed: "
+                         + str(list(_MOBILITY_KEYS)))
+    if block.get('mode', 'residual') not in ('residual', 'rates'):
+        raise ValueError(THREEWAYMETRIC + ".networks.mobility.mode must be residual or rates, got " + repr(block['mode']))
+    if 'hidden' in block:
+        block['hidden'] = tuple(int(width) for width in block['hidden'])
+        if not block['hidden'] or min(block['hidden']) < 1:
+            raise ValueError(THREEWAYMETRIC + ".networks.mobility.hidden must be a nonempty list of positive widths")
+    if 'seed' in block:
+        block['seed'] = int(block['seed'])
+    return MobilityNetworkConfig(**block)
 
 
 def parse_threewaymetric_config(parameters):
     """Parse and check the ``threewaymetric`` block (absent: all defaults).
 
     Raises:
-        ValueError: unknown keys, negative rates, a bad switch, unknown coefficients, networks (phase 5).
+        ValueError: unknown keys, negative rates, a bad switch, unknown coefficients, a bad mobility network.
     """
     from .thermodynamics import SWITCHES
     block = dict(parameters.get(THREEWAYMETRIC) or {})
@@ -132,9 +177,7 @@ def parse_threewaymetric_config(parameters):
             raise ValueError(THREEWAYMETRIC + ".switch_scale must be positive")
     if block.get('switch', 'rational') not in SWITCHES:
         raise ValueError(THREEWAYMETRIC + ".switch must be one of " + str(SWITCHES) + ", got " + repr(block['switch']))
-    if block.get('networks'):
-        raise ValueError(THREEWAYMETRIC + ".networks (learned mobilities) is not available yet (plan phase 5)")
-    block['networks'] = None
+    block['mobility'] = parse_mobility_network(block.pop('networks', None))
     block['treat_as_coeffs'] = bool(block.get('treat_as_coeffs', False))
     block['coeffs'] = tuple(block.get('coeffs') or ())
     bad = [name for name in block['coeffs'] if name not in THREEWAYMETRIC_COEFFS]
@@ -188,7 +231,8 @@ class ThreeWayMetricBracket(BracketBase):
     """The metriplectic phase change of ``mtswe`` (metric bracket ``threewaymetric``; plan section 6).
 
     For the reactions ``cv`` (cloud ⇌ vapour) and ``rv`` (rain → vapour) with stoichiometry ν and the mobility
-    ``Λ_ρ = Λ̄ k_ρ h m_ρ ≥ 0`` (Λ̄ from the entropy, m the switch of plan 6.1), the bracket is
+    ``Λ_ρ = Λ̄ k_ρ h m_ρ f_ρ ≥ 0`` (Λ̄ from the entropy, m the switch of plan 6.1, f_ρ = 1 or the positive factor of
+    the learned mobility network ``networks.mobility``, dimswe.ml.mobilities), the bracket is
 
         (F, G) = Σ_ρ ∫ Λ_ρ X_ρ[F] X_ρ[G],
 
@@ -236,11 +280,77 @@ class ThreeWayMetricBracket(BracketBase):
         if initcond is not None:
             self.time_step_ratio = stiffness_check(parameters, config, thermodynamics.entropy,
                                                    float(initcond.H0), float(initcond.g))
+        self.network = None
         if spaces is not None:
             from firedrake import FunctionSpace
             from .physics import physics_measure
             self.physics_dx = physics_measure(parameters, spaces, config.quadrature_degree)
             self.coeff_spaces = {name: FunctionSpace(spaces.mesh, 'R', 0) for name in self.coeff_names}
+            if config.mobility is not None:
+                self._build_mobility_network(parameters, spaces, initcond)
+
+    def _build_mobility_network(self, parameters, spaces, initcond):
+        """The learned mobility factors (Firedrake main): network, weights and one operator per reaction.
+
+        The operators live on the physics measure's point space, which then becomes the bracket's measure (the
+        same rule: GLL with lump_mass, else degree quadrature_degree).
+        """
+        from .ml.compat import check_learned_components_support
+        check_learned_components_support()
+        from .ml.kernels import PointwiseKernels
+        from .ml.mobilities import N_FEATURES, REACTION_NAMES, MobilityFactor, mobility_network
+        from .ml.networks import load_params
+        from .ml.point_spaces import get_point_space
+        from .ml.pointwise_operator import operator_factory
+        from .ml.weights import set_weights, weights_function
+
+        config = self.config.mobility
+        if initcond is None:
+            raise ValueError(THREEWAYMETRIC + ".networks.mobility needs the initial condition (feature scales)")
+        lump_mass = parameters['spatial-discretization']['lump_mass']
+        self.point_space = get_point_space(spaces, lump_mass, self.config.quadrature_degree)
+        self.physics_dx = self.point_space.measure
+        self.network = mobility_network(config.mode, hidden=config.hidden, activation=config.activation)
+        self.weights = weights_function(spaces.mesh, self.network.n_params, name=THREEWAYMETRIC + '_mobility_weights')
+        if config.weights_file is not None:
+            set_weights(self.weights, load_params(config.weights_file, self.network))
+        else:
+            set_weights(self.weights, self.network.init_params(config.seed))
+        scales = (float(self.thermodynamics.q0), float(initcond.H0), float(initcond.g))
+        self.mobility_operators = {}
+        for k, reaction in enumerate(REACTION_NAMES):
+            factor = MobilityFactor(self.network, k, config.mode, *scales)
+            kernels = PointwiseKernels(factor, N_FEATURES, (), 'mobility_' + reaction)
+            self.mobility_operators[reaction] = operator_factory(kernels, self.point_space)
+
+    # --- network weights ------------------------------------------------------------------
+
+    def get_network_weights(self):
+        """The mobility network's weights (none without a network)."""
+        return [('mobility', self.weights)] if self.network is not None else []
+
+    def get_networks(self):
+        """{'mobility': network} (empty without a network)."""
+        return {'mobility': self.network} if self.network is not None else {}
+
+    def save_weights(self, path):
+        """Save the mobility weights with the network configuration (dimswe.ml.networks.save_params)."""
+        from .ml.networks import save_params
+        from .ml.weights import get_weights
+        save_params(path, self.network, get_weights(self.weights))
+
+    def mobility_factor(self, reaction, xvars, theta, qsat):
+        """The learned factor f_ρ of a reaction's mobility (1 without a network).
+
+        The operands are the pointwise state (q_v, q_c, q_r, θ, h, q_sat, b) with the model's own θ and q_sat (so
+        the same in both thermodynamic forms) and the Hamiltonian's topography b.
+        """
+        if self.network is None:
+            return 1.0
+        h = xvars['h']
+        qv, qc, qr = xvars['Qv'] / h, xvars['Qc'] / h, xvars['Qr'] / h
+        return self.mobility_operators[reaction](qv, qc, qr, theta, h, qsat, self.hamiltonian.bottom_topography,
+                                                 self.weights)
 
     # --- aux variables it reads -----------------------------------------------------------
 
@@ -341,7 +451,7 @@ class ThreeWayMetricBracket(BracketBase):
         for reaction, condensate, rate in self.reactions(xvars, coeff):
             switch = mobility_switch(qv, qsat, condensates[condensate], self.config.switch_scale,
                                      self.config.switch, self.config.switch_relative)
-            mobility = scale * rate * h * switch
+            mobility = scale * rate * h * switch * self.mobility_factor(reaction, xvars, theta, qsat)
             affinity = self.force(xvars, coeff, reaction, condensate, entropy_test)
             fluxes.append((mobility * affinity, reaction, condensate))
         k_r, q_p = self._coefficient('k_r', coeff), self._coefficient('q_p', coeff)

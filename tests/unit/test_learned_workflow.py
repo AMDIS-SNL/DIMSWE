@@ -22,6 +22,7 @@ from workflows.learned import (
     normalize_network_specs,
     parameters_for_case,
     resolve_networks,
+    set_weights_file,
     weight_file_paths,
 )
 from workflows.optimize_params import (
@@ -59,6 +60,48 @@ def test_active_blocks_follow_parameter_vector_order():
     assert active_learned_blocks(parameters) == ["neural_hamiltonian", "neuralthreewayphysics"]
     assert coefficient_sections(parameters) == ["neural_hamiltonian", "hyperviscosity", "neuralthreewayphysics"]
     assert active_learned_blocks({"model": {"hamiltonian": "tswe", "forcing_terms": ["threewayphysics"]}}) == []
+
+
+def mobility_parameters(model_type="metriplectic"):
+    """A cfg with a learned Hamiltonian, threewaymetric with a mobility network and neuralthreewayphysics listed."""
+    return {"model": {"type": model_type, "hamiltonian": "mtswe-nn", "metric_bracket": "threewaymetric",
+                      "forcing_terms": ["hyperviscosity"]},
+            "thermodynamics": {"L": 36773.1},
+            "threewaymetric": {"k_cv": 1.0e-3, "networks": {"mobility": {"mode": "residual"}}}}
+
+
+def test_mobility_network_block_order_and_weights_file():
+    """threewaymetric is learned with networks.mobility: after the Hamiltonian (CF/LP), last on H1."""
+    parameters = mobility_parameters()
+    assert active_learned_blocks(parameters) == ["neural_hamiltonian", "threewaymetric"]
+    assert coefficient_sections(parameters) == ["neural_hamiltonian", "thermodynamics", "threewaymetric",
+                                                "hyperviscosity"]
+    h1 = mobility_parameters("advdens-cf-h1")
+    h1["model"]["hamiltonian"] = "mtswe"
+    h1["model"]["forcing_terms"] = ["hyperviscosity", "neuralthreewayphysics"]
+    assert active_learned_blocks(h1) == ["neuralthreewayphysics", "threewaymetric"]
+    assert coefficient_sections(h1) == ["thermodynamics", "hyperviscosity", "neuralthreewayphysics", "threewaymetric"]
+    # without networks.mobility (or without the bracket) there is no learned mobility
+    parameters["threewaymetric"].pop("networks")
+    assert active_learned_blocks(parameters) == ["neural_hamiltonian"]
+    parameters = mobility_parameters()
+    parameters["model"]["metric_bracket"] = "none"
+    assert "threewaymetric" not in active_learned_blocks(parameters)
+    # the weights file lives in networks.mobility
+    parameters = mobility_parameters()
+    set_weights_file(parameters, "threewaymetric", "w.npz")
+    assert parameters["threewaymetric"]["networks"]["mobility"]["weights_file"] == "w.npz"
+    assert "weights_file" not in parameters["threewaymetric"]
+
+
+def test_mobility_weights_in_validation_cfgs(tmp_path):
+    """parameters_for_case points threewaymetric.networks.mobility at the case's weights."""
+    files = weight_file_paths(tmp_path / "job", ["threewaymetric"])["threewaymetric"]
+    result = {"target": "coeffs",
+              "networks": {"threewaymetric": {"initial_weights_file": files["initial"],
+                                              "optimal_weights_file": files["optimal"]}}}
+    optimal = parameters_for_case(mobility_parameters(), result, "optimal")
+    assert optimal["threewaymetric"]["networks"]["mobility"]["weights_file"] == files["optimal"]
 
 
 def test_model_changes_add_blocks_then_apply_overrides():
@@ -267,7 +310,22 @@ def test_pretraining_spec_and_block_checks(tmp_path):
         load_pretrain_spec(path)
 
 
+@pytest.mark.parametrize("name, learned", [("optimize_threewaymetric.cfg", []),
+                                           ("optimize_nn_mobility.cfg", ["threewaymetric"])])
+def test_threewaymetric_example_specs_against_their_truth(name, learned):
+    """The threewaymetric examples replace threewayphysics by the bracket on the H1 truth; k_cv is a coefficient."""
+    spec = load_spec(EXAMPLES / name)
+    check_spec_against_truth(spec, physics_truth())
+    parameters = apply_model_changes(physics_truth(), spec["model_changes"])
+    assert parameters["model"]["metric_bracket"] == "threewaymetric"
+    assert "threewayphysics" not in parameters["model"]["forcing_terms"]
+    assert active_learned_blocks(parameters) == learned
+    assert list(resolve_networks(spec, parameters)) == learned
+    assert "threewaymetric" in coefficient_sections(parameters)
+
+
 @pytest.mark.parametrize("name", ["truth_nn_hamiltonian.cfg", "optimize_nn_hamiltonian.cfg", "optimize_nn_physics.cfg",
+                                  "optimize_threewaymetric.cfg", "optimize_nn_mobility.cfg",
                                   "pretrain_nn_hamiltonian.cfg", "optimize_nn_hamiltonian_newton_cg.cfg",
                                   "optimize_nn_hamiltonian_trust_constr.cfg"])
 def test_learned_examples_are_valid_yaml(name):

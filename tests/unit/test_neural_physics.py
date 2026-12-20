@@ -6,6 +6,9 @@
     (``newton_iterations: 1``), in a state that switches every branch;
   - a JAX copy of the analytic rates, evaluated by the rates-mode operators, gives the
     ThreeWayPhysics sources too (both brackets), and the same trajectory;
+  - in entropy form (CF, LP) and on H1, the residual mode with a zero last layer gives the
+    ThreeWayPhysics sources too; with random weights the sources conserve water, and on H1 they
+    annihilate the moist-energy direction ``(h/2 + b, −L)``;
   - total water is conserved with random weights, in both modes;
   - one Euler physics step keeps vapour and cloud water nonnegative with large learned rates;
   - coefficients (per mode) and network weights in the parameter vector, and weights files;
@@ -26,7 +29,7 @@ from firedrake import SpatialCoordinate, assemble, cos, pi, sin  # noqa: E402
 from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
 from dimswe.neural_physics import parse_neural_physics_config  # noqa: E402
 from dimswe.physics import ThreeWayPhysics, qsat  # noqa: E402
-from tests.moist_helpers import with_discrete_B_S  # noqa: E402
+from tests.moist_helpers import fill_moist_state, with_discrete_B_S  # noqa: E402
 from tests.gradient_helpers import (  # noqa: E402
     assert_repeatable,
     assert_taylor_convergence,
@@ -42,7 +45,7 @@ needs_learned_components = pytest.mark.skipif(
     bool(_PROBLEMS), reason="learned components unsupported here: "
     + (incompatibility_message(_PROBLEMS) if _PROBLEMS else ""))
 
-BASE_CFGS = {'cf': 'tests/mtswe-cf-physics.cfg', 'lp': 'tests/mtswe-lp-physics.cfg'}
+BASE_CFGS = {'cf': 'tests/mtswe-cf-physics.cfg', 'lp': 'tests/mtswe-lp-physics.cfg', 'h1': 'tests/mtswe-h1.cfg'}
 NAME = 'neuralthreewayphysics'
 
 
@@ -54,16 +57,26 @@ def block(**changes):
     return values
 
 
-def write_cfg(tmp_path, bracket='cf', name=None, **changes):
+def write_cfg(tmp_path, bracket='cf', name=None, thermo_variable=None, **changes):
     """Write tests/mtswe-{cf,lp}-physics.cfg with neuralthreewayphysics in place of threewayphysics.
 
     The threewayphysics block is kept (treat_as_coeffs false), so a ThreeWayPhysics with the same
-    values can be built from the same parameters for comparison.
+    values can be built from the same parameters for comparison. bracket 'h1' takes tests/mtswe-h1.cfg
+    (lump_mass) and appends neuralthreewayphysics to its forcing terms and LieSplit stages.
     """
     with open(BASE_CFGS[bracket]) as handle:
         parameters = yaml.safe_load(handle)
-    parameters['model']['forcing_terms'] = [NAME]
-    parameters['timestepping']['termlist'] = [['model'], [NAME]]
+    if bracket == 'h1':
+        parameters['model']['forcing_terms'] = list(parameters['model']['forcing_terms']) + [NAME]
+        stepping = parameters['timestepping']
+        stepping['termlist'] = list(stepping['termlist']) + [[NAME]]
+        stepping['timestepper_list'] = list(stepping['timestepper_list']) + ['Euler']
+        stepping['subcycle_list'] = list(stepping['subcycle_list']) + [1]
+    else:
+        parameters['model']['forcing_terms'] = [NAME]
+        parameters['timestepping']['termlist'] = [['model'], [NAME]]
+    if thermo_variable is not None:
+        parameters['model']['thermo_variable'] = thermo_variable
     parameters[NAME] = block(**changes)
     path = tmp_path / (name or f"neural-physics-{bracket}.cfg")
     path.write_text(yaml.safe_dump(parameters), encoding="utf-8")
@@ -150,6 +163,62 @@ def test_residual_starts_at_analytic_physics(tmp_path, bracket):
     scale = np.max(np.abs(analytic_sources))
     assert scale > 0
     assert np.allclose(learned_sources, analytic_sources, rtol=0, atol=1e-12 * scale)
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket, form", [("cf", "Eta"), ("lp", "Eta"), ("h1", "S")])
+def test_residual_starts_at_analytic_physics_in_entropy_form_and_on_h1(tmp_path, bracket, form):
+    """Zero last layer: the sources equal ThreeWayPhysics' (one Newton step), in entropy form and on H1."""
+    thermo = 'entropy' if form == 'Eta' else None
+    setup = build_model(write_cfg(tmp_path, bracket, thermo_variable=thermo, treat_as_coeffs=False))
+    model = setup.model
+    learned = physics_term(model)
+    analytic = analytic_physics(setup)
+    x, x_sub, x_split = model.get_x_var('physics_state')
+    fill_moist_state(model, x_sub, form)
+    _, xhats = model.get_x_test_vars()
+    learned_sources = flat(assemble(learned.rhs(x_split, setup.t0, None, xhats)))
+    analytic_sources = flat(assemble(analytic.rhs(x_split, setup.t0, None, xhats)))
+    scale = np.max(np.abs(analytic_sources))
+    assert scale > 0
+    assert np.allclose(learned_sources, analytic_sources, rtol=0, atol=1e-11 * scale)
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket, form", [("cf", "Eta"), ("h1", "S")])
+def test_random_weights_conserve_water_and_h1_moist_energy(tmp_path, bracket, form):
+    """Random weights: the assembled sources annihilate water, and on H1 the moist-energy direction.
+
+    On H1 (buoyancy form, lump_mass: the GLL physics measure) the energy direction is (h/2 + b interpolated
+    into the CG S space, −L), exact on the physics measure. In entropy form the energy is conserved by the
+    step (the Eta source is the increment of η over a step that conserves ϖθ − L q_v), not by the linearized
+    pairing, so only water is checked here.
+    """
+    from firedrake import Function
+
+    from tests.moist_helpers import direction
+
+    thermo = 'entropy' if form == 'Eta' else None
+    setup = build_model(write_cfg(tmp_path, bracket, thermo_variable=thermo, treat_as_coeffs=False))
+    model = setup.model
+    physics = physics_term(model)
+    randomize_weights(physics, seed=5)
+    x, x_sub, x_split = model.get_x_var('physics_state')
+    fill_moist_state(model, x_sub, form)
+    _, xhats = model.get_x_test_vars()
+    rhs = flat(assemble(physics.rhs(x_split, setup.t0, None, xhats)))
+    directions = {'water': direction(model, {'Qv': 1.0, 'Qc': 1.0, 'Qr': 1.0})}
+    if form == 'S':
+        B_S = Function(x_sub['S'].function_space())
+        B_S.interpolate(x_sub['h'] / 2. + model.dynamics.hamiltonian.bottom_topography)
+        directions['energy'] = direction(model, {'S': B_S, 'Qv': -model.dynamics.thermodynamics.latent_energy()})
+    for name, f in directions.items():
+        f = flat(f)
+        scale = float(np.sum(np.abs(rhs * f)))
+        assert scale > 0, name
+        assert abs(float(rhs @ f)) <= 1e-11 * scale, (name, float(rhs @ f), scale)
 
 
 def analytic_physics(setup):

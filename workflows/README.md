@@ -690,7 +690,8 @@ Run `plot_validation.sh` on one process; it reads whole checkpoints.
 Models with learned components (`dimswe.ml`, Firedrake main with JAX only) are trained with the same workflow and the `coeffs` target. The learned components are:
 
 - `neural_hamiltonian`: a learned internal or potential energy, selected by `model.hamiltonian: tswe-nn` or `mtswe-nn`;
-- `neuralthreewayphysics`: learned condensation, evaporation and autoconversion rates, listed in `model.forcing_terms`.
+- `neuralthreewayphysics`: learned condensation, evaporation and autoconversion rates, listed in `model.forcing_terms`;
+- `threewaymetric`: learned mobilities of the metriplectic phase change, active with `model.metric_bracket: threewaymetric` and a `threewaymetric.networks.mobility` entry. Its weights file is `threewaymetric.networks.mobility.weights_file`; the workflow sets it there. It is not pretrained: the residual mode starts at the analytic bracket.
 
 Their parameter vector is the named coefficients followed by the network weights. Two spec sections describe them:
 
@@ -714,7 +715,7 @@ optimizer:
 Outputs, in addition to the usual ones:
 
 - `weights/initial__<block>.npz` and `weights/optimal__<block>.npz`: the weights, saved with the network configuration.
-- `initial_guess.cfg` and `optimal.cfg` set `<block>.weights_file` to them.
+- `initial_guess.cfg` and `optimal.cfg` set `<block>.weights_file` to them (`threewaymetric.networks.mobility.weights_file` for the mobility).
 - `result.yaml`:
   - a `networks` section per block with the number of weights, whether they were trained, the files, and the norms of the weights and of their change;
   - `model_changes`;
@@ -739,6 +740,13 @@ bash workflows/run_pipeline.sh 4 workflows/examples/truth_nn_hamiltonian.cfg wor
 
 ```bash
 bash workflows/run_pipeline.sh 4 workflows/examples/truth_coeff_sweep.cfg workflows/examples/optimize_nn_physics.cfg
+```
+
+*Learned mobilities.* The same truth sweep, fitted by the metriplectic phase change in two steps. `examples/optimize_threewaymetric.cfg` replaces `threewayphysics` by `threewaymetric` (finite rate, analytic mobility) and trains `thermodynamics.L` and the condensation rate `threewaymetric.k_cv`. `examples/optimize_nn_mobility.cfg` then adds a residual mobility network (`threewaymetric.networks.mobility`), with `k_cv` fixed at step 1's optimum (edit it in `model_changes`). Energy, water and the second law hold for any weights:
+
+```bash
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_coeff_sweep.cfg workflows/examples/optimize_threewaymetric.cfg
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_coeff_sweep.cfg workflows/examples/optimize_nn_mobility.cfg
 ```
 
 **Offline pretraining.** `pretrain_nn.py` fits a fully learned component to the analytic model it replaces, pointwise at the quadrature points of truth states. This gives a warm start before the PDE-constrained optimization:

@@ -93,6 +93,7 @@ built without them); see :doc:`../theory/neural_operators` for the design.
    dimswe.ml.pointwise_operator
    dimswe.ml.operator_cache
    dimswe.ml.energies
+   dimswe.ml.mobilities
    dimswe.ml.rates
 
 Time stepping

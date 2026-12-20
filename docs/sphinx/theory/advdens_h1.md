@@ -138,8 +138,12 @@ threewaymetric`) is the bracket of {ref}`metri-threewaymetric` as a forcing term
 the entropy derivatives $\mathtt{dSdS} = P(\eta_\theta)$ (CG, the $S$ space) and $\mathtt{dSdQv} = P(\eta_{q_v})$
 (DG1, the $Q_v$ space) as aux variables. So, as on CF/LP, the energy is conserved to round-off (with or without
 `lump_mass`), water too, and the entropy production is $\sum_\rho\int\Lambda_\rho A_\rho^2 \ge 0$; its tendencies
-touch only $S$, $Q_v$, $Q_c$, $Q_r$. `neuralthreewayphysics` is the same with learned rates
-(see {ref}`metri-learned-physics`).
+touch only $S$, $Q_v$, $Q_c$, $Q_r$. A learned mobility (`threewaymetric.networks.mobility`,
+{ref}`metri-learned-mobility`) keeps all of this for any weights.
+
+**Learned moist physics** (`neuralthreewayphysics`) is `threewayphysics` with learned rates
+(see {ref}`metri-learned-physics`); on H1 it uses the same pointwise $B_S$ and measure, so it conserves water and
+the moist energy for any weights too.
 
 (h1-time)=
 ## Time integration

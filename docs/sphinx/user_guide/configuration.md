@@ -401,7 +401,22 @@ projected derivatives as the dynamics, next to `total_entropy`. Unknown keys are
 | `quadrature_degree` | int | $2r+2$ | Degree of the single quadrature rule of all terms (ignored with `lump_mass: true`). |
 | `treat_as_coeffs` | bool | `false` | `k_cv`, `k_rv`, `k_r` and `q_p` (or the subset `coeffs`) are model coefficients, bounds $[0, \infty)$. |
 | `coeffs` | list | all | The optimizable subset. |
-| `networks` | mapping | none | Learned mobilities (not available yet). |
+| `networks` | mapping | none | `{mobility: {...}}`: a learned mobility factor (below); without it the mobilities are analytic. |
+
+`networks.mobility` multiplies each reaction's mobility by a positive learned factor,
+$\Lambda_\rho = \bar\Lambda k_\rho h\, m_\rho f_\rho$ (see {ref}`metri-learned-mobility`). Since $f_\rho > 0$ and
+the force is unchanged, the energy, water and the second law hold for any weights. One network with two outputs
+($f_{cv}$, $f_{rv}$) takes the pointwise state; its weights are trained with the coefficients, as the other learned
+components ({doc}`workflows`: the learned block is `threewaymetric`). The factors are evaluated on the bracket's
+quadrature points, which become its measure. Needs Firedrake main with JAX ({doc}`../install_firedrake_main`).
+
+| `networks.mobility` key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `mode` | string | `residual` | `residual`: $f = \exp(\mathrm{NN}_\theta)$ with a zero last layer, starting exactly at the analytic bracket. `rates`: $f = \mathrm{softplus}(\mathrm{NN}_\theta)$. |
+| `hidden` | list of ints | `[16, 16]` | Hidden-layer widths. |
+| `activation` | string | `tanh` | Activation (`tanh`, `softplus`, `swish`, `sigmoid`). |
+| `seed` | int | `0` | Seed of the weight initialization. |
+| `weights_file` | string | none | `.npz` weights saved by the bracket's `save_weights` (or `save_params`); must match the network configuration. |
 
 (cfg-threewayphysics)=
 ## `threewayphysics`
@@ -433,8 +448,10 @@ keys are rejected; the former keys `L`, `gamma_r` and `qprecip` stop with their 
 
 Needed when `model.forcing_terms` contains `neuralthreewayphysics`: the moist physics of
 {ref}`cfg-threewayphysics` with learned condensation, evaporation and autoconversion rates (see
-{ref}`metri-learned-physics`). List it in place of `threewayphysics` (also in `timestepping.termlist`). Learned
-components need Firedrake main with JAX ({doc}`../install_firedrake_main`). Unknown keys are rejected.
+{ref}`metri-learned-physics`). List it in place of `threewayphysics` (also in `timestepping.termlist`). It works in
+both thermodynamic forms on CF/LP (in entropy form the `Eta` source is the entropy change of the step, as in
+`threewayphysics`) and on H1. Learned components need Firedrake main with JAX ({doc}`../install_firedrake_main`).
+Unknown keys are rejected.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |

@@ -3,7 +3,10 @@
 A learned component is a cfg block whose model part has network weights:
 
 - ``neural_hamiltonian``: active when ``model.hamiltonian`` is ``tswe-nn`` or ``mtswe-nn``;
-- ``neuralthreewayphysics``: active when it is listed in ``model.forcing_terms``.
+- ``neuralthreewayphysics``: active when it is listed in ``model.forcing_terms``;
+- ``threewaymetric``: the learned mobility of the metric bracket, active with ``model.metric_bracket:
+  threewaymetric`` and a ``threewaymetric.networks.mobility`` entry (its weights file is
+  ``threewaymetric.networks.mobility.weights_file``).
 
 The optimization spec describes the model being trained relative to the truth cfg, and the
 networks to train:
@@ -36,7 +39,8 @@ from workflows.common import check_paths_exist, set_by_dotted_path
 
 HAMILTONIAN_BLOCK = "neural_hamiltonian"
 PHYSICS_BLOCK = "neuralthreewayphysics"
-LEARNED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK)
+METRIC_BLOCK = "threewaymetric"
+LEARNED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, METRIC_BLOCK)
 LEARNED_HAMILTONIAN_SUFFIX = "-nn"
 
 
@@ -47,15 +51,40 @@ LEARNED_HAMILTONIAN_SUFFIX = "-nn"
 def active_learned_blocks(parameters: dict[str, Any]) -> list[str]:
     """Return the learned blocks a cfg activates, in parameter-vector order.
 
-    The model orders its parameter owners as the Hamiltonian, then the forcing terms in
-    model.forcing_terms order, and the network weights follow that order.
+    The model orders its parameter owners as the Hamiltonian, the metric brackets (CF, LP), then the forcing
+    terms in model.forcing_terms order; on H1 threewaymetric is a forcing term after the listed ones. The network
+    weights follow that order.
     """
     model = parameters.get("model", {})
     blocks = []
     if str(model.get("hamiltonian", "")).endswith(LEARNED_HAMILTONIAN_SUFFIX):
         blocks.append(HAMILTONIAN_BLOCK)
+    mobility = has_mobility_network(parameters)
+    if mobility and model.get("type") != "advdens-cf-h1":
+        blocks.append(METRIC_BLOCK)
     blocks += [term for term in model.get("forcing_terms", []) or [] if term == PHYSICS_BLOCK]
+    if mobility and model.get("type") == "advdens-cf-h1":
+        blocks.append(METRIC_BLOCK)
     return blocks
+
+
+def has_mobility_network(parameters: dict[str, Any]) -> bool:
+    """True when the cfg uses threewaymetric with a learned mobility (threewaymetric.networks.mobility)."""
+    if (parameters.get("model", {}).get("metric_bracket") or "none") != METRIC_BLOCK:
+        return False
+    return bool(((parameters.get(METRIC_BLOCK) or {}).get("networks") or {}).get("mobility"))
+
+
+def network_settings(parameters: dict[str, Any], block: str) -> dict[str, Any]:
+    """The cfg mapping that holds a learned block's network settings (and its weights_file)."""
+    if block == METRIC_BLOCK:
+        return parameters[METRIC_BLOCK]["networks"]["mobility"]
+    return parameters[block]
+
+
+def set_weights_file(parameters: dict[str, Any], block: str, path: str) -> None:
+    """Point a learned block at a weights file (threewaymetric: its networks.mobility entry)."""
+    network_settings(parameters, block)["weights_file"] = path
 
 
 def coefficient_sections(parameters: dict[str, Any]) -> list[str]:
@@ -64,12 +93,16 @@ def coefficient_sections(parameters: dict[str, Any]) -> list[str]:
     These are the active forcing terms, the ``thermodynamics`` block of the thermal shallow-water models
     (its latent energy ``L`` and exponent ``alpha``), the active metric bracket (``threewaymetric``) and, with a
     learned Hamiltonian, its block. The order is the dynamics' coefficient order: Hamiltonian, thermodynamics,
-    metric bracket, forcing terms.
+    metric bracket, forcing terms (on H1, advdens-cf-h1, the metric bracket is a forcing term after the listed ones).
     """
-    sections = list(parameters.get("model", {}).get("forcing_terms", []) or [])
-    metric_bracket = parameters.get("model", {}).get("metric_bracket") or "none"
+    model = parameters.get("model", {})
+    sections = list(model.get("forcing_terms", []) or [])
+    metric_bracket = model.get("metric_bracket") or "none"
     if metric_bracket != "none" and metric_bracket in parameters:
-        sections.insert(0, metric_bracket)
+        if model.get("type") == "advdens-cf-h1":
+            sections.append(metric_bracket)
+        else:
+            sections.insert(0, metric_bracket)
     hamiltonian = str(parameters.get("model", {}).get("hamiltonian", ""))
     if hamiltonian.split("-")[0] in ("tswe", "mtswe") and "thermodynamics" in parameters:
         sections.insert(0, "thermodynamics")
@@ -195,7 +228,7 @@ def parameters_for_case(truth_parameters: dict[str, Any], result: dict[str, Any]
     parameters = apply_model_changes(truth_parameters, result.get("model_changes"))
     key = "optimal_weights_file" if case == "optimal" else "initial_weights_file"
     for block, entry in (result.get("networks") or {}).items():
-        parameters[block]["weights_file"] = entry[key]
+        set_weights_file(parameters, block, entry[key])
     return parameters
 
 
@@ -226,6 +259,14 @@ def block_network(parameters: dict[str, Any], block: str) -> tuple[Any, Any]:
 
         config = parse_neural_physics_config(parameters)
         return physics_network(config.mode, hidden=config.hidden, activation=config.activation), config
+    if block == METRIC_BLOCK:
+        from dimswe.metric_brackets import parse_threewaymetric_config
+        from dimswe.ml.mobilities import mobility_network
+
+        config = parse_threewaymetric_config(parameters).mobility
+        if config is None:
+            raise ValueError("threewaymetric has no learned mobility (threewaymetric.networks.mobility)")
+        return mobility_network(config.mode, hidden=config.hidden, activation=config.activation), config
     raise ValueError(f"{block!r} is not a learned component; use one of {list(LEARNED_BLOCKS)}")
 
 def network_layout(model: Any) -> list[dict[str, Any]]:

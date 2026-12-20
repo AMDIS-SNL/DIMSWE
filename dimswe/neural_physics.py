@@ -23,7 +23,9 @@ Then, in UFL and outside the network:
   (the point space's). So water and the moist energy are conserved by each physics step for any network.
   The second law is not guaranteed: only ``threewaymetric`` (plan section 6) has it by construction.
 
-Buoyancy form only for now (plan phase 5 adds the entropy form).
+Both thermodynamic forms (CF, LP): in entropy form (``model.thermo_variable: entropy``) θ is computed from
+``Eta`` and the ``Eta`` source is the entropy change of the step, ``h [η(θ + dθ, q_v + dq_v) − η(θ, q_v)]/dt``, as in
+``threewayphysics``. On H1 (buoyancy form) the point space is built on the H1 spaces.
 
 Configuration parsing has no JAX dependency; building the term needs Firedrake main
 (dimswe.ml.compat), and fails with IncompatibleFiredrakeError elsewhere.
@@ -153,8 +155,6 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
     def __init__(self, parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None,
                  derivatives='projected'):
         """Parse the block, then (with spaces) build the network, weights, point space and operators."""
-        if getattr(vars, 'entropy_name', 'S') != 'S':
-            raise ValueError(BLOCK_NAME + " supports model.thermo_variable: buoyancy only for now")
         ThreeWayPhysics.__init__(self, parameters, vars, None, initcond, hamiltonian=hamiltonian,
                                  thermodynamics=thermodynamics, derivatives=derivatives)
         self.spaces = spaces
@@ -275,14 +275,20 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
     def rhs(self, xvars, t, coeff, xhats):
         """The moist-physics sources with the learned rates.
 
-        Sv = E - C, Sc = C - E - A, Sr = A and the S source h (L/B_S)(E - C), as one integrand on the
-        point-space measure (negated, as in ThreeWayPhysics).
+        Sv = E - C, Sc = C - E - A, Sr = A and the S source h (L/B_S)(E - C), or in entropy form the Eta source
+        h [η(θ + dt (L/ϖ) Sv, q_v + dt Sv) − η(θ, q_v)]/dt, as one integrand on the point-space measure (negated,
+        as in ThreeWayPhysics).
         """
         h = xvars['h']
         C, E, A, heating = self.rates(xvars, coeff)
         Sv = E - C
         Sr = A
         Sc = C - E - A
+        # the increment of one step, dq_v = dt Sv and dθ = dt (L/ϖ) Sv, as ThreeWayPhysics turns it into the S or
+        # Eta source
+        entropy, _, _, theta, qv, _, _ = self.thermo_state(xvars, coeff)
+        thermo = self.thermo_source(xvars, coeff, self.dt * heating * Sv, self.dt * Sv, entropy, h, theta,
+                                    qv) / self.dt
         integrand = (inner(xhats['Qv'], h * Sv) + inner(xhats['Qr'], h * Sr) + inner(xhats['Qc'], h * Sc)
-                     + inner(xhats['S'], h * heating * Sv))
+                     + inner(xhats[self.thermo_variable], thermo))
         return -integrand * self.physics_dx

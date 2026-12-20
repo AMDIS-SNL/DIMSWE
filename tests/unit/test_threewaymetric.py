@@ -248,7 +248,7 @@ def test_threewaymetric_on_h1_is_a_forcing_term_with_its_entropy_aux():
 
 
 @pytest.mark.parametrize('block, match', [({'tau_cv': 600.0}, 'unknown'), ({'k_cv': -1.0}, '>= 0'),
-                                          ({'switch': 'step'}, 'switch'), ({'networks': {'mobility': {}}}, 'phase 5'),
+                                          ({'switch': 'step'}, 'switch'), ({'networks': {'mobility': {'mode': 'x'}}}, 'residual or rates'),
                                           ({'coeffs': ['L']}, 'coeffs')])
 def test_config_errors(block, match):
     """Invalid threewaymetric blocks are rejected."""

@@ -10,7 +10,9 @@ DIMSWE can replace two parts of the thermal shallow water models by neural netwo
   the {ref}`cfg-neural-hamiltonian` block; see {ref}`metri-learned-hamiltonians`);
 - the **condensation, evaporation and autoconversion rates** of the moist physics (the
   `neuralthreewayphysics` forcing term, the {ref}`cfg-neuralthreewayphysics` block; see
-  {ref}`metri-learned-physics`).
+  {ref}`metri-learned-physics`);
+- the **mobilities** of the metriplectic phase change (`threewaymetric.networks.mobility`, the
+  {ref}`cfg-threewaymetric` block; see {ref}`metri-learned-mobility`).
 
 The network weights are model parameters with discrete-adjoint gradients and Hessian-vector products, so
 they are trained with the same optimization stack and workflow as the scalar coefficients
@@ -222,7 +224,8 @@ $$
 as one integrand on one measure (the point space's). So $S_v + S_c + S_r = 0$ at every quadrature point,
 and testing the three water equations with the constant function gives a zero total source: total water
 $\int (Q_v + Q_c + Q_r)\,\mathrm{d}x$ is conserved discretely, by any network. The caps
-$C \le \max(0, q_v/\Delta t)$, $E \le q_c/\Delta t$ and $A \le \max(0, q_c/\Delta t - E)$, applied in UFL after
+$C \le \max(0, q_v/\Delta t)$, $E \le C + q_c/\Delta t$ and $A \le \max(0, q_c^+/\Delta t)$ with
+$q_c^+ = q_c + \Delta t(C - E)$, applied in UFL after
 the network, keep $q_v$ and $q_c$ nonnegative over one Euler step of length $\Delta t$.
 
 (nn-architectures)=
@@ -265,6 +268,19 @@ correction rather than the thermodynamics. Each rate is its own scalar operator.
 | `rates` | $r_0\,\mathrm{softplus}(N_k)$, with $r_0$ = `rate_scale` | none (`thermodynamics.L` is its own block) | a random positive rate (or pretrained weights) |
 
 Both modes give nonnegative rates before the caps.
+
+(nn-mobility-architectures)=
+### Learned mobilities
+
+{py:class}`~dimswe.ml.mobilities.MobilityFactor`: one MLP with two outputs $N_{cv}, N_{rv}$ of the features
+$(h/H_0 - 1, \theta/g - 1, q_v/q_0, q_c/q_0, q_r/q_0, (q_\text{sat} - q_v)/q_0, b/H_0)$, with the model's $\theta$ and
+$q_\text{sat}$ (so the same features in buoyancy and entropy form). Each factor is its own scalar operator and
+multiplies the analytic mobility of the metric bracket; positivity of the factor is all the structure needs.
+
+| `mode` | factor | starts at |
+| --- | --- | --- |
+| `residual` (default) | $\exp(N_\rho)$, zero last layer | the analytic bracket |
+| `rates` | $\mathrm{softplus}(N_\rho)$ | a random positive factor (or a weights file) |
 
 (nn-training)=
 ## Training and verification

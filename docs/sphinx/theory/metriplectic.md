@@ -528,6 +528,20 @@ bracket relaxes to the saturation adjustment of `threewayphysics`, its fast-rela
 `entropy_production` is $\sum_\rho\int\Lambda_\rho A_\rho^2$ at each statistics step, with the derivatives projected
 as in the dynamics. On the H1 model the same bracket is a forcing term, see {doc}`advdens_h1`.
 
+(metri-learned-mobility)=
+### Learned mobilities
+
+With `threewaymetric.networks.mobility` ({ref}`cfg-threewaymetric`) the mobility of each reaction gets a positive
+learned factor, $\Lambda_\rho = \bar\Lambda k_\rho h\, m_\rho\, f_\rho(z)$, from one network
+({py:class}`~dimswe.ml.mobilities.MobilityFactor`) of the pointwise state
+$z = (q_v, q_c, q_r, \theta, h, q_\mathrm{sat}, b)$. Only the rate at which each reaction relaxes is learned: the force
+$X_\rho$, and with it the energy and water directions, are unchanged, and $\Lambda_\rho \ge 0$. So the learned
+bracket still has $(\mathcal H, \cdot) = 0$, conserves water and produces entropy $\sum_\rho\int\Lambda_\rho A_\rho^2 \ge 0$
+to round-off, for any weights; the switch $m_\rho$ still stops evaporation with the condensate. `mode: residual`
+($f = \exp N$, zero last layer) starts at the analytic bracket. This is the metriplectic counterpart of
+{ref}`metri-learned-physics`, which learns the rates of the fast limit and keeps energy and water but not the
+second law.
+
 (metri-forcing)=
 ## Forcing terms
 
@@ -551,8 +565,9 @@ $C$, evaporation $E$ and autoconversion $A$, from the features $q_v, q_c, q_r, s
 With `mode: residual`, they are the analytic rates of one Newton step times $\exp(N_k)$ (a zero-initialized last
 layer starts at the analytic physics); with `mode: rates`, they are $r_0\,\mathrm{softplus}(N_k)$. In both modes
 the caps $C \le \max(0, q_v/\Delta t)$, $E \le C + q_c/\Delta t$ and $A \le q_c^+/\Delta t$, with
-$q_c^+ = q_c + \Delta t(C - E)$, keep $q_v, q_c \ge 0$; the heating is $L/B_S\,(E - C)$, so water and the moist
-energy are conserved for any network. The second law is not guaranteed by learned rates. The sources
+$q_c^+ = q_c + \Delta t(C - E)$, keep $q_v, q_c \ge 0$; the heating is $L/B_S\,(E - C)$ (in entropy form the
+`Eta` source is the entropy change of the step $\Delta q_v = \Delta t(E - C)$, $\Delta\theta = L/B_S\,\Delta q_v$, as in
+`threewayphysics`), so water and the moist energy are conserved for any network. The second law is not guaranteed by learned rates. The sources
 $S_v = E - C$, $S_c = C - E - A$, $S_r = A$ and the $S$ source are one integrand on one quadrature rule, so
 total water is conserved discretely.
 See {doc}`neural_operators` for the rate networks and how they are differentiated.
