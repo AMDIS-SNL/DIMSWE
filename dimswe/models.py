@@ -14,7 +14,9 @@ base class, and two concrete subclasses:
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
 from .hamiltonians import ThermalShallowWaterEntropy_Hamiltonian_CF, ThermalShallowWaterEntropy_Hamiltonian_LP
 from .moist_thermodynamics import ModelThermodynamics, thermo_variable_name
-from .neural_hamiltonians import NeuralThermalShallowWater_Hamiltonian_CF, NeuralThermalShallowWater_Hamiltonian_LP
+from .neural_hamiltonians import (NeuralThermalShallowWater_Hamiltonian_CF, NeuralThermalShallowWater_Hamiltonian_LP,
+                                  NeuralThermalShallowWaterEntropy_Hamiltonian_CF,
+                                  NeuralThermalShallowWaterEntropy_Hamiltonian_LP)
 from .neural_physics import NeuralThreeWayPhysics
 from .variables import ThermalShallowWaterVariables_CF_H1, MoistThermalShallowWaterVariables_CF_H1
 from .variables import ThermalShallowWaterVariables_CF, MoistThermalShallowWaterVariables_CF
@@ -87,13 +89,14 @@ def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, 
         learned: build ``NeuralThermalShallowWater_Hamiltonian_CF`` or ``_LP`` instead of the analytic class.
         thermodynamics: the model's ModelThermodynamics (latent energy; entropy form), or None.
 
-    Raises:
-        ValueError: a learned Hamiltonian in entropy form (not available yet: plan phase 6a).
+    In entropy form a learned Hamiltonian (``NeuralThermalShallowWaterEntropy_Hamiltonian_CF``/``_LP``) learns the
+    thermodynamic energy ``ϖ h ϑ`` (energy parts ``equation_of_state`` and ``potential``, plan section 8.1).
     """
     entropy_form = getattr(vars, 'entropy_name', 'S') == 'Eta'
     if learned and entropy_form:
-        raise ValueError("learned Hamiltonians (" + parameters['model']['hamiltonian'] + ") are only available "
-                         "with model.thermo_variable: buoyancy for now")
+        cls = (NeuralThermalShallowWaterEntropy_Hamiltonian_CF if form == 'cf'
+               else NeuralThermalShallowWaterEntropy_Hamiltonian_LP)
+        return cls(vars, spaces, parameters, initcond, thermodynamics)
     if entropy_form:
         cls = ThermalShallowWaterEntropy_Hamiltonian_CF if form == 'cf' else ThermalShallowWaterEntropy_Hamiltonian_LP
         return cls(vars, spaces, thermodynamics)

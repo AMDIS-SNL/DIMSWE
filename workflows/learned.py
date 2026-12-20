@@ -250,6 +250,14 @@ def block_network(parameters: dict[str, Any], block: str) -> tuple[Any, Any]:
         from dimswe.neural_hamiltonians import parse_neural_hamiltonian_config
 
         config = parse_neural_hamiltonian_config(parameters, SimpleNamespace(H0=1.0, g=1.0))
+        if config.entropy_form:
+            from dimswe.ml.energies import entropy_energy_network
+
+            moist = str(parameters.get("model", {}).get("hamiltonian", "")).startswith("mtswe")
+            network, _ = entropy_energy_network(config.architecture, config.energy_part, moist,
+                                                with_topography=config.learns_topography, hidden=config.hidden,
+                                                activation=config.activation, feature_scale=config.feature_scale)
+            return network, config
         network, _ = energy_network(config.architecture, config.learns_topography, hidden=config.hidden,
                                     activation=config.activation, feature_scale=config.feature_scale)
         return network, config

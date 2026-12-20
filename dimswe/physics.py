@@ -168,6 +168,12 @@ class ThreeWayPhysics(ForcingBase):
         self.hamiltonian = hamiltonian
         self.thermodynamics = thermodynamics
         self.thermo_variable = getattr(vars, 'entropy_name', 'S')
+        if self.thermo_variable == 'Eta' and getattr(getattr(hamiltonian, 'config', None), 'entropy_form', False):
+            # the fast-limit step converts with the analytic equation of state and ϖ = h/2 + b; a learned
+            # entropy-form energy has its own T and μ_v, so this step would not conserve the model's energy
+            raise ValueError(self.name + " uses the analytic equation of state, which a learned entropy-form "
+                             "Hamiltonian replaces; use model.metric_bracket: threewaymetric, which relaxes to the learned "
+                             "saturation through B_Eta and B_Qv, or model.thermo_variable: buoyancy")
         self.derivatives = derivatives
         self.dt = parameters['timestepping']['dt']
         self.newton_iterations = self.config.newton_iterations

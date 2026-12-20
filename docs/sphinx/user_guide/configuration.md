@@ -471,11 +471,12 @@ Unknown keys are rejected.
 Needed when `model.hamiltonian` is `tswe-nn` or `mtswe-nn` (a learned potential or internal energy, see
 {ref}`metri-learned-hamiltonians`). Learned components need Firedrake main with JAX
 ({doc}`../install_firedrake_main`); other installs raise `IncompatibleFiredrakeError` when the model is
-built. Unknown keys are rejected: the network only sees $h$ and $S$ (and $b$ for `potential`).
+built. Unknown keys are rejected: the network only sees $h$ and $S$ (and $b$ for `potential`) in buoyancy form,
+and the specific entropy and vapour (and $h$, $b$ for `potential`) in entropy form; never the velocity.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `energy_part` | string | `internal` | `internal`: learn $\tfrac12 hS$ (keeps $S b$ analytic). `potential`: learn $\tfrac12 hS + S b$, with $b$ as an input. |
+| `energy_part` | string | `internal` (buoyancy form), `equation_of_state` (entropy form) | Buoyancy form (CF, LP, H1): `internal` learns $\tfrac12 hS$ (keeps $S b$ analytic); `potential` learns $\tfrac12 hS + S b$, with $b$ as an input. Entropy form (`model.thermo_variable: entropy`, CF and LP): `equation_of_state` learns the buoyancy $\vartheta(\eta, q_v)$ in $\varpi h \vartheta$ (Ripa's structure kept; `icnn` is convex in $\eta$); `potential` learns the whole $\varpi h\vartheta(h, \eta, q_v; b)$. `internal` is rejected in entropy form and `equation_of_state` in buoyancy form. See {ref}`metri-learned-entropy`. |
 | `architecture` | string | `residual` | `residual`: analytic term $+ \varepsilon\,\mathrm{NN}_\theta$, starting exactly at the analytic model. `mlp`: the whole learned term is an MLP. `icnn`: an input-convex network, convex in $(h, S)$. |
 | `hidden` | list of ints | `[32, 32]` | Hidden-layer widths. |
 | `activation` | string | `tanh` | MLP activation (`tanh`, `softplus`, `swish`, `sigmoid`); the ICNN uses softplus. |
@@ -485,7 +486,9 @@ built. Unknown keys are rejected: the network only sees $h$ and $S$ (and $b$ for
 | `weights_file` | string | none | `.npz` weights saved by `save_params` (or the Hamiltonian's `save_weights`); must match the network configuration. |
 | `quadrature_degree` | int | $2r+2$ | Degree of the quadrature points the network is evaluated at. Ignored with `lump_mass: true` (the GLL points are used). |
 | `reference_depth`, `reference_buoyancy` | float | the initial condition's `H0`, `g` | Scales $H_0$, $g$ of the features ($h/H_0$, $S/(g h)$; the ICNN uses $S/(g H_0)$, $b/H_0$) and of the energy ($g H_0^2$). Needed when the initial condition does not define them. |
-| `feature_scale` | float | `0.1` | Spread of the normalized features around 1. |
+| `feature_scale` | float | `0.1` | Spread of the normalized features around their centres. |
+| `reference_entropy` | float | $c\,g/\alpha$ (DIMSWE entropy), $c$ (ideal gas) | Entropy form: the scale $\eta_s$ of the entropy feature $\eta/\eta_s$. |
+| `reference_moisture` | float | the initial condition's `q0` | Entropy form, moist: the scale of the vapour feature $q_v/q_0$. |
 
 (cfg-elliptic)=
 ## `elliptic`

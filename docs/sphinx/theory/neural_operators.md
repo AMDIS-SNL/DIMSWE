@@ -254,6 +254,13 @@ inputs for any value of the others. Its features are affine in $(h, S)$, so the 
 $(h, S)$ and its Hessian is positive semidefinite, as a hyperbolic linearization needs. The topography $b$ is a non-convex conditioning input. A zero-output start is not possible with
 positive weights, so `mlp` and `icnn` are meant to start from pretrained weights (`workflows/pretrain_nn.py`).
 
+In entropy form ({ref}`metri-learned-entropy`) {py:class}`~dimswe.ml.energies.LearnedEntropyEnergyDensity` takes the
+raw operands $(h, \mathrm{Eta}[, Q_v][, b])$ and computes its features itself, so $B_h$, $B_\mathrm{Eta}$ and $B_{Q_v}$
+are its derivatives with respect to the first operands. `equation_of_state` is $\varpi h\,g\,\mathrm{NN}(\eta/\eta_s,
+q_v/q_0)$ (an `icnn` is convex in $\eta$); `potential` is $g H_0^2\,\mathrm{NN}$ of $(h/H_0, \eta/\eta_s, q_v/q_0, b/H_0)$,
+or of the affine features $(h/H_0, \mathrm{Eta}/(\eta_s H_0), Q_v/(q_0 H_0), b/H_0)$ for an `icnn` convex in the
+densities.
+
 (nn-rate-architectures)=
 ### Learned rates
 

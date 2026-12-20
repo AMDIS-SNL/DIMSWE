@@ -235,9 +235,35 @@ zero-initialized last layer, so the model starts exactly at the analytic one. Th
 only, so $F = h v$ (CF) and $u = m/h$ (LP) stay analytic. The learned terms of $B_h$ and $B_S$ are projected
 with the same measure $\mathrm{d}x_P$ as the energy, so the projected $B$ is the exact discrete variational
 derivative of the discrete $H$, and the Poisson bracket conserves the learned energy as it does the analytic
-one. These Hamiltonians need projected functional derivatives, so they are available for `metriplectic`
-models only, not for `advdens-cf-h1`. How the network enters the forms and is differentiated is described in
-{doc}`neural_operators`.
+one. On `advdens-cf-h1` only the learned parts are projected, into CG ({ref}`h1-learned-hamiltonians`). How the
+network enters the forms and is differentiated is described in {doc}`neural_operators`.
+
+(metri-learned-entropy)=
+### Learned energy in entropy form
+
+With `model.thermo_variable: entropy` (CF, LP), {py:class}`~dimswe.neural_hamiltonians.NeuralThermalShallowWaterEntropy_Hamiltonian_CF`
+or `_LP` learns the thermodynamic energy $\varpi h \vartheta$, $\varpi = h/2 + b$, and keeps the kinetic and latent
+($-L Q_v$) energies analytic:
+
+| `energy_part` | learned density | features |
+| --- | --- | --- |
+| `equation_of_state` (default) | $\varepsilon\,\varpi h\, g\,\mathrm{NN}_\theta$: the buoyancy $\vartheta(\eta, q_v)$ (Ripa's structure kept) | $\eta/\eta_s$, $q_v/q_0$ |
+| `potential` | $\varepsilon\, g H_0^2\,\mathrm{NN}_\theta$: the whole $\varpi h\vartheta$ | $h/H_0$, $\eta/\eta_s$, $q_v/q_0$, $b/H_0$ |
+
+with $\eta = \mathrm{Eta}/h$, $q_v = Q_v/h$ and $\eta_s = c\,g/\alpha$, the natural scale of the DIMSWE entropy ($\eta$
+itself may vanish). `residual` adds the network to the analytic term ($\vartheta_\theta = \vartheta + \varepsilon g\,
+\mathrm{NN}$ for `equation_of_state`), `mlp` and `icnn` replace it; the `icnn` equation of state is convex in $\eta$, as
+$\vartheta$ is ($\vartheta_{\eta\eta} = -\eta_{\theta\theta}/\eta_\theta^3 > 0$), and the `icnn` potential is convex in
+$(h, \mathrm{Eta}, Q_v)$ (affine features). The learned parts of $B_h$, $B_\mathrm{Eta}$ and $B_{Q_v}$ are derivatives
+of the one pointwise density with respect to $h$, $\mathrm{Eta}$ and $Q_v$, projected on the point-space measure, so the
+projected derivatives are the discrete variational derivatives and the Poisson bracket conserves the learned energy.
+
+In entropy form the energy fixes the thermodynamics: $T = B_\mathrm{Eta}$ and $\mu_v = B_{Q_v}$ come from the learned
+energy, so learning $H$ learns the saturation curve too. `threewaymetric` reads these projected derivatives and keeps
+all its guarantees (energy, water, $\dot{\mathcal S} \ge 0$), relaxing to the learned saturation. The fast limit
+`threewayphysics` (and `neuralthreewayphysics`) converts with the analytic equation of state, so it is rejected with a
+learned entropy-form energy. An initial condition that supplies $S$ is converted to $\mathrm{Eta}$ with the analytic
+entropy: the learned energy changes $H$, not the definition of the state.
 
 (metri-discrete)=
 ## Discrete formulation

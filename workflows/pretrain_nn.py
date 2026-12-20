@@ -106,6 +106,9 @@ def check_block(spec: dict[str, Any], model_parameters: dict[str, Any]) -> None:
     if block not in active_learned_blocks(model_parameters):
         raise ValueError(f"{block} is not active in the truth cfg with model_changes")
     settings = model_parameters[block]
+    if block == HAMILTONIAN_BLOCK and model_parameters.get("model", {}).get("thermo_variable") == "entropy":
+        raise ValueError("pretraining fits the buoyancy-form energy (h, S); an entropy-form learned Hamiltonian is "
+                         "trained from its residual start (architecture: residual) instead")
     if block == HAMILTONIAN_BLOCK and settings.get("architecture", "residual") == "residual":
         raise ValueError("a residual Hamiltonian network already starts at the analytic energy; pretrain an "
                          "mlp or icnn architecture")
