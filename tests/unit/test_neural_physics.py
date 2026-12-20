@@ -215,7 +215,6 @@ def test_random_weights_conserve_water_and_h1_moist_energy(tmp_path, bracket, fo
         B_S.interpolate(x_sub['h'] / 2. + model.dynamics.hamiltonian.bottom_topography)
         directions['energy'] = direction(model, {'S': B_S, 'Qv': -model.dynamics.thermodynamics.latent_energy()})
     for name, f in directions.items():
-        f = flat(f)
         scale = float(np.sum(np.abs(rhs * f)))
         assert scale > 0, name
         assert abs(float(rhs @ f)) <= 1e-11 * scale, (name, float(rhs @ f), scale)
@@ -225,7 +224,8 @@ def analytic_physics(setup):
     """A ThreeWayPhysics (one Newton step) on the same model, from the cfg's threewayphysics block."""
     model = setup.model
     assert setup.parameters['threewayphysics'].get('newton_iterations', 1) == 1
-    return ThreeWayPhysics(setup.parameters, model.dynamics.vars, model.spaces, model.initcond,
+    # the learned term's variable set (H1 dynamics do not keep one)
+    return ThreeWayPhysics(setup.parameters, physics_term(model).vars, model.spaces, model.initcond,
                            hamiltonian=model.dynamics.hamiltonian, thermodynamics=model.dynamics.thermodynamics)
 
 

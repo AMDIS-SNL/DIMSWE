@@ -72,7 +72,7 @@ def randomize_weights(metric, seed=0, scale=0.3):
 
 
 def energy_direction(model, full_sub, form, bracket):
-    """The energy direction of the bracket's structure test (as test_threewaymetric and its H1 variant)."""
+    """The energy direction of the bracket's structure test, flattened (as test_threewaymetric and its H1 variant)."""
     if form == 'Eta':
         return direction(model, {'Eta': full_sub['B_Eta'], 'Qv': full_sub['B_Qv']})
     L = model.dynamics.thermodynamics.latent_energy()
@@ -154,13 +154,13 @@ def test_random_weights_keep_the_structure(bracket, form, mode):
     metric = bracket_of(model)
     randomize_weights(metric, seed=7)
     rhs, full_sub, full_split = bracket_rhs(setup, form)
-    energy = flat(energy_direction(model, full_sub, form, bracket))
-    water = flat(direction(model, {'Qv': 1.0, 'Qc': 1.0, 'Qr': 1.0}))
+    energy = energy_direction(model, full_sub, form, bracket)
+    water = direction(model, {'Qv': 1.0, 'Qc': 1.0, 'Qr': 1.0})
     for name, f in (('energy', energy), ('water', water)):
         scale = float(np.sum(np.abs(rhs * f)))
         assert scale > 0
         assert abs(float(rhs @ f)) <= 1e-12 * scale, (name, float(rhs @ f), scale)
-    production = -float(rhs @ flat(entropy_direction(model, full_sub, form)))
+    production = -float(rhs @ entropy_direction(model, full_sub, form))
     assert production > 0
     expected = float(assemble(metric.entropy_production(full_split, setup.coeff_sub) * metric.physics_dx))
     assert production == pytest.approx(expected, rel=1e-10)
