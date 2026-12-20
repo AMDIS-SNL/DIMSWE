@@ -131,14 +131,17 @@ def test_jax_analytic_rates_in_parallel(tmp_path, monkeypatch):
     with open('tests/mtswe-cf-physics.cfg') as handle:
         base = yaml.safe_load(handle)
     dt = float(base['timestepping']['dt'])
-    gamma_r, qprecip, L = (float(base['threewayphysics'][name]) for name in ('gamma_r', 'qprecip', 'L'))
+    k_r, q_p = (float(base['threewayphysics'][name]) for name in ('k_r', 'q_p'))
+    L = float(base['thermodynamics']['L'])
+    alpha = float(base['thermodynamics'].get('alpha', 20.0))
 
     def analytic_rate(self, z, theta):
-        """The analytic ThreeWayPhysics rate of this component, before the caps."""
-        qv, qc, q_sat = z[0], z[1], z[5]
-        gamma_v = 1. / (1. + q_sat * 20. * L)
-        rates = (jnp.maximum(0.0, gamma_v * (qv - q_sat) / dt), jnp.maximum(0.0, gamma_v * (q_sat - qv) / dt),
-                 jnp.maximum(0.0, gamma_r * (qc - qprecip) / dt))
+        """The rate of one threewayphysics Newton step of this component, before the caps (ϖ = h/2, b = 0)."""
+        qv, qc, h, q_sat, b = z[0], z[1], z[4], z[5], z[6]
+        gamma = 1. / (1. + alpha * L * q_sat / (self.g * (h / 2. + b)))
+        cloud = jnp.maximum(qc + gamma * (qv - q_sat), 0.0)
+        rates = (jnp.maximum(0.0, gamma * (qv - q_sat) / dt), jnp.maximum(0.0, gamma * (q_sat - qv) / dt),
+                 k_r * jnp.maximum(0.0, cloud - q_p))
         return rates[self.component]
 
     monkeypatch.setattr(PhysicsRate, '__call__', analytic_rate)
@@ -148,8 +151,7 @@ def test_jax_analytic_rates_in_parallel(tmp_path, monkeypatch):
         """neuralthreewayphysics in rates mode, in place of threewayphysics."""
         parameters['model']['forcing_terms'] = ['neuralthreewayphysics']
         parameters['timestepping']['termlist'] = [['model'], ['neuralthreewayphysics']]
-        parameters['neuralthreewayphysics'] = {'mode': 'rates', 'hidden': [4], 'L': L, 'gamma_r': gamma_r,
-                                               'qprecip': qprecip, 'treat_as_coeffs': False}
+        parameters['neuralthreewayphysics'] = {'mode': 'rates', 'hidden': [4], 'treat_as_coeffs': False}
 
     assert_same_trajectory(*final_states([write_cfg(directory, 'tests/mtswe-cf-physics.cfg', 'learned.cfg', learned),
                                           'tests/mtswe-cf-physics.cfg']))

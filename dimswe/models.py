@@ -12,6 +12,8 @@ base class, and two concrete subclasses:
 ``model.forcing_terms``.
 """
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
+from .hamiltonians import ThermalShallowWaterEntropy_Hamiltonian_CF, ThermalShallowWaterEntropy_Hamiltonian_LP
+from .moist_thermodynamics import ModelThermodynamics, thermo_variable_name
 from .neural_hamiltonians import NeuralThermalShallowWater_Hamiltonian_CF, NeuralThermalShallowWater_Hamiltonian_LP
 from .neural_physics import NeuralThreeWayPhysics
 from .variables import ThermalShallowWaterVariables_CF_H1, MoistThermalShallowWaterVariables_CF_H1
@@ -19,7 +21,7 @@ from .variables import ThermalShallowWaterVariables_CF, MoistThermalShallowWater
 from .variables import ThermalShallowWaterVariables_LP, MoistThermalShallowWaterVariables_LP
 from .statistics import AdvDensStatistics_CF_H1, AdvDensStatistics_CF, AdvDensStatistics_LP
 from .diagnostics import AdvDensDiagnostics_CF_H1, AdvDensDiagnostics_CF, AdvDensDiagnostics_LP
-from .dynamics import AdvDensCF_H1_Dynamics, MetriplecticDynamics
+from .dynamics import AdvDensCF_H1_Dynamics, MetriplecticDynamics, complete_model_thermo_expressions
 from .initial_conditions import get_advdens_initcond
 from .meshes import get_mesh_and_spaces
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
@@ -47,8 +49,11 @@ def split_hamiltonian_name(name):
     return name, False
 
 
-def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, learned):
+def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, learned, thermodynamics=None):
     """Build the CF or LP thermal shallow-water Hamiltonian, analytic or with a learned energy.
+
+    The form of the thermodynamics follows the variable set: ``vars.entropy_name`` ``'S'`` (buoyancy form)
+    or ``'Eta'`` (entropy form, ThermalShallowWaterEntropy_Hamiltonian_CF/_LP).
 
     Args:
         form: 'cf' or 'lp'.
@@ -57,17 +62,28 @@ def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, 
         parameters: the configuration (the learned Hamiltonian reads its 'neural_hamiltonian' block).
         initcond: the initial condition (default reference scales of the learned Hamiltonian).
         learned: build ``NeuralThermalShallowWater_Hamiltonian_CF`` or ``_LP`` instead of the analytic class.
+        thermodynamics: the model's ModelThermodynamics (latent energy; entropy form), or None.
+
+    Raises:
+        ValueError: a learned Hamiltonian in entropy form (not available yet: plan phase 6a).
     """
-    if form == 'cf':
-        if learned:
-            return NeuralThermalShallowWater_Hamiltonian_CF(vars, spaces, parameters, initcond)
-        return ThermalShallowWater_Hamiltonian_CF(vars, spaces)
+    entropy_form = getattr(vars, 'entropy_name', 'S') == 'Eta'
+    if learned and entropy_form:
+        raise ValueError("learned Hamiltonians (" + parameters['model']['hamiltonian'] + ") are only available "
+                         "with model.thermo_variable: buoyancy for now")
+    if entropy_form:
+        cls = ThermalShallowWaterEntropy_Hamiltonian_CF if form == 'cf' else ThermalShallowWaterEntropy_Hamiltonian_LP
+        return cls(vars, spaces, thermodynamics)
     if learned:
-        return NeuralThermalShallowWater_Hamiltonian_LP(vars, spaces, parameters, initcond)
-    return ThermalShallowWater_Hamiltonian_LP(vars, spaces)
+        cls = NeuralThermalShallowWater_Hamiltonian_CF if form == 'cf' else NeuralThermalShallowWater_Hamiltonian_LP
+        hamiltonian = cls(vars, spaces, parameters, initcond)
+        hamiltonian.thermodynamics = thermodynamics
+        return hamiltonian
+    cls = ThermalShallowWater_Hamiltonian_CF if form == 'cf' else ThermalShallowWater_Hamiltonian_LP
+    return cls(vars, spaces, thermodynamics)
 
 
-def get_forcing_terms(parameters, vars, spaces, initcond):
+def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None, derivatives='projected'):
     """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
 
     Supported names are ``'hyperviscosity'``, ``'threewayphysics'``, ``'neuralthreewayphysics'``
@@ -80,6 +96,10 @@ def get_forcing_terms(parameters, vars, spaces, initcond):
         vars: variable-set object for the model.
         spaces: Firedrake spaces object.
         initcond: initial-condition object (passed to ``ThreeWayPhysics``).
+        hamiltonian: the model's Hamiltonian (the moist physics reads its energy derivative ``B_S``).
+        thermodynamics: the model's ModelThermodynamics (entropy, latent energy), or None.
+        derivatives: ``'projected'`` (CF/LP: the physics reads the projected aux ``B_S``) or ``'raw'``
+            (H1: the pointwise ``h/2 + b``, which is the discrete derivative there).
 
     Returns:
         List of ``ForcingBase`` instances in the order given by ``model.forcing_terms``.
@@ -89,9 +109,11 @@ def get_forcing_terms(parameters, vars, spaces, initcond):
         if forcing_term == 'hyperviscosity':
             forcing_terms.append(Hyperviscosity(parameters, vars, spaces))
         elif forcing_term == 'threewayphysics':
-            forcing_terms.append(ThreeWayPhysics(parameters, vars, spaces, initcond))
+            forcing_terms.append(ThreeWayPhysics(parameters, vars, spaces, initcond, hamiltonian=hamiltonian,
+                                                 thermodynamics=thermodynamics, derivatives=derivatives))
         elif forcing_term == 'neuralthreewayphysics':
-            forcing_terms.append(NeuralThreeWayPhysics(parameters, vars, spaces, initcond))
+            forcing_terms.append(NeuralThreeWayPhysics(parameters, vars, spaces, initcond, hamiltonian=hamiltonian,
+                                                       thermodynamics=thermodynamics, derivatives=derivatives))
         elif forcing_term == 'dg1limiter':
             forcing_terms.append(DG1LimiterTransport(parameters, vars, spaces))
         else:
@@ -558,24 +580,34 @@ class AdvDensH1Model(AdvDensModel):
             # well-balanced initialization is derived for the DG densities of the CF/LP models
             raise ValueError("spatial-discretization.well_balanced_init is only supported by the "
                              "metriplectic (CF/LP) models, not by advdens-cf-h1")
+        if thermo_variable_name(parameters) != 'S':
+            # the H1 model keeps the water species out of the momentum equation (their own DG1 transport by
+            # dg1limiter); in entropy form the energy would depend on Qv, which would couple them back
+            raise ValueError("model.thermo_variable: entropy is only supported by the metriplectic (CF/LP) models; "
+                             "advdens-cf-h1 is buoyancy form, so its water species keep their own transport")
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
 
-        if parameters['model']['hamiltonian'] == 'tswe':
-            vars = ThermalShallowWaterVariables_CF_H1(self.spaces, parameters['model']['tracer_names'], parameters['model']['dg_tracer_names'])
-            hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
-        elif parameters['model']['hamiltonian'] == 'mtswe':
-            vars = MoistThermalShallowWaterVariables_CF_H1(self.spaces, parameters['model']['tracer_names'], parameters['model']['dg_tracer_names'])
-            hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
-        else:
+        if parameters['model']['hamiltonian'] not in ('tswe', 'mtswe'):
             raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
+        moist = parameters['model']['hamiltonian'] == 'mtswe'
+        thermodynamics = ModelThermodynamics(parameters, self.initcond, self.spaces, moist)
+        if moist:
+            vars = MoistThermalShallowWaterVariables_CF_H1(self.spaces, parameters['model']['tracer_names'], parameters['model']['dg_tracer_names'])
+        else:
+            vars = ThermalShallowWaterVariables_CF_H1(self.spaces, parameters['model']['tracer_names'], parameters['model']['dg_tracer_names'])
+        hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces, thermodynamics)
 
         self.has_dynamics_statistics=has_dynamics_statistics
         if has_dynamics_statistics:
             self.statistics = AdvDensStatistics_CF_H1(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1)
             self.diagnostics = AdvDensDiagnostics_CF_H1(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'])
-        forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond)
-        self.dynamics = AdvDensCF_H1_Dynamics(parameters, self.mesh, self.spaces, vars, hamiltonian, forcing_terms, logger)
+        # H1 evaluates the energy derivatives pointwise (no aux): its physics uses the raw B_S = h/2 + b, which
+        # lies in the S space (h and the Hamiltonian's b are CG of one degree), so it is exactly the discrete one
+        forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
+                                          thermodynamics=thermodynamics, derivatives='raw')
+        self.dynamics = AdvDensCF_H1_Dynamics(parameters, self.mesh, self.spaces, vars, hamiltonian, forcing_terms, logger,
+                                              thermodynamics=thermodynamics)
 
 class MetriplecticModel(AdvDensModel):
     """Metriplectic advected-density model (``model.type: metriplectic``).
@@ -613,29 +645,36 @@ class MetriplecticModel(AdvDensModel):
                         'dim': parameters['mesh']['dim']}
         # tswe-nn / mtswe-nn: the same variables, with a learned potential or internal energy
         hamiltonian_name, learned = split_hamiltonian_name(parameters['model']['hamiltonian'])
+        if hamiltonian_name not in ('tswe', 'mtswe'):
+            raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
+        moist = hamiltonian_name == 'mtswe'
+        # buoyancy (S) or entropy (Eta) density as the prognostic thermodynamic variable
+        tracer_forms['thermo_variable'] = thermo_variable_name(parameters)
+        thermodynamics = ModelThermodynamics(parameters, self.initcond, self.spaces, moist)
         if parameters['model']['poisson_bracket'] == 'cf':
-            if hamiltonian_name == 'tswe':
-                vars = ThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
-            elif hamiltonian_name == 'mtswe':
+            if moist:
                 vars = MoistThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
             else:
-                raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
-            hamiltonian = thermal_shallow_water_hamiltonian('cf', vars, self.spaces, parameters, self.initcond, learned)
+                vars = ThermalShallowWaterVariables_CF(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
+            hamiltonian = thermal_shallow_water_hamiltonian('cf', vars, self.spaces, parameters, self.initcond, learned,
+                                                            thermodynamics)
             bracket_cls = CurlForm_AdvectedQuantities_Bracket
         elif parameters['model']['poisson_bracket'] == 'lp':
-            if hamiltonian_name == 'tswe':
-                vars = ThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
-            elif hamiltonian_name == 'mtswe':
+            if moist:
                 vars = MoistThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
             else:
-                raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
-            hamiltonian = thermal_shallow_water_hamiltonian('lp', vars, self.spaces, parameters, self.initcond, learned)
+                vars = ThermalShallowWaterVariables_LP(self.spaces, parameters['model']['tracer_names'], **tracer_forms)
+            hamiltonian = thermal_shallow_water_hamiltonian('lp', vars, self.spaces, parameters, self.initcond, learned,
+                                                            thermodynamics)
             bracket_cls = LiePoisson_AdvectedQuantities_Bracket
         else:
             raise ValueError("poisson bracket " + parameters['model']['poisson_bracket'] + " is unknown")
         # Natural boundary conditions on non-periodic meshes (None when fully periodic), with data
         # from the model's initial condition (TODO-diff-forms §1.6).
-        self.boundary = build_boundary_data(parameters, self.mesh, self.initcond, vars, hamiltonian)
+        # (boundary data from the initial condition get both thermodynamic densities, S and Eta)
+        self.boundary = build_boundary_data(
+            parameters, self.mesh, self.initcond, vars, hamiltonian,
+            complete_values=lambda values: complete_model_thermo_expressions(values, thermodynamics, vars))
         poisson_brackets = [bracket_cls(self.spaces, vars, parameters, boundary=self.boundary), ]
 
 #ADD METRIC BRACKET STUFF
@@ -644,16 +683,18 @@ class MetriplecticModel(AdvDensModel):
 
         self.has_dynamics_statistics=has_dynamics_statistics
         if has_dynamics_statistics:
-            if parameters['model']['poisson_bracket'] == 'cf' and hamiltonian_name in ['tswe', 'mtswe', 'ce']:
+            if parameters['model']['poisson_bracket'] == 'cf':
                 self.statistics = AdvDensStatistics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
                                                        boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
                 self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
-            elif parameters['model']['poisson_bracket'] == 'lp' and hamiltonian_name in ['tswe', 'mtswe', 'ce']:
+            elif parameters['model']['poisson_bracket'] == 'lp':
                 self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
                                                        boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
                 self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
-        forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond)
-        self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger)
+        forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
+                                          thermodynamics=thermodynamics, derivatives='projected')
+        self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets,
+                                             hamiltonian, entropy, forcing_terms, logger, thermodynamics=thermodynamics)
         # Essential walls (CF only, TODO-diff-forms step 8): v . n = 0 on the x space and
         # F . n = 0 on the aux space (F = dH/dv), both homogeneous, imposed by the time steppers.
         if self.boundary is not None and self.boundary.has_essential:

@@ -87,9 +87,10 @@ def _is_plain_zero(expr):
     return isinstance(expr, numbers.Number) and not isinstance(expr, bool) and expr == 0
 
 
-#: densities rescaled with h by the well-balanced initialization: the buoyancy density S and the
-#: moisture densities of mtswe (h q), so S/h and the mixing ratios keep their analytic values
-WELL_BALANCED_DENSITIES = ('S', 'Qv', 'Qc', 'Qr')
+#: densities rescaled with h by the well-balanced initialization: the buoyancy density S, the entropy
+#: density Eta (entropy form) and the moisture densities of mtswe (h q), so S/h, Eta/h and the mixing
+#: ratios keep their analytic values
+WELL_BALANCED_DENSITIES = ('S', 'Eta', 'Qv', 'Qc', 'Qr')
 
 
 def changes_with_balancing(varexpr):
@@ -505,6 +506,29 @@ class AdvDensVariables_CF_H1(VariablesBase):
             self.dhdx_var_list.append('B_' + dens)
 
 
+def check_thermo_variable(thermo_variable):
+    """Raise unless thermo_variable is 'S' (buoyancy density) or 'Eta' (entropy density)."""
+    if thermo_variable not in ('S', 'Eta'):
+        raise ValueError("thermo_variable must be 'S' (buoyancy density) or 'Eta' (entropy density), got "
+                         + repr(thermo_variable))
+
+
+def moist_density_roles(thermo_variable):
+    """Active and inactive moisture densities of mtswe in buoyancy or entropy form.
+
+    In buoyancy form ``∂H/∂Q_α = L_α`` is constant, so the moisture is inactive (only transported). In
+    entropy form the energy depends on the vapour through ``ϑ(η, q_v)``, so ``Qv`` is active (it gets a
+    diamond term with ``B_Qv = μ_v``); cloud and rain stay inactive, their ``μ_α = L_α`` being constant.
+
+    Returns:
+        (active moisture names, inactive moisture names).
+    """
+    check_thermo_variable(thermo_variable)
+    if thermo_variable == 'Eta':
+        return ['Qv'], ['Qc', 'Qr']
+    return [], ['Qv', 'Qc', 'Qr']
+
+
 ###################
 
 
@@ -522,8 +546,9 @@ class ThermalShallowWaterBase():
 class ThermalShallowWaterVariables_CF(AdvDensVariables_CF, ThermalShallowWaterBase):
     """CF variables for the thermal shallow water equations.
 
-    Active densities are ``h`` (column depth) and ``S`` (potential temperature density);
-    any additional CG tracers are treated as inactive.
+    Active densities are ``h`` (column depth) and the thermodynamic density: ``S`` (buoyancy density,
+    the default) or ``Eta`` (entropy density, ``thermo_variable='Eta'``); any additional CG tracers are
+    treated as inactive.
 
     Args:
         spaces: Firedrake spaces object (may be ``None``).
@@ -531,11 +556,14 @@ class ThermalShallowWaterVariables_CF(AdvDensVariables_CF, ThermalShallowWaterBa
         tracer_degrees: optional {name: k} form degrees of the tracers (default dim: densities).
         tracer_complexes: optional {name: complex} of 2D 1-form tracers (default curl-div).
         dim: spatial dimension (default 2; the shallow-water energy is written for any dimension).
+        thermo_variable: 'S' (buoyancy density) or 'Eta' (entropy density).
     """
-    def __init__(self, spaces, tracer_names, tracer_degrees=None, tracer_complexes=None, dim=2):
+    def __init__(self, spaces, tracer_names, tracer_degrees=None, tracer_complexes=None, dim=2, thermo_variable='S'):
         """Initialize thermal shallow water CF variables (tracer forms as in advected_densities)."""
-        AdvDensVariables_CF.__init__(self, spaces, ['h', 'S'], tracer_names, dim, tracer_degrees, tracer_complexes)
-        self.entropy_name = 'S'
+        check_thermo_variable(thermo_variable)
+        AdvDensVariables_CF.__init__(self, spaces, ['h', thermo_variable], tracer_names, dim, tracer_degrees,
+                                     tracer_complexes)
+        self.entropy_name = thermo_variable
 
 
 class ThermalShallowWaterVariables_CF_H1(AdvDensVariables_CF_H1, ThermalShallowWaterBase):
@@ -557,7 +585,8 @@ class ThermalShallowWaterVariables_CF_H1(AdvDensVariables_CF_H1, ThermalShallowW
 class ThermalShallowWaterVariables_LP(AdvDensVariables_LP, ThermalShallowWaterBase):
     """LP variables for the thermal shallow water equations.
 
-    Active densities are ``h`` and ``S``; additional CG tracers are passive.
+    Active densities are ``h`` and ``S`` (or ``Eta`` with ``thermo_variable='Eta'``); additional CG
+    tracers are passive.
 
     Args:
         spaces: Firedrake spaces object (may be ``None``).
@@ -565,18 +594,22 @@ class ThermalShallowWaterVariables_LP(AdvDensVariables_LP, ThermalShallowWaterBa
         tracer_degrees: optional {name: k} form degrees of the tracers (default dim: densities).
         tracer_complexes: optional {name: complex} of 2D 1-form tracers (default curl-div).
         dim: spatial dimension (default 2; the shallow-water energy is written for any dimension).
+        thermo_variable: 'S' (buoyancy density) or 'Eta' (entropy density).
     """
-    def __init__(self, spaces, tracer_names, tracer_degrees=None, tracer_complexes=None, dim=2):
+    def __init__(self, spaces, tracer_names, tracer_degrees=None, tracer_complexes=None, dim=2, thermo_variable='S'):
         """Initialize thermal shallow water LP variables (tracer forms as in advected_densities)."""
-        AdvDensVariables_LP.__init__(self, spaces, ['h', 'S'], tracer_names, dim, tracer_degrees, tracer_complexes)
-        self.entropy_name = 'S'
+        check_thermo_variable(thermo_variable)
+        AdvDensVariables_LP.__init__(self, spaces, ['h', thermo_variable], tracer_names, dim, tracer_degrees,
+                                     tracer_complexes)
+        self.entropy_name = thermo_variable
 
 
 class MoistThermalShallowWaterVariables_CF(AdvDensVariables_CF, ThermalShallowWaterBase):
     """CF variables for the moist thermal shallow water equations.
 
-    Active densities are ``h`` and ``S``; moisture variables ``Qv``, ``Qc``, ``Qr``
-    plus any additional tracers are added as inactive densities.
+    Buoyancy form (``thermo_variable='S'``): active densities ``h`` and ``S``; the moisture ``Qv``,
+    ``Qc``, ``Qr`` and any additional tracers are inactive. Entropy form (``'Eta'``): active ``h``,
+    ``Eta`` and ``Qv``; ``Qc``, ``Qr`` and the tracers are inactive (moist_density_roles).
 
     Args:
         spaces: Firedrake spaces object (may be ``None``).
@@ -585,18 +618,20 @@ class MoistThermalShallowWaterVariables_CF(AdvDensVariables_CF, ThermalShallowWa
         tracer_degrees: optional {name: k} form degrees of the tracers (default dim: densities).
         tracer_complexes: optional {name: complex} of 2D 1-form tracers (default curl-div).
         dim: spatial dimension (default 2; the shallow-water energy is written for any dimension).
+        thermo_variable: 'S' (buoyancy density) or 'Eta' (entropy density).
     """
     def __init__(self, spaces, tracer_names, dg_tracer_names=[], tracer_degrees=None, tracer_complexes=None,
-                 dim=2):
+                 dim=2, thermo_variable='S'):
         """Initialize moist thermal shallow water CF variables.
 
         Only the tracers of tracer_names may have other form degrees; the moisture variables are
-        always densities.
+        always densities. thermo_variable 'Eta' (entropy form) makes Qv active (moist_density_roles).
         """
         check_tracer_forms(tracer_names, dim, tracer_degrees, tracer_complexes)
-        AdvDensVariables_CF.__init__(self, spaces, ['h', 'S'], tracer_names + ['Qv', 'Qc', 'Qr'], dim,
-                                       tracer_degrees, tracer_complexes)
-        self.entropy_name = 'S'
+        active, inactive = moist_density_roles(thermo_variable)
+        AdvDensVariables_CF.__init__(self, spaces, ['h', thermo_variable] + active, tracer_names + inactive, dim,
+                                     tracer_degrees, tracer_complexes)
+        self.entropy_name = thermo_variable
 
 
 class MoistThermalShallowWaterVariables_CF_H1(AdvDensVariables_CF_H1, ThermalShallowWaterBase):
@@ -619,8 +654,9 @@ class MoistThermalShallowWaterVariables_CF_H1(AdvDensVariables_CF_H1, ThermalSha
 class MoistThermalShallowWaterVariables_LP(AdvDensVariables_LP, ThermalShallowWaterBase):
     """LP variables for the moist thermal shallow water equations.
 
-    Active densities are ``h`` and ``S``; moisture variables ``Qv``, ``Qc``, ``Qr``
-    plus any additional tracers are added as inactive densities.
+    Buoyancy form (``thermo_variable='S'``): active densities ``h`` and ``S``; the moisture ``Qv``,
+    ``Qc``, ``Qr`` and any additional tracers are inactive. Entropy form (``'Eta'``): active ``h``,
+    ``Eta`` and ``Qv``; ``Qc``, ``Qr`` and the tracers are inactive (moist_density_roles).
 
     Args:
         spaces: Firedrake spaces object (may be ``None``).
@@ -629,15 +665,17 @@ class MoistThermalShallowWaterVariables_LP(AdvDensVariables_LP, ThermalShallowWa
         tracer_degrees: optional {name: k} form degrees of the tracers (default dim: densities).
         tracer_complexes: optional {name: complex} of 2D 1-form tracers (default curl-div).
         dim: spatial dimension (default 2; the shallow-water energy is written for any dimension).
+        thermo_variable: 'S' (buoyancy density) or 'Eta' (entropy density).
     """
     def __init__(self, spaces, tracer_names, dg_tracer_names=[], tracer_degrees=None, tracer_complexes=None,
-                 dim=2):
+                 dim=2, thermo_variable='S'):
         """Initialize moist thermal shallow water LP variables.
 
         Only the tracers of tracer_names may have other form degrees; the moisture variables are
-        always densities.
+        always densities. thermo_variable 'Eta' (entropy form) makes Qv active (moist_density_roles).
         """
         check_tracer_forms(tracer_names, dim, tracer_degrees, tracer_complexes)
-        AdvDensVariables_LP.__init__(self, spaces, ['h', 'S'], tracer_names + ['Qv', 'Qc', 'Qr'], dim,
-                                       tracer_degrees, tracer_complexes)
-        self.entropy_name = 'S'
+        active, inactive = moist_density_roles(thermo_variable)
+        AdvDensVariables_LP.__init__(self, spaces, ['h', thermo_variable] + active, tracer_names + inactive, dim,
+                                     tracer_degrees, tracer_complexes)
+        self.entropy_name = thermo_variable

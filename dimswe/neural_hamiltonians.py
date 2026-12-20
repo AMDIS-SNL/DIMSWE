@@ -293,8 +293,8 @@ class _NeuralThermalShallowWaterHamiltonian:
         raise NotImplementedError("the learned Hamiltonian's energy has parts on two measures; use total_energy_form")
 
     def total_energy_form(self, state, coeff, dx):
-        """Total energy: analytic kinetic and potential terms on dx plus the learned term on dx_P."""
-        density = self._kinetic_density(state)
+        """Total energy: analytic kinetic, potential and latent terms on dx plus the learned term on dx_P."""
+        density = self._kinetic_density(state) + self.latent_energy_density(state, coeff)
         analytic = self._analytic_potential_density(state['h'], state['S'])
         if analytic is not None:
             density = density + analytic

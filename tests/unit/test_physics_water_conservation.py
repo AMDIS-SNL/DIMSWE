@@ -11,11 +11,7 @@ import pytest
 from firedrake import SpatialCoordinate, assemble, cos, pi, sin
 
 from tests.gradient_helpers import build_model
-
-
-def physics_term(model):
-    """Return the threewayphysics forcing term of a model."""
-    return next(term for term in model.dynamics.forcing_terms if term.name == 'threewayphysics')
+from tests.moist_helpers import physics_term, with_discrete_B_S
 
 
 @pytest.mark.parametrize('cfg', ['tests/mtswe-cf-physics.cfg', 'tests/mtswe-lp-physics.cfg'])
@@ -28,7 +24,7 @@ def test_physics_sources_conserve_total_water(cfg):
     _, xhats = model.get_x_test_vars()
 
     # A state that switches every branch inside cells: vapour oscillating around saturation
-    # (condensation and evaporation) and cloud water oscillating around qprecip (rain on/off).
+    # (condensation and evaporation) and cloud water oscillating around q_p (rain on/off).
     X, Y = SpatialCoordinate(model.mesh)
     L = model.initcond.Lx
     h0, g = model.initcond.H0, model.initcond.g
@@ -37,10 +33,10 @@ def test_physics_sources_conserve_total_water(cfg):
     x_sub['h'].interpolate(h0 + 10.0 * wave)
     x_sub['S'].interpolate((h0 + 10.0 * wave) * g)
     x_sub['Qv'].interpolate(h0 * qsat0 * (1.0 + 0.05 * sin(6 * pi * X / L)))
-    x_sub['Qc'].interpolate(h0 * physics.qprecip * (1.0 + 0.8 * sin(6 * pi * Y / L)))
-    x_sub['Qr'].interpolate(h0 * physics.qprecip * 0.5)
+    x_sub['Qc'].interpolate(h0 * physics.q_p * (1.0 + 0.8 * sin(6 * pi * Y / L)))
+    x_sub['Qr'].interpolate(h0 * physics.q_p * 0.5)
 
-    sources = assemble(physics.rhs(x_split, setup.t0, None, xhats))
+    sources = assemble(physics.rhs(with_discrete_B_S(model, x_split), setup.t0, None, xhats))
     names = model.get_x_var_list()
     # subfunctions, not sources.dat[i]: pyop3 (Firedrake main) indexes a mixed Dat by axis label
     blocks = [sources.subfunctions[names.index(name)].dat.data_ro for name in ('Qv', 'Qc', 'Qr')]

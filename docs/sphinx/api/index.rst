@@ -66,6 +66,7 @@ outside the geometric-mechanics framework.
    dimswe.advection_initial_conditions
    dimswe.physics
    dimswe.thermodynamics
+   dimswe.moist_thermodynamics
    dimswe.neural_physics
    dimswe.positivity
    dimswe.wavespeeds

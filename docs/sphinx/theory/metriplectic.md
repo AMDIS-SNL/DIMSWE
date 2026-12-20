@@ -184,11 +184,22 @@ depth-weighted buoyancy. The moist variables $Q_v$, $Q_c$, $Q_r$ (vapour, cloud 
 inactive densities: the dynamics only advect them, and they are coupled to $h$ and $S$ by the
 `threewayphysics` forcing term ({py:class}`~dimswe.physics.ThreeWayPhysics`).
 
+With `model.thermo_variable: entropy` the prognostic thermodynamic density is the entropy density
+$\mathrm{Eta} = h\eta(\theta, q_v)$ instead of $S$ ({py:mod}`dimswe.moist_thermodynamics`): the active densities
+are $h$, $\mathrm{Eta}$ and, for `mtswe`, $Q_v$, since the energy then depends on the vapour through
+$\theta = \vartheta(\eta, q_v)$. The derivatives are $B_\mathrm{Eta} = T = \varpi/\eta_\theta$,
+$B_{Q_v} = \mu_v = -L - T\eta_{q_v}$ and $B_h = (\text{kinetic}) + (h + b)\theta - T\eta + T\eta_{q_v} q_v$
+({py:class}`~dimswe.hamiltonians.ThermalShallowWaterEntropy_Hamiltonian_CF`, `_LP`). The energy is the same as in
+buoyancy form, written in other variables.
+
 (metri-hamiltonians)=
 ## Hamiltonians
 
 Both shallow-water models, thermal (`tswe`) and moist (`mtswe`), use the **thermal shallow water
-Hamiltonian**: moisture changes the dynamics only through the physics forcing. With bottom topography
+Hamiltonian**: moisture changes the dynamics only through the physics forcing. For `mtswe` the energy also
+contains the latent energy $-L\,Q_v$ ({ref}`cfg-thermodynamics`); in buoyancy form it is a Casimir of the Poisson
+bracket (constant derivative), so it changes no dynamics, and it makes `total_energy` the moist energy that the
+physics conserves. With bottom topography
 $b$ (a CG function):
 
 | Formulation | Class | $H$ | Functional derivatives |
@@ -483,7 +494,9 @@ parameters are optimized).
 Forcing terms listed in `model.forcing_terms` add their own `rhs` to {eq}`metri-weak`:
 
 - `threewayphysics` ({py:class}`~dimswe.physics.ThreeWayPhysics`, moist model): exchange between
-  $Q_v$, $Q_c$, $Q_r$ and the source of $S$;
+  $Q_v$, $Q_c$, $Q_r$ and the source of $S$ (or `Eta`), the energy-conserving saturation adjustment of
+  {ref}`cfg-threewayphysics`. On CF/LP in buoyancy form it reads the projected $B_S$, which the dynamics solves in
+  its `LieSplit` stage too, so one physics step conserves $\int B_S S - L Q_v$ to round-off;
 - `neuralthreewayphysics` ({py:class}`~dimswe.neural_physics.NeuralThreeWayPhysics`, moist model, Firedrake
   main): the same exchange with learned condensation, evaporation and autoconversion rates, see
   {ref}`metri-learned-physics`;
@@ -495,11 +508,13 @@ Forcing terms listed in `model.forcing_terms` add their own `rhs` to {eq}`metri-
 {py:class}`~dimswe.neural_physics.NeuralThreeWayPhysics` keeps the structure of `threewayphysics`; a network
 (JAX, evaluated at the quadrature points of the physics measure) only supplies the three rates, condensation
 $C$, evaporation $E$ and autoconversion $A$, from the features $q_v, q_c, q_r, s, h, q_\mathrm{sat}$ and $b$.
-With `mode: residual`, they are the analytic rates times $\exp(N_k)$ (a zero-initialized last layer starts at
-the analytic physics); with `mode: rates`, they are $r_0\,\mathrm{softplus}(N_k)$. In both modes the caps
-$C \le \max(0, q_v/\Delta t)$, $E \le q_c/\Delta t$ and $A \le \max(0, q_c/\Delta t - E)$ keep $q_v, q_c \ge 0$
-over one Euler step, and the sources $S_v = E - C$, $S_c = C - E - A$, $S_r = A$, $S_b = E - C$ are one
-integrand on one quadrature rule, so total water is conserved discretely.
+With `mode: residual`, they are the analytic rates of one Newton step times $\exp(N_k)$ (a zero-initialized last
+layer starts at the analytic physics); with `mode: rates`, they are $r_0\,\mathrm{softplus}(N_k)$. In both modes
+the caps $C \le \max(0, q_v/\Delta t)$, $E \le q_c/\Delta t$ and $A \le q_c^+/\Delta t$, with
+$q_c^+ = q_c + \Delta t(C - E)$, keep $q_v, q_c \ge 0$; the heating is $L/B_S\,(E - C)$, so water and the moist
+energy are conserved for any network. The second law is not guaranteed by learned rates. The sources
+$S_v = E - C$, $S_c = C - E - A$, $S_r = A$ and the $S$ source are one integrand on one quadrature rule, so
+total water is conserved discretely.
 See {doc}`neural_operators` for the rate networks and how they are differentiated.
 
 ## Time integration

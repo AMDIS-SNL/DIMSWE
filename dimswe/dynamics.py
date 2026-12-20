@@ -66,6 +66,21 @@ def _real_size(weights):
     return int(np.prod(weights.ufl_shape, dtype=int))
 
 
+def complete_model_thermo_expressions(varexpr, thermodynamics, variables):
+    """Complete an initial condition's thermodynamic densities for a model (dimswe.moist_thermodynamics).
+
+    Thermal shallow-water models (a thermodynamics and an ``entropy_name`` of ``'S'`` or ``'Eta'``) get both
+    ``S`` and ``Eta`` (the prognostic one computed if missing); other models get varexpr unchanged.
+    """
+    prognostic = getattr(variables, 'entropy_name', None)
+    if thermodynamics is None or prognostic not in ('S', 'Eta'):
+        return varexpr
+    if varexpr.get('S') is None and varexpr.get('Eta') is None:
+        return varexpr
+    from .moist_thermodynamics import complete_thermo_expressions
+    return complete_thermo_expressions(varexpr, thermodynamics.entropy, prognostic, thermodynamics.moist)
+
+
 class Dynamics():
     """Abstract base providing function-space and variable bookkeeping for dynamics objects.
 
@@ -748,13 +763,15 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         logger: logging object with an ``output(message, level)`` method.
     """
 
-    def __init__(self, parameters, mesh, spaces, vars, hamiltonian, forcing_terms, logger):
+    def __init__(self, parameters, mesh, spaces, vars, hamiltonian, forcing_terms, logger, thermodynamics=None):
         self.mesh = mesh
         self.spaces = spaces
         self.variableset = vars
         self.hamiltonian = hamiltonian
         self.logger = logger
         self.forcing_terms = forcing_terms
+        # the thermodynamics of the thermal shallow-water model (dimswe.moist_thermodynamics), or None
+        self.thermodynamics = thermodynamics
 
 
         self.density_names = self.variableset.active_density_names
@@ -770,8 +787,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             raise ValueError("spatial-discretization.use_split_form needs an entry (true or false) for "
                              "every CG density of advdens-cf-h1; missing: " + str(missing))
 
-        # trainable parameters: Hamiltonian first, then the forcing terms in config order
-        self._collect_parameters([self.hamiltonian] + list(self.forcing_terms))
+        # trainable parameters: Hamiltonian, thermodynamics, then the forcing terms in config order
+        self._collect_parameters([self.hamiltonian, self.thermodynamics] + list(self.forcing_terms))
 
         self.xspacelist = []
         self.xvarlist = []
@@ -824,6 +841,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
                 ``'bottom_topography'`` directly, and passes everything to
                 ``variableset.initialize`` and each forcing term's ``initialize``.
         """
+        # an initial condition may supply S or the entropy density Eta (H1 is buoyancy form: S is prognostic)
+        varexpr = complete_model_thermo_expressions(varexpr, self.thermodynamics, self.variableset)
         self.variableset.initialize(varexpr, x)
         # the Hamiltonian's bottom topography (in H and B_S); it used to be left at zero
         self.hamiltonian.initialize(varexpr)
@@ -1024,7 +1043,8 @@ class MetriplecticDynamics(Dynamics):
         logger: logging object with an ``output(message, level)`` method.
     """
 
-    def __init__(self, parameters, mesh, spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger):
+    def __init__(self, parameters, mesh, spaces, vars, poisson_brackets, metric_brackets, hamiltonian, entropy, forcing_terms, logger,
+                 thermodynamics=None):
 
         self.mesh = mesh
         self.spaces = spaces
@@ -1036,11 +1056,13 @@ class MetriplecticDynamics(Dynamics):
         self.logger = logger
         self.forcing_terms = forcing_terms
         self.well_balanced_init = well_balanced_init_enabled(parameters, default=True)
+        # the thermodynamics of thermal shallow-water models (dimswe.moist_thermodynamics), or None
+        self.thermodynamics = thermodynamics
 
-        # trainable parameters: Hamiltonian, entropy, then the forcing terms in config order
+        # trainable parameters: Hamiltonian, thermodynamics, entropy, then the forcing terms in config order
 #THIS ASSUMES NO COEFFS IN BRACKETS!
 #THIS SHOULD BE FIXED AT SOME POINT
-        self._collect_parameters([self.hamiltonian, self.entropy] + list(self.forcing_terms))
+        self._collect_parameters([self.hamiltonian, self.thermodynamics, self.entropy] + list(self.forcing_terms))
 
         self.xspacelist = []
         self.xvarlist = []
@@ -1099,11 +1121,16 @@ class MetriplecticDynamics(Dynamics):
         has the densities ``h`` and ``S``; other models are initialized as before.
         """
         varlist = self.vars.get_varlist()
+        thermo = getattr(self.vars, 'entropy_name', 'S')
         return (self.well_balanced_init and hasattr(self.hamiltonian, 'bottom_topography')
-                and 'h' in varlist and 'S' in varlist)
+                and 'h' in varlist and thermo in varlist)
 
     def initial_expressions(self, varexpr):
-        """The expressions the state is projected from: ``well_balanced_expressions`` when enabled.
+        """The expressions the state is projected from.
+
+        First the thermodynamic densities are completed (``complete_thermo_expressions``: an initial
+        condition may supply ``S``, ``Eta`` or both, and the prognostic one is computed when missing),
+        then ``well_balanced_expressions`` is applied when enabled.
 
         The Hamiltonian's topography must be initialized first (``initialize`` does that), since
         the balanced depth refers to it. ``ParametricInitialCondition`` and the workflows'
@@ -1115,6 +1142,7 @@ class MetriplecticDynamics(Dynamics):
         Returns:
             dict of expressions.
         """
+        varexpr = complete_model_thermo_expressions(varexpr, self.thermodynamics, self.vars)
         if not self.uses_well_balanced_init():
             return varexpr
         if not getattr(self.hamiltonian, 'topography_initialized', False):
@@ -1181,7 +1209,25 @@ class MetriplecticDynamics(Dynamics):
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:
                 aux_var_list += term.get_aux_vars_list()
+        # Hamiltonian derivatives read by selected forcing terms (B_S for threewayphysics), also in a
+        # stage without 'model'
+        for name in self._forcing_hamiltonian_aux(terms):
+            if name not in aux_var_list:
+                aux_var_list.append(name)
         return aux_var_list
+
+    def _forcing_hamiltonian_aux(self, terms):
+        """Names of the Hamiltonian aux variables that the selected forcing terms read."""
+        names = []
+        for term in self.forcing_terms:
+            if terms == 'all' or term.name in terms:
+                for name in getattr(term, 'hamiltonian_aux_names', list)():
+                    if name not in self.hamiltonian.get_aux_vars_list():
+                        raise ValueError("forcing term " + term.name + " reads " + name + ", which the "
+                                         "Hamiltonian does not provide")
+                    if name not in names:
+                        names.append(name)
+        return names
 
 
     def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
@@ -1208,6 +1254,13 @@ class MetriplecticDynamics(Dynamics):
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:
                 term.compute_aux_expressions(x, t, coeff, xhats, expressions)
+        missing = [name for name in self._forcing_hamiltonian_aux(terms) if name not in expressions]
+        if missing:
+            # a physics-only stage: project just the derivatives the forcing terms read
+            hamiltonian_expressions = {}
+            self.hamiltonian.compute_dfdx_expressions(x, t, coeff, xhats, hamiltonian_expressions)
+            for name in missing:
+                expressions[name] = hamiltonian_expressions[name]
         return expressions
 
     def get_q_aux_var_list(self):

@@ -64,14 +64,14 @@ def test_active_blocks_follow_parameter_vector_order():
 def test_model_changes_add_blocks_then_apply_overrides():
     """Blocks are added first, so overrides can set entries of a new block; the truth is not changed."""
     truth = physics_truth()
-    changes = {"blocks": {"neuralthreewayphysics": {"mode": "residual", "L": 9.0}},
-               "overrides": {"model.forcing_terms": ["neuralthreewayphysics"], "neuralthreewayphysics.L": 8.0}}
+    changes = {"blocks": {"neuralthreewayphysics": {"mode": "residual", "k_r": 3.0e-6}},
+               "overrides": {"model.forcing_terms": ["neuralthreewayphysics"], "neuralthreewayphysics.k_r": 2.0e-6}}
     parameters = apply_model_changes(truth, changes)
     assert parameters["model"]["forcing_terms"] == ["neuralthreewayphysics"]
-    assert parameters["neuralthreewayphysics"] == {"mode": "residual", "L": 8.0}
+    assert parameters["neuralthreewayphysics"] == {"mode": "residual", "k_r": 2.0e-6}
     assert "neuralthreewayphysics" not in truth and truth["model"]["forcing_terms"][-1] == "threewayphysics"
     with pytest.raises(KeyError, match="unknown configuration path"):
-        apply_model_changes(truth, {"overrides": {"neuralthreewayphysics.L": 8.0}})
+        apply_model_changes(truth, {"overrides": {"neuralthreewayphysics.k_r": 2.0e-6}})
     with pytest.raises(ValueError, match="unknown keys"):
         normalize_model_changes({"override": {}})
 
@@ -183,8 +183,8 @@ def test_weight_decay_must_be_nonnegative(tmp_path, value):
 def test_true_values_skip_parameters_the_truth_does_not_have():
     """Coefficients of a block added by model_changes have no true value."""
     job = {"truth_runs": [{"parameters": physics_truth()}]}
-    values = true_values(job, ["neuralthreewayphysics.L", "threewayphysics.L"])
-    assert values == {"threewayphysics.L": 10.0}
+    values = true_values(job, ["neuralthreewayphysics.k_r", "thermodynamics.L"])
+    assert values == {"thermodynamics.L": 36773.1}
 
 
 # ---------------------------------------------------------------------------------------------

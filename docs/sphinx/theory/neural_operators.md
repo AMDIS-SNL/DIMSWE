@@ -171,7 +171,7 @@ stages, coefficients and weights) and the second-order adjoints is built once wi
 is the weight part of the Hessian-vector product increment. The optimizer vector is
 $[\text{coefficients}, \theta_1, \theta_2, \ldots]$ (`get_parameter_size`), so every `scipy.optimize` method
 DIMSWE supports, first or second order, trains the weights. The scalar coefficients of a learned block, such
-as the residual scale $\varepsilon$ or the physics' $L$, stay ordinary DIMSWE coefficients.
+as the residual scale $\varepsilon$ or the latent energy `thermodynamics.L`, stay ordinary DIMSWE coefficients.
 
 (nn-conservation)=
 ## Why conservation is kept
@@ -261,8 +261,8 @@ correction rather than the thermodynamics. Each rate is its own scalar operator.
 
 | `mode` | rates | scalar coefficients | starts at |
 | --- | --- | --- | --- |
-| `residual` (default) | analytic rate $\times \exp(N_k)$, zero last layer | `gamma_r`, `qprecip`, `L` | the analytic physics |
-| `rates` | $r_0\,\mathrm{softplus}(N_k)$, with $r_0$ = `rate_scale` | `L` | a random positive rate (or pretrained weights) |
+| `residual` (default) | analytic rate $\times \exp(N_k)$, zero last layer | `k_r`, `q_p` | the analytic physics |
+| `rates` | $r_0\,\mathrm{softplus}(N_k)$, with $r_0$ = `rate_scale` | none (`thermodynamics.L` is its own block) | a random positive rate (or pretrained weights) |
 
 Both modes give nonnegative rates before the caps.
 

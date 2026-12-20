@@ -59,6 +59,8 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 | `type` | string | *required* | `advdens-cf-h1`: H1 curl-form formulation (CG velocity). `metriplectic`: CF or LP formulation, chosen by `poisson_bracket`. `advection`: linear advection of differential forms by a prescribed velocity ({ref}`cfg-advection`). `elliptic`: Hodge Laplacian problem. `elliptic-eigen`: Hodge Laplacian eigenproblem. |
 | `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). `tswe-nn` and `mtswe-nn` (`metriplectic` only, Firedrake main): the same with a learned potential or internal energy, configured by {ref}`cfg-neural-hamiltonian`. |
 | `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
+| `thermo_variable` | string | `buoyancy` | `tswe`, `mtswe`: the prognostic thermodynamic density, `buoyancy` ($S = h\theta$) or `entropy` ($\eta$-density `Eta` $= h\eta(\theta, q_v)$; `metriplectic` only, analytic Hamiltonians only). The other density is a diagnostic. In entropy form $Q_v$ is an active density of the Poisson bracket. Initial conditions may supply either density; the prognostic one is computed when missing. |
+| `entropy` | string | `dimswe` | `tswe`, `mtswe`: the entropy $\eta(\theta, q_v)$, `dimswe` (reproduces DIMSWE's saturation curve, {ref}`cfg-thermodynamics`) or `idealgas`. |
 | `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers; H1 formulation). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
 | `dg_tracer_names` | list of strings | *required* (time-dependent) | Names of additional DG tracers (H1 formulation; use `[]` otherwise), with entries in `initial-conditions.dg_tracer_init_conds`. |
@@ -150,7 +152,7 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | --- | --- | --- | --- |
 | `method` | string | *required* | An explicit Runge–Kutta method — classical `Euler`, `RK4`; SSP `SSPRK22`, `SSPRK33`, `SSPRK43`, `SSPRK53`, `SSPRK63`, `SSPRK93`, `SSPRK54`, `SSPRK104`; Kinnmark–Gray `KG32`, `KG52`, `KG53`, `KG64`; SSP Kinnmark–Gray `SSPKG32`, `SSPKG32P`, `SSPKG52`, `SSPKG52P`, `SSPKG53`, `SSPKG53P`, `SSPKG64`, `SSPKG64P` (stability and SSP limits: {ref}`ts-stability`) — or `LieSplit` (composition, configured by the three lists below). `SSPRK3` was renamed `SSPRK33`; the old name is an error. |
 | `dt_type` | string | *required* | `direct`: use `dt`. `cfl` computes `dt = cfl_const * spacing / max wave speed` once, from the initial condition (see {ref}`cfg-cfl`). |
-| `dt` | float | *required* | Time step (also used by `threewayphysics` as its relaxation time). |
+| `dt` | float | *required* | Time step (also the step over which `threewayphysics` turns its increments into rates). |
 | `num_steps` | int | *required* | Number of time steps. |
 | `cfl_const` | float | *required* (`cfl`) | CFL number (of the cells for `advection`, of the nodes for the shallow-water models; see {ref}`cfg-cfl`). |
 | `timestepper_list` | list of strings | *required* (`LieSplit`) | One Runge–Kutta method per split stage (any `method` name except `LieSplit`). |
@@ -187,8 +189,8 @@ diameter otherwise. The models choose the spacing and the speed:
 
 For the shallow-water models, $S = hs$ is the depth-weighted buoyancy, so $\sqrt{S} = \sqrt{s h}$ is the
 gravity-wave speed (see {py:mod}`dimswe.wavespeeds`). The speeds are sampled at the equispaced nodes (including the vertices) of
-a DG space of the model's order and reduced over all MPI ranks. The computed `dt` also replaces `dt` as the
-relaxation time of `threewayphysics`. For example, the double vortex of `mtswe-h1.cfg` (50 × 50 cells of
+a DG space of the model's order and reduced over all MPI ranks. The computed `dt` also replaces `dt` in
+`threewayphysics`. For example, the double vortex of `mtswe-h1.cfg` (50 × 50 cells of
 100 km, order 3, $\max\lvert v\rvert \approx 19$ m/s, $\max\sqrt{S} \approx 87$ m/s, together
 $\approx 103$ m/s) with `cfl_const: 0.5` gets `dt` ≈ 160 s. (Its `dt: 400` with two RK4 substeps for the
 dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the step of the whole
@@ -350,19 +352,49 @@ $h = \max(\Delta x, \Delta y)/r$.
 | `s` | float | *required* | Exponent $s$. |
 | `treat_as_coeffs` | bool | *required* | `true` makes `c0` and `s` model coefficients (optimization parameters); the values above are then their initial values. |
 
-(cfg-threewayphysics)=
-## `threewayphysics`
+(cfg-thermodynamics)=
+## `thermodynamics`
 
-Needed when `model.forcing_terms` contains `threewayphysics` (moist physics for `mtswe`: vapour, cloud and
-rain exchange).
+Required for `mtswe` (optional for `tswe`): the constants of the entropy of `model.entropy`. The energy of
+`mtswe` is $\int \tfrac12 h|v|^2 + \varpi S - L Q_v$ with $\varpi = h/2 + b$, i.e. the latent energies are
+$L_v = -L$, $L_c = L_r = 0$. With the `dimswe` entropy,
+$\eta = \tfrac{g}{\alpha}\big(1 - e^{-\alpha(\theta - g)/g}\big) - L q_v^2/(q_0 H_0)$, whose saturation curve is
+$q_\mathrm{sat} = q_0 H_0 e^{\alpha(1 - \theta/g)}/(h + 2b)$ (the former DIMSWE curve $q_0 H_0 e^{20(1-s/g)}/(h + b)$
+without topography). Unknown keys are rejected.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `gamma_r` | float | *required* | Rain conversion rate. |
-| `qprecip` | float | *required* | Cloud-water threshold above which rain forms. |
-| `L` | float | *required* | Latent-heat parameter ($\beta_2 = gL$). |
-| `treat_as_coeffs` | bool | *required* | `true` makes `gamma_r`, `qprecip` and `L` model coefficients; the values above are then their initial values. |
-| `quadrature_degree` | int | $2r+2$ | Quadrature degree shared by all physics source terms, so total water is conserved. Ignored with `lump_mass: true`. |
+| `L` | float | *required* (`mtswe`) | Latent energy (m²/s²). The former `threewayphysics.L` ($L_D$, heating $\beta^2 = g L_D$) converts as $L = g L_D H_0/2$: 36773.1 for $L_D = 10$, $H_0 = 750$ m. |
+| `alpha` | float | `20` | Saturation exponent of the `dimswe` entropy. |
+| `entropy_scale` | float | `1` | Overall factor of $\eta$ (changes only the unit of the temperature $T = \varpi/\eta_\theta$). |
+| `c`, `R_v`, `q_star` | float | `1`, —, — | Constants of the `idealgas` entropy $c\ln\theta - R_v q_v(\ln(q_v/q_*) - 1)$; `R_v` and `q_star` are required for `mtswe`. |
+| `treat_as_coeffs` | bool | `false` | `true` makes `L` (moist models) and `alpha` (`dimswe` entropy) model coefficients, bounded below by 1e-6. |
+| `coeffs` | list | all | The subset of `L`, `alpha` to optimize when `treat_as_coeffs` is true. |
+
+(cfg-threewayphysics)=
+## `threewayphysics`
+
+Needed when `model.forcing_terms` contains `threewayphysics`: the moist physics of `mtswe` (vapour, cloud and
+rain), as the fast-relaxation limit of the metriplectic phase change. Each physics step
+
+1. adjusts to saturation by `newton_iterations` Newton steps of the energy-conserving projection: condensation
+   or evaporation heats by $L/B_S$ with the discrete $B_S$ (the projected derivative on CF/LP, $h/2 + b$ on H1), so
+   the moist energy $\int B_S S - L Q_v$ and water are conserved to round-off; evaporation stops when the cloud is
+   gone;
+2. converts cloud to rain at the rate $k_r (q_c - q_p)_+$ (capped by the cloud left).
+
+In entropy form the `Eta` source is the entropy change of the same step. The increments are turned into rates over
+`timestepping.dt`, so integrate the term with `Euler` and one subcycle in its own `LieSplit` stage. Unknown
+keys are rejected; the former keys `L`, `gamma_r` and `qprecip` stop with their replacement.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `newton_iterations` | int | `1` | Newton steps per physics step (any integer ≥ 1). 1 has the structure of the former physics; 3 reaches the exact projection to about 1e-14 $q_\mathrm{sat}$ for supersaturations up to 10 %. |
+| `k_r` | float | *required* | Autoconversion rate (1/s). The former `gamma_r` per step converts as $k_r$ = `gamma_r`/`dt` (2.5e-6 for 0.001 at 400 s). |
+| `q_p` | float | *required* | Cloud-water threshold of autoconversion (the former `qprecip`). |
+| `treat_as_coeffs` | bool | `false` | `true` makes `k_r` and `q_p` model coefficients (bounds $[0, \infty)$); the values above are then their initial values. |
+| `coeffs` | list | all | The subset of `k_r`, `q_p` to optimize. |
+| `quadrature_degree` | int | $2r+2$ | Quadrature degree shared by all physics source terms, so water and the moist energy are conserved. Ignored with `lump_mass: true`. |
 
 (cfg-neuralthreewayphysics)=
 ## `neuralthreewayphysics`
@@ -374,10 +406,9 @@ components need Firedrake main with JAX ({doc}`../install_firedrake_main`). Unkn
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `mode` | string | `residual` | `residual`: the analytic rates times $\exp(\mathrm{NN}_\theta)$, starting exactly at `threewayphysics`. `rates`: the network gives the rates, `rate_scale` $\cdot$ softplus. |
-| `gamma_r`, `qprecip` | float | *required* (`residual`) | As in `threewayphysics`; not used in `rates` mode. |
-| `L` | float | *required* | Latent-heat parameter ($\beta_2 = gL$). |
-| `treat_as_coeffs` | bool | `true` | The mode's scalar values (`gamma_r`, `qprecip`, `L`, or only `L` in `rates` mode) are model coefficients. The network weights are always trainable parameters. |
+| `mode` | string | `residual` | `residual`: the analytic rates of one `threewayphysics` Newton step times $\exp(\mathrm{NN}_\theta)$, starting exactly at `threewayphysics` with `newton_iterations: 1`. `rates`: the network gives the rates, `rate_scale` $\cdot$ softplus. |
+| `k_r`, `q_p` | float | *required* (`residual`) | As in `threewayphysics`; not used in `rates` mode. The latent energy is `thermodynamics.L`. |
+| `treat_as_coeffs` | bool | `true` | `k_r` and `q_p` (`residual` mode) are model coefficients. The network weights are always trainable parameters. |
 | `hidden` | list of ints | `[32, 32]` | Hidden-layer widths. |
 | `activation` | string | `tanh` | Activation (`tanh`, `softplus`, `swish`, `sigmoid`). |
 | `seed` | int | `0` | Seed of the weight initialization. |

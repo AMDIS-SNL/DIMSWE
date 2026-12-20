@@ -188,7 +188,7 @@ model's prescribed `velocity` and `div_velocity`, and its exact-solution referen
 
 # Parameter optimization workflow
 
-The optimization workflow finds the parameter values that best reproduce a set of "truth" runs, measured by a loss function. The parameters can be **model coefficients** (for example `hyperviscosity.c0` or `threewayphysics.gamma_r`) or the **initial condition**, either as analytic initial-condition parameters (for example the double-vortex offsets `initial-conditions.ox`/`oy`) or as the full discrete initial state.
+The optimization workflow finds the parameter values that best reproduce a set of "truth" runs, measured by a loss function. The parameters can be **model coefficients** (for example `hyperviscosity.c0` or `threewayphysics.k_r`) or the **initial condition**, either as analytic initial-condition parameters (for example the double-vortex offsets `initial-conditions.ox`/`oy`) or as the full discrete initial state.
 
 It has three steps:
 
@@ -259,10 +259,10 @@ Truth runs are ordinary sweeps (see [Sweep generation](#sweep-generation)), so a
 ```yaml
 parameters:
   hyperviscosity.c0: [0.05, 0.07]                                  # literal values
-  threewayphysics.gamma_r: {linspace: [0.0008, 0.0012, 3]}         # n evenly spaced values
-  threewayphysics.qprecip: {geomspace: [0.00005, 0.0002, 3]}       # n geometrically spaced values
+  threewayphysics.k_r: {linspace: [2.0e-6, 3.0e-6, 3]}             # n evenly spaced values
+  threewayphysics.q_p: {geomspace: [0.00005, 0.0002, 3]}           # n geometrically spaced values
   initial-conditions.ox: {random: {low: 0.08, high: 0.12, n: 5, seed: 7}}  # seeded uniform samples
-  threewayphysics.L: {random: {low: 5, high: 20, n: 4, seed: 1, log: true}} # log-uniform samples
+  thermodynamics.L: {random: {low: 18000, high: 74000, n: 4, seed: 1, log: true}} # log-uniform samples
 ```
 
 Random samples need a `seed`, so a sweep always regenerates the same values.
@@ -283,7 +283,7 @@ Things to keep in mind for truth runs:
 ```yaml
 truth:
   runs:
-    - runs/truth/gamma-0p0008__qprecip-8eneg-05
+    - runs/truth/k_r-2eneg-06__q_p-5eneg-05
     - {run_dir: runs/my-existing-run}
 ```
 
@@ -305,9 +305,9 @@ truth:
                                         # joint: one optimization over all truth runs (coeffs only)
 target: coeffs                          # coeffs | ic-params | ic-field | coeffs+ic-field
 parameters:
-  threewayphysics.gamma_r: {initial: 0.0015, bounds: [1.0e-5, 0.01], scale: 0.001}
-  threewayphysics.qprecip: {initial: 0.00007, bounds: [1.0e-6, 0.001], scale: 0.0001}
-  threewayphysics.L: {fixed: 10.0}
+  threewayphysics.k_r: {initial: 3.75e-6, bounds: [2.5e-8, 2.5e-5], scale: 2.5e-6}
+  threewayphysics.q_p: {initial: 0.00007, bounds: [1.0e-6, 0.001], scale: 0.0001}
+  thermodynamics.L: {fixed: 36773.1}
 window:
   start_index: 0                        # truth output index where training starts
   num_steps: 20                         # model steps in the training window
@@ -340,7 +340,7 @@ Parameter entries:
 
 - `initial`: the starting value (defaults to the truth cfg value).
 - `bounds`: `[low, high]` (`null` for unbounded), for `coeffs` and `ic-params`. They replace the forcing term's built-in coefficient bounds, or the initial condition's default bounds (see [Targets](#targets)), and must lie inside the latter. The starting value must lie inside them. `ic-field` does not take bounds.
-- `scale`: the optimizer works with `value / scale`. Pick something like the parameter's typical size, so parameters of very different magnitude (`qprecip` ~ 1e-4 next to `L` ~ 10) are equally well conditioned. Defaults to `|initial|`.
+- `scale`: the optimizer works with `value / scale`. Pick something like the parameter's typical size, so parameters of very different magnitude (`q_p` ~ 1e-4 next to `L` ~ 4e4) are equally well conditioned. Defaults to `|initial|`.
 - `fixed: <value>` (or `fixed: true`): hold the parameter at that value.
 - For `coeffs`, every coefficient of a section being optimized is part of the problem. Coefficients you don't list keep their truth value and stay fixed.
 
@@ -461,7 +461,7 @@ optimizer:
 
 | Target | What is optimized | Gradient | MPI |
 |---|---|---|---|
-| `coeffs` | forcing-term coefficients (`hyperviscosity.{s,c0}`, `threewayphysics.{gamma_r,qprecip,L}`), and the network weights of [learned components](#learned-components) | adjoint (weights: JAX vector-Jacobian products) | any rank count |
+| `coeffs` | forcing-term coefficients (`hyperviscosity.{s,c0}`, `threewayphysics.{k_r,q_p}`, `thermodynamics.{L,alpha}`), and the network weights of [learned components](#learned-components) | adjoint (weights: JAX vector-Jacobian products) | any rank count |
 | `ic-params` | numeric `initial-conditions.*` parameters (for example `ox`, `oy`) | adjoint, then UFL derivative of the IC expressions | any rank count |
 | `ic-field` | the full discrete initial state, starting from the analytic IC with the listed parameter values | adjoint | any rank count with `backend: tao` or `pyrol`; **1 rank only** with `scipy` or `optax` |
 | `coeffs+ic-field` | the coefficients and network weights of `coeffs` **and** the initial state of `ic-field`, together | adjoint (both parts) | as `ic-field` |
@@ -553,7 +553,7 @@ In `joint` mode the job directory is named `joint__<loss-label>` (or `<truth.lab
 Before optimizing, each job prints the loss, the gradient norm and each free parameter's gradient component at the initial guess, and records them as `initial_gradient` in `result.yaml`. L-BFGS-B stops before taking a step (`CONVERGENCE: NORM OF PROJECTED GRADIENT <= PGTOL`) when the largest projected gradient component is already below `gtol`. The workflow handles the usual causes as follows:
 
 - **Small but real gradient.** With `optimizer.tolerance: relative` (the default), `gtol` is a fraction of the initial gradient's largest component, so the overall size of the loss can't end the run early. Set `tolerance: absolute` to pass `gtol` to scipy unchanged.
-- **Exactly zero gradient.** The job stops with an error instead of reporting convergence. The loss doesn't depend on the free parameters at the initial guess. For `threewayphysics`, rain only forms where cloud water exceeds `qprecip`. If that never happens in the training window, `gamma_r` and `qprecip` have no effect and the gradient is zero. Lengthen `window.num_steps`, start closer to the truth (for example a smaller `qprecip`), or check that the section is in `model.forcing_terms`.
+- **Exactly zero gradient.** The job stops with an error instead of reporting convergence. The loss doesn't depend on the free parameters at the initial guess. For `threewayphysics`, rain only forms where cloud water exceeds `q_p`. If that never happens in the training window, `k_r` and `q_p` have no effect and the gradient is zero. Lengthen `window.num_steps`, start closer to the truth (for example a smaller `q_p`), or check that the section is in `model.forcing_terms`.
 - **A parameter starting on a bound.** L-BFGS-B projects the gradient onto the bounds, so a parameter that starts on a bound, with a gradient pointing outward, can't move. A warning is printed; start strictly inside the bounds.
 
 `result.yaml` records `optimizer.gtol_used` and `optimizer.nit`. A warning is printed when a job finishes after zero iterations.
@@ -698,7 +698,7 @@ Their parameter vector is the named coefficients followed by the network weights
 model_changes:                 # applied to the truth cfg, for optimization AND validation
   overrides: {model.forcing_terms: [hyperviscosity, dg1limiter, neuralthreewayphysics]}
   blocks:                      # whole cfg blocks to add (or replace), before the overrides
-    neuralthreewayphysics: {mode: residual, hidden: [16, 16], gamma_r: 0.001, qprecip: 0.0001, L: 9.0, treat_as_coeffs: true}
+    neuralthreewayphysics: {mode: residual, hidden: [16, 16], k_r: 2.5e-6, q_p: 0.0001, treat_as_coeffs: true}
 networks:                      # optional: every active network is trained by default
   neuralthreewayphysics: {scale: 1.0}   # {fixed: true} keeps the weights
 optimizer:
@@ -706,7 +706,7 @@ optimizer:
 ```
 
 - `model_changes` turn the truth cfg into the model being trained. The spec's `overrides` still apply to the optimization only, as before. `model_changes` are recorded in `result.yaml` and applied again by `validate.py`, since the validation runs must use the trained model.
-- `parameters` can list the coefficients of a learned block (for example `neuralthreewayphysics.L`, or `neural_hamiltonian.residual_scale`) like any coefficient. With trained networks, `parameters` may be empty or all fixed.
+- `parameters` can list the coefficients of a learned block (for example `neuralthreewayphysics.k_r`, or `neural_hamiltonian.residual_scale`) like any coefficient. With trained networks, `parameters` may be empty or all fixed.
 - Network weights are unbounded. `networks.<block>.scale` sets their optimizer scaling.
 - Initial-condition targets keep the networks fixed.
 - **Every optimizer method works**, second-order ones included: the Hessian-vector products cover the network weights. Their weight part is a JAX vector-Jacobian product of the directional derivative of the adjoint-weighted residual. Weight decay adds `λ v` to the weight part of each product. An HVP costs one forward tangent sweep and one combined adjoint sweep, as for coefficients, plus the networks' third derivatives for a learned energy.
@@ -735,7 +735,7 @@ bash workflows/make_teacher_weights.sh tswe-nn.cfg --block neural_hamiltonian --
 bash workflows/run_pipeline.sh 4 workflows/examples/truth_nn_hamiltonian.cfg workflows/examples/optimize_nn_hamiltonian.cfg
 ```
 
-*Learned physics.* `examples/optimize_nn_physics.cfg` fits the analytic `threewayphysics` truth sweep of `examples/truth_coeff_sweep.cfg` (L = 6, 9, 12). It uses `neuralthreewayphysics` in residual mode, training `L` together with a multiplicative correction of the rates:
+*Learned physics.* `examples/optimize_nn_physics.cfg` fits the analytic `threewayphysics` truth sweep of `examples/truth_coeff_sweep.cfg` (`thermodynamics.L` = g L_D H0/2 for L_D = 6, 9, 12). It uses `neuralthreewayphysics` in residual mode, training `thermodynamics.L` together with a multiplicative correction of the rates:
 
 ```bash
 bash workflows/run_pipeline.sh 4 workflows/examples/truth_coeff_sweep.cfg workflows/examples/optimize_nn_physics.cfg

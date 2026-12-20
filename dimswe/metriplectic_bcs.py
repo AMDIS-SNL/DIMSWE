@@ -158,6 +158,8 @@ class BoundaryData:
         mesh: the mesh.
         variables: the FormVariableSet of the model.
         hamiltonian: the Hamiltonian (its raw functional derivatives give the boundary velocity).
+        complete_values: optional map of the initial condition's value dict (thermal shallow water: adds the
+            missing one of ``S`` and ``Eta``), applied wherever the data are read (initial_values).
 
     Attributes:
         measure: facet measure of the natural faces (None without them).
@@ -171,9 +173,11 @@ class BoundaryData:
             (check_walls; essential faces are walls only).
     """
 
-    def __init__(self, config, initcond, mesh, variables, hamiltonian):
+    def __init__(self, config, initcond, mesh, variables, hamiltonian, complete_values=None):
         self.config = config
         self.initcond = initcond
+        # completes the initial condition's values (both thermodynamic densities; see initial_values)
+        self.complete_values = complete_values
         self.mesh = mesh
         self.variables = variables
         self.hamiltonian = hamiltonian
@@ -183,7 +187,7 @@ class BoundaryData:
         self.homogeneous = config.boundary_data == 'homogeneous'
         if not self.homogeneous:
             from firedrake import Constant
-            provided = initcond.get_value(mesh, Constant(0.0))
+            provided = self.initial_values(Constant(0.0))
             missing = [name for name in variables.varlist if name not in provided]
             if missing:
                 raise ValueError("model.boundary_data: initial-condition needs the initial condition to provide "
@@ -223,11 +227,11 @@ class BoundaryData:
         t = ufl.variable(t0)
         name = type(self.initcond).__name__
         if self.homogeneous:
-            provided = self.initcond.get_value(self.mesh, Constant(0.0))
+            provided = self.initial_values(Constant(0.0))
             if any(key not in provided for key in self.variables.varlist):
                 return
         try:
-            values = self.initcond.get_value(self.mesh, t)
+            values = self.initial_values(t)
             state = {key: values[key] for key in self.variables.varlist}
             velocity = self._velocities(state, self._raw_dfdx(state))[1]
             normal = expand_derivatives(ufl.as_ufl(normal_component(velocity, FacetNormal(self.mesh))))
@@ -278,6 +282,16 @@ class BoundaryData:
         # CF: F = dH/dv is the mass flux; the transport velocity is F / rho, the velocity v itself.
         return flux / total_density, state[momentum.name]
 
+    def initial_values(self, t):
+        """The initial condition's expressions at time t, completed by ``complete_values`` when set.
+
+        Thermal shallow-water models pass ``complete_values`` (dimswe.moist_thermodynamics), so in entropy form
+        an initial condition that supplies the buoyancy density ``S`` also gives the boundary data of the
+        prognostic entropy density ``Eta``.
+        """
+        values = self.initcond.get_value(self.mesh, t)
+        return self.complete_values(values) if self.complete_values is not None else values
+
     def evaluate(self, xvars, t):
         """BoundaryState at time t (a Constant, possibly stage-substituted by the time steppers).
 
@@ -294,7 +308,7 @@ class BoundaryData:
             dfdx_name = self.variables.momentum.dfdx_name
             dfdx = xvars if dfdx_name in xvars else self._raw_dfdx(state)
         else:
-            values = self.initcond.get_value(self.mesh, t)
+            values = self.initial_values(t)
             state = {name: values[name] for name in names}
             dfdx = self._raw_dfdx(state)
         transport_velocity, velocity = self._velocities(state, dfdx)
@@ -307,9 +321,9 @@ class BoundaryData:
         return expressions
 
 
-def build_boundary_data(parameters, mesh, initcond, variables, hamiltonian):
+def build_boundary_data(parameters, mesh, initcond, variables, hamiltonian, complete_values=None):
     """BoundaryData of a metriplectic model, or None when it has no boundary faces (periodic mesh)."""
     config = MetriplecticBCConfig.from_parameters(parameters, mesh, variables)
     if not config.natural_faces and not config.essential_faces:
         return None
-    return BoundaryData(config, initcond, mesh, variables, hamiltonian)
+    return BoundaryData(config, initcond, mesh, variables, hamiltonian, complete_values=complete_values)

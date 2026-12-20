@@ -61,9 +61,14 @@ def active_learned_blocks(parameters: dict[str, Any]) -> list[str]:
 def coefficient_sections(parameters: dict[str, Any]) -> list[str]:
     """Return the cfg sections whose entries can be model coefficients in this cfg.
 
-    These are the active forcing terms and, with a learned Hamiltonian, its block.
+    These are the active forcing terms, the ``thermodynamics`` block of the thermal shallow-water models
+    (its latent energy ``L`` and exponent ``alpha``) and, with a learned Hamiltonian, its block. The order is
+    the dynamics' coefficient order: Hamiltonian, thermodynamics, forcing terms.
     """
     sections = list(parameters.get("model", {}).get("forcing_terms", []) or [])
+    hamiltonian = str(parameters.get("model", {}).get("hamiltonian", ""))
+    if hamiltonian.split("-")[0] in ("tswe", "mtswe") and "thermodynamics" in parameters:
+        sections.insert(0, "thermodynamics")
     if HAMILTONIAN_BLOCK in active_learned_blocks(parameters):
         sections.insert(0, HAMILTONIAN_BLOCK)
     return sections

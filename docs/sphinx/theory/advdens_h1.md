@@ -124,9 +124,13 @@ a weak form of $\partial_t d + \div(d\,v) = 0$, with the upwinded facet value $\
 applied.
 
 **Moist physics** ({py:class}`~dimswe.physics.ThreeWayPhysics`, `threewayphysics`, moist model only)
-exchanges water between $Q_v$, $Q_c$ and $Q_r$ and adds the matching source to $S$. All its source terms use
-one quadrature rule (`threewayphysics.quadrature_degree`, default $2r + 2$, or the GLL rule with
-`lump_mass`), so that total water is conserved. `neuralthreewayphysics` is the same with learned rates
+exchanges water between $Q_v$, $Q_c$ and $Q_r$ and adds the matching source to $S$, heating by $L/B_S$ with the
+pointwise $B_S = h/2 + b$. On H1, $h$, $b$ and $S$ are CG of one degree, so this $B_S$ lies in the $S$ space and
+is the discrete energy derivative: one physics step conserves the moist energy $\int B_S S - L Q_v$ to
+round-off, with or without `lump_mass`. All its source terms use one quadrature rule
+(`threewayphysics.quadrature_degree`, default $2r + 2$, or the GLL rule with `lump_mass`), so that total water
+and the moist energy are conserved. H1 is buoyancy form only (`model.thermo_variable: buoyancy`): the water
+species keep their own DG1 transport. `neuralthreewayphysics` is the same with learned rates
 (see {ref}`metri-learned-physics`).
 
 (h1-time)=

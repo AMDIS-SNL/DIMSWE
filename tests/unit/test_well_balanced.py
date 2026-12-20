@@ -176,15 +176,27 @@ def test_parametric_map_matches_balanced_initialize_lp():
 
 
 def test_moist_densities_keep_their_mixing_ratio():
-    """mtswe lake at rest: S and Qv are rescaled with h, so Qv / h and S / h stay uniform."""
+    """mtswe lake at rest: S is rescaled with h, so S / h stays uniform; the vapour keeps its mixing ratio.
+
+    The model's saturation curve is q_sat = q0 H0 e^{α(1 − s/g)}/(h + 2b) (the DIMSWE entropy's), which is not
+    uniform over topography even for a lake at rest (h + b uniform): the initial vapour follows it, at relative
+    humidity 1 − ζ up to the interpolation error of the topography (plan metriplectic-moist-tswe, section 4).
+    """
     setup = build_model(parameters=lake_parameters('cf', hamiltonian='mtswe', subsaturation=0.01))
-    mesh, h = setup.model.mesh, setup.x0_sub['h']
-    for name in ('S', 'Qv'):
-        density = setup.x0_sub[name]
-        ratio = domain_mean(mesh, density) / domain_mean(mesh, h)
-        defect = rms(mesh, density - ratio * h) / (abs(ratio) * domain_mean(mesh, h))
-        print(name, 'ratio', ratio, 'defect', defect)
-        assert defect <= ROUNDOFF
+    model = setup.model
+    mesh, h = model.mesh, setup.x0_sub['h']
+    density = setup.x0_sub['S']
+    ratio = domain_mean(mesh, density) / domain_mean(mesh, h)
+    defect = rms(mesh, density - ratio * h) / (abs(ratio) * domain_mean(mesh, h))
+    print('S ratio', ratio, 'defect', defect)
+    assert defect <= ROUNDOFF
+    entropy = model.dynamics.thermodynamics.entropy
+    b = model.dynamics.hamiltonian.bottom_topography
+    qv = setup.x0_sub['Qv'] / h
+    q_sat = entropy.qsat(setup.x0_sub['S'] / h, h / 2. + b)
+    humidity_defect = rms(mesh, qv - 0.99 * q_sat) / domain_mean(mesh, q_sat)
+    print('relative humidity defect', humidity_defect)
+    assert humidity_defect <= 1e-2
 
 
 def test_expressions_without_topography_are_returned_unchanged():

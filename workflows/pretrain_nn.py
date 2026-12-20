@@ -10,8 +10,8 @@ part it replaces, so a fully learned component starts close to the analytic mode
   of B_h and B_S, which drive the dynamics). Never the kinetic energy. A ``residual`` network
   already starts at the analytic energy, so it is rejected.
 - ``neuralthreewayphysics`` (mode ``rates``): the condensation, evaporation and autoconversion
-  rates against the analytic ThreeWayPhysics rates (before its caps), with ``gamma_r``,
-  ``qprecip`` from ``reference_rates`` (default: the block's values) and the block's ``L``.
+  rates against the analytic rates of one threewayphysics Newton step (before the caps), with ``k_r``,
+  ``q_p`` from ``reference_rates`` (default: the block's values) and the model's ``thermodynamics``.
 
 Each term is nondimensionalized (energies by g H0^2, h derivatives by g H0, S derivatives by H0,
 rates by rate_scale), and the mean squared misfit over all points is minimized with
@@ -26,7 +26,7 @@ Spec::
     model_changes: {...}        # as in the optimization spec: the model with the learned block
     block: neural_hamiltonian   # or neuralthreewayphysics
     derivative_weight: 1.0      # Hamiltonian only
-    reference_rates: {}         # physics only: gamma_r, qprecip of the target rates
+    reference_rates: {}         # physics only: k_r, q_p of the target rates
     optimizer: {maxiter: 500, gtol: 1.0e-10}
     output_root: runs/pretrain
 
@@ -92,8 +92,8 @@ def load_pretrain_spec(path: Path) -> dict[str, Any]:
     if spec["derivative_weight"] < 0:
         raise ValueError("derivative_weight must be nonnegative")
     spec["reference_rates"] = dict(spec.get("reference_rates") or {})
-    if set(spec["reference_rates"]) - {"gamma_r", "qprecip"}:
-        raise ValueError("reference_rates takes gamma_r and qprecip")
+    if set(spec["reference_rates"]) - {"k_r", "q_p"}:
+        raise ValueError("reference_rates takes k_r and q_p")
     spec["optimizer"] = {**DEFAULT_OPTIMIZER, **(spec.get("optimizer") or {})}
     if spec.get("outputs") is not None:
         spec["outputs"] = [int(index) for index in spec["outputs"]]
@@ -112,7 +112,7 @@ def check_block(spec: dict[str, Any], model_parameters: dict[str, Any]) -> None:
     if block == PHYSICS_BLOCK and settings.get("mode", "residual") != "rates":
         raise ValueError("a residual physics network already starts at the analytic rates; pretrain mode: rates")
     if block == PHYSICS_BLOCK:
-        for name in ("gamma_r", "qprecip"):
+        for name in ("k_r", "q_p"):
             if spec["reference_rates"].get(name, settings.get(name)) is None:
                 raise ValueError(f"the target rates need {name}: set reference_rates.{name} or {block}.{name}")
 
@@ -125,8 +125,6 @@ def point_values(model: Any, owner: Any, block: str, state: Any) -> Any:
     import numpy as np
     from firedrake import Function
 
-    from dimswe.physics import qsat
-
     names = model.get_x_var_list()
     fields = {name: state.subfunctions[k] for k, name in enumerate(names)}
     h, S = fields["h"], fields["S"]
@@ -134,8 +132,10 @@ def point_values(model: Any, owner: Any, block: str, state: Any) -> Any:
         expressions = [h, S] + ([owner.bottom_topography] if owner.config.learns_topography else [])
     else:
         s = S / h
-        expressions = [fields["Qv"] / h, fields["Qc"] / h, fields["Qr"] / h, s, h,
-                       qsat(h, s, owner.B, owner.q0, owner.H0, owner.g), owner.B]
+        b = owner.hamiltonian.bottom_topography
+        # the model's saturation curve at the pointwise ϖ = h/2 + b (the network feature q_sat)
+        q_sat = owner.thermodynamics.entropy.qsat(s, h / 2. + b)
+        expressions = [fields["Qv"] / h, fields["Qc"] / h, fields["Qr"] / h, s, h, q_sat, b]
     columns = []
     for expression in expressions:
         values = Function(owner.point_space.space())
@@ -212,21 +212,24 @@ def hamiltonian_loss(owner: Any, points: Any, derivative_weight: float) -> tuple
 def physics_loss(owner: Any, points: Any, reference: dict[str, float]) -> tuple[Any, dict[str, Any]]:
     """Return the loss function of theta and its terms for the learned rates (mode rates).
 
-    Target: the analytic ThreeWayPhysics rates before its caps, divided by rate_scale.
+    Target: the analytic rates of one threewayphysics Newton step before the caps (condensation
+    ``γ (q_v − q_sat)_+/dt``, evaporation ``γ (q_sat − q_v)_+/dt``, autoconversion ``k_r (q_c − q_p)_+``),
+    divided by rate_scale, with ``γ`` the moist-adiabatic factor of the model's entropy at ``ϖ = h/2 + b``.
     """
     import jax
     import jax.numpy as jnp
+    import numpy as np
 
     from dimswe.ml.rates import RATE_NAMES, PhysicsRate
+    from dimswe.thermodynamics import saturation_adjustment_gamma
 
+    values = np.asarray(points)
+    qv, qc, s, h, q_sat, b = (values[:, k] for k in (0, 1, 3, 4, 5, 6))
+    gamma = saturation_adjustment_gamma(owner.thermodynamics.entropy, s, h / 2. + b)
+    targets = [jnp.asarray(np.maximum(0.0, gamma * (qv - q_sat) / owner.dt)),
+               jnp.asarray(np.maximum(0.0, gamma * (q_sat - qv) / owner.dt)),
+               jnp.asarray(reference["k_r"] * np.maximum(0.0, qc - reference["q_p"]))]
     z = jnp.asarray(points)
-    qv, qc, q_sat = z[:, 0], z[:, 1], z[:, 5]
-    g = owner.g
-    beta2 = g * owner.config.L
-    gamma_v = 1. / (1. + q_sat * 20. * beta2 / g)
-    targets = [jnp.maximum(0.0, gamma_v * (qv - q_sat) / owner.tau_v),
-               jnp.maximum(0.0, gamma_v * (q_sat - qv) / owner.tau_v),
-               jnp.maximum(0.0, reference["gamma_r"] * (qc - reference["qprecip"]) / owner.tau_r)]
     rates = [jax.vmap(PhysicsRate(owner.network, k, 'rates', owner.rate_scale, owner.q0, owner.H0, owner.g),
                       in_axes=(0, None)) for k in range(len(RATE_NAMES))]
 
@@ -297,7 +300,7 @@ def main() -> None:
         loss, terms = hamiltonian_loss(owner, points, spec["derivative_weight"])
     else:
         settings = model_parameters[PHYSICS_BLOCK]
-        reference = {name: float(spec["reference_rates"].get(name, settings.get(name))) for name in ("gamma_r", "qprecip")}
+        reference = {name: float(spec["reference_rates"].get(name, settings.get(name))) for name in ("k_r", "q_p")}
         loss, terms = physics_loss(owner, points, reference)
     theta0 = np.asarray(get_weights(owner.weights), dtype=np.float64)
     report = fit(loss, terms, theta0, spec["optimizer"])

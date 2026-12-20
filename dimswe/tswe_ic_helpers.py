@@ -130,7 +130,7 @@ def read_moisture_parameters(parameters, q0_default):
 
     - ``subsaturation`` (ζ, default 0): the initial vapour is ``(1 - ζ)`` times saturation, so the
       initial relative humidity is ``1 - ζ`` everywhere;
-    - ``q0`` (default ``q0_default``): the reference saturation humidity of ``physics.qsat``.
+    - ``q0`` (default ``q0_default``): the reference saturation humidity of ``physics.qsat`` (the DIMSWE entropy's curve).
 
     Args:
         parameters: the full cfg dict.
@@ -158,8 +158,11 @@ def moist_fields(h, s, B, subsaturation, q0, H0, g):
     """Return the initial moisture fields at a given saturation.
 
     ``Qv = (1 - ζ) h qsat(h, s, B)``, with ``qsat`` from ``physics.qsat``, and no cloud or rain.
-    With ζ = 0 this is the expression every existing TSWE initial condition used, so their output is
-    unchanged at the default.
+    ``physics.qsat`` is the saturation curve of the model's DIMSWE entropy, ``q0 H0 e^{20(1 − s/g)}/(h + 2B)``
+    (``ϖ = h/2 + B``; ``α = 20``, the default of ``thermodynamics.alpha``), so ζ is the relative
+    subsaturation with respect to the model's own curve. Without topography this is the former
+    ``h + B`` curve; over topography the initial vapour of a lake at rest is no longer uniform
+    (plan ``metriplectic-moist-tswe-plan.md`` section 4).
 
     Args:
         h: depth (UFL expression).

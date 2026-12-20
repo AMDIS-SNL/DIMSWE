@@ -1,7 +1,8 @@
 """Scalar statistics for advected-density models.
 
-This module computes conserved and diagnostic scalar quantities—total energy, total
-density, per-density totals, total water (moist models), and cell-positivity extrema—
+This module computes conserved and diagnostic scalar quantities—total energy (with the latent
+energy of moist models), total density, per-density totals, total water (moist models), total
+entropy (thermal shallow water), and cell-positivity extrema—
 accumulated into NumPy arrays over the course of a simulation run.
 
 The main class is ``AdvDensStatistics``.  Three thin subclasses,
@@ -22,6 +23,27 @@ from .transport_operators import boundary_transport_terms
 
 #hamiltonian/bracket specific: total entropy, various energy comparments, likely some magnetic ones
 #2D swe specific: total potential enstrophy
+
+
+def positive_density_names(density_names):
+    """The densities whose positivity is tracked: all but the entropy density ``Eta`` (arbitrary datum)."""
+    return [name for name in density_names if name != 'Eta']
+
+
+def total_entropy_density(thermodynamics, xn, coeff=None):
+    """The entropy density ``h η``: the state's ``Eta`` in entropy form, else ``h η(S/h, Q_v/h)``.
+
+    Args:
+        thermodynamics: the model's ModelThermodynamics.
+        xn: dict of state functions.
+        coeff: coefficient dict (optimizable L, alpha) or None.
+    """
+    if 'Eta' in xn:
+        return xn['Eta']
+    entropy = thermodynamics.entropy_for(coeff)
+    h = xn['h']
+    qv = xn['Qv'] / h if entropy.moist else None
+    return h * entropy.eta(xn['S'] / h, qv)
 
 
 class AdvDensStatistics():
@@ -100,10 +122,18 @@ class AdvDensStatistics():
         if 'Qv' in vars.varlist:
             self.statistic_names.append('total_water')
             self.statistics['total_water'] = np.zeros(nstat)
+        # thermal shallow water: the total entropy ∫ h η (total_energy includes the latent energy of mtswe,
+        # so it is the moist energy that the phase change conserves)
+        self.thermodynamics = getattr(hamiltonian, 'thermodynamics', None)
+        if self.thermodynamics is not None:
+            self.statistic_names.append('total_entropy')
+            self.statistics['total_entropy'] = np.zeros(nstat)
 
         # positivity statistics: domain min and max of the cell means and whole-cell lower bounds
-        # of every density (an own CellPositivity, since statistics are computed every stat step)
-        self.positivity = CellPositivity(spaces, vars, self.density_names, spaces.dx if spaces is not None else None)
+        # of every density (an own CellPositivity, since statistics are computed every stat step).
+        # The entropy density Eta is not a positive quantity (an entropy's datum is arbitrary): skipped.
+        self.positivity = CellPositivity(spaces, vars, positive_density_names(self.density_names),
+                                         spaces.dx if spaces is not None else None)
         for name in self.positivity.statistic_names():
             self.statistic_names.append(name)
             self.statistics[name] = np.zeros(nstat)
@@ -179,6 +209,8 @@ class AdvDensStatistics():
                 self.boundary_flux_expressions[dens] = None if isinstance(terms, int) else terms
         if 'Qv' in self.vars.varlist:
             self.water_expression = (xn['Qv'] + xn['Qr'] + xn['Qc'])*self.dx
+        if self.thermodynamics is not None:
+            self.entropy_expression = total_entropy_density(self.thermodynamics, xn, coeff)*self.dx
         self.positivity.create(xn)
 
     def compute_statistics(self, step, stat_step):
@@ -200,6 +232,8 @@ class AdvDensStatistics():
             self.statistics['boundary_flux_' + dens][stat_step] = 0.0 if expression is None else assemble(expression)
         if 'Qv' in self.vars.varlist:
             self.statistics['total_water'][stat_step] = assemble(self.water_expression)
+        if self.thermodynamics is not None:
+            self.statistics['total_entropy'][stat_step] = assemble(self.entropy_expression)
         self.positivity.compute()
         for name, value in self.positivity.domain_extrema().items():
             self.statistics[name][stat_step] = value

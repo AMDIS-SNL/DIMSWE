@@ -168,6 +168,15 @@ def latent_energy_from_dimswe(L_D, g, H0):
 # entropies
 # --------------------------------------------------------------------------------------------
 
+def _check_positive(obj, name, owner):
+    """Raise unless ``obj.<name>`` is a positive number or a UFL value (an optimizable coefficient)."""
+    value = getattr(obj, name)
+    if _is_ufl(value):
+        return
+    if value is None or not value > 0:
+        raise ValueError(owner + " needs a positive " + name + ", got " + repr(value))
+
+
 class MoistEntropy:
     """A specific entropy ``η(θ, q_v) = η_d(θ) + η_m(q_v)`` with its thermodynamics.
 
@@ -311,14 +320,12 @@ class DimsweEntropy(MoistEntropy):
     moist: bool = True
 
     def __post_init__(self):
-        """Check the constants."""
-        if self.g <= 0 or self.alpha <= 0 or self.entropy_scale <= 0:
-            raise ValueError("DimsweEntropy needs positive g, alpha and entropy_scale")
+        """Check the constants (numbers only: L and alpha may be UFL coefficients when optimizable)."""
+        for name in ('g', 'alpha', 'entropy_scale'):
+            _check_positive(self, name, "DimsweEntropy")
         if self.moist:
             for name in ('q0', 'H0', 'L'):
-                value = getattr(self, name)
-                if value is None or value <= 0:
-                    raise ValueError("the moist DimsweEntropy needs a positive " + name + ", got " + repr(value))
+                _check_positive(self, name, "the moist DimsweEntropy")
 
     def _decay(self, theta):
         """``e^{−α(θ−g)/g}``."""
@@ -397,14 +404,11 @@ class IdealGasEntropy(MoistEntropy):
     moist: bool = True
 
     def __post_init__(self):
-        """Check the constants."""
-        if self.c <= 0:
-            raise ValueError("IdealGasEntropy needs a positive c")
+        """Check the constants (numbers only: L may be a UFL coefficient when optimizable)."""
+        _check_positive(self, 'c', "IdealGasEntropy")
         if self.moist:
             for name in ('R_v', 'q_star', 'L'):
-                value = getattr(self, name)
-                if value is None or value <= 0:
-                    raise ValueError("the moist IdealGasEntropy needs a positive " + name + ", got " + repr(value))
+                _check_positive(self, name, "the moist IdealGasEntropy")
 
     def eta_dry(self, theta):
         """``η_d = c ln θ`` (θ > 0)."""
