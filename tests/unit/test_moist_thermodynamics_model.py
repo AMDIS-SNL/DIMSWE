@@ -131,7 +131,9 @@ def test_physics_stage_conserves_moist_energy_and_water(kind, newton_iterations)
     water = ('Qv', 'Qc', 'Qr')
     assert total(model, new, water) == pytest.approx(total(model, state_sub, water), rel=1e-12)
     assert float(assemble(abs(new['Qr'] - state_sub['Qr']) * model.spaces.dx)) > 0, 'rain should form'
-    assert float(assemble(abs(new['h'] - state_sub['h']) * model.spaces.dx)) == 0.0
+    # the depth does not change (up to the round-off of the stage's mass solve)
+    depth_change = float(assemble(abs(new['h'] - state_sub['h']) * model.spaces.dx))
+    assert depth_change <= 1e-12 * float(assemble(state_sub['h'] * model.spaces.dx))
     change = moist_energy_change(setup, state_sub, new)
     assert abs(change) <= 1e-11 * exchanged, (change, exchanged)
 
@@ -186,18 +188,29 @@ def test_entropy_form_raw_derivatives_are_energy_derivatives(kind):
 
 @pytest.mark.parametrize('kind', ['cf', 'lp'])
 def test_entropy_form_initial_state_matches_the_buoyancy_form(kind):
-    """An S-supplying initial condition gives Eta = P(h η(S/h, q_v)); converting back gives S to projection error."""
-    from dimswe.thermodynamics import buoyancy_density
+    """An S-supplying initial condition gives Eta = P(h η(S/h, q_v)) of its expressions, and converting back
+    gives the buoyancy form's S to discretization accuracy."""
+    from firedrake import Function
+
+    from dimswe.thermodynamics import buoyancy_density, entropy_density
 
     buoyancy = build_model(parameters=parameters_for(DYNAMICS_CFGS[kind]))
     entropy_form = build_model(parameters=parameters_for(DYNAMICS_CFGS[kind], thermo_variable='entropy'),
                                mesh=buoyancy.model.mesh)
+    model = entropy_form.model
     x_b, x_e = buoyancy.x0_sub, entropy_form.x0_sub
-    entropy = entropy_form.model.dynamics.thermodynamics.entropy
+    entropy = model.dynamics.thermodynamics.entropy
+    # the projection of the completed expression, as the variable set projects its initial state
+    values = model.initcond.get_value(model.mesh, entropy_form.t0)
+    expected = Function(x_e['Eta'].function_space())
+    expected.project(entropy_density(entropy, values['h'], values['S'], values['Qv']))
+    size = float(assemble(expected ** 2 * dx)) ** 0.5
+    assert float(assemble((x_e['Eta'] - expected) ** 2 * dx)) ** 0.5 <= 1e-10 * size
+    # back to S: the difference is the projection error of the nonlinear map (coarse test mesh)
     S_from_eta = buoyancy_density(entropy, x_e['h'], x_e['Eta'], x_e['Qv'])
     error = float(assemble((S_from_eta - x_b['S']) ** 2 * dx)) ** 0.5
     size = float(assemble(x_b['S'] ** 2 * dx)) ** 0.5
-    assert error <= 1e-4 * size, (error, size)
+    assert error <= 1e-2 * size, (error, size)
 
 
 @pytest.mark.parametrize('kind', ['cf', 'lp'])
