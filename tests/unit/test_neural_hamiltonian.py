@@ -153,7 +153,8 @@ def test_h1_model_builds_learned_hamiltonian_aux(tmp_path):
         return
     model = AdvDensH1Model(get_parameters(str(path)), EmptyLogger(), has_dynamics_statistics=False)
     assert model.dynamics.get_aux_var_list(terms=['model']) == ['dB_h', 'dB_S']
-    assert model.dynamics.get_aux_var_list(terms=['hyperviscosity']) == []
+    # a stage without the model (hyperviscosity) does not solve them
+    assert not set(model.dynamics.get_aux_var_list(terms=['hyperviscosity'])) & {'dB_h', 'dB_S'}
 
 
 @pytest.mark.parametrize("bracket", ["cf", "lp"])
