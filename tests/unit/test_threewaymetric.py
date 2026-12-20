@@ -8,7 +8,8 @@
 - with a large rate, the relaxation reaches the fast limit (``threewayphysics``, converged);
 - coefficients: their place in the parameter vector and a gradient Taylor test;
 - the entropy-form run does not decrease ``∫ Eta``;
-- configuration errors and the time-step warning.
+- configuration errors and the time-step warning; on H1 the bracket is a forcing term (tested further in
+  test_threewaymetric_h1.py).
 """
 
 import numpy as np
@@ -16,7 +17,7 @@ import pytest
 
 pytest.importorskip("firedrake")
 
-from firedrake import SpatialCoordinate, assemble, cos, inner, pi, sin, solve  # noqa: E402
+from firedrake import assemble  # noqa: E402
 
 from dimswe.metric_brackets import parse_threewaymetric_config  # noqa: E402
 from dimswe.parameters import get_parameters  # noqa: E402
@@ -28,11 +29,10 @@ from tests.gradient_helpers import (  # noqa: E402
     reduced_taylor_test,
     setup_problem,
 )
-from tests.moist_helpers import physics_integrator  # noqa: E402
+from tests.moist_helpers import bracket_of, direction, fill_moist_state, physics_integrator, state_with_aux  # noqa: E402
 
 METRIC_CFG = 'tests/mtswe-cf-threewaymetric.cfg'
 PHYSICS_CFG = 'tests/mtswe-cf-physics.cfg'
-LU = {'snes_type': 'ksponly', 'ksp_type': 'preonly', 'pc_type': 'lu', 'mat_type': 'aij'}
 
 
 def metric_parameters(bracket='cf', thermo_variable=None, **block):
@@ -43,66 +43,6 @@ def metric_parameters(bracket='cf', thermo_variable=None, **block):
         parameters['model']['thermo_variable'] = thermo_variable
     parameters['threewaymetric'].update(block)
     return parameters
-
-
-def bracket_of(model):
-    """The model's threewaymetric bracket."""
-    return next(b for b in model.dynamics.metric_brackets if b.name == 'threewaymetric')
-
-
-def fill_moist_state(model, sub, thermo_variable='S'):
-    """Vapour ±5 % around saturation, cloud around q_p and some rain, on a varying depth (as phase 2's tests)."""
-    entropy = model.dynamics.thermodynamics.entropy
-    X, Y = SpatialCoordinate(model.mesh)
-    L = model.initcond.Lx
-    h0, g = model.initcond.H0, model.initcond.g
-    q_p = bracket_of(model).q_p if model.dynamics.metric_brackets else 1e-4
-    h = h0 + 10.0 * sin(2 * pi * X / L) * cos(2 * pi * Y / L)
-    theta = g * (1.0 + 0.002 * cos(2 * pi * Y / L))
-    b = model.dynamics.hamiltonian.bottom_topography
-    qv = entropy.qsat(theta, h / 2. + b) * (1.0 + 0.05 * sin(6 * pi * X / L))
-    sub['h'].interpolate(h)
-    if thermo_variable == 'Eta':
-        sub['Eta'].interpolate(h * entropy.eta(theta, qv))
-    else:
-        sub['S'].interpolate(h * theta)
-    sub['Qv'].interpolate(h * qv)
-    sub['Qc'].interpolate(h * q_p * (1.0 + 0.8 * sin(6 * pi * Y / L)))
-    sub['Qr'].interpolate(h * q_p * 0.5)
-
-
-def state_with_aux(setup, terms, thermo_variable='S'):
-    """A moist state and the aux variables of terms, solved from the dynamics' own aux equations.
-
-    Returns (full, full_sub, full_split, xhat_subs): x and aux Functions, their sub-functions and split
-    components, and the state's test functions.
-    """
-    model = setup.model
-    full, full_sub, full_split = model.get_full_var('aux_state', split_x_and_aux=True)
-    fill_moist_state(model, full_sub, thermo_variable)
-    _, xhat_subs = model.get_full_test_vars(split_x_and_aux=True)
-    coeff = setup.coeff_sub
-    names = model.get_aux_var_list(terms=terms)
-    expressions = model.compute_aux_expressions(full_split, setup.t0, coeff, xhat_subs, terms=terms)
-    residual = 0
-    for var in model.get_aux_var_list():
-        if var in names:
-            residual = residual + expressions[var][0] - expressions[var][1]
-        else:
-            residual = residual + inner(xhat_subs[var], full_split[var]) * model.spaces.dx
-    solve(residual == 0, full[1], solver_parameters=LU)
-    return full, full_sub, full_split, xhat_subs
-
-
-def direction(model, values):
-    """A Function of the state space with the given components (Functions, numbers) and 0 elsewhere."""
-    f, f_sub, _ = model.get_x_var('direction')
-    for name, value in values.items():
-        if isinstance(value, (int, float)):
-            f_sub[name].assign(value)
-        else:
-            f_sub[name].dat.data[:] = value.dat.data_ro
-    return flat(f)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -298,13 +238,13 @@ def test_threewaymetric_needs_the_moist_model():
         build_model(parameters=parameters)
 
 
-def test_threewaymetric_is_not_on_h1_yet():
-    """advdens-cf-h1 gets the bracket in phase 4."""
-    parameters = get_parameters('tests/mtswe.cfg')
-    parameters['model']['metric_bracket'] = 'threewaymetric'
-    parameters['model']['forcing_terms'] = ['hyperviscosity', 'dg1limiter']
-    with pytest.raises(ValueError, match='advdens-cf-h1'):
-        build_model(parameters=parameters)
+def test_threewaymetric_on_h1_is_a_forcing_term_with_its_entropy_aux():
+    """advdens-cf-h1: threewaymetric is a forcing term that owns dSdS (CG) and dSdQv (DG1); no B_S aux."""
+    setup = build_model('tests/mtswe-h1-threewaymetric.cfg')
+    model = setup.model
+    term = bracket_of(model)
+    assert term in model.dynamics.forcing_terms
+    assert model.get_aux_var_list(terms=['threewaymetric']) == ['dSdS', 'dSdQv']
 
 
 @pytest.mark.parametrize('block, match', [({'tau_cv': 600.0}, 'unknown'), ({'k_cv': -1.0}, '>= 0'),

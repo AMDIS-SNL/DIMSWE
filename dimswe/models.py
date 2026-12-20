@@ -26,7 +26,7 @@ from .initial_conditions import get_advdens_initcond
 from .meshes import get_mesh_and_spaces
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
 from .entropies import EmptyEntropy, MoistEntropy
-from .metric_brackets import THREEWAYMETRIC, ThreeWayMetricBracket
+from .metric_brackets import THREEWAYMETRIC, ThreeWayMetricBracket, ThreeWayMetricPhysics
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
@@ -605,9 +605,6 @@ class AdvDensH1Model(AdvDensModel):
             # well-balanced initialization is derived for the DG densities of the CF/LP models
             raise ValueError("spatial-discretization.well_balanced_init is only supported by the "
                              "metriplectic (CF/LP) models, not by advdens-cf-h1")
-        if metric_bracket_name(parameters) != 'none':
-            raise ValueError("model.metric_bracket threewaymetric is not available on advdens-cf-h1 yet "
-                             "(plan phase 4); use model.type metriplectic")
         if thermo_variable_name(parameters) != 'S':
             # the H1 model keeps the water species out of the momentum equation (their own DG1 transport by
             # dg1limiter); in entropy form the energy would depend on Qv, which would couple them back
@@ -635,6 +632,17 @@ class AdvDensH1Model(AdvDensModel):
         # lies in the S space (h and the Hamiltonian's b are CG of one degree), so it is exactly the discrete one
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='raw')
+        # threewaymetric on H1: a forcing term with its own entropy aux (dSdS, dSdQv) and the pointwise B_S
+        self.dissipative_terms = []
+        if metric_bracket_name(parameters) == THREEWAYMETRIC:
+            if not moist:
+                raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
+            metric = ThreeWayMetricPhysics(parameters, self.spaces, vars, hamiltonian, thermodynamics,
+                                           MoistEntropy(self.spaces, vars, thermodynamics), self.initcond)
+            forcing_terms.append(metric)
+            self.dissipative_terms.append(metric)
+        if has_dynamics_statistics:
+            self.statistics.set_dissipative_terms(self.dissipative_terms)
         self.dynamics = AdvDensCF_H1_Dynamics(parameters, self.mesh, self.spaces, vars, hamiltonian, forcing_terms, logger,
                                               thermodynamics=thermodynamics)
 
@@ -727,6 +735,8 @@ class MetriplecticModel(AdvDensModel):
                 self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
                                                        boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
                 self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
+            # the entropy production of the metric brackets (plan section 3.3)
+            self.statistics.set_dissipative_terms(metric_brackets)
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='projected')
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets,

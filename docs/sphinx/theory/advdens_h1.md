@@ -130,7 +130,15 @@ is the discrete energy derivative: one physics step conserves the moist energy $
 round-off, with or without `lump_mass`. All its source terms use one quadrature rule
 (`threewayphysics.quadrature_degree`, default $2r + 2$, or the GLL rule with `lump_mass`), so that total water
 and the moist energy are conserved. H1 is buoyancy form only (`model.thermo_variable: buoyancy`): the water
-species keep their own DG1 transport. `neuralthreewayphysics` is the same with learned rates
+species keep their own DG1 transport.
+
+**Metriplectic phase change** ({py:class}`~dimswe.metric_brackets.ThreeWayMetricPhysics`, `model.metric_bracket:
+threewaymetric`) is the bracket of {ref}`metri-threewaymetric` as a forcing term in its own `LieSplit` stage
+`[threewaymetric]`. It uses the pointwise $B_S = h/2 + b$, which is the discrete energy derivative on H1, and owns
+the entropy derivatives $\mathtt{dSdS} = P(\eta_\theta)$ (CG, the $S$ space) and $\mathtt{dSdQv} = P(\eta_{q_v})$
+(DG1, the $Q_v$ space) as aux variables. So, as on CF/LP, the energy is conserved to round-off (with or without
+`lump_mass`), water too, and the entropy production is $\sum_\rho\int\Lambda_\rho A_\rho^2 \ge 0$; its tendencies
+touch only $S$, $Q_v$, $Q_c$, $Q_r$. `neuralthreewayphysics` is the same with learned rates
 (see {ref}`metri-learned-physics`).
 
 (h1-time)=

@@ -9,7 +9,7 @@ with LP and CF specializations.  ``DissipativeMaxwell`` is a stub for future use
 These classes are passed as ``metric_brackets`` to ``MetriplecticDynamics``.
 """
 from .parameters import overall_solver_parameters
-from .operators import BracketBase
+from .operators import BracketBase, ForcingBase
 
 class ThermodynamicallyCompatibleViscousRegularization_Base(BracketBase):
     """Base class for thermodynamically compatible viscous regularization brackets.
@@ -244,6 +244,17 @@ class ThreeWayMetricBracket(BracketBase):
 
     # --- aux variables it reads -----------------------------------------------------------
 
+    def discrete_B_S(self, xvars):
+        """The discrete energy derivative ``B_S``: the Hamiltonian's projected aux (CF/LP)."""
+        return xvars['B_S']
+
+    def derivative_sources(self):
+        """[(functional, aux names)]: the projected derivatives the bracket reads, by functional.
+
+        The entropy-production statistic projects them itself (it has only the state).
+        """
+        return [(self.hamiltonian, self.hamiltonian_aux_names()), (self.entropy_functional, self.entropy_aux_names())]
+
     def hamiltonian_aux_names(self):
         """The energy derivatives read: ``B_S`` (buoyancy) or ``B_Eta``, ``B_Qv`` (entropy form)."""
         return ['B_S'] if self.thermo_variable == 'S' else ['B_Eta', 'B_Qv']
@@ -290,7 +301,7 @@ class ThreeWayMetricBracket(BracketBase):
         h = xvars['h']
         qv, qc, qr = xvars['Qv'] / h, xvars['Qc'] / h, xvars['Qr'] / h
         if self.thermo_variable == 'S':
-            theta, varpi = xvars['S'] / h, xvars['B_S']
+            theta, varpi = xvars['S'] / h, self.discrete_B_S(xvars)
         else:
             theta = entropy.vartheta(xvars['Eta'] / h, qv)
             varpi = h / 2. + self.hamiltonian.bottom_topography
@@ -308,7 +319,7 @@ class ThreeWayMetricBracket(BracketBase):
         L = self.thermodynamics.latent_energy(coeff)
         if self.thermo_variable == 'S':
             # Σ ν δF/δQ − ΔL δF/δS / B_S with ΔL = −L
-            return test['Qv'] - test[condensate] + L * test['S'] / xvars['B_S']
+            return test['Qv'] - test[condensate] + L * test['S'] / self.discrete_B_S(xvars)
         # Σ ν δF/δQ − (Σ ν μ / T) δF/δEta, μ_v = B_Qv and μ_c = μ_r = 0
         return test['Qv'] - test[condensate] - xvars['B_Qv'] / xvars['B_Eta'] * test['Eta']
 
@@ -352,3 +363,46 @@ class ThreeWayMetricBracket(BracketBase):
         for flux, reaction, condensate in self.terms(xvars, coeff)[0]:
             production = production + flux * self.force(xvars, coeff, reaction, condensate, entropy_test)
         return production
+
+
+class ThreeWayMetricPhysics(ThreeWayMetricBracket, ForcingBase):
+    """``threewaymetric`` on the H1 model (``advdens-cf-h1``, buoyancy form), as a forcing term (plan section 6.3).
+
+    The same bracket as ThreeWayMetricBracket, with the H1 discrete derivatives:
+
+    - ``B_S = h/2 + b`` pointwise. On H1, ``h``, ``S`` and the Hamiltonian's ``b`` are CG of one degree, so this
+      ``B_S`` lies in the ``S`` space: it is the discrete energy derivative, and energy is exact (Phase 0, §4);
+    - the entropy derivatives ``dSdS`` (CG, the ``S`` space) and ``dSdQv`` (DG1, the ``Qv`` space) are aux
+      variables owned by this term (the H1 dynamics has no entropy functional).
+
+    Its tendencies touch ``S``, ``Qv``, ``Qc``, ``Qr`` only: it is a ``LieSplit`` stage of its own,
+    ``[threewaymetric]``, next to ``dg1limiter``. Arguments as ThreeWayMetricBracket.
+    """
+
+    def discrete_B_S(self, xvars):
+        """``h/2 + b`` with the Hamiltonian's (CG) topography."""
+        return xvars['h'] / 2. + self.hamiltonian.bottom_topography
+
+    def hamiltonian_aux_names(self):
+        """None: the H1 energy derivatives are pointwise."""
+        return []
+
+    def derivative_sources(self):
+        """Only the entropy derivatives are projected (they are this term's aux)."""
+        return [(self.entropy_functional, self.entropy_aux_names())]
+
+    def get_aux_vars_list(self):
+        """The entropy derivatives ``dSdS``, ``dSdQv`` (owned by this term on H1)."""
+        return self.entropy_aux_names()
+
+    def get_spacelist(self):
+        """The spaces of ``S`` (CG) and ``Qv`` (DG1)."""
+        return self.entropy_functional.get_spacelist()
+
+    def compute_aux_expressions(self, x, t, coeff, xhats, expressions):
+        """The L2 projections of the entropy derivatives."""
+        self.entropy_functional.compute_dfdx_expressions(x, t, coeff, xhats, expressions)
+
+    def set_timestep(self, dt):
+        """Nothing depends on dt (finite rates); kept for the forcing-term interface."""
+        pass

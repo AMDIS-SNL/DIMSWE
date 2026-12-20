@@ -79,8 +79,11 @@ class MoistEntropy(FunctionalBase):
         return [name for name, _ in self.aux]
 
     def get_spacelist(self):
-        """The spaces of the aux variables: those of ``S`` and ``Qv``."""
-        return [self.vars.get_variable(variable).space(self.spaces) for _, variable in self.aux]
+        """The spaces of the aux variables: those of ``S`` and ``Qv`` (CF/LP form variables, or the H1 spacelist)."""
+        if hasattr(self.vars, 'get_variable'):
+            return [self.vars.get_variable(variable).space(self.spaces) for _, variable in self.aux]
+        varlist = self.vars.get_varlist()
+        return [self.vars.get_spacelist()[varlist.index(variable)] for _, variable in self.aux]
 
     def raw_derivatives(self, xvars, coeff=None):
         """Pointwise ``{'dSdS': η_θ, 'dSdQv': η_{q_v}}`` (buoyancy form)."""

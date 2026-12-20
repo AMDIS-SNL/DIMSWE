@@ -524,7 +524,9 @@ and is added as the neutral source $h k_r (q_c - q_p)_+$.
 Metric brackets are selected by name: a `LieSplit` stage `[threewaymetric]` solves exactly the aux variables the
 bracket reads ($B_S$, `dSdS`, `dSdQv`; or $B_\mathrm{Eta}$, $B_{Q_v}$), and `model` does not include the bracket. Its
 coefficients (`k_cv`, `k_rv`, `k_r`, `q_p`) are model coefficients with `treat_as_coeffs`. With a large $k_{cv}$ the
-bracket relaxes to the saturation adjustment of `threewayphysics`, its fast-relaxation limit.
+bracket relaxes to the saturation adjustment of `threewayphysics`, its fast-relaxation limit. The statistic
+`entropy_production` is $\sum_\rho\int\Lambda_\rho A_\rho^2$ at each statistics step, with the derivatives projected
+as in the dynamics. On the H1 model the same bracket is a forcing term, see {doc}`advdens_h1`.
 
 (metri-forcing)=
 ## Forcing terms
