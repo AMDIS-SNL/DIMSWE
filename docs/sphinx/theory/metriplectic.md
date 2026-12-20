@@ -488,6 +488,44 @@ advected quantities, but not guaranteed to be well-posed for subcritical open bo
 system. The data are frozen at the model's own initial condition (they are not rebuilt when initial-condition
 parameters are optimized).
 
+(metri-threewaymetric)=
+## The metric bracket `threewaymetric`
+
+{py:class}`~dimswe.metric_brackets.ThreeWayMetricBracket` (`model.metric_bracket: threewaymetric`, `mtswe` on CF and
+LP) is the dissipative part of the metriplectic moist model: the phase change between vapour, cloud and rain at
+finite rates. For the reactions $\rho \in \{cv, rv\}$ (cloud ⇌ vapour, rain → vapour) with stoichiometry $\nu^\rho$
+($\nu_v = 1$, $\nu_c = -1$ or $\nu_r = -1$) the bracket is
+
+$$
+(\mathcal F, \mathcal G) = \sum_\rho \int \Lambda_\rho\, X_\rho[\mathcal F]\, X_\rho[\mathcal G],
+\qquad \Lambda_\rho = \bar\Lambda\, k_\rho\, h\, m_\rho \ge 0,
+$$
+
+with the force $X_\rho$ that annihilates the energy:
+
+- buoyancy form: $X_\rho[\mathcal F] = \sum_\alpha \nu^\rho_\alpha \frac{\delta\mathcal F}{\delta Q_\alpha}
+  + L\,\frac{\delta \mathcal F}{\delta S}\big/B_S$ (since $\sum_\alpha \nu^\rho_\alpha L_\alpha = -L$);
+- entropy form: $X_\rho[\mathcal F] = \sum_\alpha \nu^\rho_\alpha \frac{\delta\mathcal F}{\delta Q_\alpha}
+  - \frac{\sum_\alpha \nu^\rho_\alpha \mu_\alpha}{T}\,\frac{\delta \mathcal F}{\delta \mathrm{Eta}}$ with
+  $T = B_\mathrm{Eta}$, $\mu_v = B_{Q_v}$, $\mu_c = \mu_r = 0$.
+
+The evolution is $\dot x = (x, \mathcal S)$ with the entropy $\mathcal S = \int h\eta$
+({py:class}`~dimswe.entropies.MoistEntropy`). The affinity $A_\rho = X_\rho[\mathcal S]$ uses the **discrete**
+derivatives: the projected $B_S$ (or $B_\mathrm{Eta}$, $B_{Q_v}$) of the Hamiltonian, learned or analytic, and the
+projected entropy derivatives $\mathtt{dSdS} = P(\eta_\theta)$, $\mathtt{dSdQv} = P(\eta_{q_v})$ in buoyancy form
+($\delta\mathcal S/\delta\mathrm{Eta} = 1$ in entropy form). So, before time discretization and to round-off,
+$(\mathcal H, \cdot) = 0$, $\dot{\mathcal S} = \sum_\rho \int \Lambda_\rho A_\rho^2 \ge 0$, and water is
+conserved; all terms are one integrand on one quadrature rule. For the DIMSWE entropy
+$\bar\Lambda A_{cv} = q_\mathrm{sat} - q_v$, so the condensation rate is $h k_{cv}(q_\mathrm{sat} - q_v) m$. The switch
+$m = w + (1 - w) m_c$ is 1 when condensing and vanishes with the condensate when evaporating
+({ref}`cfg-threewaymetric`). Autoconversion $c \to r$ has zero affinity ($L_c = L_r$, $\eta$ independent of $q_c, q_r$)
+and is added as the neutral source $h k_r (q_c - q_p)_+$.
+
+Metric brackets are selected by name: a `LieSplit` stage `[threewaymetric]` solves exactly the aux variables the
+bracket reads ($B_S$, `dSdS`, `dSdQv`; or $B_\mathrm{Eta}$, $B_{Q_v}$), and `model` does not include the bracket. Its
+coefficients (`k_cv`, `k_rv`, `k_r`, `q_p`) are model coefficients with `treat_as_coeffs`. With a large $k_{cv}$ the
+bracket relaxes to the saturation adjustment of `threewayphysics`, its fast-relaxation limit.
+
 (metri-forcing)=
 ## Forcing terms
 

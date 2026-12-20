@@ -60,6 +60,7 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 | `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). `tswe-nn` and `mtswe-nn` (`metriplectic` only, Firedrake main): the same with a learned potential or internal energy, configured by {ref}`cfg-neural-hamiltonian`. |
 | `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
 | `thermo_variable` | string | `buoyancy` | `tswe`, `mtswe`: the prognostic thermodynamic density, `buoyancy` ($S = h\theta$) or `entropy` ($\eta$-density `Eta` $= h\eta(\theta, q_v)$; `metriplectic` only, analytic Hamiltonians only). The other density is a diagnostic. In entropy form $Q_v$ is an active density of the Poisson bracket. Initial conditions may supply either density; the prognostic one is computed when missing. |
+| `metric_bracket` | string | `none` | `metriplectic`, `mtswe` only: `threewaymetric` adds the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics` or `neuralthreewayphysics`). It is selected by its name in `timestepping.termlist` (it is not part of `model`). |
 | `entropy` | string | `dimswe` | `tswe`, `mtswe`: the entropy $\eta(\theta, q_v)$, `dimswe` (reproduces DIMSWE's saturation curve, {ref}`cfg-thermodynamics`) or `idealgas`. |
 | `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers; H1 formulation). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
@@ -370,6 +371,34 @@ without topography). Unknown keys are rejected.
 | `c`, `R_v`, `q_star` | float | `1`, —, — | Constants of the `idealgas` entropy $c\ln\theta - R_v q_v(\ln(q_v/q_*) - 1)$; `R_v` and `q_star` are required for `mtswe`. |
 | `treat_as_coeffs` | bool | `false` | `true` makes `L` (moist models) and `alpha` (`dimswe` entropy) model coefficients, bounded below by 1e-6. |
 | `coeffs` | list | all | The subset of `L`, `alpha` to optimize when `treat_as_coeffs` is true. |
+
+(cfg-threewaymetric)=
+## `threewaymetric`
+
+The metric bracket of `model.metric_bracket: threewaymetric` (CF and LP; buoyancy or entropy form): the phase
+change cloud ⇌ vapour (`cv`) and rain → vapour (`rv`) at finite rates, with mobility
+$\Lambda_\rho = \bar\Lambda k_\rho h\, m_\rho$ and the affinities of the model's entropy, plus autoconversion
+$h k_r (q_c - q_p)_+$ as a neutral source (see {ref}`metri-threewaymetric`). Before time discretization it conserves
+the moist energy and water to round-off and never decreases the entropy. List it in its own `LieSplit` stage
+(`termlist: [[model], [threewaymetric]]`). The phase change is stiff: keep
+$k_{cv}\,\Delta t_\mathrm{sub} \max(16/(9\gamma), 1/\kappa) \le z$, with $\gamma$ the moist-adiabatic factor
+(0.71 for $q_0 = 0.002$, 0.42 for $q_0 = 0.007$) and $z$ = 1.6 (`SSPRK33`), 2.8 (`RK4`), 7.2 (`SSPRK63`); the model
+warns when the cfg exceeds it. With $k_{cv} = 1/(600\,\mathrm{s})$ and `dt: 400`, two `SSPRK33` substeps suffice for the
+double vortex. Unknown keys are rejected.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `k_cv` | float | $1/600$ | Condensation/evaporation rate (1/s). |
+| `k_rv` | float | `0` | Rain-evaporation rate (1/s); 0 switches it off. |
+| `k_r` | float | `2.5e-6` | Autoconversion rate (1/s). |
+| `q_p` | float | `1e-4` | Autoconversion threshold. |
+| `switch` | string | `rational` | Condensate factor of the mobility switch: `rational` ($q_x/(q_x + s)$) or `tanh` ($\tanh(q_x/s)$). Both vanish without condensate, so evaporation stops with the cloud. |
+| `switch_scale` | float | `1e-7` | $q_\varepsilon$: width of the condensing weight and floor of the condensate scale $s$. |
+| `switch_relative` | float | `1` | $\kappa \ge 0$: condensate scale $s = \kappa (q_\mathrm{sat} - q_v)_+ + q_\varepsilon$. A cloud thinner than $\kappa\Delta$ evaporates with e-folding time $\kappa/k_{cv}$; this bounds the stiffness. $\kappa = 0$ is a fixed scale, whose stiffness $k\Delta/q_\varepsilon$ needs very small steps. |
+| `quadrature_degree` | int | $2r+2$ | Degree of the single quadrature rule of all terms (ignored with `lump_mass: true`). |
+| `treat_as_coeffs` | bool | `false` | `k_cv`, `k_rv`, `k_r` and `q_p` (or the subset `coeffs`) are model coefficients, bounds $[0, \infty)$. |
+| `coeffs` | list | all | The optimizable subset. |
+| `networks` | mapping | none | Learned mobilities (not available yet). |
 
 (cfg-threewayphysics)=
 ## `threewayphysics`

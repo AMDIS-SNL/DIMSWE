@@ -25,7 +25,8 @@ from .dynamics import AdvDensCF_H1_Dynamics, MetriplecticDynamics, complete_mode
 from .initial_conditions import get_advdens_initcond
 from .meshes import get_mesh_and_spaces
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
-from .entropies import EmptyEntropy
+from .entropies import EmptyEntropy, MoistEntropy
+from .metric_brackets import THREEWAYMETRIC, ThreeWayMetricBracket
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
@@ -36,6 +37,28 @@ from .dg_forms import UpwindSwitch
 from firedrake import Constant, inner, assemble
 
 LEARNED_HAMILTONIAN_SUFFIX = '-nn'
+#: model.metric_bracket values
+METRIC_BRACKETS = ('none', THREEWAYMETRIC)
+#: forcing terms that carry their own phase change (the fast limit): not with threewaymetric
+FAST_LIMIT_PHYSICS = ('threewayphysics', 'neuralthreewayphysics')
+
+
+def metric_bracket_name(parameters):
+    """``model.metric_bracket`` (default ``'none'``), checked.
+
+    Raises:
+        ValueError: an unknown value, or threewaymetric together with threewayphysics or neuralthreewayphysics
+            (the phase change would be counted twice).
+    """
+    name = (parameters.get('model') or {}).get('metric_bracket') or 'none'
+    if name not in METRIC_BRACKETS:
+        raise ValueError("model.metric_bracket must be one of " + str(list(METRIC_BRACKETS)) + ", got " + repr(name))
+    if name == THREEWAYMETRIC:
+        both = [term for term in parameters['model'].get('forcing_terms') or [] if term in FAST_LIMIT_PHYSICS]
+        if both:
+            raise ValueError("model.metric_bracket threewaymetric already carries the phase change; remove "
+                             + str(both) + " from model.forcing_terms")
+    return name
 
 
 def split_hamiltonian_name(name):
@@ -582,6 +605,9 @@ class AdvDensH1Model(AdvDensModel):
             # well-balanced initialization is derived for the DG densities of the CF/LP models
             raise ValueError("spatial-discretization.well_balanced_init is only supported by the "
                              "metriplectic (CF/LP) models, not by advdens-cf-h1")
+        if metric_bracket_name(parameters) != 'none':
+            raise ValueError("model.metric_bracket threewaymetric is not available on advdens-cf-h1 yet "
+                             "(plan phase 4); use model.type metriplectic")
         if thermo_variable_name(parameters) != 'S':
             # the H1 model keeps the water species out of the momentum equation (their own DG1 transport by
             # dg1limiter); in entropy form the energy would depend on Qv, which would couple them back
@@ -680,9 +706,16 @@ class MetriplecticModel(AdvDensModel):
             complete_values=lambda values: complete_model_thermo_expressions(values, thermodynamics, vars))
         poisson_brackets = [bracket_cls(self.spaces, vars, parameters, boundary=self.boundary), ]
 
-#ADD METRIC BRACKET STUFF
-        entropy = EmptyEntropy()
-        metric_brackets = []
+        # the metric bracket of the phase change (plan section 6) and its entropy
+        if metric_bracket_name(parameters) == THREEWAYMETRIC:
+            if not moist:
+                raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
+            entropy = MoistEntropy(self.spaces, vars, thermodynamics)
+            metric_brackets = [ThreeWayMetricBracket(parameters, self.spaces, vars, hamiltonian, thermodynamics,
+                                                     entropy, self.initcond)]
+        else:
+            entropy = EmptyEntropy()
+            metric_brackets = []
 
         self.has_dynamics_statistics=has_dynamics_statistics
         if has_dynamics_statistics:

@@ -40,3 +40,68 @@ class EmptyEntropy(FunctionalBase):
             integrate it must handle the zero (or simply record a total entropy of 0).
         """
         return 0.0
+
+
+class MoistEntropy(FunctionalBase):
+    """The entropy ``S = ∫ h η(θ, q_v)`` of the thermal shallow-water models (plan section 5).
+
+    It is the entropy of the metric bracket ``threewaymetric``. In buoyancy form its derivatives are
+    projected aux variables, so the second law holds exactly before time discretization:
+
+    - ``dSdS = P(η_θ(S/h))`` in the ``S`` space and ``dSdQv = P(η_{q_v}(Q_v/h))`` in the ``Qv`` space;
+    - then ``dS/dt = (dSdS, Ṡ) + (dSdQv, Q̇_v)`` at fixed depth, and with these same projections in the bracket
+      ``dS/dt = Σ ∫ Λ A² ≥ 0``.
+
+    In entropy form ``δS/δEta = 1`` and ``δS/δQ = 0``: there are no aux variables.
+
+    It owns no coefficients: ``L`` and ``alpha`` belong to the model's thermodynamics.
+
+    Args:
+        spaces: the model's spaces (None during symbolic tracing).
+        vars: the variable set (``entropy_name`` 'S' or 'Eta'; ``Qv`` for moist models).
+        thermodynamics: the model's ModelThermodynamics.
+    """
+
+    def __init__(self, spaces, vars, thermodynamics):
+        """Record the form and, in buoyancy form, the aux variables and their spaces."""
+        self.spaces = spaces
+        self.vars = vars
+        self.thermodynamics = thermodynamics
+        self.thermo_variable = vars.entropy_name
+        self.aux = []
+        if self.thermo_variable == 'S':
+            self.aux.append(('dSdS', 'S'))
+            if thermodynamics.moist:
+                self.aux.append(('dSdQv', 'Qv'))
+
+    def get_aux_vars_list(self):
+        """``['dSdS', 'dSdQv']`` in buoyancy form (``['dSdS']`` without moisture), none in entropy form."""
+        return [name for name, _ in self.aux]
+
+    def get_spacelist(self):
+        """The spaces of the aux variables: those of ``S`` and ``Qv``."""
+        return [self.vars.get_variable(variable).space(self.spaces) for _, variable in self.aux]
+
+    def raw_derivatives(self, xvars, coeff=None):
+        """Pointwise ``{'dSdS': η_θ, 'dSdQv': η_{q_v}}`` (buoyancy form)."""
+        entropy = self.thermodynamics.entropy_for(coeff)
+        h = xvars['h']
+        derivatives = {'dSdS': entropy.eta_theta(xvars['S'] / h)}
+        if entropy.moist:
+            derivatives['dSdQv'] = entropy.eta_q('Qv', xvars['Qv'] / h)
+        return derivatives
+
+    def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
+        """L2 projections of the entropy derivatives (buoyancy form; nothing in entropy form)."""
+        if not self.aux:
+            return
+        from firedrake import inner
+        raw = self.raw_derivatives(xvars, coeff)
+        dx = self.spaces.dx
+        for name, _ in self.aux:
+            expressions[name] = [inner(xhats[name], xvars[name])*dx, inner(xhats[name], raw[name])*dx]
+
+    def compute_total_entropy(self, state, coeff=None):
+        """The entropy density ``h η``: ``Eta`` in entropy form, else ``h η(S/h, Q_v/h)``."""
+        from .statistics import total_entropy_density
+        return total_entropy_density(self.thermodynamics, state, coeff)

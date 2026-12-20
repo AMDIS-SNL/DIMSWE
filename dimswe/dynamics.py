@@ -1059,10 +1059,10 @@ class MetriplecticDynamics(Dynamics):
         # the thermodynamics of thermal shallow-water models (dimswe.moist_thermodynamics), or None
         self.thermodynamics = thermodynamics
 
-        # trainable parameters: Hamiltonian, thermodynamics, entropy, then the forcing terms in config order
-#THIS ASSUMES NO COEFFS IN BRACKETS!
-#THIS SHOULD BE FIXED AT SOME POINT
-        self._collect_parameters([self.hamiltonian, self.thermodynamics, self.entropy] + list(self.forcing_terms))
+        # trainable parameters: Hamiltonian, thermodynamics, entropy, the metric brackets (threewaymetric), then
+        # the forcing terms in config order (the Poisson brackets own none)
+        self._collect_parameters([self.hamiltonian, self.thermodynamics, self.entropy] + list(self.metric_brackets)
+                                 + list(self.forcing_terms))
 
         self.xspacelist = []
         self.xvarlist = []
@@ -1188,13 +1188,22 @@ class MetriplecticDynamics(Dynamics):
         for term in self.forcing_terms:
             term.initialize(varexpr)
 
+    @staticmethod
+    def _selected(term_name, terms):
+        """True when a named term (a metric bracket or a forcing term) is selected by terms."""
+        return terms == 'all' or term_name in terms
+
     def get_aux_var_list(self, terms='all'):
         """Return all auxiliary variable names for the selected terms.
 
-        Combines the ``q``-type auxiliary variables from brackets (via
-        ``get_q_aux_var_list``) with the functional-derivative auxiliary variables
-        from the Hamiltonian and entropy (via ``get_dfdx_aux_var_list``), plus
-        variables from any selected forcing terms.
+        Terms are selected by name (plan section 6.3):
+
+        - ``'model'``: the Poisson brackets' q aux and the Hamiltonian's derivatives;
+        - a metric bracket (``threewaymetric``): its own aux, the Hamiltonian and entropy derivatives it reads
+          (``hamiltonian_aux_names``, ``entropy_aux_names``); metric brackets are not part of ``'model'``;
+        - a forcing term: its own aux and the Hamiltonian derivatives it reads (``B_S`` for threewayphysics).
+
+        ``'all'`` selects everything. Names are listed once.
 
         Args:
             terms: ``'all'`` or a list of term name strings.
@@ -1202,40 +1211,48 @@ class MetriplecticDynamics(Dynamics):
         Returns:
             A flat list of auxiliary variable name strings.
         """
-        aux_var_list = []
-        if terms == 'all' or 'model' in terms:
-            aux_var_list += self.get_q_aux_var_list()
-            aux_var_list += self.get_dfdx_aux_var_list()
-        for term in self.forcing_terms:
-            if terms == 'all' or term.name in terms:
-                aux_var_list += term.get_aux_vars_list()
-        # Hamiltonian derivatives read by selected forcing terms (B_S for threewayphysics), also in a
-        # stage without 'model'
-        for name in self._forcing_hamiltonian_aux(terms):
-            if name not in aux_var_list:
-                aux_var_list.append(name)
-        return aux_var_list
-
-    def _forcing_hamiltonian_aux(self, terms):
-        """Names of the Hamiltonian aux variables that the selected forcing terms read."""
         names = []
+
+        def add(new_names):
+            for name in new_names:
+                if name not in names:
+                    names.append(name)
+
+        if terms == 'all' or 'model' in terms:
+            for bracket in self.poisson_brackets:
+                add(bracket.get_aux_vars_list())
+            add(self.hamiltonian.get_aux_vars_list())
+        for bracket in self.metric_brackets:
+            if self._selected(bracket.name, terms):
+                add(bracket.get_aux_vars_list())
+                add(self._read_aux(bracket, 'hamiltonian_aux_names', self.hamiltonian))
+                add(self._read_aux(bracket, 'entropy_aux_names', self.entropy))
         for term in self.forcing_terms:
-            if terms == 'all' or term.name in terms:
-                for name in getattr(term, 'hamiltonian_aux_names', list)():
-                    if name not in self.hamiltonian.get_aux_vars_list():
-                        raise ValueError("forcing term " + term.name + " reads " + name + ", which the "
-                                         "Hamiltonian does not provide")
-                    if name not in names:
-                        names.append(name)
+            if self._selected(term.name, terms):
+                add(term.get_aux_vars_list())
+                add(self._read_aux(term, 'hamiltonian_aux_names', self.hamiltonian))
+        if terms == 'all':
+            # every aux variable of the model (an entropy whose aux no selected term reads included)
+            add(self.entropy.get_aux_vars_list())
         return names
 
+    @staticmethod
+    def _read_aux(term, method, functional):
+        """The aux names a term reads from a functional (checked against the functional's aux)."""
+        names = list(getattr(term, method, list)())
+        provided = functional.get_aux_vars_list()
+        for name in names:
+            if name not in provided:
+                raise ValueError(term.name + " reads " + name + ", which " + type(functional).__name__
+                                 + " does not provide")
+        return names
 
     def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
-        """Collect all auxiliary-variable weak-form pairs from selected model components.
+        """Collect the auxiliary-variable weak-form pairs of the selected terms (see get_aux_var_list).
 
-        Calls ``compute_q_expressions`` and ``compute_dfdx_expressions`` for the
-        model (when ``'model' in terms``), then each selected forcing term's
-        ``compute_aux_expressions``.
+        The Poisson brackets' and the selected metric brackets' q expressions, the selected forcing terms'
+        own expressions, and the Hamiltonian and entropy projections of every derivative the selected terms
+        read.
 
         Args:
             x: dict of current state variables.
@@ -1249,18 +1266,26 @@ class MetriplecticDynamics(Dynamics):
         """
         expressions = {}
         if terms == 'all' or 'model' in terms:
-            self.compute_q_expressions(x, t, coeff, xhats, expressions)
-            self.compute_dfdx_expressions(x, t, coeff, xhats, expressions)
+            for bracket in self.poisson_brackets:
+                bracket.compute_q_expressions(x, t, coeff, xhats, expressions)
+        for bracket in self.metric_brackets:
+            if self._selected(bracket.name, terms):
+                bracket.compute_q_expressions(x, t, coeff, xhats, expressions)
         for term in self.forcing_terms:
-            if terms == 'all' or term.name in terms:
+            if self._selected(term.name, terms):
                 term.compute_aux_expressions(x, t, coeff, xhats, expressions)
-        missing = [name for name in self._forcing_hamiltonian_aux(terms) if name not in expressions]
-        if missing:
-            # a physics-only stage: project just the derivatives the forcing terms read
-            hamiltonian_expressions = {}
-            self.hamiltonian.compute_dfdx_expressions(x, t, coeff, xhats, hamiltonian_expressions)
-            for name in missing:
-                expressions[name] = hamiltonian_expressions[name]
+        missing = [name for name in self.get_aux_var_list(terms) if name not in expressions]
+        functionals = {}
+        for name in missing:
+            for functional in (self.hamiltonian, self.entropy):
+                if name in functional.get_aux_vars_list():
+                    if id(functional) not in functionals:
+                        functionals[id(functional)] = {}
+                        functional.compute_dfdx_expressions(x, t, coeff, xhats, functionals[id(functional)])
+                    expressions[name] = functionals[id(functional)][name]
+                    break
+            else:
+                raise ValueError("no equation for the aux variable " + name)
         return expressions
 
     def get_q_aux_var_list(self):
@@ -1345,7 +1370,9 @@ class MetriplecticDynamics(Dynamics):
         if terms == 'all' or 'model' in terms:
             for bracket in self.poisson_brackets:
                 rhs = rhs + bracket.rhs(xvars, t, coeff, xhats)
-            for metric_bracket in self.metric_brackets:
+        # metric brackets are selected by their name (threewaymetric), not by 'model'
+        for metric_bracket in self.metric_brackets:
+            if self._selected(getattr(metric_bracket, 'name', None), terms):
                 rhs = rhs + metric_bracket.rhs(xvars, t, coeff, xhats)
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:
