@@ -28,8 +28,11 @@ physics measure dx_P, as for ThreeWayPhysics) and integrated with dx_P, both in 
 the projections of B_h and B_S, while the analytic terms keep spaces.dx. So the projected B is the
 exact discrete variational derivative of the discrete energy, and the brackets conserve it.
 
-Projected functional derivatives are required: the H1 model (advdens-cf-h1), which takes
-gradients of the raw B expressions, cannot use these Hamiltonians.
+On CF/LP the functional derivatives are projected (aux B_h, B_S). On the H1 model (advdens-cf-h1, plan
+``metriplectic-moist-tswe-plan.md`` section 8.2), which takes gradients of pointwise B expressions, the
+analytic parts stay pointwise and only the learned parts are projected into the CG spaces of h and S
+(``LearnedDerivativeProjections``: aux ``dB_h``, ``dB_S``). For CG states this projection paired with a CG
+direction is exactly the derivative of the discrete learned energy, so H1 keeps its energy behaviour.
 
 Configuration parsing has no JAX dependency; building a Hamiltonian needs Firedrake main
 (dimswe.ml.compat), and fails with IncompatibleFiredrakeError elsewhere.
@@ -151,6 +154,45 @@ def parse_neural_hamiltonian_config(parameters, initcond=None):
     return NeuralHamiltonianConfig(**block)
 
 
+H1_AUX_NAMES = ('dB_h', 'dB_S')
+
+
+class LearnedDerivativeProjections:
+    """The H1 aux of a learned Hamiltonian: CG projections of the learned parts of B_h and B_S.
+
+    ``(q, dB_a)_dx = (q, eps de/da)_dxP`` for every q in the space of ``a`` (``a = h, S``), with dx the
+    model's measure (diagonal with ``lump_mass``) and dx_P the learned energy's point-space measure. It has
+    the functional interface the dynamics and the statistics use for projected derivatives
+    (``get_aux_vars_list``, ``get_spacelist``, ``compute_dfdx_expressions``).
+
+    Args:
+        hamiltonian: the learned Hamiltonian (its ``learned_derivatives`` and variable set).
+    """
+
+    name = BLOCK_NAME
+
+    def __init__(self, hamiltonian):
+        """Keep the Hamiltonian whose learned parts are projected."""
+        self.hamiltonian = hamiltonian
+
+    def get_aux_vars_list(self):
+        """['dB_h', 'dB_S']."""
+        return list(H1_AUX_NAMES)
+
+    def get_spacelist(self):
+        """The spaces of h and S (CG on H1), in the order of get_aux_vars_list."""
+        vars = self.hamiltonian.vars
+        spaces = dict(zip(vars.get_varlist(), vars.get_spacelist()))
+        return [spaces['h'], spaces['S']]
+
+    def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
+        """The projection equations of dB_h and dB_S (lhs on dx, rhs on the point-space measure)."""
+        dx, dxP = self.hamiltonian.spaces.dx, self.hamiltonian.point_space.measure
+        learned = dict(zip(H1_AUX_NAMES, self.hamiltonian.learned_derivatives(xvars, coeff)))
+        for name in H1_AUX_NAMES:
+            expressions[name] = [inner(xhats[name], xvars[name]) * dx, inner(xhats[name], learned[name]) * dxP]
+
+
 class _NeuralThermalShallowWaterHamiltonian:
     """Learned potential/internal energy shared by the CF and LP Hamiltonians (a mixin).
 
@@ -158,10 +200,15 @@ class _NeuralThermalShallowWaterHamiltonian:
     ``_kinetic_derivatives(state)``, returning (flux name, flux expression, kinetic part of B_h).
     """
 
-    def _setup_learned_energy(self, parameters, initcond):
-        """Parse the configuration and, with spaces, build the network, weights and point space."""
+    def _setup_learned_energy(self, parameters, initcond, h1=False):
+        """Parse the configuration and, with spaces, build the network, weights and point space.
+
+        With h1 (the advdens-cf-h1 model) the learned parts of B_h, B_S are the aux dB_h, dB_S of
+        ``h1_derivatives`` and the raw derivatives add them to the pointwise analytic parts.
+        """
         self.name = BLOCK_NAME
         self.config = parse_neural_hamiltonian_config(parameters, initcond)
+        self.h1_derivatives = LearnedDerivativeProjections(self) if h1 else None
         if self.spaces is None:
             return
         from .ml.compat import check_learned_components_support
@@ -336,17 +383,32 @@ class _NeuralThermalShallowWaterHamiltonian:
         expressions['B_S'] = [inner(B_S_hat, xvars['B_S']) * dx, B_S_rhs]
 
     def compute_raw_dfdx_expressions(self, xvars, t, coeff, expressions):
-        """Store the raw flux (CF ``F = h v``) or velocity (LP ``u = m / h``) only.
+        """Store the raw flux (CF ``F = h v``) or velocity (LP ``u = m / h``), and on H1 also B_h, B_S.
 
         The kinetic energy is never learned, so the momentum derivative is the analytic one and
         is available pointwise; the natural boundary conditions of dimswe.metriplectic_bcs read
-        only this entry. ``B_h`` and ``B_S`` are not stored: their learned parts live at
+        only this entry. On CF/LP ``B_h`` and ``B_S`` are not stored: their learned parts live at
         quadrature points and exist only as projections (compute_dfdx_expressions), so a caller
-        that needs raw density derivatives gets a KeyError for them; the H1 model, which needs
-        them, rejects learned Hamiltonians when it is built.
+        that needs raw density derivatives gets a KeyError for them. On H1 they are the pointwise
+        analytic parts plus the projected learned parts, the aux ``dB_h``, ``dB_S`` (read from xvars).
         """
-        flux_name, flux, _ = self._kinetic_derivatives(xvars)
+        flux_name, flux, B_h_kinetic = self._kinetic_derivatives(xvars)
         expressions[flux_name] = flux
+        if self.h1_derivatives is None:
+            return
+        B_h_analytic, _ = self._analytic_potential_derivatives(xvars['h'], xvars['S'])
+        B_h = B_h_kinetic + xvars['dB_h']
+        expressions['B_h'] = B_h if B_h_analytic is None else B_h + B_h_analytic
+        expressions['B_S'] = self.raw_B_S(xvars)
+
+    def raw_B_S(self, xvars):
+        """On H1, the discrete ``B_S``: its pointwise analytic part plus the projected learned part ``dB_S``.
+
+        Both lie in the S space (CG): ``h/2 + b`` (residual), ``b`` (internal) or 0 (potential), plus dB_S.
+        This is the energy derivative the H1 moist physics heats with.
+        """
+        _, B_S_analytic = self._analytic_potential_derivatives(xvars['h'], xvars['S'])
+        return xvars['dB_S'] if B_S_analytic is None else B_S_analytic + xvars['dB_S']
 
 
 class NeuralThermalShallowWater_Hamiltonian_CF(_NeuralThermalShallowWaterHamiltonian, ThermalShallowWater_Hamiltonian_CF):
@@ -359,12 +421,13 @@ class NeuralThermalShallowWater_Hamiltonian_CF(_NeuralThermalShallowWaterHamilto
         spaces: the DIMSWE spaces (or None during symbolic tracing).
         parameters: the configuration (reads 'neural_hamiltonian' and 'spatial-discretization').
         initcond: initial-condition object (default reference scales).
+        h1: build it for the H1 model (advdens-cf-h1): learned parts of B_h, B_S as CG aux dB_h, dB_S.
     """
 
-    def __init__(self, vars, spaces, parameters, initcond=None):
+    def __init__(self, vars, spaces, parameters, initcond=None, h1=False):
         """Build the analytic CF Hamiltonian, then the learned energy."""
         ThermalShallowWater_Hamiltonian_CF.__init__(self, vars, spaces)
-        self._setup_learned_energy(parameters, initcond)
+        self._setup_learned_energy(parameters, initcond, h1=h1)
 
     def _kinetic_density(self, state):
         """The kinetic energy density ``h|v|^2/2``."""

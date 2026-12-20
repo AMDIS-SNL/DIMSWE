@@ -325,7 +325,9 @@ The tests check every piece against an analytic reference:
   and water conservation of the learned physics;
 - the same gradients and HVPs on several MPI ranks.
 
-Limitations: the H1 model (`advdens-cf-h1`) takes gradients of raw functional derivatives, not projected
-ones, so it cannot use the learned Hamiltonians. Optimizing initial-condition fields on more than one rank
+On the H1 model (`advdens-cf-h1`), which differentiates pointwise functional derivatives, only the learned parts
+of $B_h$, $B_S$ are projected, into the CG spaces of $h$ and $S$ ({ref}`h1-learned-hamiltonians`).
+
+Limitations: optimizing initial-condition fields on more than one rank
 needs the TAO or PyROL backend, as for the analytic models. JAX's CPU threads are limited by binding the MPI ranks to cores, not by
 `OMP_NUM_THREADS` (see {doc}`../getting_started`).

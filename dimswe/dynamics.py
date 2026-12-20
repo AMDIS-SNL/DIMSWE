@@ -745,7 +745,10 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
     Auxiliary variables are collected from the ``forcing_terms`` list; the
     Hamiltonian's functional derivatives are computed on the fly in ``_rhs``
-    rather than stored as auxiliary variables.
+    rather than stored as auxiliary variables. A learned Hamiltonian adds the CG
+    projections of its learned parts, ``dB_h`` and ``dB_S`` (``hamiltonian.h1_derivatives``,
+    plan ``metriplectic-moist-tswe-plan.md`` section 8.2), as aux variables of ``'model'``;
+    the moist physics terms read ``dB_S`` too.
 
     ``linear_rhs`` raises ``NotImplementedError``.
 
@@ -797,6 +800,11 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
         self.xvarlist += self.variableset.get_varlist()
         self.xspacelist += self.variableset.get_spacelist()
+        # the learned Hamiltonian's projected learned parts dB_h, dB_S (None for the analytic one)
+        self.hamiltonian_derivatives = getattr(self.hamiltonian, 'h1_derivatives', None)
+        if self.hamiltonian_derivatives is not None:
+            self.auxvarlist += self.hamiltonian_derivatives.get_aux_vars_list()
+            self.auxspacelist += self.hamiltonian_derivatives.get_spacelist()
         for term in self.forcing_terms:
             self.auxvarlist += term.get_aux_vars_list()
             self.auxspacelist += term.get_spacelist()
@@ -854,20 +862,38 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
 
     def get_aux_var_list(self, terms='all'):
-        """Return auxiliary variable names from the selected forcing terms.
+        """Return the auxiliary variable names of the selected terms.
+
+        ``'model'`` selects the learned Hamiltonian's ``dB_h``, ``dB_S``; a forcing term its own aux and the
+        Hamiltonian aux it reads (``hamiltonian_aux_names``: ``dB_S`` for the moist physics with a learned energy).
+        Names are listed once.
 
         Args:
-            terms: ``'all'`` to collect from every forcing term, or a list of term
+            terms: ``'all'`` to collect from every term, or a list of term
                 name strings to restrict the query.
 
         Returns:
             A flat list of auxiliary variable name strings.
         """
-        aux_var_list = []
+        names = []
+
+        def add(new_names):
+            for name in new_names:
+                if name not in names:
+                    names.append(name)
+
+        provided = self.hamiltonian_derivatives.get_aux_vars_list() if self.hamiltonian_derivatives else []
+        if self.hamiltonian_derivatives is not None and (terms == 'all' or 'model' in terms):
+            add(provided)
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:
-                aux_var_list = aux_var_list + term.get_aux_vars_list()
-        return aux_var_list
+                add(term.get_aux_vars_list())
+                read = list(getattr(term, 'hamiltonian_aux_names', list)())
+                missing = [name for name in read if name not in provided]
+                if missing:
+                    raise ValueError(term.name + " reads " + str(missing) + ", which the H1 Hamiltonian does not provide")
+                add(read)
+        return names
 
 
     def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
@@ -887,6 +913,15 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:
                 term.compute_aux_expressions(x, t, coeff, xhats, expressions)
+        # the learned Hamiltonian's projections that the selection needs (get_aux_var_list)
+        missing = [name for name in self.get_aux_var_list(terms) if name not in expressions]
+        if missing and self.hamiltonian_derivatives is None:
+            raise ValueError("no equation for the aux variables " + str(missing))
+        if missing:
+            projections = {}
+            self.hamiltonian_derivatives.compute_dfdx_expressions(x, t, coeff, xhats, projections)
+            for name in missing:
+                expressions[name] = projections[name]
         return expressions
 
 

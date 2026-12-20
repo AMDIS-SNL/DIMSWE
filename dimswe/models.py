@@ -579,7 +579,8 @@ class AdvDensH1Model(AdvDensModel):
     """H1 curl-form advected-density model (``model.type: advdens-cf-h1``).
 
     Builds a model with a CG velocity and CG/DG density fields using
-    ``AdvDensCF_H1_Dynamics``.  Supports the ``tswe`` and ``mtswe`` Hamiltonians.
+    ``AdvDensCF_H1_Dynamics``.  Supports the ``tswe`` and ``mtswe`` Hamiltonians and their learned versions
+    ``tswe-nn``, ``mtswe-nn`` (buoyancy energy parts; the learned parts of ``B_h``, ``B_S`` are projected into CG).
 
     Args:
         parameters: nested config dict.
@@ -593,9 +594,6 @@ class AdvDensH1Model(AdvDensModel):
 
     def __init__(self, parameters, logger, has_dynamics_statistics=True, mesh=None):
         """Initialize the H1 curl-form advected-density model from parameters."""
-        if split_hamiltonian_name(parameters['model']['hamiltonian'])[1]:
-            raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " needs projected functional "
-                             "derivatives, which model.type advdens-cf-h1 does not have; use model.type metriplectic")
         for key in ('tracer_degrees', 'tracer_complexes', 'boundary_conditions'):
             if parameters['model'].get(key):
                 raise ValueError("model." + key + " is only supported by the metriplectic (CF/LP) models, "
@@ -613,15 +611,21 @@ class AdvDensH1Model(AdvDensModel):
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
 
-        if parameters['model']['hamiltonian'] not in ('tswe', 'mtswe'):
+        analytic_name, learned = split_hamiltonian_name(parameters['model']['hamiltonian'])
+        if analytic_name not in ('tswe', 'mtswe'):
             raise ValueError("hamiltonian " + parameters['model']['hamiltonian'] + " is unknown")
-        moist = parameters['model']['hamiltonian'] == 'mtswe'
+        moist = analytic_name == 'mtswe'
         thermodynamics = ModelThermodynamics(parameters, self.initcond, self.spaces, moist)
         if moist:
             vars = MoistThermalShallowWaterVariables_CF_H1(self.spaces, parameters['model']['tracer_names'], parameters['model']['dg_tracer_names'])
         else:
             vars = ThermalShallowWaterVariables_CF_H1(self.spaces, parameters['model']['tracer_names'], parameters['model']['dg_tracer_names'])
-        hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
+        if learned:
+            # tswe-nn / mtswe-nn on H1 (plan section 8.2): the analytic B's stay pointwise, the learned parts are
+            # projected into the CG spaces of h and S (aux dB_h, dB_S of hamiltonian.h1_derivatives)
+            hamiltonian = NeuralThermalShallowWater_Hamiltonian_CF(vars, self.spaces, parameters, self.initcond, h1=True)
+        else:
+            hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
         hamiltonian.thermodynamics = thermodynamics
 
         self.has_dynamics_statistics=has_dynamics_statistics

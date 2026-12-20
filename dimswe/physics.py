@@ -26,6 +26,7 @@ import numpy as np
 import ufl
 from firedrake import FunctionSpace, exp, inner
 
+from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
 from .operators import ForcingBase
 from .thermodynamics import saturation_adjustment
 
@@ -206,9 +207,15 @@ class ThreeWayPhysics(ForcingBase):
         self.dt = dt
 
     def hamiltonian_aux_names(self):
-        """``['B_S']`` on CF/LP in buoyancy form (the discrete derivative is an aux variable), else none."""
+        """The Hamiltonian aux read for the discrete ``B_S``.
+
+        ``['B_S']`` on CF/LP in buoyancy form (the projected derivative); on H1 ``['dB_S']`` with a learned energy
+        (the projected learned part, ``pointwise_B_S``); none otherwise.
+        """
         if self.derivatives == 'projected' and self.thermo_variable == 'S':
             return ['B_S']
+        if self.derivatives == 'raw':
+            return pointwise_B_S_aux_names(self.hamiltonian)
         return []
 
     # --- coefficients ---------------------------------------------------------------------
@@ -244,10 +251,11 @@ class ThreeWayPhysics(ForcingBase):
     # --- thermodynamic state --------------------------------------------------------------
 
     def varpi(self, xvars):
-        """The discrete ``B_S``: the aux on CF/LP in buoyancy form, else ``h/2 + b`` pointwise."""
-        if self.hamiltonian_aux_names():
+        """The discrete ``B_S``: the aux on CF/LP in buoyancy form, else pointwise (``pointwise_B_S``: ``h/2 + b``,
+        plus the projected learned part on H1 with a learned energy)."""
+        if self.derivatives == 'projected' and self.thermo_variable == 'S':
             return xvars['B_S']
-        return xvars['h'] / 2. + self.hamiltonian.bottom_topography
+        return pointwise_B_S(self.hamiltonian, xvars)
 
     def thermo_state(self, xvars, coeff):
         """(entropy, h, ϖ, θ, q_v, q_c, q_r) at a state, in either form."""

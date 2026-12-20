@@ -9,6 +9,7 @@ with LP and CF specializations.  ``DissipativeMaxwell`` is a stub for future use
 These classes are passed as ``metric_brackets`` to ``MetriplecticDynamics``.
 """
 from .parameters import overall_solver_parameters
+from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
 from .operators import BracketBase, ForcingBase
 
 class ThermodynamicallyCompatibleViscousRegularization_Base(BracketBase):
@@ -490,16 +491,20 @@ class ThreeWayMetricPhysics(ThreeWayMetricBracket, ForcingBase):
     """
 
     def discrete_B_S(self, xvars):
-        """``h/2 + b`` with the Hamiltonian's (CG) topography."""
-        return xvars['h'] / 2. + self.hamiltonian.bottom_topography
+        """``h/2 + b`` with the Hamiltonian's (CG) topography, plus ``dB_S`` with a learned energy (pointwise_B_S)."""
+        return pointwise_B_S(self.hamiltonian, xvars)
 
     def hamiltonian_aux_names(self):
-        """None: the H1 energy derivatives are pointwise."""
-        return []
+        """``['dB_S']`` with a learned energy (its projected learned part), else none: the H1 derivatives are
+        pointwise."""
+        return pointwise_B_S_aux_names(self.hamiltonian)
 
     def derivative_sources(self):
-        """Only the entropy derivatives are projected (they are this term's aux)."""
-        return [(self.entropy_functional, self.entropy_aux_names())]
+        """The entropy derivatives (this term's aux) and, with a learned energy, the learned part ``dB_S``."""
+        sources = [(self.entropy_functional, self.entropy_aux_names())]
+        if self.hamiltonian_aux_names():
+            sources.append((self.hamiltonian.h1_derivatives, self.hamiltonian_aux_names()))
+        return sources
 
     def get_aux_vars_list(self):
         """The entropy derivatives ``dSdS``, ``dSdQv`` (owned by this term on H1)."""

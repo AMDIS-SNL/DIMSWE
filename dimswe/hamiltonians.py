@@ -164,6 +164,27 @@ def get_thermo(thermochoice):
     else:
         raise ValueError("thermo " + thermochoice + " is unknown")
 
+def pointwise_B_S(hamiltonian, xvars):
+    """The discrete ``B_S`` where it is not a projected aux: ``h/2 + b``, or with a learned energy on H1 its
+    pointwise analytic part plus the projected learned part ``dB_S`` (``raw_B_S``).
+
+    On H1 both lie in the CG ``S`` space, so the moist physics that heats with it conserves the energy.
+
+    Args:
+        hamiltonian: the model's Hamiltonian (its ``bottom_topography``; ``h1_derivatives`` and ``raw_B_S`` when
+            learned on H1).
+        xvars: dict of state (and aux) functions; reads ``h`` (and ``dB_S``).
+    """
+    if getattr(hamiltonian, 'h1_derivatives', None) is not None:
+        return hamiltonian.raw_B_S(xvars)
+    return xvars['h'] / 2. + hamiltonian.bottom_topography
+
+
+def pointwise_B_S_aux_names(hamiltonian):
+    """The aux variables ``pointwise_B_S`` reads: ``['dB_S']`` with a learned energy on H1, else none."""
+    return ['dB_S'] if getattr(hamiltonian, 'h1_derivatives', None) is not None else []
+
+
 class Hamiltonian_Base(FunctionalBase):
     """Base class for Hamiltonian functionals.
 
