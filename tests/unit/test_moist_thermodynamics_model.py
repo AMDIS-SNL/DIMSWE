@@ -95,6 +95,19 @@ def moist_energy(setup, state_sub):
     return float(assemble(model.dynamics.hamiltonian.total_energy_form(state_sub, setup.coeff_sub, model.spaces.dx)))
 
 
+def moist_energy_change(setup, old, new):
+    """The change of the energy between two states of equal depth and velocity: ∫ ϖ ΔS − L ∫ ΔQ_v.
+
+    It is the difference of the energy forms evaluated directly (the energy is linear in S and Q_v at fixed h),
+    so the round-off of the two large totals does not enter.
+    """
+    model = setup.model
+    hamiltonian = model.dynamics.hamiltonian
+    varpi = old['h'] / 2. + hamiltonian.bottom_topography
+    L = model.dynamics.thermodynamics.latent_energy()
+    return float(assemble((varpi * (new['S'] - old['S']) - L * (new['Qv'] - old['Qv'])) * model.spaces.dx))
+
+
 def total(model, state_sub, names):
     """∫ of the sum of the named densities."""
     return float(assemble(sum(state_sub[name] for name in names) * model.spaces.dx))
@@ -118,7 +131,8 @@ def test_physics_stage_conserves_moist_energy_and_water(kind, newton_iterations)
     water = ('Qv', 'Qc', 'Qr')
     assert total(model, new, water) == pytest.approx(total(model, state_sub, water), rel=1e-12)
     assert float(assemble(abs(new['Qr'] - state_sub['Qr']) * model.spaces.dx)) > 0, 'rain should form'
-    change = moist_energy(setup, new) - moist_energy(setup, state_sub)
+    assert float(assemble(abs(new['h'] - state_sub['h']) * model.spaces.dx)) == 0.0
+    change = moist_energy_change(setup, state_sub, new)
     assert abs(change) <= 1e-11 * exchanged, (change, exchanged)
 
 
@@ -159,13 +173,14 @@ def test_entropy_form_raw_derivatives_are_energy_derivatives(kind):
     hamiltonian = model.dynamics.hamiltonian
     assert model.get_x_var_list()[:4] == [model.get_x_var_list()[0], 'h', 'Eta', 'Qv']
     state = setup.x0_sub
-    energy = hamiltonian.compute_total_energy(state) * dx
+    measure = dx(degree=10)   # one fixed rule for both sides (the integrands are transcendental)
+    energy = hamiltonian.compute_total_energy(state) * measure
     raw = {}
     hamiltonian.compute_raw_dfdx_expressions(state, setup.t0, None, raw)
     for name in ('h', 'Eta', 'Qv'):
         test = TestFunction(state[name].function_space())
         expected = flat(assemble(derivative(energy, state[name], test)))
-        actual = flat(assemble(inner(raw['B_' + name], test) * dx))
+        actual = flat(assemble(inner(raw['B_' + name], test) * measure))
         assert np.allclose(actual, expected, rtol=0, atol=1e-10 * np.max(np.abs(expected))), name
 
 
@@ -175,7 +190,8 @@ def test_entropy_form_initial_state_matches_the_buoyancy_form(kind):
     from dimswe.thermodynamics import buoyancy_density
 
     buoyancy = build_model(parameters=parameters_for(DYNAMICS_CFGS[kind]))
-    entropy_form = build_model(parameters=parameters_for(DYNAMICS_CFGS[kind], thermo_variable='entropy'))
+    entropy_form = build_model(parameters=parameters_for(DYNAMICS_CFGS[kind], thermo_variable='entropy'),
+                               mesh=buoyancy.model.mesh)
     x_b, x_e = buoyancy.x0_sub, entropy_form.x0_sub
     entropy = entropy_form.model.dynamics.thermodynamics.entropy
     S_from_eta = buoyancy_density(entropy, x_e['h'], x_e['Eta'], x_e['Qv'])

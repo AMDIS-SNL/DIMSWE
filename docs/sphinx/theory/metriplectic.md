@@ -510,7 +510,7 @@ Forcing terms listed in `model.forcing_terms` add their own `rhs` to {eq}`metri-
 $C$, evaporation $E$ and autoconversion $A$, from the features $q_v, q_c, q_r, s, h, q_\mathrm{sat}$ and $b$.
 With `mode: residual`, they are the analytic rates of one Newton step times $\exp(N_k)$ (a zero-initialized last
 layer starts at the analytic physics); with `mode: rates`, they are $r_0\,\mathrm{softplus}(N_k)$. In both modes
-the caps $C \le \max(0, q_v/\Delta t)$, $E \le q_c/\Delta t$ and $A \le q_c^+/\Delta t$, with
+the caps $C \le \max(0, q_v/\Delta t)$, $E \le C + q_c/\Delta t$ and $A \le q_c^+/\Delta t$, with
 $q_c^+ = q_c + \Delta t(C - E)$, keep $q_v, q_c \ge 0$; the heating is $L/B_S\,(E - C)$, so water and the moist
 energy are conserved for any network. The second law is not guaranteed by learned rates. The sources
 $S_v = E - C$, $S_c = C - E - A$, $S_r = A$ and the $S$ source are one integrand on one quadrature rule, so

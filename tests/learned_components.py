@@ -147,15 +147,15 @@ def patched_model_factories(monkeypatch, scaled_hamiltonian=False):
 
     original = models.get_forcing_terms
 
-    def get_forcing_terms(parameters, vars, spaces, initcond):
-        """Build the forcing terms in config order, adding LearnedRelaxation."""
+    def get_forcing_terms(parameters, vars, spaces, initcond, **kwargs):
+        """Build the forcing terms in config order, adding LearnedRelaxation (kwargs: Hamiltonian, thermodynamics)."""
         terms = []
         for name in parameters['model']['forcing_terms']:
             if name == 'learnedrelaxation':
                 terms.append(LearnedRelaxation(parameters, vars, spaces))
             else:
                 single = dict(parameters, model=dict(parameters['model'], forcing_terms=[name]))
-                terms.extend(original(single, vars, spaces, initcond))
+                terms.extend(original(single, vars, spaces, initcond, **kwargs))
         return terms
 
     monkeypatch.setattr(models, 'get_forcing_terms', get_forcing_terms)

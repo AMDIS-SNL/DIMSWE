@@ -15,7 +15,7 @@ three nonnegative rates, condensation C, evaporation E and autoconversion A:
 The network's features are qv, qc, qr, s = S/h, h, the model's q_sat and b (dimswe.ml.rates).
 Then, in UFL and outside the network:
 
-- caps: ``C <- min(C, max(0, qv/dt))``, ``E <- min(E, qc/dt)``, ``A <- min(A, q_c⁺/dt)`` with
+- caps: ``C <- min(C, max(0, qv/dt))``, ``E <- min(E, C + qc/dt)``, ``A <- min(A, q_c⁺/dt)`` with
   ``q_c⁺ = q_c + dt (C − E)`` the cloud after the phase change, so one Euler step of length dt keeps
   qv >= 0 and qc >= 0 (residual mode computes autoconversion from ``q_c⁺``, as ``threewayphysics``);
 - the antisymmetric sources ``Sv = E - C``, ``Sc = C - E - A``, ``Sr = A`` and the S source
@@ -246,7 +246,7 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
         """Return the capped rates (C, E, A) and the heating factor L/B_S as UFL expressions.
 
         Residual mode: the analytic rates times exp(N_k); rates mode: the network rates. Caps:
-        ``C <= max(0, qv/dt)``, ``E <= qc/dt``, then autoconversion from the cloud left after the phase
+        ``C <= max(0, qv/dt)``, ``E <= C + qc/dt``, then autoconversion from the cloud left after the phase
         change, ``q_c⁺ = q_c + dt (C − E) >= 0``: residual mode ``k_r (q_c⁺ − q_p)_+ exp(N_A)``, capped by
         ``q_c⁺/dt``. With a zero last layer this is ``threewayphysics`` with ``newton_iterations: 1``.
         """
@@ -259,9 +259,11 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
             C, E = condensation * exp(outputs[0]), evaporation * exp(outputs[1])
         else:
             C, E, A = outputs
-        # one Euler step keeps qv >= 0 and qc >= 0
+        # one Euler step keeps qv >= 0 and qc >= 0: evaporation takes at most the cloud present plus the
+        # cloud condensed in the step, so the net rate is max(C - E, -qc/dt), the cap of the adjustment
+        # (threewayphysics: ε = max(ε, -q_c))
         C = ufl.min_value(C, ufl.max_value(0.0, qv / self.dt))
-        E = ufl.min_value(qc / self.dt, E)
+        E = ufl.min_value(E, C + qc / self.dt)
         qc_adjusted = qc + self.dt * (C - E)
         if self.config.mode == 'residual':
             k_r, q_p = self._coefficient('k_r', coeff), self._coefficient('q_p', coeff)

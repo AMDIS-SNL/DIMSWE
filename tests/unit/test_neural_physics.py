@@ -315,6 +315,11 @@ def test_weights_file(tmp_path):
     assert np.array_equal(get_weights(physics_term(loaded.model).weights), values)
 
 
+def coefficients_of(setup):
+    """The scalar coefficients as an array (empty in rates mode, which has none)."""
+    return flat(setup.coeff) if setup.coeff is not None else np.zeros(0)
+
+
 def away_from_kinks(setup):
     """Replace the moist initial state by one where every max/min of the physics is strict.
 
@@ -346,7 +351,7 @@ def test_gradient_in_coefficients_and_weights(tmp_path, bracket, mode, which):
     ncoeff = model.get_coeff_size()
     rng = np.random.default_rng(6)
     weights = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
-    x = np.concatenate([flat(setup.coeff) * 1.05, weights])
+    x = np.concatenate([coefficients_of(setup) * 1.05, weights])
     free = np.ones(x.size, dtype=bool)
     if which == "weights":
         free[:ncoeff] = False
@@ -376,7 +381,7 @@ def test_hessp_in_coefficients_and_weights(tmp_path, bracket, mode):
     model = setup.model
     rng = np.random.default_rng(7)
     weights = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
-    x = np.concatenate([flat(setup.coeff) * 1.05, weights])
+    x = np.concatenate([coefficients_of(setup) * 1.05, weights])
     scale = np.abs(x)
     scale[model.get_coeff_size():] += 1.0e-2
     full_jac = setup.optimizer.reduced_problem(x, opt_type='coeffs').full_jac

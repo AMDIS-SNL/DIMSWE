@@ -80,7 +80,9 @@ def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, 
         hamiltonian.thermodynamics = thermodynamics
         return hamiltonian
     cls = ThermalShallowWater_Hamiltonian_CF if form == 'cf' else ThermalShallowWater_Hamiltonian_LP
-    return cls(vars, spaces, thermodynamics)
+    hamiltonian = cls(vars, spaces)
+    hamiltonian.thermodynamics = thermodynamics
+    return hamiltonian
 
 
 def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None, derivatives='projected'):
@@ -596,7 +598,8 @@ class AdvDensH1Model(AdvDensModel):
             vars = MoistThermalShallowWaterVariables_CF_H1(self.spaces, parameters['model']['tracer_names'], parameters['model']['dg_tracer_names'])
         else:
             vars = ThermalShallowWaterVariables_CF_H1(self.spaces, parameters['model']['tracer_names'], parameters['model']['dg_tracer_names'])
-        hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces, thermodynamics)
+        hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
+        hamiltonian.thermodynamics = thermodynamics
 
         self.has_dynamics_statistics=has_dynamics_statistics
         if has_dynamics_statistics:
