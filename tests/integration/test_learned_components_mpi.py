@@ -149,7 +149,8 @@ def test_weight_gradient_on_h1_in_parallel(tmp_path):
     directory = shared_tmp(tmp_path)
 
     def learned(parameters):
-        """tswe-nn on H1, residual, weights as the only parameters."""
+        """tswe-nn on H1, residual, weights as the only parameters (hyperviscosity coefficients off)."""
+        parameters['hyperviscosity']['treat_as_coeffs'] = False
         parameters['model']['hamiltonian'] = 'tswe-nn'
         parameters['neural_hamiltonian'] = {'hidden': [8], 'seed': 3, 'residual_scale': 0.05,
                                             'treat_as_coeffs': False}
