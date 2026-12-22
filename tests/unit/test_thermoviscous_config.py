@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 from dimswe.nondimensional import FlowNumbers, read_transport_numbers, transport_report
-from dimswe.thermoviscous import (THERMOVISCOUS_COEFFS, check_thermoviscous_setup, parse_thermoviscous_config)
+from dimswe.thermoviscous import (STIFFNESS_CONSTANTS, THERMOVISCOUS_COEFFS, check_thermoviscous_setup, diffusive_time_step,
+                                  lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
 
 FLOW = FlowNumbers(Bu=13.8, Ro=0.84, Fr=0.226, flow_length=0.075)
 REST = FlowNumbers(Bu=31.1, Ro=None, Fr=None, flow_length=0.05)
@@ -112,3 +113,37 @@ def test_admissible_setups_pass():
                        bulk_coupling={'cv': -10.0, 'cr': 1.0})
     check_thermoviscous_setup(everything, **SETUP)
     check_thermoviscous_setup(parse(nu=1e-4, kappa=1e-4), moist=False, dim=1, rotation=False, formulation='h1', order=1)
+
+
+# --------------------------------------------------------------------------------- the time-step rule
+def stepping(method='SSPRK33', substeps=2):
+    """A LieSplit cfg whose second entry advances the bracket."""
+    return {'timestepping': {'method': 'LieSplit', 'termlist': [['model'], ['thermoviscousmetric'], 'positivitylimiter'],
+                             'timestepper_list': ['SSPKG64', method, 'Euler'], 'subcycle_list': [1, substeps, 1]}}
+
+
+def test_the_stage_that_advances_a_term_is_found():
+    assert lie_split_stage(stepping(), 'thermoviscousmetric') == ('SSPRK33', 2)
+    assert lie_split_stage(stepping(), 'positivitylimiter') == ('Euler', 1)
+    assert lie_split_stage(stepping(), 'threewaymetric') is None
+    assert lie_split_stage({'timestepping': {'method': 'RK4'}}, 'thermoviscousmetric') is None
+
+
+def test_diffusive_time_step_takes_the_fastest_process():
+    shear, bulk, scalar = STIFFNESS_CONSTANTS['lp', 2]
+    config = parse(nu=1e-3, kappa=1e-3)
+    step = diffusive_time_step(stepping(), config, 'lp', 2, cell_size=0.1, dt=0.01)
+    assert step.product == pytest.approx(0.005 * (shear + 2 * bulk) * 1e-3 / 0.01)
+    assert step.limit == pytest.approx(2.5127, rel=1e-3) and step.needed_substeps == 1
+    conducting = diffusive_time_step(stepping(), parse(nu=1e-3, kappa=1e-2, penalty=2.0), 'lp', 2, 0.1, 0.01)
+    assert conducting.product == pytest.approx(0.005 * 2 * scalar * 1e-2 / 0.01)
+    large = diffusive_time_step(stepping(), config, 'lp', 2, cell_size=0.1, dt=0.4)
+    assert large.ratio > 1 and diffusive_time_step(stepping(substeps=large.needed_substeps), config, 'lp', 2, 0.1, 0.4).ratio <= 1
+    with pytest.warns(UserWarning, match='use at least ' + str(large.needed_substeps)):
+        warn_if_unstable(large)
+
+
+@pytest.mark.parametrize('parameters, order, dt', [(stepping('Implicit'), 2, 0.1), (stepping(), 5, 0.1), (stepping(), 2, None),
+                                                   ({'timestepping': {'method': 'LieSplit', 'termlist': []}}, 2, 0.1)])
+def test_unknown_cases_are_not_checked(parameters, order, dt):
+    assert diffusive_time_step(parameters, parse(nu=1e-3), 'cf', order, 0.1, dt) is None

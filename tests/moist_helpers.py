@@ -66,15 +66,19 @@ def fill_moist_state(model, sub, thermo_variable='S'):
     sub['Qr'].interpolate(h * q_p * 0.5)
 
 
-def state_with_aux(setup, terms, thermo_variable='S'):
+def state_with_aux(setup, terms, thermo_variable='S', fill=fill_moist_state, bcs=()):
     """A moist state and the aux variables of terms, solved from the dynamics' own aux equations.
+
+    Args:
+        fill: function ``(model, sub, thermo_variable)`` that sets the state.
+        bcs: essential conditions of the aux solve, on the aux space (walls).
 
     Returns (full, full_sub, full_split, xhat_subs): x and aux Functions, their sub-functions and split
     components, and the state's test functions.
     """
     model = setup.model
     full, full_sub, full_split = model.get_full_var('aux_state', split_x_and_aux=True)
-    fill_moist_state(model, full_sub, thermo_variable)
+    fill(model, full_sub, thermo_variable)
     _, xhat_subs = model.get_full_test_vars(split_x_and_aux=True)
     coeff = setup.coeff_sub
     names = model.get_aux_var_list(terms=terms)
@@ -85,7 +89,7 @@ def state_with_aux(setup, terms, thermo_variable='S'):
             residual = residual + expressions[var][0] - expressions[var][1]
         else:
             residual = residual + inner(xhat_subs[var], full_split[var]) * model.spaces.dx
-    solve(residual == 0, full[1], solver_parameters=LU)
+    solve(residual == 0, full[1], bcs=list(bcs), solver_parameters=LU)
     return full, full_sub, full_split, xhat_subs
 
 

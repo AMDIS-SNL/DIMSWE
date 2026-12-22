@@ -26,7 +26,7 @@ if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dimswe.nondimensional import FLOW_NUMBER_KEYS, Units, is_nondimensional, read_flow_numbers, setup_report
-from workflows.common import deep_copy_parameters, dump_yaml, load_yaml
+from workflows.common import deep_copy_parameters, dump_yaml, load_yaml, metric_bracket_names
 
 G = 9.80616
 F0 = 6.147e-5
@@ -227,6 +227,9 @@ def convert_parameters(parameters: dict[str, Any]) -> tuple[dict[str, Any], Unit
     present = [key for key in FLOW_NUMBER_KEYS if key != "Ro" and parameters["initial-conditions"].get(key) is not None]
     if present:
         raise ValueError(f"a dimensional cfg does not take initial-conditions.{', '.join(present)}")
+    if "thermoviscousmetric" in metric_bracket_names(parameters):
+        raise ValueError("thermoviscousmetric runs only in nondimensional models, so a dimensional cfg cannot use it: "
+                         "add it to the converted cfg")
     case, units = physical_case(parameters), case_units(parameters)
     new = {"nondimensional": True, **deep_copy_parameters(parameters)}
     new["initial-conditions"] = convert_initial_conditions(new["initial-conditions"], case, units)
@@ -259,7 +262,7 @@ def convert_parameters(parameters: dict[str, Any]) -> tuple[dict[str, Any], Unit
 
     rates = {key: units.time for key in ("k_cv", "k_rv", "k_r")}
     thresholds = {key: per_humidity for key in ("q_p", "switch_scale")}
-    if new["model"].get("metric_bracket") == "threewaymetric":
+    if "threewaymetric" in metric_bracket_names(new):
         block = new["threewaymetric"] = dict(new.get("threewaymetric") or {})
         for key, default in THREEWAYMETRIC_DEFAULTS.items():
             if block.get(key) is None:

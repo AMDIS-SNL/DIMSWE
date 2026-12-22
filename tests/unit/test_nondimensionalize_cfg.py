@@ -74,6 +74,11 @@ def test_unit_defaults_are_written_out():
     assert convert_parameters(parameters)[0]['threewaymetric']['k_cv'] == pytest.approx(97.17, rel=1e-3)
     assert 'upwind_width' in converted['spatial-discretization']
     assert 'k_rv' not in converted['threewaymetric']
+    parameters['model']['metric_bracket'] = ['threewaymetric']
+    assert convert_parameters(parameters)[0]['threewaymetric']['k_cv'] == pytest.approx(97.17, rel=1e-3)
+    parameters['model']['metric_bracket'] = ['threewaymetric', 'thermoviscousmetric']
+    with pytest.raises(ValueError, match='only in nondimensional'):
+        convert_parameters(parameters)
     # the dimensional path has no positivity limiter; on the nondimensional one it is on by default
     assert converted['spatial-discretization']['positivity_limiter'] == {'densities': []}
 

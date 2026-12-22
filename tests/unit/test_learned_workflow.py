@@ -85,6 +85,9 @@ def test_mobility_network_block_order_and_weights_file():
     parameters["threewaymetric"].pop("networks")
     assert active_learned_blocks(parameters) == ["neural_hamiltonian"]
     parameters = mobility_parameters()
+    parameters["thermoviscousmetric"] = {"nu": 1.0e-4}
+    parameters["model"]["metric_bracket"] = ["thermoviscousmetric", "threewaymetric"]
+    assert coefficient_sections(parameters)[:4] == ["neural_hamiltonian", "thermodynamics", "thermoviscousmetric", "threewaymetric"]
     parameters["model"]["metric_bracket"] = "none"
     assert "threewaymetric" not in active_learned_blocks(parameters)
     # the weights file lives in networks.mobility

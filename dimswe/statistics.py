@@ -2,7 +2,7 @@
 
 This module computes conserved and diagnostic scalar quantities—total energy (with the latent
 energy of moist models), total density, per-density totals, total water (moist models), total
-entropy (thermal shallow water), the entropy production of the metric bracket (threewaymetric), and
+entropy (thermal shallow water), the entropy production of the metric brackets (in total and by process), and
 cell-positivity extrema—
 accumulated into NumPy arrays over the course of a simulation run.
 
@@ -171,9 +171,11 @@ class AdvDensStatistics():
         if self.thermodynamics is not None:
             self.statistic_names.append('total_entropy')
             self.statistics['total_entropy'] = np.zeros(nstat)
-        # dissipative terms (the metric bracket threewaymetric) whose entropy production is recorded; set by the
+        # dissipative terms (the metric brackets) whose entropy production is recorded; set by the
         # model with set_dissipative_terms
         self.dissipative_terms = []
+        # the processes whose production is recorded separately (more than one process)
+        self.recorded_processes = []
 
         # positivity statistics: domain min and max of the cell means and whole-cell lower bounds
         # of every density (an own CellPositivity, since statistics are computed every stat step).
@@ -191,10 +193,12 @@ class AdvDensStatistics():
     def set_dissipative_terms(self, terms):
         """Record the entropy production of these dissipative terms as the statistic ``entropy_production``.
 
-        Each term (ThreeWayMetricBracket on CF/LP, ThreeWayMetricPhysics on H1) gives the integrand of its
-        ``(S, S) = Σ ∫ Λ A²`` (``entropy_production``), its measure (``physics_dx``) and the projected derivatives it
-        reads (``derivative_sources``). The statistic projects those derivatives from the state at every
-        statistics step, as the dynamics does, so it is the semi-discrete rate ``dS/dt`` of the bracket (≥ 0).
+        Each term (the metric brackets on CF/LP, ThreeWayMetricPhysics on H1) names its processes
+        (``production_processes``), gives the form of each one's part of ``(S, S)`` (``entropy_production_forms``) and
+        the projected derivatives it reads (``derivative_sources``). The statistic projects those derivatives from the
+        state at every statistics step, as the dynamics does, so it is the semi-discrete rate ``dS/dt`` of the brackets
+        (≥ 0; next to essential walls up to the projection of ``F``, whose wall condition only the dynamics imposes).
+        With more than one process, each is recorded too, as ``entropy_production_<process>``.
 
         Args:
             terms: list of dissipative terms (empty: no statistic).
@@ -203,6 +207,11 @@ class AdvDensStatistics():
         if self.dissipative_terms and 'entropy_production' not in self.statistics:
             self.statistic_names.append('entropy_production')
             self.statistics['entropy_production'] = np.zeros(self.nstat)
+        processes = [process for term in self.dissipative_terms for process in term.production_processes()]
+        self.recorded_processes = processes if len(processes) > 1 else []
+        for process in self.recorded_processes:
+            self.statistic_names.append('entropy_production_' + process)
+            self.statistics['entropy_production_' + process] = np.zeros(self.nstat)
 
     def get_statistics_list(self):
         """Return the list of statistic names.
@@ -274,11 +283,11 @@ class AdvDensStatistics():
         if self.thermodynamics is not None:
             self.entropy_expression = total_entropy_density(self.thermodynamics, xn, coeff)*self.dx
         self.production_solvers = []
-        self.production_forms = []
+        self.production_forms = {}
         for term in self.dissipative_terms:
             state, solvers = projected_derivatives(term.derivative_sources(), xn, t, coeff)
             self.production_solvers += solvers
-            self.production_forms.append(term.entropy_production(state, coeff) * term.physics_dx)
+            self.production_forms.update(term.entropy_production_forms(state, coeff))
         self.positivity.create(xn)
 
     def compute_statistics(self, step, stat_step):
@@ -305,7 +314,10 @@ class AdvDensStatistics():
         if self.dissipative_terms:
             for solver in self.production_solvers:
                 solver.solve()
-            self.statistics['entropy_production'][stat_step] = sum(float(assemble(form)) for form in self.production_forms)
+            production = {process: float(assemble(form)) for process, form in self.production_forms.items()}
+            self.statistics['entropy_production'][stat_step] = sum(production.values())
+            for process in self.recorded_processes:
+                self.statistics['entropy_production_' + process][stat_step] = production[process]
         self.positivity.compute()
         for name, value in self.positivity.domain_extrema().items():
             self.statistics[name][stat_step] = value

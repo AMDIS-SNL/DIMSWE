@@ -198,13 +198,33 @@ class ThermoviscousForces:
             be the *discrete* derivatives, members of the test spaces, for energy to be exact.
         normal: the facet normal.
         uniform: species whose energy derivative is a constant in space (its gradient and jump are skipped).
+        conversion: None in buoyancy form. In entropy form the pair ``(η_θ, η_{q_v})`` (the second None without
+            moisture), which turns the heat and vapour forces of entropy-form derivatives into those of buoyancy form,
+
+                X_θ → η_θ X_θ,     X_v → X_v + η_{q_v} X_θ
+
+            (the chain rule of ``Eta = h η(S/h, Q_v/h)``). So the mobilities of dimswe.onsager are the same in both
+            forms: the bracket is one operator in two sets of variables (``K̂ = J K Jᵀ``). A pointwise combination of
+            forces that annihilate the energy still does.
     """
 
-    def __init__(self, energy, normal, uniform=('c', 'r')):
-        """Store the energy derivatives."""
+    def __init__(self, energy, normal, uniform=('c', 'r'), conversion=None):
+        """Store the energy derivatives and the conversion to buoyancy form."""
         self.energy = energy
         self.normal = normal
         self.uniform = frozenset(uniform)
+        self.conversion = conversion
+
+    def _to_buoyancy_form(self, forces, side=None):
+        """Apply ``conversion`` to a dict of forces (side None) or of jumps seen from a side."""
+        heat = forces['theta']
+        if self.conversion is None or heat is None:
+            return forces
+        eta_theta, eta_qv = self.conversion if side is None else [_restrict(value, side) for value in self.conversion]
+        converted = dict(forces, theta=eta_theta * heat)
+        if eta_qv is not None:
+            converted['v'] = _add(forces['v'], eta_qv * heat)
+        return converted
 
     # --- cells
     def ratio(self, F):
@@ -228,7 +248,7 @@ class ThermoviscousForces:
             if ratio is not None and species not in self.uniform and species in self.energy.species:
                 force = _add(force, -ratio * ufl.grad(self.energy.species[species]))
             forces[species] = force
-        return forces
+        return self._to_buoyancy_form(forces)
 
     def reaction(self, F, reaction):
         """``N_ρ[F]``."""
@@ -272,7 +292,7 @@ class ThermoviscousForces:
             if species not in F.continuous:
                 jump = self._projected_jump(F.species.get(species), energy_value, ratio)
             jumps[species] = None if jump is None else jump * normal
-        return jumps
+        return self._to_buoyancy_form(jumps, side)
 
     # --- channels
     def viscous_channels(self, shear=None, bulk=None, coupling=None):
