@@ -9,7 +9,7 @@ Model.initialize applies the limiter once to the projected initial state, and th
 - the ic-params gradient and Hessian-vector product through the time stepper pass Taylor tests;
 - initial_condition: false leaves the map linear (no limiter in the model).
 
-The case is a Gaussian on a zero background with DG1 densities (order 2), offset by the IC parameters
+The case is a Gaussian on a zero background with DG1 densities (order 2; DG2 for the slow tests), offset by the IC parameters
 (cx, cy). The width 0.2 makes the limiter act in every tail cell, so the curvature terms are exercised.
 The Taylor tests through the time stepper are marked slow (several minutes, mostly form compilation).
 """
@@ -28,9 +28,9 @@ GAUSSIAN = {'width': 0.1, 'profiles': {'rho': 'gaussian'}, 'background': 0.0, 'c
 EPS = 1e-2 * 0.5 ** np.arange(0, 6)
 
 
-def limited_parameters(bound='bernstein', initial_condition=True, width=0.2):
+def limited_parameters(bound='bernstein', initial_condition=True, width=0.2, order=2):
     """Advection of a Gaussian (DG1 density) with the limiter, Part 2, and initial-state limiting."""
-    parameters = make_advection_parameters(2, [{'name': 'rho'}], ic='advection-translation', n=4, order=2,
+    parameters = make_advection_parameters(2, [{'name': 'rho'}], ic='advection-translation', n=4, order=order,
                                            ics=dict(GAUSSIAN))
     parameters['spatial-discretization']['positivity_limiter'] = {
         'densities': ['rho'], 'bound': bound, 'width': width, 'initial_condition': initial_condition}
@@ -102,12 +102,18 @@ def test_ic_map_derivatives_with_limiter(limited_setup):
 
 
 @pytest.mark.slow
-def test_ic_params_gradient_and_hessp_with_limiter(limited_setup):
-    """The ic-params gradient and HVP through the limited initial state and the time stepper."""
+@pytest.mark.parametrize('bound', ['bernstein', 'zhang-shu'])
+def test_ic_params_gradient_and_hessp_with_limiter(bound):
+    """The ic-params gradient and HVP through the limited initial state and the time stepper.
+
+    DG2 densities: on DG1 the HVP rates are still pre-asymptotic at these perturbations (2.4 down to 2.1).
+    """
+    setup = setup_problem(2, parameters=limited_parameters(bound, order=3))
+
     def make_problem():
-        ic_map = ParametricInitialCondition(limited_setup.model, limited_setup.parameters, PARAM_NAMES)
-        params = ic_map.get_initial_values(limited_setup.parameters) + np.array([0.01, -0.005])
-        return limited_setup.optimizer.reduced_problem(params, opt_type='ic-params', coeffs0=None, ic_map=ic_map)
+        ic_map = ParametricInitialCondition(setup.model, setup.parameters, PARAM_NAMES)
+        params = ic_map.get_initial_values(setup.parameters) + np.array([0.01, -0.005])
+        return setup.optimizer.reduced_problem(params, opt_type='ic-params', coeffs0=None, ic_map=ic_map)
 
     direction = np.array([0.6, -0.8])
     _, remainders, rates = assert_repeatable(lambda: taylor_test(make_problem(), direction))
