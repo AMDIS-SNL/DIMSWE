@@ -139,9 +139,9 @@ def test_diffusive_time_step_takes_the_fastest_process():
     assert conducting.product == pytest.approx(0.005 * 2 * heat * 1e-2 / 0.01)
     # on H1 conduction and water diffusion have different constants, and lumping the mass matters
     lumped, consistent = (diffusive_time_step(stepping(), parse(kappa=1e-3, D_v=1e-3), key, 3, 0.1, 0.01) for key in ('h1-lumped', 'h1'))
-    assert lumped.product == pytest.approx(0.005 * 149 * 1e-3 / 0.01) and consistent.product > 5 * lumped.product
-    water = diffusive_time_step(stepping(), parse(D_c=1e-3), 'h1', 3, 0.1, 0.01)
-    assert water.product == pytest.approx(0.005 * 96 * 1e-3 / 0.01)
+    assert lumped.product == pytest.approx(0.005 * 264 * 1e-3 / 0.01) and consistent.product == pytest.approx(0.005 * 791 * 1e-3 / 0.01)
+    conducting = diffusive_time_step(stepping(), parse(kappa=1e-3), 'h1-lumped', 3, 0.1, 0.01)
+    assert conducting.product == pytest.approx(0.005 * 149 * 1e-3 / 0.01)
     large = diffusive_time_step(stepping(), config, 'lp', 2, cell_size=0.1, dt=0.4)
     assert large.ratio > 1 and diffusive_time_step(stepping(substeps=large.needed_substeps), config, 'lp', 2, 0.1, 0.4).ratio <= 1
     with pytest.warns(UserWarning, match='use at least ' + str(large.needed_substeps)):

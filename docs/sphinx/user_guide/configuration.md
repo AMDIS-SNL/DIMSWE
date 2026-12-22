@@ -555,8 +555,8 @@ $\lambda_\max = \max(c_\nu \nu + c_\lambda \lambda,\; c_\kappa \kappa,\; c_D \ma
 | --- | --- | --- | --- | --- | --- |
 | LP | 2 / 3 | 180 / 655 | 72 / 288 | 120 / 437 | 120 / 437 |
 | CF | 2 / 3 | 274 / 875 | 120 / 341 | 120 / 437 | 120 / 437 |
-| H1, `lump_mass: true` | 2 / 3 | 72 / 223 | 26.1 / 90 | 48 / 149 | 120 / 96 |
-| H1, `lump_mass: false` | 2 / 3 | 450 / 1186 | 150 / 397 | 300 / 791 | 120 / 96 |
+| H1, `lump_mass: true` | 2 / 3 | 72 / 223 | 26.1 / 90 | 48 / 149 | 120 / 264 |
+| H1, `lump_mass: false` | 2 / 3 | 450 / 1186 | 150 / 397 | 300 / 791 | 120 / 264 |
 
 So on H1 lumping allows a viscous step five to six times larger. The setup log reports the ratio, and a step beyond the limit warns with the substeps needed.
 

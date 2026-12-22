@@ -229,8 +229,8 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
 #: Checked in tests/unit/test_thermoviscous_metric.py.
 STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0, 120.0), ('lp', 3): (655.0, 288.0, 437.0, 437.0),
                        ('cf', 2): (274.0, 120.0, 120.0, 120.0), ('cf', 3): (875.0, 341.0, 437.0, 437.0),
-                       ('h1-lumped', 2): (72.0, 26.1, 48.0, 120.0), ('h1-lumped', 3): (223.0, 90.0, 149.0, 96.0),
-                       ('h1', 2): (450.0, 150.0, 300.0, 120.0), ('h1', 3): (1186.0, 397.0, 791.0, 96.0)}
+                       ('h1-lumped', 2): (72.0, 26.1, 48.0, 120.0), ('h1-lumped', 3): (223.0, 90.0, 149.0, 264.0),
+                       ('h1', 2): (450.0, 150.0, 300.0, 120.0), ('h1', 3): (1186.0, 397.0, 791.0, 264.0)}
 
 
 def lie_split_stage(parameters, name):
