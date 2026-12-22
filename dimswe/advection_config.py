@@ -230,9 +230,11 @@ class AdvectionConfig:
         if velocity_mode not in VELOCITY_MODES:
             raise ValueError("model.velocity_mode must be one of " + str(list(VELOCITY_MODES)) + ", got "
                              + repr(velocity_mode))
-        if model.get('forcing_terms'):
-            raise ValueError("the advection model has no forcing terms; model.forcing_terms must be empty, got "
-                             + repr(model['forcing_terms']))
+        forcing_terms = model.get('forcing_terms') or []
+        unknown_terms = [term for term in forcing_terms if term != 'positivitylimiter']
+        if unknown_terms:
+            raise ValueError("the advection model's only forcing term is positivitylimiter "
+                             "(plans/dg-positivity-limiter-plan.md); model.forcing_terms has " + repr(unknown_terms))
         boundary_conditions = model.get('boundary_conditions') or {}
         if not isinstance(boundary_conditions, dict):
             raise ValueError("model.boundary_conditions must be a mapping face -> type")

@@ -28,10 +28,12 @@ from firedrake import Function, inner
 from ufl import as_ufl
 from ufl.classes import Zero
 
-from .dg_forms import (BoundaryTrace, cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace,
-                       shallow_water_upwind_switch, upwind_trace)
+from .dg_forms import (BoundaryTrace, UpwindSwitch, cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace,
+                       normal_component, shallow_water_upwind_switch, upwind_trace)
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
+from .positivity_limiter import (check_active_densities, check_ssp_integrators, density_degree, limited_flux_switch,
+                                 make_bound, shallow_water_limiter)
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 # The velocity and momentum components are grad-curl 1-form proxies; the variable spaces use the
 # curl-div complex (both conventions are defined in dimswe.variables).
@@ -86,6 +88,17 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             the diamond terms have none, like their continuous counterparts (TODO-diff-forms
             §1.6). On essential faces (CF walls, F . n = v . n = 0) the transport terms get the
             wall terms of the interior state (wall_terms), and again the diamond terms none.
+
+    Positivity limiter (plans/dg-positivity-limiter-plan.md section 3; nondimensional path only): every
+    limited density (``spatial-discretization.positivity_limiter.densities``; ``auto`` = every density but
+    ``Eta``) is transported as its limited value Lambda(a), and the bracket owns the bound aux variables
+    (``<dens>_bern<j>``, or ``<dens>_mean`` and ``<dens>_npow``). Inactive densities use the smooth local
+    Lax-Friedrichs flux (``flux: llf``, or ``sign``): monotone, so the cell means stay non-negative with an
+    SSP integrator. Active densities use Lambda(a) in both the transport and the diamond term, with the
+    same trace (``active_flux: smooth``, the switch of ``upwind_switch``, or ``sign``), so the energy still
+    cancels exactly. Both decide the upwind side on the transport velocity's own facet normal component
+    (avg(u) . n for LP, avg(F) / avg(rho) . n for CF), so that the flux is monotone where it can be.
+    Unlimited quantities keep today's forms.
     """
 
     def __init__(self, spaces, vars, parameters, boundary=None):
@@ -102,6 +115,20 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         # with the switch s of upwind_switch / upwind_width (default: a smooth tanh switch, so the
         # discrete operators are differentiable; 'sign' is the classical upwinding).
         self.alpha_s = shallow_water_upwind_switch(parameters)
+        if self.alpha_s.kind == 'llf':
+            raise ValueError("spatial-discretization.upwind_switch: llf is a flux for densities, but the CF/LP brackets "
+                             "also upwind lower-degree forms and diamond terms; the positivity limiter chooses llf for "
+                             "the limited inactive densities itself (positivity_limiter.flux)")
+        # positivity limiter of the densities (plan section 3)
+        eligible = [var.name for var in self.active + self.inactive if var.is_density and var.name != 'Eta']
+        self.limiter, self.limited = shallow_water_limiter(parameters, eligible)
+        check_active_densities(self.limiter, self.limited,
+                               [var.name for var in self.active if var.name in eligible])
+        check_ssp_integrators(parameters, ['model'], self.limited)
+        # inactive limited densities: llf (or sign); active ones: the smooth switch of the bracket (or sign)
+        self.limited_switch = limited_flux_switch(self.limiter, self.alpha_s.width)
+        self.active_switch = self.alpha_s if self.limiter.active_flux == 'smooth' else UpwindSwitch(1.0, 'sign')
+        self.bounds = {}
         # The Coriolis parameter is a 2-form in 2D (a CG proxy, as the vorticity of CF lives in
         # CG); 1D and 3D models have no Coriolis term (TODO-diff-forms §1.5).
         self.has_coriolis = self.dim == 2
@@ -113,6 +140,31 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             self.ds = spaces.ds
             self.n = spaces.n
             self.order = spaces.order
+            for var in self.active + self.inactive:
+                if var.name in self.limited:
+                    self.bounds[var.name] = make_bound(spaces, density_degree(var.space(spaces)), var.name,
+                                                       self.limiter)
+
+    def limiter_aux_names(self):
+        """The bound aux variables of the limited densities."""
+        return [name for bound in self.bounds.values() for name in bound.aux_names]
+
+    def limiter_aux_spaces(self):
+        """The spaces of the bound aux variables, in limiter_aux_names order."""
+        return [space for bound in self.bounds.values() for space in bound.aux_spaces]
+
+    def get_aux_vars_list(self):
+        """The bracket's aux variables: the bound aux of the limited densities."""
+        return self.limiter_aux_names()
+
+    def get_spacelist(self):
+        """The spaces of get_aux_vars_list."""
+        return self.limiter_aux_spaces()
+
+    def compute_q_expressions(self, xvars, t, coeff, xhats, expressions):
+        """Add the bound aux equations of the limited densities (right-hand sides depend only on the state)."""
+        for name, bound in self.bounds.items():
+            expressions.update(bound.aux_expressions(xvars[name], xhats, xvars))
 
     def check_dimension(self):
         """Raise NotImplementedError outside the enabled dimensions (1D, 2D and 3D)."""
@@ -189,6 +241,9 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             skip = self.skip_cell_terms(var)
             a = xvars[var.name]
             trace = None if boundary_state is None else boundary_state.trace(var.name)
+            if var.name in self.bounds:
+                terms += self._limited_terms(var, xvars, xhats, velocity, test_velocity, trace, skip)
+                continue
             terms.append(lie_derivative(var.form, velocity, a, xhats[var.name], self.alpha_s, self.n,
                                         self.dx, self.dS, skip_cell_terms=skip, boundary=trace))
             wall = self.wall_terms(var, velocity, a, xhats[var.name])
@@ -203,6 +258,25 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         for term in terms[1:]:
             expr = expr + term
         return expr
+
+    def _limited_terms(self, var, xvars, xhats, velocity, test_velocity, trace, skip):
+        """The transport (and, if active, diamond) terms of a limited density, as a list of forms.
+
+        Both act on Lambda(a) and decide the upwind side on u_n = (facet transport velocity) . n^+: the
+        inactive densities with the LLF (or sign) flux, the active ones with the same trace in both terms
+        (active_switch), so (B_a, L_u Lambda(a)) - (B_a, L_u Lambda(a)) cancels for what = u (energy).
+        Natural faces: the LLF boundary flux with the data (inactive), the boundary trace of the limited
+        interior value (active). Densities have no wall terms.
+        """
+        a = self.bounds[var.name].limited(xvars[var.name], xvars)
+        un = normal_component(velocity.facet, self.n('+'))
+        switch = self.active_switch if var.role == 'active' else self.limited_switch
+        terms = [lie_derivative(var.form, velocity, a, xhats[var.name], switch, self.n, self.dx, self.dS,
+                                skip_cell_terms=skip, boundary=trace, facet_normal_velocity=un)]
+        if var.role == 'active':
+            terms.append(-lie_derivative(var.form, test_velocity, a, xvars[var.dfdx_name], switch, self.n, self.dx,
+                                         self.dS, skip_cell_terms=skip, facet_normal_velocity=un))
+        return terms
 
 
 class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
@@ -294,26 +368,24 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     def get_aux_vars_list(self):
         """Return the list of auxiliary variable names required by this bracket.
 
-        Returns ``['q']`` when ``upwind_v`` is ``False`` and the mesh dimension is at least 2 (the
-        CF path where ``q`` is solved implicitly); returns an empty list when upwinding is enabled.
+        ``'q'`` when ``upwind_v`` is ``False`` and the mesh dimension is at least 2 (the CF path where
+        ``q`` is solved implicitly), followed by the bound aux of the limited densities.
         """
         if self.dim >= 2 and not self.upwind_v:
-            return ['q',]
+            return ['q',] + self.limiter_aux_names()
         else:
-#WHAT SHOULD ACTUALLY BE DONE HERE?
-            return []
+            return self.limiter_aux_names()
 
     def get_spacelist(self):
         """Return the function spaces corresponding to the auxiliary variables.
 
-        Returns the space of ``q`` (the (n-2)-forms: CG in 2D, Hcurl in 3D) when ``upwind_v`` is
-        ``False``; returns an empty list otherwise.
+        The space of ``q`` (the (n-2)-forms: CG in 2D, Hcurl in 3D) when ``upwind_v`` is ``False``,
+        followed by the spaces of the bound aux.
         """
         if self.dim >= 2 and not self.upwind_v:
-            return [self.q_space,]
+            return [self.q_space,] + self.limiter_aux_spaces()
         else:
-#WHAT SHOULD ACTUALLY BE DONE HERE?
-            return []
+            return self.limiter_aux_spaces()
 
     def vorticity_boundary_terms(self, v, z, boundary_state):
         """Exterior-facet terms of the weak vorticity (d v, z) = sum_K (v, delta z)_K + boundary terms.
@@ -338,7 +410,8 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     def compute_q_expressions(self, xvars, t, coeff, xhats, expressions):
         """Populate ``expressions`` with the weak-form pair for the potential vorticity ``q``.
 
-        Only active when ``upwind_v`` is ``False`` (2D and 3D). Builds the mass-weighted ``q``
+        Also adds the bound aux equations of the limited densities (AdvectedQuantitiesBracket).
+        The q equation only when ``upwind_v`` is ``False`` (2D and 3D). Builds the mass-weighted ``q``
         system ``(qhat, rho q) = (d v, qhat) + (qhat, f)``: (d v, qhat) for the vorticity 2-form
         d v of the (grad-curl) 1-form v, integrated by parts, (v, delta qhat) (delta qhat =
         -skewgrad qhat in 2D, curl qhat in 3D) plus the boundary terms of natural and essential
@@ -354,6 +427,7 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             xhats: dict of test functions; reads ``xhats['q']``.
             expressions: dict updated in-place with key ``'q'``.
         """
+        AdvectedQuantitiesBracket.compute_q_expressions(self, xvars, t, coeff, xhats, expressions)
         if not self.upwind_v:
             v = xvars[self.momentum.name]
             q = xvars['q']

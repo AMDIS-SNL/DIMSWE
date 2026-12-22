@@ -41,6 +41,8 @@ from .advection_config import AdvectionConfig, mesh_dimension
 from .dg_forms import BoundaryTrace, UpwindSwitch
 from .dynamics import Dynamics
 from .models import Model
+from .positivity_limiter import (InitialStateLimiter, LimiterConfig, PositivityLimiter, check_positivity_limiter_entry,
+                                 check_ssp_integrators, density_degree, make_bound)
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 from .variables import FormVariable, VariablesBase
 
@@ -129,8 +131,15 @@ class AdvectedQuantitySet(VariablesBase):
 class AdvectionDynamics(Dynamics):
     """Dynamics of the advection model: d a/dt + L_u a = 0 for every quantity a.
 
-    The state space is the mixed space of the quantities. There are no coefficients and no forcing
-    terms. The aux space holds the velocity 'u' in the aux mode and is empty in the fixed mode.
+    The state space is the mixed space of the quantities. There are no coefficients. The aux space
+    holds the velocity 'u' in the aux mode, then the positivity limiter's bound aux variables of the
+    limited densities (spatial-discretization.positivity_limiter, plans/dg-positivity-limiter-plan.md),
+    then the aux variables of the forcing terms.
+
+    Positivity limiter: every limited density is transported as Lambda(q) (its limited value) with
+    the smooth local Lax-Friedrichs flux ('llf', or 'sign' upwinding), so that an SSP integrator keeps
+    its cell means non-negative. The only forcing term is 'positivitylimiter' (model.forcing_terms),
+    which applies the limiter to the state in its own LieSplit entry (Euler, one substep).
 
     Args:
         parameters: the cfg dict; reads spatial-discretization (alpha_s, upwind_switch,
@@ -149,7 +158,10 @@ class AdvectionDynamics(Dynamics):
         velocity: the velocity Function projected at t0 in initialize. In the fixed mode it
             transports the quantities; in the aux mode it is only the initial guess of the aux
             variable.
-        switch: the UpwindSwitch of every upwinded trace.
+        switch: the UpwindSwitch of every upwinded trace (unlimited quantities).
+        limiter: the LimiterConfig; limited: the limited densities; bounds: their bounds (name -> bound).
+        limited_switch: the flux switch of the limited densities ('llf' with upwind_width, or 'sign').
+        forcing_terms: the forcing terms (only PositivityLimiter).
     """
 
     def __init__(self, parameters, mesh, spaces, quantities, initcond, velocity_mode, logger, boundary=None):
@@ -167,7 +179,24 @@ class AdvectionDynamics(Dynamics):
         # facet measure of the natural faces (fixed quadrature degree, as for CF/LP), or None
         self.boundary_measure = None if boundary is None else boundary.natural_measure()
         self.homogeneous_data = boundary is not None and boundary.boundary_data == 'homogeneous'
-        self.forcing_terms = []
+        # positivity limiter of the densities (advection densities are of order 1: nondimensional)
+        disc = parameters['spatial-discretization']
+        self.limiter = LimiterConfig.from_parameters(disc)
+        self.limited = self.limiter.resolve_densities(quantities.density_names)
+        check_ssp_integrators(parameters, ['model'], self.limited)
+        # one setup line, so that the default-on limiter is visible in every run
+        logger.output('positivity limiter: ' + (', '.join(self.limited) + ' (bound ' + self.limiter.bound + ')'
+                                                if self.limited else 'off'), 1)
+        self.limited_switch = (UpwindSwitch(1.0, 'llf', self.switch.width) if self.limiter.flux == 'llf'
+                               else UpwindSwitch(1.0, 'sign'))
+        self.bounds = {name: make_bound(spaces, density_degree(quantities.get_variable(name).space(spaces)), name,
+                                        self.limiter) for name in self.limited}
+        # the limiter applied once to the projected initial state (initialize, and the ic-params map)
+        self.initial_state_limiter = None
+        if self.limited and self.limiter.initial_condition:
+            self.initial_state_limiter = InitialStateLimiter(
+                self.bounds, {name: quantities.get_variable(name).space(spaces) for name in self.limited}, spaces.dx)
+        self.forcing_terms = self._make_forcing_terms(parameters, spaces, quantities)
         # no trainable parameters: no coefficients and no network weights (sets coeffspacelist,
         # coefflist, network_weights, ... as the other dynamics do, so the parameter-vector API of
         # Dynamics works unchanged)
@@ -177,11 +206,18 @@ class AdvectionDynamics(Dynamics):
         self.dx = spaces.dx
         self.velocity_space = quantities.config.velocity_function_space(spaces)
         self.velocity = Function(self.velocity_space, name=VELOCITY_NAME)
-        self.auxvarlist = [VELOCITY_NAME] if velocity_mode == 'aux' else []
-        self.auxspacelist = [self.velocity_space] if velocity_mode == 'aux' else []
+        self.velocity_aux = velocity_mode == 'aux'
+        self.auxvarlist = [VELOCITY_NAME] if self.velocity_aux else []
+        self.auxspacelist = [self.velocity_space] if self.velocity_aux else []
+        for bound in self.bounds.values():
+            self.auxvarlist += bound.aux_names
+            self.auxspacelist += bound.aux_spaces
+        for term in self.forcing_terms:
+            self.auxvarlist += term.get_aux_vars_list()
+            self.auxspacelist += term.get_spacelist()
         self.fullvarlist = self.xvarlist + self.auxvarlist
         self.fullspacelist = self.xspacelist + self.auxspacelist
-        self.has_aux = velocity_mode == 'aux'
+        self.has_aux = len(self.auxvarlist) > 0
         self.has_coeff = False
         self.xspace = MixedFunctionSpace(self.xspacelist)
         self.x_size = self.xspace.dim()
@@ -200,12 +236,46 @@ class AdvectionDynamics(Dynamics):
 
     @staticmethod
     def _model_terms(terms):
-        """True if terms selects the model (the only term of the advection model)."""
+        """True if terms selects the model (the transport)."""
         return terms == 'all' or 'model' in terms
 
+    @staticmethod
+    def _selects(terms, name):
+        """True if terms selects the forcing term called name."""
+        return terms == 'all' or name in terms
+
+    @staticmethod
+    def _make_forcing_terms(parameters, spaces, quantities):
+        """The forcing terms of model.forcing_terms: only 'positivitylimiter' (Part 2 of the limiter)."""
+        names = parameters['model'].get('forcing_terms') or []
+        terms = []
+        for name in names:
+            if name != 'positivitylimiter':
+                raise ValueError("the advection model's only forcing term is positivitylimiter, got " + repr(name))
+            config = LimiterConfig.from_parameters(parameters['spatial-discretization'])
+            limited = config.resolve_densities(quantities.density_names)
+            if not limited:
+                raise ValueError("model.forcing_terms lists positivitylimiter, but no density is limited "
+                                 "(spatial-discretization.positivity_limiter.densities)")
+            check_positivity_limiter_entry(parameters)
+            densities = [(n, quantities.get_variable(n).space(spaces)) for n in limited]
+            terms.append(PositivityLimiter(parameters, spaces, densities, config))
+        return terms
+
+    def _model_aux_names(self):
+        """The aux variables of the transport: 'u' (aux velocity mode) and the limiter bounds."""
+        names = [VELOCITY_NAME] if self.velocity_aux else []
+        for bound in self.bounds.values():
+            names += bound.aux_names
+        return names
+
     def get_aux_var_list(self, terms='all'):
-        """The aux variable names: ['u'] in the aux velocity mode (for the model terms), else none."""
-        return list(self.auxvarlist) if self._model_terms(terms) else []
+        """The aux variable names of the selected terms: the transport's, then the forcing terms'."""
+        names = self._model_aux_names() if self._model_terms(terms) else []
+        for term in self.forcing_terms:
+            if self._selects(terms, term.name):
+                names += term.get_aux_vars_list()
+        return names
 
     def get_q_aux_var_list(self, terms='all'):
         """No bracket aux variables."""
@@ -224,12 +294,21 @@ class AdvectionDynamics(Dynamics):
         """The aux velocity equation (uhat, u) = (uhat, u_ic(t)) in the aux mode, else none.
 
         t is the time stepper's time Constant, which the stage substitution maps to the stage
-        times; the right-hand side does not depend on the state.
+        times; the right-hand side does not depend on the state. The limiter bounds add their
+        equations (right-hand sides that depend only on the state), and the selected forcing terms
+        theirs.
         """
-        if not (self.has_aux and self._model_terms(terms)):
-            return {}
-        uhat, u = xhats[VELOCITY_NAME], x[VELOCITY_NAME]
-        return {VELOCITY_NAME: [inner(uhat, u) * self.dx, inner(uhat, self.prescribed_velocity(t)) * self.dx]}
+        expressions = {}
+        if self._model_terms(terms):
+            if self.velocity_aux:
+                uhat, u = xhats[VELOCITY_NAME], x[VELOCITY_NAME]
+                expressions[VELOCITY_NAME] = [inner(uhat, u) * self.dx, inner(uhat, self.prescribed_velocity(t)) * self.dx]
+            for name, bound in self.bounds.items():
+                expressions.update(bound.aux_expressions(x[name], xhats, x))
+        for term in self.forcing_terms:
+            if self._selects(terms, term.name):
+                term.compute_aux_expressions(x, t, coeff, xhats, expressions)
+        return expressions
 
     def compute_q_expressions(self, x, t, coeff, xhats, terms='all'):
         """No bracket aux equations."""
@@ -270,7 +349,7 @@ class AdvectionDynamics(Dynamics):
         (WAVESPEED_SAMPLES times over one period, where the IC has one), since it may vanish at
         t0 (the ramp amplitude).
         """
-        if not self.has_aux:
+        if not self.velocity_aux:
             return self._max_speed(self.velocity)
         sample = Function(self.velocity_space)
         speeds = [self._max_speed(self.project_velocity(time, sample))
@@ -297,7 +376,7 @@ class AdvectionDynamics(Dynamics):
         The aux variable xvars['u'] in the aux mode (stage-substituted by the time steppers), the
         fixed Function otherwise.
         """
-        if self.has_aux:
+        if self.velocity_aux:
             return TransportVelocity.from_field(xvars[VELOCITY_NAME])
         return TransportVelocity.from_field(self.velocity)
 
@@ -305,7 +384,9 @@ class AdvectionDynamics(Dynamics):
         """Put the initial values into the state and project the velocity at t0.
 
         In the aux mode the projected velocity is also written into the aux sub-Function 'u' of
-        x, if present (the initial guess, and the value written at output step 0).
+        x, if present (the initial guess, and the value written at output step 0). With limited
+        densities and positivity_limiter.initial_condition (the default), the limiter is applied
+        to them once after the projection (InitialStateLimiter).
 
         Args:
             x: dict name -> state (and aux) sub-Function.
@@ -313,9 +394,11 @@ class AdvectionDynamics(Dynamics):
         """
         from .harmonic_forms import l2_project
         self.vars.initialize(varexpr, x)
+        if self.initial_state_limiter is not None:
+            self.initial_state_limiter.apply(x)
         # the model's measure, as for the aux solve and project_velocity
         l2_project(varexpr[VELOCITY_NAME], self.velocity, self.dx)
-        if self.has_aux and VELOCITY_NAME in x:
+        if self.velocity_aux and VELOCITY_NAME in x:
             x[VELOCITY_NAME].assign(self.velocity)
 
     def boundary_trace(self, name, a, t):
@@ -344,7 +427,10 @@ class AdvectionDynamics(Dynamics):
             return 0
         var = self.vars.get_variable(name)
         one = Function(var.space(self.spaces)).assign(1.0)
-        return boundary_transport_terms(var.form, trace, a, one, self.switch, self.spaces.n)
+        # a limited density's boundary flux uses its flux switch; the statistics pass the state, so the
+        # flux of the unlimited value (equal to the rhs's where the limiter is inactive at the boundary)
+        switch = self.limited_switch if name in self.bounds else self.switch
+        return boundary_transport_terms(var.form, trace, a, one, switch, self.spaces.n)
 
     def rhs(self, xvars, t, coeff, xhats, terms='all'):
         """sum over the quantities of (ahat, L_u a), with the time steppers' convention M dx/dt = -rhs.
@@ -354,20 +440,28 @@ class AdvectionDynamics(Dynamics):
             t: the time Constant.
             coeff: unused (no coefficients).
             xhats: dict name -> test function.
-            terms: 'all' or a list containing 'model' (the advection has no other terms).
+            terms: 'all' or a list of term names: 'model' (the transport) and the forcing terms.
 
         Returns:
-            A UFL form, or 0 when 'model' is not among terms.
+            A UFL form, or 0 when no selected term contributes.
         """
-        if not (terms == 'all' or 'model' in terms):
-            return 0
-        velocity = self.transport_velocity(xvars)
         rhs = 0
-        for var in self.vars.variables:
-            a = xvars[var.name]
-            term = lie_derivative(var.form, velocity, a, xhats[var.name], self.switch, self.spaces.n,
-                                  self.spaces.dx, self.spaces.dS, boundary=self.boundary_trace(var.name, a, t))
-            rhs = term if isinstance(rhs, int) else rhs + term
+        if self._model_terms(terms):
+            velocity = self.transport_velocity(xvars)
+            for var in self.vars.variables:
+                a = xvars[var.name]
+                switch = self.switch
+                if var.name in self.bounds:
+                    # limited density: transport its limited value with the monotone flux
+                    a = self.bounds[var.name].limited(a, xvars)
+                    switch = self.limited_switch
+                term = lie_derivative(var.form, velocity, a, xhats[var.name], switch, self.spaces.n,
+                                      self.spaces.dx, self.spaces.dS, boundary=self.boundary_trace(var.name, a, t))
+                rhs = term if isinstance(rhs, int) else rhs + term
+        for term in self.forcing_terms:
+            if self._selects(terms, term.name):
+                expr = term.rhs(xvars, t, coeff, xhats)
+                rhs = expr if isinstance(rhs, int) else rhs + expr
         return rhs
 
     def linear_rhs(self, const_state, xstar, xhats, terms='all'):
@@ -498,7 +592,7 @@ class AdvectionDiagnostics:
         # the velocity: in the aux mode the projection of u_ic(t); in the fixed mode a copy
         # (with the model's measure: exactly the aux solve's and project_velocity's projection)
         self.velocity_projector = (_Projector(dynamics.prescribed_velocity(t), self.vars['velocity'], dynamics.dx)
-                                   if dynamics.has_aux else None)
+                                   if dynamics.velocity_aux else None)
         u = self.vars['velocity']
         divergence = u.dx(0) if dynamics.vars.dim == 1 else div(u)
         self.divergence_projector = _Projector(divergence, self.vars['div_velocity'])

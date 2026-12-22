@@ -1,0 +1,156 @@
+# The positivity limiter
+
+% Labels are prefixed with "pl-" because Sphinx section and equation labels are global. The macros
+% \dd, \div, \grad, \curl and \ip are defined in conf.py (mathjax3_config).
+
+*A differentiable, conservative positivity-preserving limiter for DG densities.*
+
+DG transport of a density $q$ (a top-degree form) does not keep $q \ge 0$: the polynomial on a cell
+undershoots next to steep gradients, and the cell means can follow. The limiter of
+{py:mod}`dimswe.positivity_limiter` is a smoothed version of the scaling limiter of Zhang and Shu (2010). It
+is written in pure UFL, plus one level of aux variables, so the adjoint, tangent-linear and second-order adjoint
+steps differentiate it exactly. It is configured by `spatial-discretization.positivity_limiter`
+({ref}`cfg-positivity-limiter`). It applies to the densities of the advection model, the DG tracers of the H1
+model and the densities of the CF and LP models (except `Eta`).
+
+(pl-scaling)=
+## Scaling towards the cell mean
+
+On a cell $K$ with mean $\bar q$ (the model's own discrete mean),
+
+```{math}
+:label: pl-limited
+
+\Lambda(q) = \bar q + \theta_K\,(q - \bar q), \qquad \theta_K = \frac{\bar q}{\bar q + N_K},
+```
+
+where $N_K$ is a smooth upper bound of the largest negative part of $M$ bound values $v_j$ of $q$ on the cell
+({ref}`pl-bounds`):
+
+- the smooth negative part $n_\delta(x) = \tfrac12\left(\sqrt{x^2 + \delta^2} - x\right) > \max(0, -x)$, with
+  the width $\delta$ (`width`, a pure number, default $10^{-6}$);
+- the smooth maximum $N_K = s\left(\sum_j (n_\delta(v_j)/s)^p + (\eta/s)^p\right)^{1/p}$, with $\eta = 10^{-12}\delta$
+  and a scale $s$ that keeps every ratio at most one. The exponent $p(M) = \lceil \ln M / \ln(1 + \varepsilon)\rceil$
+  grows with $M$, so that $N_K$ overestimates the largest negative part by at most $\varepsilon$ (`bound_slack`,
+  default 0.1).
+
+Properties:
+
+1. **Conservative:** $\theta_K$ is constant on the cell, so $\int_K \Lambda(q) = \int_K q$.
+2. **Positive where the bound applies:** if $\bar q \ge 0$, then $\bar q + \theta_K (v_j - \bar q) \ge 0$ for every
+   bound value, because $\bar q - v_j < \bar q + N_K$.
+3. **Smooth and always defined:** $\bar q$ is a convex combination of the $v_j$, so $\bar q + N_K > 0$ also for
+   $\bar q < 0$. There are no conditionals.
+4. **Near the identity:** if all $v_j \ge c > 0$, then $1 - \theta_K \lesssim (1 + \varepsilon)\,\delta^2/(4 c \bar q)$.
+5. **Homogeneous:** $\Lambda_{s\delta}(s q) = s\,\Lambda_\delta(q)$.
+
+`kind: exact` replaces $\theta_K$ by the classical $\min\left(1, \bar q/\max(\bar q - \min_j v_j, \tau)\right)$, for
+reference runs; it is not differentiable.
+
+(pl-bounds)=
+## Bounds
+
+**Bernstein** (`bound: bernstein`, the default). The density spaces of every family are identity-mapped, so on a
+cell $q$ is a polynomial in the reference coordinates $\xi$ (`CellCoordinate`) of degree $k$, and
+$q = \sum_j b_j B_j(\xi)$ in the Bernstein basis of the reference cell: products of simplex Bernstein bases on
+intervals, triangles, tetrahedra, quadrilaterals, hexahedra, prisms and extruded cells
+({py:mod}`dimswe.bernstein_basis`).
+
+- The coefficients $b_j = \int_{\hat K} q\,\psi_j \dd\xi$, with $\psi_j$ the exact L² dual basis, are one diagonal
+  DG0 aux equation per coefficient. The integrand is multiplied by $|\det J|^{-1}$, which makes it a polynomial
+  of degree $2k$ in $\xi$ for every geometry (affine, bilinear, curved, immersed); {py:mod}`dimswe.bernstein`.
+- Since $B_j \ge 0$ and $\sum_j B_j = 1$, $\min_j b_j \le q(x) \le \max_j b_j$ **on the whole cell**. So the bound
+  values are $v_j = b_j$, and $\Lambda(q) \ge 0$ everywhere on the cell.
+- The mean is $\bar q = \sum_j \beta_j b_j$ with $\beta_j = Q_K(B_j)/Q_K(1)$ in the model's quadrature $Q_K$, so the
+  limiter conserves exactly the mass the scheme conserves.
+
+**Zhang–Shu points** (`bound: zhang-shu`). The bound values are the point values on a set $S_K$ that contains every
+facet quadrature point of the model, with weights $\omega \ge 0$ that decompose the cell mean exactly
+({py:mod}`dimswe.zhang_shu_points`).
+
+- The point sets are built at setup for every cell type, by a linear program that maximizes the positivity CFL
+  fraction. It reproduces the Gauss–Lobatto constructions in 1D (1/2, 1/6, 1/6, 1/12 for $k = 1, \dots, 4$).
+- $\Lambda(q) \ge 0$ holds at the points only, but smooth solutions are not limited for $k \ge 2$. The Bernstein
+  coefficients lie below the true minimum by $O(h^2)$ near a smooth zero.
+- `extra_points: [volume]` adds the model's cell quadrature points to the set.
+
+(pl-cfl)=
+## Positivity of the cell means
+
+With a monotone facet flux, forward Euler on $\Lambda(q)$ keeps every cell mean non-negative if the positivity
+Courant number
+
+$$
+\nu_K = \Delta t \max_j \frac{\int_{\partial K} \lambda\, B_j \dd s}{Q_K(B_j)} \le 1
+$$
+
+(Bernstein; $\lambda \ge |u\cdot n|$). For the point sets, $\nu_K$ is $\Delta t\,\lambda w_{F,i}/\omega_{F,i}$
+instead. Examples: $\Delta t\,\lambda/\Delta x \le 1/(k+1)$ in 1D with the Bernstein bound, against $1/6$ for
+DG2 with the point set.
+
+An SSP integrator with coefficient $C$ keeps every stage mean non-negative for $\nu_K \le C$, because every stage
+evaluates the transport on $\Lambda(\text{stage})$. Non-SSP methods (`RK4`, the Kinnmark–Gray methods) are
+therefore rejected for the term that advances limited densities. The error message names an SSP replacement,
+`SSPKG64` for `RK4`, whose imaginary-axis stability these models need. The linear stability limit of the
+integrator still applies and can be the stricter of the two.
+
+(pl-fluxes)=
+## Fluxes
+
+**Densities without a diamond term** (advection densities, H1 tracers, CF/LP inactive densities) use the smooth
+local Lax–Friedrichs flux on the facet normal velocity $u_n = u_f\cdot n^+$
+(`flux: llf`, {py:func}`~dimswe.dg_forms.llf_facet_flux`):
+
+$$
+\hat F = u_n\,\{\Lambda q\} + \tfrac12\,\lambda(u_n)\,\left(\Lambda q^+ - \Lambda q^-\right), \qquad
+\lambda = \sqrt{u_n^2 + \delta_u^2} \ge |u_n|,
+$$
+
+with $\delta_u$ = `upwind_width`. It is monotone and smooth, so the cell means stay non-negative exactly and the
+scheme stays differentiable. `flux: sign` uses exact upwinding instead.
+
+**CF/LP active densities** ($h$, $S$; $h$ and $Q_v$ in entropy form) cannot have a flux that is both smooth and
+monotone. The diamond term is linear in the momentum test function, and the energy cancels only if it uses the
+same facet value as the transport term. So the transport flux must be of trace form $u_n \tilde a$, and
+monotonicity then needs the trace weight to jump where $u_n = 0$.
+
+- **`active_flux: smooth`** (the default) keeps the bracket's smooth switch. It is differentiable, and the cell
+  means can lose at most $\Delta t \int_{\partial K} \kappa(u_n)\,\tilde q_{\mathrm{out}}$ per forward Euler step, with
+  $\kappa \le c_s \delta_u$ ($c_s \approx 0.14$ for `tanh`), only next to a fuller neighbour where $|u_n| \lesssim \delta_u$.
+- **`active_flux: sign`** gives exact positivity and is not differentiable where $u_n$ vanishes.
+
+Either way, $\Lambda(a)$ replaces $a$ in both the transport and the diamond term with the same trace, so the energy
+cancels exactly, for any $\Lambda$. Limited densities decide the upwind side on the transport velocity's own facet
+normal component ($\{u\}\cdot n$ in LP, $\{F\}/\{\rho\}\cdot n$ in CF), so that the flux is monotone where it can be.
+
+(pl-state)=
+## Part 1 and Part 2
+
+- **Part 1, inside the right-hand side:** every stage transports $\Lambda(q)$. After a step the cell means are
+  non-negative, but the state's point values need not be.
+- **Part 2, on the state:** the forcing term `positivitylimiter` ({py:class}`~dimswe.positivity_limiter.PositivityLimiter`)
+  has the right-hand side $-(\hat q, (\Lambda(q) - q)/\Delta t)$. As its own `LieSplit` entry with `Euler` and one
+  substep it gives $x_{n+1} = \Lambda(x_n)$, so after it the state itself is non-negative where the bound applies.
+  - It is allowed for the advection densities, the H1 tracers and the CF/LP inactive densities.
+  - It is not allowed for active densities, because $H(\Lambda(x)) \ne H(x)$.
+- **The initial state:** with `initial_condition: true` (the default) the projected initial state is limited once
+  ({py:class}`~dimswe.positivity_limiter.InitialStateLimiter`).
+  - The `ic-params` map applies the same limiter, with its exact first and second derivatives
+    $\Lambda'[d] = D\Lambda[(d, A'd)]$ and
+    $\Lambda''[d_1, d_2] = D^2\Lambda[(d_1, A'd_1), (d_2, A'd_2)] + D_A\Lambda[A''[d_1, d_2]]$, where $A$ are the bound aux.
+
+(pl-units)=
+## Units and scope
+
+- **Pure numbers:** the width and the smoothing are pure numbers, relative to densities of order 1. So in the
+  thermal shallow-water models the limiter runs only on the nondimensional path ({ref}`cfg-nondimensional`). On the
+  dimensional path `densities: auto` limits nothing, and an explicit list raises.
+- **Lake at rest:** the same width for $h$ and $S$ keeps the lake at rest exactly balanced, since $\Lambda$ is
+  homogeneous and the rest-state buoyancy is 1 in model units.
+- **`Eta`:** never limited, because an entropy's datum is arbitrary. Bounds on the specific entropy are planned
+  separately.
+- **Out of scope:** CG transport, wetting and drying, and limiting the momentum or lower-degree forms.
+
+References: X. Zhang and C.-W. Shu, *J. Comput. Phys.* 229 (2010) 3091–3120 and 8918–8934; X. Zhang, Y. Xia and
+C.-W. Shu, *J. Sci. Comput.* 50 (2012); M. Ainsworth, G. Andriamaro and O. Davydov, *SIAM J. Sci. Comput.* 33
+(2011).
