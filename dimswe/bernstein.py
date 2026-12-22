@@ -1,29 +1,42 @@
-"""Bernstein coefficients of finite element fields on axis-aligned cells, written in UFL.
+"""Bernstein coefficients of DG fields on every cell type, written in UFL in reference coordinates.
 
-On each cell a polynomial field a of degree p (tensor-product Q_p, continuous or discontinuous) is
-written in the Bernstein basis of the local box coordinates xi in [0, 1]^d. The Bernstein basis is
-non-negative and a partition of unity, so the coefficients bound the field on the whole cell::
+On each cell a field q of the identity-mapped DG spaces of DIMSWE (DG, DQ, DPC; no Piola map) is a
+polynomial in the reference coordinates xi of the cell, whatever the cell's shape or mapping (affine,
+bilinear, curved, immersed manifold). In the Bernstein basis of the reference cell
+(dimswe.bernstein_basis: products of simplex Bernstein bases),
 
-    min_k b_k <= a(x) <= max_k b_k   for every x in the cell,
+    q = sum_j b_j B_j(xi),   B_j >= 0,   sum_j B_j = 1,
 
-with equality of the minimum for p <= 1 (the coefficients are then the vertex values). The cell mean
-is the average of the coefficients. The coefficients are linear in a::
+so the coefficients bound the field on the whole cell, min_j b_j <= q(x) <= max_j b_j, with equality of
+the minimum for degree <= 1 (the coefficients are then the vertex values). They are linear in q:
 
-    b_k = (1/|K|) int_K a psi_k dx,
+    b_j = int_Khat q psi_j dxi = int_K q psi_j(xi) 1/abs(det J) dx,
 
-with psi_k the L2-dual basis of the Bernstein basis (computed exactly in rational arithmetic), i.e.
-an L2 projection onto a DG0 vector space with a diagonal mass matrix. Used by the positivity
-diagnostics; only axis-aligned boxes (intervals, rectangle-mesh quadrilaterals) are supported.
+with psi_j the exact L2 dual basis of the reference cell. As a projection onto a DG0 vector space the
+operator is vol(Khat) times the identity on every cell, so the solve is diagonal. The 1/abs(det J) cancels
+the measure's abs(det J) pointwise, so a quadrature rule of degree 2k in the reference coordinates
+integrates the right-hand side exactly on every geometry (plans/dg-positivity-limiter-plan.md 2.1).
+
+The cell mean in the sense of the model's own measure is q_mean = sum_j beta_j b_j, with the constant
+weights beta_j = Q_K(B_j) / Q_K(1) (Q_K the cell integral with that measure), assembled once. On affine
+cells beta_j = 1/M. Since q = sum_j b_j B_j exactly, q_mean is the model's discrete mean, also where the
+measure is not exact (curved cells).
+
+Used by the positivity diagnostics (dimswe.positivity) and by the positivity limiter
+(dimswe.positivity_limiter).
 """
-import itertools
-from fractions import Fraction
-from functools import reduce
 from math import comb
 
 import numpy as np
-from firedrake import (Function, FunctionSpace, SpatialCoordinate, TestFunction, VectorFunctionSpace,
-                       as_vector, assemble, inner, min_value)
+from firedrake import (CellCoordinate, Function, FunctionSpace, JacobianDeterminant, TestFunction,
+                       VectorFunctionSpace, as_vector, assemble, dot, inner, min_value)
 import ufl
+
+from .bernstein_basis import (ReferenceBernsteinBasis, cell_simplex_factors, invert_exact,
+                              simplex_gram_matrix)
+
+__all__ = ['BernsteinCoefficients', 'ReferenceBernsteinBasis', 'bernstein_polynomial', 'field_degree',
+           'has_bernstein_coefficients', 'invert_exact', 'ufl_attribute']
 
 
 def bernstein_polynomial(p, i, t):
@@ -41,39 +54,8 @@ def bernstein_polynomial(p, i, t):
 
 
 def bernstein_gram_matrix(p):
-    """Return the exact Gram matrix G_mn = int_0^1 B_m^p B_n^p dt as Fractions."""
-    def entry(m, n):
-        # int_0^1 t^(m+n) (1-t)^(2p-m-n) dt = (m+n)! (2p-m-n)! / (2p+1)!  (a Beta function)
-        return Fraction(comb(p, m) * comb(p, n), (2 * p + 1) * comb(2 * p, m + n))
-    return [[entry(m, n) for n in range(p + 1)] for m in range(p + 1)]
-
-
-def invert_exact(matrix):
-    """Return the inverse of a square matrix of Fractions by exact Gauss-Jordan elimination."""
-    n = len(matrix)
-    augmented = [list(row) + [Fraction(int(i == j)) for j in range(n)] for i, row in enumerate(matrix)]
-    for col in range(n):
-        pivot = next(r for r in range(col, n) if augmented[r][col] != 0)
-        augmented[col], augmented[pivot] = augmented[pivot], augmented[col]
-        scale = augmented[col][col]
-        augmented[col] = [value / scale for value in augmented[col]]
-        for r in range(n):
-            if r != col and augmented[r][col] != 0:
-                factor = augmented[r][col]
-                augmented[r] = [a - factor * b for a, b in zip(augmented[r], augmented[col])]
-    return [row[n:] for row in augmented]
-
-
-def dual_bernstein_coefficients(p):
-    """Return D with D[i][m] such that d_i = sum_m D[i][m] B_m^p satisfies int_0^1 d_i B_j = delta_ij."""
-    inverse = invert_exact(bernstein_gram_matrix(p))
-    return [[float(value) for value in row] for row in inverse]
-
-
-def dual_bernstein_polynomial(p, i, t, dual=None):
-    """Return the 1D dual Bernstein polynomial d_i(t) (a UFL expression if t is one)."""
-    dual = dual_bernstein_coefficients(p) if dual is None else dual
-    return sum(dual[i][m] * bernstein_polynomial(p, m, t) for m in range(p + 1))
+    """Return the exact 1D Gram matrix G_mn = int_0^1 B_m^p B_n^p dt as Fractions."""
+    return simplex_gram_matrix(1, p)
 
 
 def ufl_attribute(obj, name):
@@ -86,71 +68,14 @@ def ufl_attribute(obj, name):
     return value() if callable(value) else value
 
 
-class CellBoxGeometry():
-    """Local box coordinates of axis-aligned cells, xi_d = (x_d - x0_d) / w_d in [0, 1].
+def has_bernstein_coefficients(spaces):
+    """Return whether the mesh's cells are products of simplices, so Bernstein coefficients exist.
 
-    The lower corners x0 and widths w are DG0 Functions computed once from the mesh coordinates
-    (centre by interpolation, width from the cell variance of each coordinate, w^2 = 12 var), so they
-    do not depend on the state. On periodic meshes the coordinate field is discontinuous, so every
-    cell sees its own unwrapped coordinates.
+    True for every cell type DIMSWE builds (intervals, triangles, tetrahedra, quadrilaterals,
+    hexahedra and the extruded cells).
     """
-    def __init__(self, mesh):
-        cellname = ufl_attribute(mesh.ufl_cell(), 'cellname')
-        if cellname not in ('interval', 'quadrilateral'):
-            raise NotImplementedError(f'Bernstein coefficients need interval or quadrilateral cells, not {cellname}')
-        self.mesh = mesh
-        self.dim = ufl_attribute(mesh, 'geometric_dimension')
-        X = SpatialCoordinate(mesh)
-        V0 = FunctionSpace(mesh, 'DG', 0)
-        self.V0 = V0
-        self.cell_volume = assemble(TestFunction(V0) * ufl.dx(domain=mesh)).dat.data_ro.copy()
-        centres = [Function(V0).interpolate(X[d]) for d in range(self.dim)]
-        widths = []
-        for d in range(self.dim):
-            variance = self.cell_mean((X[d] - centres[d])**2)
-            widths.append(Function(V0, name=f'cell_width_{d}'))
-            widths[d].dat.data[:] = np.sqrt(12.0 * np.maximum(variance, 0.0))
-        self.check_axis_aligned(X, centres, widths)
-        self.lower = [Function(V0, name=f'cell_lower_{d}').interpolate(centres[d] - 0.5 * widths[d]) for d in range(self.dim)]
-        self.widths = widths
-        self.xi = [(X[d] - self.lower[d]) / self.widths[d] for d in range(self.dim)]
-
-    def cell_mean(self, f):
-        """Return the cell means ``(1/|K|) int_K f dx`` as a local array (exact up to quadrature)."""
-        return assemble(TestFunction(self.V0) * f * ufl.dx(domain=self.mesh)).dat.data_ro / self.cell_volume
-
-    def check_axis_aligned(self, X, centres, widths):
-        """Raise unless every cell is an axis-aligned box (zero coordinate covariance, volume = prod w)."""
-        box_volume = np.prod([w.dat.data_ro for w in widths], axis=0)
-        ok = bool(np.allclose(box_volume, self.cell_volume, rtol=1e-8, atol=0.0))
-        if self.dim == 2:
-            covariance = self.cell_mean((X[0] - centres[0]) * (X[1] - centres[1]))
-            scale = widths[0].dat.data_ro * widths[1].dat.data_ro
-            ok = ok and bool(np.all(np.abs(covariance) <= 1e-8 * scale))
-        ok = bool(self.mesh.comm.allreduce(ok, op=_mpi_land()))
-        if not ok:
-            raise NotImplementedError('Bernstein coefficients need axis-aligned (affine box) cells')
-
-
-def _mpi_land():
-    """Return the MPI logical-and reduction."""
-    from mpi4py import MPI
-    return MPI.LAND
-
-
-def get_cell_box_geometry(spaces):
-    """Return the (cached) CellBoxGeometry of the mesh of a DeRhamComplex."""
-    geometry = getattr(spaces, '_bernstein_geometry', None)
-    if geometry is None:
-        geometry = CellBoxGeometry(spaces.mesh)
-        spaces._bernstein_geometry = geometry
-    return geometry
-
-
-def has_cell_box_geometry(spaces):
-    """Return whether the mesh cells are axis-aligned boxes, so Bernstein coefficients are available."""
     try:
-        get_cell_box_geometry(spaces)
+        cell_simplex_factors(spaces.mesh.ufl_cell())
     except NotImplementedError:
         return False
     return True
@@ -162,36 +87,84 @@ def field_degree(space):
     return max(degree) if isinstance(degree, tuple) else degree
 
 
-class BernsteinCoefficients():
-    """Bernstein coefficients of scalar fields of a given degree, as a DG0 vector Function.
+def _quadrature_degree(degree):
+    """Quadrature degree 2k that integrates q psi_j exactly in reference coordinates (k = max degree)."""
+    k = max(degree) if isinstance(degree, (tuple, list)) else degree
+    return max(2 * k, 1)
 
-    coefficient_expressions() gives the [lhs, rhs] of the (diagonal) projection; mean() and
-    minimum() give the cell mean and the whole-cell lower bound from the coefficients.
+
+class BernsteinCoefficients():
+    """Bernstein coefficients of scalar DG fields of a given degree, as a DG0 vector Function.
+
+    Args:
+        spaces: the DeRhamComplex (its mesh and default cell measure are used).
+        degree: the polynomial degree per direction: an integer, or a (horizontal, vertical) tuple for
+            tensor-product elements on extruded meshes.
+        measure: the cell measure that defines the cell mean (default: spaces.dx, the model's own
+            measure, so the mean is the model's discrete mean).
+
+    Attributes:
+        basis: the ReferenceBernsteinBasis of the cell.
+        ncoeff: the number of coefficients M per cell.
+        space: the DG0 vector space of dimension M holding the coefficients.
+        mean_weights: the DG0 vector Function beta (constant in time).
+
+    coefficient_expressions() gives the [lhs, rhs] of the (diagonal) projection; mean() and minimum()
+    give the cell mean and the whole-cell lower bound from the coefficients; values() lists them.
     """
-    def __init__(self, spaces, degree):
+
+    def __init__(self, spaces, degree, measure=None):
         self.degree = degree
-        self.geometry = get_cell_box_geometry(spaces)
-        self.dim = self.geometry.dim
-        self.multi_indices = list(itertools.product(range(degree + 1), repeat=self.dim))
-        self.ncoeff = len(self.multi_indices)
-        self.space = VectorFunctionSpace(spaces.mesh, 'DG', 0, dim=self.ncoeff)
-        # a and psi_k have degree p in each local coordinate, so degree 2p integrates a psi_k exactly
-        self.dx = ufl.Measure('dx', domain=spaces.mesh, metadata={'quadrature_degree': 2 * degree})
-        dual = dual_bernstein_coefficients(degree)
-        self.dual_functions = [
-            reduce(lambda f, g: f * g, [dual_bernstein_polynomial(degree, k[d], self.geometry.xi[d], dual) for d in range(self.dim)])
-            for k in self.multi_indices
-        ]
+        self.mesh = spaces.mesh
+        self.basis = ReferenceBernsteinBasis.for_cell(self.mesh.ufl_cell(), degree)
+        self.ncoeff = self.basis.size
+        self.space = VectorFunctionSpace(self.mesh, 'DG', 0, dim=self.ncoeff)
+        xi = CellCoordinate(self.mesh)
+        coordinates = [xi[i] for i in range(self.basis.dimension)]
+        self.basis_functions = self.basis.functions(coordinates)
+        self.dual_functions = self.basis.dual_functions(coordinates)
+        # abs(det J) (the pseudo-determinant on immersed manifolds); 1/abs(det J) turns dx into dxi.
+        self.jacobian = abs(JacobianDeterminant(self.mesh))
+        self.reference_volume = float(self.basis.volume)
+        # q psi_j has degree 2k in each reference coordinate, so degree 2k is exact on every geometry
+        self.dx = ufl.Measure('dx', domain=self.mesh, metadata={'quadrature_degree': _quadrature_degree(degree)})
+        self.cell_measure = spaces.dx if measure is None else measure
+        self.mean_weights = self._assemble_mean_weights()
+
+    def _assemble_mean_weights(self):
+        """Assemble beta_j = Q_K(B_j) / Q_K(1) with the cell measure, once (constant DG0 vector)."""
+        weights = Function(self.space, name='bernstein_mean_weights')
+        integrals = assemble(inner(TestFunction(self.space), as_vector(self.basis_functions)) * self.cell_measure)
+        V0 = FunctionSpace(self.mesh, 'DG', 0)
+        volumes = assemble(TestFunction(V0) * self.cell_measure)
+        # DG0 vector and scalar spaces on one mesh share their node numbering
+        weights.dat.data[:] = integrals.dat.data_ro / np.asarray(volumes.dat.data_ro)[:, None]
+        return weights
 
     def coefficient_expressions(self, a, bhat, b):
-        """Return [lhs, rhs] defining the Bernstein coefficients b of a (bhat the test function)."""
+        """Return [lhs, rhs] defining the Bernstein coefficients b of a (bhat the test function).
+
+        lhs = (1/vol(Khat)) int_K bhat . b 1/abs(det J) dx = bhat . b (diagonal),
+        rhs = int_K a (psi . bhat) 1/abs(det J) dx = bhat . (int_Khat a psi dxi).
+        b may be a TrialFunction (diagnostics) or a Function (aux variables of the limiter).
+        """
         moments = as_vector([a * psi for psi in self.dual_functions])
-        return [inner(bhat, b) * self.dx, inner(bhat, moments) * self.dx]
+        lhs = (1.0 / self.reference_volume) * inner(bhat, b) / self.jacobian * self.dx
+        rhs = inner(bhat, moments) / self.jacobian * self.dx
+        return [lhs, rhs]
+
+    def values(self, b):
+        """Return the M coefficients of b as a list of UFL expressions."""
+        return [b[k] for k in range(self.ncoeff)]
 
     def mean(self, b):
-        """Return the cell mean of the field, the average of its Bernstein coefficients."""
-        return sum(b[k] for k in range(self.ncoeff)) / self.ncoeff
+        """Return the cell mean of the field, sum_j beta_j b_j (the model's discrete mean)."""
+        return dot(self.mean_weights, b)
 
     def minimum(self, b):
-        """Return the smallest Bernstein coefficient, a lower bound of the field on the whole cell."""
-        return reduce(min_value, [b[k] for k in range(self.ncoeff)])
+        """Return the smallest coefficient, a lower bound of the field on the whole cell (not smooth)."""
+        values = self.values(b)
+        result = values[0]
+        for value in values[1:]:
+            result = min_value(result, value)
+        return result

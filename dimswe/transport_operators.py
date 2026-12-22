@@ -31,8 +31,8 @@ from ufl import as_ufl, avg
 from ufl.checks import is_cellwise_constant
 from ufl.classes import Zero
 
-from .dg_forms import (cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace, normal_component,
-                       upwind_trace)
+from .dg_forms import (UpwindSwitch, cellwise_weak_d, exterior_facet_pairing, exterior_llf_flux,
+                       exterior_upwind_trace, llf_facet_flux, normal_component, upwind_trace)
 from .differential_forms import (FormType, boundary_pairing, exterior_derivative, interior_product,
                                  interior_product_adjoint)
 from .operators import ForcingBase
@@ -104,18 +104,33 @@ def _product(a, b):
     return a * b if len(a.ufl_shape) == 0 else dot(a, b)
 
 
-def _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, skip_cell_term):
+def _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, skip_cell_term, facet_flux=None):
     """Weak d(i_u a) of a scalar k-form a (k >= 1) with a given facet trace, tested with ahat.
 
     i_u a is the (k-1)-form "flux"; its cellwise weak exterior derivative uses the facet value
     i_{u~} a~ (TODO-diff-forms §1.3, first line). For a top form (k = dim) the flux is a u (in the
     curl-div complex and in 1D and 3D) and the result is
     sum_K (a u, -grad ahat)_K + sum_F sum_{+-} (a~ u~ . n^{+-}) ahat^{+-}.
+
+    facet_flux, if given, is the facet value of the flux itself (the LLF flux of a density,
+    dimswe.dg_forms.llf_facet_flux); a_trace is then not used.
     """
     k, dim, cx = form.degree, form.dim, form.complex
     flux = interior_product(velocity.cell, a, k, dim, cx)
-    flux_trace = interior_product(velocity.facet, a_trace, k, dim, cx)
+    flux_trace = interior_product(velocity.facet, a_trace, k, dim, cx) if facet_flux is None else facet_flux
     return cellwise_weak_d(flux, flux_trace, ahat, k - 1, dim, cx, n, dx, dS, skip_cell_term=skip_cell_term)
+
+
+def _is_llf(alpha_s):
+    """True if the upwind switch is the smooth local Lax-Friedrichs flux ('llf')."""
+    return isinstance(alpha_s, UpwindSwitch) and alpha_s.is_flux_form
+
+
+def _require_density_for_llf(form, alpha_s):
+    """Raise unless 'llf' is used for a scalar density (degree = dim), the only form it applies to."""
+    if _is_llf(alpha_s) and not (form.bundle == 'S' and form.degree == form.dim):
+        raise ValueError("upwind switch 'llf' applies only to scalar densities (degree = dim); got a "
+                         + str(form.degree) + "-form in " + str(form.dim) + "D (bundle " + form.bundle + ")")
 
 
 def check_implemented(form):
@@ -149,6 +164,14 @@ def _scalar_boundary_terms(form, boundary, a, ahat, alpha_s, n):
     """
     k, dim, cx = form.degree, form.dim, form.complex
     u_b = boundary.velocity
+    if _is_llf(alpha_s):
+        # densities only (k = dim): the LLF boundary flux, interior value on outflow, data on inflow
+        _require_density_for_llf(form, alpha_s)
+        flux_b = exterior_llf_flux(a, boundary.exterior, u_b, n, alpha_s.width, dim, cx)
+        integrand = exterior_facet_pairing(flux_b, ahat, k - 1, dim, cx, n)
+        if isinstance(as_ufl(integrand), Zero):
+            return 0
+        return integrand * boundary.measure
     a_b = exterior_upwind_trace(a, boundary.exterior, u_b, n, alpha_s)
     integrand = 0
     if k >= 1:
@@ -163,7 +186,8 @@ def _scalar_boundary_terms(form, boundary, a, ahat, alpha_s, n):
     return integrand * boundary.measure
 
 
-def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary=None):
+def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary=None,
+                           facet_normal_velocity=None):
     """Weak Lie derivative of a scalar-valued k-form a in its conforming space, k = 0, ..., dim.
 
     Cartan's formula L_u a = d(i_u a) + i_u(d a) (TODO-diff-forms §1.3):
@@ -177,13 +201,20 @@ def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cel
 
     skip_cell_terms applies to the cell term of the first part (which differentiates ahat).
     boundary (a BoundaryTrace) adds the exterior-facet terms of the natural boundary faces
-    (_scalar_boundary_terms).
+    (_scalar_boundary_terms). With the 'llf' switch (densities only) the facet flux is the smooth local
+    Lax-Friedrichs flux instead of the upwinded trace. facet_normal_velocity: see upwind_weight.
     """
     k, dim, cx = form.degree, form.dim, form.complex
+    _require_density_for_llf(form, alpha_s)
     expr = 0
     if k >= 1:
-        a_trace = upwind_trace(a, velocity.upwind, n, alpha_s)
-        expr = _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, _skip(skip_cell_terms, ahat))
+        skip = _skip(skip_cell_terms, ahat)
+        if _is_llf(alpha_s):
+            facet_flux = llf_facet_flux(a, velocity.facet, n, alpha_s.width, dim, cx, facet_normal_velocity)
+            expr = _top_form_transport(form, velocity, a, None, ahat, n, dx, dS, skip, facet_flux=facet_flux)
+        else:
+            a_trace = upwind_trace(a, velocity.upwind, n, alpha_s, facet_normal_velocity)
+            expr = _top_form_transport(form, velocity, a, a_trace, ahat, n, dx, dS, skip)
     if k < dim:
         da = exterior_derivative(a, k, dim, cx)
         strong = inner(interior_product(velocity.cell, da, k + 1, dim, cx), ahat) * dx
@@ -195,7 +226,8 @@ def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cel
     return expr
 
 
-def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary=None):
+def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary=None,
+                             facet_normal_velocity=None):
     """Weak Lie derivative of a covector-valued top form (the momentum m), tested with ahat.
 
     (L_u a)_i = d_j(u_j a_i) + a_j d_i u_j (TODO-diff-forms §1.4): the componentwise top-form
@@ -206,8 +238,10 @@ def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_c
 
     boundary (a BoundaryTrace) adds the componentwise boundary flux (a~_b . ahat)(u_b . n) on the
     natural faces; the connection term needs none (it is not integrated by parts at the boundary).
+    facet_normal_velocity: see upwind_weight.
     """
-    a_trace = upwind_trace(a, velocity.upwind, n, alpha_s)
+    _require_density_for_llf(form, alpha_s)
+    a_trace = upwind_trace(a, velocity.upwind, n, alpha_s, facet_normal_velocity)
     scalar_form = FormType(form.degree, form.dim, 'S', form.complex)
     skip_transport = _skip(skip_cell_terms, ahat)
     # Componentwise transport: sum_i of the scalar top-form transport of a_i, tested with ahat_i.
@@ -257,10 +291,12 @@ def boundary_transport_terms(form, boundary, a, ahat, alpha_s, n):
     check_implemented(form)
     if form.bundle == 'S':
         return _scalar_boundary_terms(form, boundary, a, ahat, alpha_s, n)
+    _require_density_for_llf(form, alpha_s)
     return _covector_boundary_terms(boundary, a, ahat, alpha_s, n)
 
 
-def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=None, boundary=None):
+def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=None, boundary=None,
+                   facet_normal_velocity=None):
     """Weak Lie derivative int ahat . L_u a of an advected form a, with upwinded facet traces.
 
     Args:
@@ -271,7 +307,8 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
             term of a bracket the roles change: the velocity slot holds a test function and ahat
             the functional derivative B_a (TODO-diff-forms §1.1).
         alpha_s: upwinding weight (1 = full upwinding, 0 = centred): a number (sign switch) or a
-            ``dimswe.dg_forms.UpwindSwitch`` (sign, or a smooth tanh / algebraic switch).
+            ``dimswe.dg_forms.UpwindSwitch`` (sign, or a smooth tanh / algebraic switch, or 'llf': the
+            smooth local Lax-Friedrichs flux, scalar densities only).
         n: FacetNormal.
         dx, dS: cell and interior-facet measures (dS_h + dS_v on extruded meshes).
         skip_cell_terms: None (default) drops each cell term whose differentiated factor (ahat,
@@ -281,6 +318,9 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
             boundary velocity and the exterior value of a. Brackets pass it for the transport terms
             only, not for the diamond terms, whose continuous counterpart (for example h grad B)
             has no boundary term (TODO-diff-forms §1.6).
+        facet_normal_velocity: optional single-valued normal velocity on interior facets (oriented with
+            n^+) that decides the upwind side instead of velocity.upwind, for example avg(u) . n^+
+            (plans/dg-positivity-limiter-plan.md 3.3). Also used as u_n of the 'llf' flux.
 
     Returns:
         A UFL form.
@@ -288,11 +328,14 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
     Raises:
         NotImplementedError: vector-valued forms (every degree) and covector-valued forms below
             top degree.
+        ValueError: the 'llf' switch for anything but a scalar density.
     """
     check_implemented(form)
     if form.bundle == 'S':
-        return _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary)
-    return _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary)
+        return _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary,
+                                      facet_normal_velocity)
+    return _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary,
+                                    facet_normal_velocity)
 
 
 # ---------------------------------------------------------------------------------------------
