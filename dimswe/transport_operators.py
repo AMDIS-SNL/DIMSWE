@@ -437,31 +437,92 @@ def CVLieDerivative(degree, dim, u, a, ahat, afac_edge, afac, v, alpha_s, n, ord
 
 
 class DG1LimiterTransport(ForcingBase):
-    """Upwind DG transport of the DG tracer densities of the H1 model (no limiter is applied)."""
+    """Upwind DG transport of the DG tracer densities of the H1 model, with the positivity limiter.
+
+    The DG tracers (``vars.dg_inactive_density_names``: Qv, Qc, Qr and ``model.dg_tracer_names``) are
+    transported by the CG velocity v, which stays frozen in the term's own LieSplit substep.
+
+    - **Unlimited densities** (``positivity_limiter.densities: []``, and every run on the dimensional
+      path): the upwind DG scheme with the trace weight ``alpha_s sign(v . n)``, as before.
+    - **Limited densities** (plan section 4.5): the transport acts on the limited density Lambda(q) with
+      the smooth local Lax-Friedrichs flux ``u_n {Lambda q} + lambda (Lambda q^+ - Lambda q^-) / 2``,
+      ``u_n = v . n^+``, ``lambda = sqrt(u_n^2 + upwind_width^2)`` (``flux: llf``), or exact upwinding
+      (``flux: sign``). With an SSP integrator under the positivity CFL condition the cell means stay
+      non-negative. The term owns the bound aux variables of its densities (``<dens>_bern<j>``, or
+      ``<dens>_mean`` and ``<dens>_npow``), whose right-hand sides depend only on the state.
+
+    There are no exterior-facet terms (as before): the H1 model takes no model.boundary_conditions, so it
+    is meant for periodic meshes. ``linear_rhs`` raises.
+
+    Args:
+        parameters: the cfg dict (spatial-discretization: alpha_s, upwind_width, positivity_limiter).
+        vars: the H1 variable set.
+        spaces: the DeRhamComplex (or None during symbolic tracing).
+    """
     def __init__(self, parameters, vars, spaces):
+        from .dg_forms import shallow_water_upwind_switch
+        from .positivity_limiter import (check_ssp_integrators, density_degree, limited_flux_switch, make_bound,
+                                         shallow_water_limiter)
         self.vars = vars
         self.spaces = spaces
 
         self.dg_density_names = vars.dg_inactive_density_names
         self.alpha_s = parameters['spatial-discretization']['alpha_s']
         self.name = 'dg1limiter'
+        # positivity limiter of the DG tracers (nondimensional path only)
+        self.limiter, self.limited = shallow_water_limiter(parameters, self.dg_density_names)
+        check_ssp_integrators(parameters, [self.name], self.limited)
+        self.limited_switch = limited_flux_switch(self.limiter, shallow_water_upwind_switch(parameters).width)
+        self.bounds = {}
 
         if not spaces is None:
             self.dx = spaces.dx
             self.dS = spaces.dS
             self.ds = spaces.ds
+            for name in self.limited:
+                space = vars.get_spacelist()[vars.get_varlist().index(name)]
+                self.bounds[name] = make_bound(spaces, density_degree(space), name, self.limiter)
+
+    def get_aux_vars_list(self):
+        """The bound aux variables of the limited DG tracers."""
+        return [name for bound in self.bounds.values() for name in bound.aux_names]
+
+    def get_spacelist(self):
+        """The spaces of the aux variables, in get_aux_vars_list order."""
+        return [space for bound in self.bounds.values() for space in bound.aux_spaces]
+
+    def compute_aux_expressions(self, xvars, t, coeff, xhats, expressions):
+        """Add the bound aux equations of the limited DG tracers."""
+        for name, bound in self.bounds.items():
+            expressions.update(bound.aux_expressions(xvars[name], xhats, xvars))
+
+    def _limited_transport(self, name, v, n, xvars, xhats):
+        """The transport form of one limited DG tracer: the LLF (or upwind) flux of Lambda(q).
+
+        rhs = sum_F (qhat^+ - qhat^-) Fhat dS - (grad qhat, Lambda(q) v) dx, with the facet flux Fhat
+        along n^+ (the time steppers' convention M dq/dt = -rhs).
+        """
+        from .dg_forms import llf_speed, normal_component
+        qhat = xhats[name]
+        q = self.bounds[name].limited(xvars[name], xvars)
+        un = normal_component(v('+'), n('+'))
+        if self.limited_switch.kind == 'llf':
+            flux = un * avg(q) + 0.5 * llf_speed(un, self.limited_switch.width) * (q('+') - q('-'))
+        else:
+            weight = sign(un)
+            flux = un * 0.5 * ((1. + weight) * q('+') + (1. - weight) * q('-'))
+        return (qhat('+') - qhat('-')) * flux * self.dS - inner(grad(qhat), q * v) * self.dx
 
     def rhs(self, xvars, t, coeff, xhats):
         """Assemble upwind DG transport terms for all DG tracer densities.
 
-        Loops over ``vars.dg_inactive_density_names`` and builds the standard
-        upwind DG divergence form for each tracer: interior-facet flux plus broken
-        cell-gradient term.  The advecting velocity is taken from ``xvars['v']`` if
-        present, otherwise ``xvars['u']``.
+        Loops over ``vars.dg_inactive_density_names``: limited densities use _limited_transport, the
+        others the standard upwind DG divergence form (interior-facet flux plus broken cell-gradient
+        term). The advecting velocity is taken from ``xvars['v']`` if present, otherwise ``xvars['u']``.
 
         Args:
-            xvars: dict of state functions; must contain the velocity (``'v'`` or ``'u'``)
-                and each tracer named in ``dg_inactive_density_names``.
+            xvars: dict of state functions; must contain the velocity (``'v'`` or ``'u'``), each tracer
+                named in ``dg_inactive_density_names`` and the bound aux of the limited ones.
             t: current time (unused, present for interface compatibility).
             coeff: coefficient dict (unused).
             xhats: dict of test functions keyed by variable name.
@@ -474,15 +535,16 @@ class DG1LimiterTransport(ForcingBase):
         elif 'u' in xvars.keys():
             v = xvars['u']
 
-        n = self.spaces.n
-
         rhs_expr = 0
         n = self.spaces.n
         alpha = self.alpha_s * sign(dot(v('+'),n('+')))
         for dens_name in self.dg_density_names:
+            if dens_name in self.bounds:
+                rhs_expr = rhs_expr + self._limited_transport(dens_name, v, n, xvars, xhats)
+                continue
             denstest = xhats[dens_name]
             dens = xvars[dens_name]
-#MISSING BOUNDARY TERMS- ds
+            # no exterior-facet terms (H1 takes no boundary conditions)
             denstilde = 0.5 * ((1. + alpha) * dens('+') + (1. - alpha)*dens('-'))
             rhs_expr = rhs_expr + (denstest('+')*inner(v('+'), n('+')) + denstest('-')*inner(v('-'), n('-')))*denstilde*self.dS
             rhs_expr = rhs_expr - inner(grad(denstest), dens * v   )*self.dx

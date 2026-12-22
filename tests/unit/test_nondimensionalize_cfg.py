@@ -74,6 +74,8 @@ def test_unit_defaults_are_written_out():
     assert convert_parameters(parameters)[0]['threewaymetric']['k_cv'] == pytest.approx(97.17, rel=1e-3)
     assert 'upwind_width' in converted['spatial-discretization']
     assert 'k_rv' not in converted['threewaymetric']
+    # the dimensional path has no positivity limiter; on the nondimensional one it is on by default
+    assert converted['spatial-discretization']['positivity_limiter'] == {'densities': []}
 
 
 def test_dimensional_keys_are_replaced():

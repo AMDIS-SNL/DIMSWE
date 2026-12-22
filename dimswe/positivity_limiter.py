@@ -405,6 +405,54 @@ def check_ssp_integrators(parameters, transport_terms, densities):
                          'spatial-discretization.positivity_limiter.densities: []')
 
 
+def shallow_water_limiter(parameters, eligible):
+    """The LimiterConfig and the limited densities of a thermal shallow-water model (H1, CF, LP).
+
+    The limiter settings are pure numbers in model units, so the limiter only runs on the
+    nondimensional path (plans/nondimensional-tswe-plan.md section 8): there 'auto' limits every
+    eligible density; on the dimensional path 'auto' resolves to [] and an explicit list raises.
+
+    Args:
+        parameters: the cfg dict.
+        eligible: the densities the model can limit, in model order.
+
+    Returns:
+        (LimiterConfig, list of limited density names).
+    """
+    from .nondimensional import is_nondimensional
+    config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
+    return config, config.resolve_densities(eligible, dimensional=not is_nondimensional(parameters))
+
+
+def limited_flux_switch(config, width):
+    """The UpwindSwitch of limited densities without a diamond term: 'llf' (width) or exact 'sign' upwinding."""
+    from .dg_forms import UpwindSwitch
+    return UpwindSwitch(1.0, 'llf', width) if config.flux == 'llf' else UpwindSwitch(1.0, 'sign')
+
+
+def check_active_densities(config, limited, active):
+    """Raise unless the active densities are limited together, with one width (plan sections 3.4, 4.10).
+
+    The lake at rest stays exactly balanced only when h and S (or every active density) are limited
+    together with equal widths (Lambda is homogeneous in (q, width), so S = s0 h gives Lambda(S) = s0 Lambda(h)
+    for s0 = 1).
+
+    Args:
+        config: the LimiterConfig.
+        limited: the limited densities.
+        active: the eligible active densities of the model.
+    """
+    chosen = [name for name in active if name in limited]
+    if chosen and len(chosen) != len(active):
+        raise ValueError('spatial-discretization.positivity_limiter.densities: the active densities ' + str(list(active))
+                         + ' must be limited together (the lake at rest stays balanced only then); got ' + str(chosen))
+    widths = {config.width_for(name) for name in chosen}
+    if len(widths) > 1:
+        raise ValueError('spatial-discretization.positivity_limiter.width: the active densities ' + str(chosen)
+                         + ' need one width (the lake at rest stays balanced only then); got '
+                         + str({name: config.width_for(name) for name in chosen}))
+
+
 class PositivityLimiter(ForcingBase):
     """The forcing term 'positivitylimiter': applies the limiter to the state (Part 2, plan section 4.5).
 
