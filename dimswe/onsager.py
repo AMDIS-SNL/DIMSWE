@@ -27,10 +27,10 @@ import numpy as np
 
 from .thermodynamics import condensate_factor
 
-#: The channels of the vector part, in elimination order: a species' slopes refer to the channels before it.
+#: The channels of the vector part in elimination order (a species' slopes refer to the channels before it).
 CHANNELS = ('theta', 'v', 'c', 'r')
 
-#: The slopes, as (name, species a, channel b): the entries of U below the diagonal.
+#: Name, species a and channel b of every slope, the entries of U below the diagonal.
 SLOPES = tuple((a + '_' + b, a, b) for i, a in enumerate(CHANNELS) for b in CHANNELS[:i])
 SLOPE_NAMES = tuple(name for name, _, _ in SLOPES)
 

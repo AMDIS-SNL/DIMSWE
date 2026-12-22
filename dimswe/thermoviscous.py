@@ -26,8 +26,8 @@ THERMOVISCOUSMETRIC = 'thermoviscousmetric'
 
 #: non-negative coefficients
 DIAGONAL_COEFFS = ('nu', 'lam', 'kappa', 'D_v', 'D_c', 'D_r')
-#: slopes with an effect: the diagonal channels of cloud and rain have no force, because no entropy depends on them
-#: (plan section 2.4), so ``r_c``, the slope of rain on the cloud channel, is inert
+#: slopes with an effect (the diagonal channels of cloud and rain have no force, because no entropy depends on them,
+#: plan section 2.4, so ``r_c``, the slope of rain on the cloud channel, is inert)
 ACTIVE_SLOPES = tuple(name for name, _, channel in SLOPES if channel in ('theta', 'v'))
 SLOPE_COEFFS = tuple('s_' + name for name in ACTIVE_SLOPES)
 ODD_SLOPE_COEFFS = tuple('o_' + name for name in ACTIVE_SLOPES)
@@ -37,7 +37,7 @@ THERMOVISCOUS_COEFFS = DIAGONAL_COEFFS + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_
 
 #: coefficients of the dry model
 _DRY_COEFFS = ('nu', 'lam', 'kappa')
-#: the diagonal coefficient of the channel each slope or coupling acts through: with a zero diagonal it has no effect
+#: the diagonal coefficient of the channel each slope or coupling acts through (no effect when it is zero)
 _CHANNEL_DIAGONAL = {'theta': 'kappa', 'v': 'D_v'}
 _CARRIER = {**{'s_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in SLOPES if name in ACTIVE_SLOPES},
             **{'o_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in SLOPES if name in ACTIVE_SLOPES},
