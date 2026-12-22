@@ -1,0 +1,35 @@
+# TEMPORARY: runs the Phase 2 checks of the thermoviscous bracket on this branch only. Remove before the PR leaves draft.
+name: Thermoviscous phase 2 (temporary)
+on:
+  push:
+    branches: [ thermoviscous-metric-models ]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  PYTHONPATH: ${{ github.workspace }}
+jobs:
+  phase2:
+    name: phase 2 (${{ matrix.firedrake }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        firedrake: [release, main]
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pytest-xdist pyyaml jax
+    - name: Tests
+      env: {PYOP2_CFLAGS: "${{ matrix.firedrake == 'release' && '-march=x86-64-v3' || '' }}"}
+      run: |
+        [ -n "$PYOP2_CFLAGS" ] || unset PYOP2_CFLAGS
+        pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_threewaymetric.py tests/unit/test_threewaymetric_h1.py tests/unit/test_nondimensionalize_cfg.py tests/unit/test_learned_workflow.py -n logical -rfEs --durations=40
+    - name: Undershoot
+      if: ${{ !cancelled() && matrix.firedrake == 'release' }}
+      env: {PYOP2_CFLAGS: "-march=x86-64-v3"}
+      run: python3 spikes/thermoviscous_metric/undershoot.py
