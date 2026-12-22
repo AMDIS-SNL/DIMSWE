@@ -12,7 +12,7 @@ Two mistakes used to go unnoticed and give wrong results without an error:
   (topography, Coriolis parameter, constants) are compared once the model exists, by
   ``opt_helpers.check_joint_initial_conditions``.
 
-The checks run when the jobs are planned, so ``optimize_params.py --dry-run`` reports them too.
+The checks in this module run when the jobs are planned, so ``optimize_params.py --dry-run`` reports them too.
 """
 
 from __future__ import annotations
@@ -34,9 +34,10 @@ MOMENTUM_VARIABLES = {"cf": "v", "lp": "m"}
 # Thermodynamic density of model.thermo_variable (mirrors dimswe.moist_thermodynamics.THERMO_VARIABLES;
 # tests/unit/test_truth_checks.py compares the resulting names with the models' own).
 THERMO_VARIABLES = {"buoyancy": "S", "entropy": "Eta"}
-# Top-level cfg sections that do not change the model. The initial conditions may differ between joint runs; what
-# the model takes from them is checked by opt_helpers.check_joint_initial_conditions.
-NON_MODEL_SECTIONS = ("output", "plot", "initial-conditions")
+# Top-level cfg sections that do not change the model (physical_scales are the units of the plots). The initial
+# conditions may differ between joint runs; what the model takes from them is checked by
+# opt_helpers.check_joint_initial_conditions.
+NON_MODEL_SECTIONS = ("output", "plot", "physical_scales", "initial-conditions")
 # Blocks of optional components, which the model ignores unless they are active (coefficient_sections). Blocks
 # with a treat_as_coeffs flag are recognized as well, such as hyperviscosity.
 OPTIONAL_BLOCKS = (HAMILTONIAN_BLOCK, METRIC_BLOCK, PHYSICS_BLOCK, "threewayphysics")
@@ -123,7 +124,7 @@ def flatten_parameters(parameters: dict[str, Any], prefix: str = "") -> dict[str
 def ignored_sections(parameters: dict[str, Any]) -> set[str]:
     """Return the top-level sections of a cfg that its model does not depend on.
 
-    These are the output, plot and initial-condition sections, and the blocks of components the model does not
+    These are the sections in ``NON_MODEL_SECTIONS``, and the blocks of components the model does not
     use, such as a truth run's ``threewayphysics`` when ``neuralthreewayphysics`` replaces it.
     """
     active = coefficient_sections(parameters)
@@ -146,7 +147,7 @@ def check_joint_parameters(spec: dict[str, Any], truth_runs: list[dict[str, Any]
     """Raise if jointly optimized truth runs would need different models.
 
     A joint job builds one model from the first run's cfg. The cfgs, with the spec's model_changes and overrides,
-    may differ only in the initial conditions, in output and plot settings, in blocks the model does not use, and
+    may differ only in the initial conditions, in output, plot and unit settings, in blocks the model does not use, and
     in parameters the spec sets (``set_by_spec``).
 
     Args:
