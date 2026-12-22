@@ -24,6 +24,7 @@ import numpy as np
 from ..logger import Logger
 from ..meshes import set_dimension
 from ..models import get_model
+from ..output_units import read_time_step
 from .plotting import animate_scalar2D, plot_positivity_statistics, plot_variable, vector_variable_names
 
 __all__ = ['plot_advection', 'plot_quantity_statistics', 'plot_boundary_fluxes', 'quantity_statistics',
@@ -90,18 +91,19 @@ def plot_boundary_fluxes(stats, path):
     return path
 
 
-def last_exact_output_step(model, parameters):
+def last_exact_output_step(model, parameters, dt=None):
     """The last output step at whose time the exact solution is known, or None.
 
     Every output step for initial conditions with an exact solution at every time; for
-    advection-deformation the steps at t0 + T (if output) or t0.
+    advection-deformation the steps at t0 + T (if output) or t0. dt is the time step that the run took (from its
+    checkpoint; None: timestepping.dt, which a run with dt_type: cfl does not use).
     """
     from ..advection import exact_at
     initcond = model.initcond
     if initcond.exact(model.mesh, model.get_t_var()) is None:
         return None
     timestepping, output = parameters['timestepping'], parameters['output']
-    dt, t0 = float(timestepping['dt']), float(initcond.get_t0())
+    dt, t0 = float(timestepping['dt'] if dt is None else dt), float(initcond.get_t0())
     for n in range(timestepping['num_steps'], -1, -1):
         if n % output['output_freq'] == 0 and exact_at(initcond, t0 + n * dt, rtol=1e-6):
             return n // output['output_freq']
@@ -156,7 +158,7 @@ def plot_advection(parameters, outdir='.'):
                 first = chkpoint_file.load_function(mesh, name, idx=0)
                 animate_scalar2D(chkpoint_file, mesh, name, noutput, name + '-mov', is_vector(name, first))
                 written.append(os.path.join(outdir, name + '-mov.webp'))
-            step = last_exact_output_step(model, parameters)
+            step = last_exact_output_step(model, parameters, read_time_step(h5file))
             if step is not None:
                 for name in model.get_x_var_list():
                     if name + '_exact' not in model.get_diagnostics_list():

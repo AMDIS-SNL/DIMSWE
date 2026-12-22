@@ -13,7 +13,8 @@ says what one model unit is in SI units. It never affects the run or its files: 
 - :class:`OutputUnits`: factor and label of every state variable, auxiliary variable, diagnostic and statistic;
 - :class:`PlotUnits`: what a plot of one run needs (values, times, axes), for all forms: physical units with
   the block, model units without it, and unchanged plots for dimensional runs;
-- :func:`write_run_metadata`, :func:`read_run_metadata`: the flow numbers and the time step in a checkpoint.
+- :func:`write_run_metadata`, :func:`read_run_metadata`: the flow numbers in a checkpoint;
+- :func:`write_time_step`, :func:`read_time_step`: the time step in a checkpoint, for every time-dependent run.
 
 The module needs neither Firedrake nor UFL. Matplotlib is only imported when axes are labelled.
 """
@@ -27,8 +28,10 @@ BLOCK_NAME = 'physical_scales'
 SCALE_KEYS = ('length', 'depth', 'gravity', 'humidity')
 MOIST_HAMILTONIANS = ('mtswe', 'mtswe-nn')
 
-#: HDF5 group of a checkpoint whose attributes hold the run's flow numbers and time step
+#: HDF5 group of a checkpoint whose attributes hold a nondimensional run's flow numbers
 METADATA_GROUP = 'nondimensional'
+#: HDF5 group whose attribute dt is the time step that the run took
+TIME_STEP_GROUP = 'timestepping'
 
 
 # ------------------------------------------------------------------------------------- the block
@@ -221,7 +224,7 @@ class PlotUnits:
 
         Args:
             parameters: the run's cfg dict.
-            dt: the time step that the run took (``read_run_metadata``); None: ``timestepping.dt``, which is not
+            dt: the time step that the run took (``read_time_step``); None: ``timestepping.dt``, which is not
                 the step of a run with ``dt_type: cfl``.
         """
         stepping = parameters.get('timestepping') or {}
@@ -247,10 +250,10 @@ class PlotUnits:
             checkpoint: path of its ``.h5`` file.
         """
         dt = None
-        if is_nondimensional(parameters) and os.path.exists(checkpoint):
+        if os.path.exists(checkpoint):
             import h5py
             with h5py.File(checkpoint, 'r') as h5file:
-                dt = read_run_metadata(h5file).get('dt')
+                dt = read_time_step(h5file)
         return cls.from_parameters(parameters, dt)
 
     def factor(self, name, statistic=False):
@@ -319,23 +322,40 @@ class PlotUnits:
 
 
 # ------------------------------------------------------------------------------------- checkpoints
-def write_run_metadata(h5file, flow, dt):
-    """Store a nondimensional run's flow numbers and time step as attributes of a checkpoint.
+def write_time_step(h5file, dt):
+    """Store the time step that a run took, as the attribute ``dt`` of the group ``timestepping`` of its checkpoint.
 
-    The group ``nondimensional`` gets ``Ro``, ``Fr``, ``Bu`` (those the case has), ``flow_length``, ``coriolis`` and
-    ``dt``, the time step that the run took (with ``dt_type: cfl`` it is not in the cfg).
+    With ``dt_type: cfl`` the cfg does not have it: run_model computes it from the initial condition, and the cfg's
+    own ``dt`` is not used.
+
+    Args:
+        h5file: the open h5py file (collective in parallel).
+        dt: the time step, in the run's units.
+    """
+    h5file.require_group(TIME_STEP_GROUP).attrs['dt'] = float(dt)
+
+
+def read_time_step(h5file):
+    """The time step written by ``write_time_step``; None for a checkpoint without it (older or steady runs)."""
+    if TIME_STEP_GROUP not in h5file:
+        return None
+    return float(h5file[TIME_STEP_GROUP].attrs['dt'])
+
+
+def write_run_metadata(h5file, flow):
+    """Store a nondimensional run's flow numbers as attributes of a checkpoint.
+
+    The group ``nondimensional`` gets ``Ro``, ``Fr``, ``Bu`` (those the case has), ``flow_length`` and ``coriolis``.
 
     Args:
         h5file: the open h5py file (collective in parallel).
         flow: FlowNumbers.
-        dt: the time step in model units.
     """
     group = h5file.require_group(METADATA_GROUP)
     for key in ('Ro', 'Fr', 'Bu', 'flow_length', 'coriolis'):
         value = getattr(flow, key)
         if value is not None:
             group.attrs[key] = float(value)
-    group.attrs['dt'] = float(dt)
 
 
 def read_run_metadata(h5file):

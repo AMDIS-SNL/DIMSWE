@@ -97,7 +97,7 @@ three is an error. `Bu: .inf` is a flow without rotation, which needs `Fr`.
 $L/c$ and in time steps. `workflows/nondimensionalize_cfg.py` converts a dimensional cfg.
 
 All output files are in these units. The checkpoint's HDF5 group `nondimensional` has the attributes `Ro`, `Fr`, `Bu`,
-`flow_length`, `coriolis` and `dt` (the step taken, also with `dt_type: cfl`).
+`flow_length` and `coriolis`.
 
 (cfg-physical-scales)=
 ### `physical_scales`
@@ -306,7 +306,8 @@ diameter otherwise. The models choose the spacing and the speed:
 For the shallow-water models, $S = hs$ is the depth-weighted buoyancy, so $\sqrt{S} = \sqrt{s h}$ is the
 gravity-wave speed (see {py:mod}`dimswe.wavespeeds`). The speeds are sampled at the equispaced nodes (including the vertices) of
 a DG space of the model's order and reduced over all MPI ranks. The computed `dt` also replaces `dt` in
-`threewayphysics`. For example, the double vortex of `mtswe-h1.cfg` (50 × 50 cells of
+`threewayphysics`. The checkpoint stores it (attribute `dt` of the HDF5 group `timestepping`, for every time-dependent run), and
+the optimization workflow takes it from there. For example, the double vortex of `mtswe-h1.cfg` (50 × 50 cells of
 100 km, order 3, $\max\lvert v\rvert \approx 19$ m/s, $\max\sqrt{S} \approx 87$ m/s, together
 $\approx 103$ m/s) with `cfl_const: 0.5` gets `dt` ≈ 160 s. (Its `dt: 400` with two RK4 substeps for the
 dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the step of the whole
