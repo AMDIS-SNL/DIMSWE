@@ -223,13 +223,14 @@ def test_h1_needs_the_projected_mass_flux():
     """With ``h v`` in place of ``F_v = P(h v)`` the energy error is far above round-off, so the aux variable is needed."""
     setup = build_model(parameters=parameters_for('h1', nu=2e-3))
     model = setup.model
-    full, full_sub, full_split, xhats = state_with_aux(setup, TERMS, 'S', fill_smooth)
+    # a rough state: for a few smooth waves on a uniform periodic mesh the errors of the cells cancel in the sum
+    _, full_sub, full_split, xhats = state_with_aux(setup, TERMS, 'S', fill_rough)
     energy, _ = functional_derivatives(model, full_sub, 'S')
     errors = []
     for flux in (full_split['F_v'], full_split['h'] * full_split['v']):
         rhs = flat(assemble(model.rhs(dict(full_split, F_v=flux), setup.t0, {}, xhats, terms=TERMS)))
         errors.append(abs(float(rhs @ energy)) / float(np.sum(np.abs(rhs * energy))))
-    assert errors[0] < 1e-13 and errors[1] > 1e3 * errors[0], errors
+    assert errors[0] < 1e-13 and errors[1] > 1e-6, errors
 
 
 def test_h1_metric_brackets_share_the_entropy_derivatives():
