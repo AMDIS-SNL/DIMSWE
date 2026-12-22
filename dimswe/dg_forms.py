@@ -20,6 +20,12 @@ interior value and an exterior value from the boundary data (exterior_upwind_tra
 exterior_facet_pairing, BoundaryTrace). On extruded meshes the interior-facet measure must be
 dS_h + dS_v; callers pass the measures they want.
 
+Smooth local Lax-Friedrichs flux ('llf', plans/dg-positivity-limiter-plan.md 2.5): for densities whose
+trace only enters through their flux, the facet flux u_n {a} + lambda (a^+ - a^-) / 2 with
+lambda = sqrt(u_n^2 + delta^2) >= abs(u_n) is monotone and smooth (llf_facet_flux, exterior_llf_flux).
+It is not a trace weight (it would be alpha = lambda / u_n), so 'llf' cannot be used where a trace is
+needed (UpwindSwitch.switch and weight raise for it).
+
 Upwind switch: every upwinded trace is ((1 + alpha) a^+ + (1 - alpha) a^-) / 2 with an upwind weight
 alpha = alpha_s s(v . n). The switch s is sign (the classical, non-differentiable upwinding) or a
 smooth approximation of it (UpwindSwitch: tanh(x / delta) or x / sqrt(x^2 + delta^2), with a fixed
@@ -34,7 +40,7 @@ from typing import Any, Optional
 from firedrake import dot, inner, max_value, min_value, sign, sqrt, tanh
 from ufl import as_ufl
 
-from .differential_forms import boundary_pairing, codifferential, exterior_derivative
+from .differential_forms import boundary_pairing, codifferential, exterior_derivative, interior_product
 from .nondimensional import is_nondimensional
 
 
@@ -49,7 +55,7 @@ def normal_component(w, n):
 # Allowed values of spatial-discretization.upwind_switch, and the default velocity scale delta of
 # the smooth switches (spatial-discretization.upwind_width). delta is dimensional: it is compared
 # with the normal velocity v . n, in the units of the model.
-UPWIND_SWITCHES = ('tanh', 'algebraic', 'sign')
+UPWIND_SWITCHES = ('tanh', 'algebraic', 'sign', 'llf')
 DEFAULT_UPWIND_SWITCH = 'tanh'
 DEFAULT_UPWIND_WIDTH = 1e-2
 #: the default of the nondimensional shallow-water models, in units of the gravity-wave speed (dimswe.nondimensional);
@@ -72,8 +78,10 @@ class UpwindSwitch:
 
     Attributes:
         alpha_s: upwinding strength (1 = full upwinding, 0 = centred).
-        kind: 'tanh' (s(x) = tanh(x / width)), 'algebraic' (s(x) = x / sqrt(x^2 + width^2)) or
-            'sign' (s(x) = sign(x), not differentiable at x = 0).
+        kind: 'tanh' (s(x) = tanh(x / width)), 'algebraic' (s(x) = x / sqrt(x^2 + width^2)),
+            'sign' (s(x) = sign(x), not differentiable at x = 0), or 'llf' (the smooth local
+            Lax-Friedrichs flux of densities, with lambda = sqrt(x^2 + width^2); flux form only, see
+            llf_facet_flux).
         width: the velocity scale delta of the smooth switches (> 0; unused for 'sign'). For
             abs(v . n) >> delta the smooth switches equal sign up to exponentially (tanh) or
             algebraically small terms.
@@ -106,8 +114,20 @@ class UpwindSwitch:
             width = default_width
         return cls(disc['alpha_s'], kind, width)
 
+    @property
+    def is_flux_form(self):
+        """True for 'llf', which defines a facet flux rather than a trace weight."""
+        return self.kind == 'llf'
+
+    def _require_trace_form(self):
+        """Raise for 'llf': it has no trace weight, only a facet flux (llf_facet_flux)."""
+        if self.is_flux_form:
+            raise ValueError("upwind switch 'llf' is a facet flux for densities and has no trace weight; it "
+                             "cannot be used for lower-degree forms, the momentum or the diamond terms")
+
     def switch(self, un):
         """s(un) for the normal velocity un (a UFL expression)."""
+        self._require_trace_form()
         if self.kind == 'sign':
             return sign(un)
         delta = float(self.width)
@@ -118,6 +138,7 @@ class UpwindSwitch:
 
     def weight(self, un):
         """alpha = alpha_s s(un); exactly 0 (a centred trace, no switch in the kernels) for alpha_s = 0."""
+        self._require_trace_form()
         if isinstance(self.alpha_s, (int, float)) and self.alpha_s == 0:
             return 0.0
         return self.alpha_s * self.switch(un)
@@ -140,25 +161,75 @@ def upwind_alpha(alpha_s, un):
     return alpha_s * sign(un)
 
 
-def upwind_weight(v, n, alpha_s):
+def upwind_weight(v, n, alpha_s, facet_normal_velocity=None):
     """alpha = alpha_s s(v^+ . n^+): +alpha_s where v flows from + to -, -alpha_s the other way.
 
     v is the velocity that decides the upwind side; alpha_s = 1 is full upwinding and 0 is centred.
     alpha_s is a number (s = sign; sign(0) = 0, so the trace is centred where v . n vanishes) or an
     UpwindSwitch (sign or a smooth switch, see the module doc).
+
+    facet_normal_velocity, if given, is the single-valued normal velocity on the facet (oriented with
+    n^+) that decides the upwind side instead of v^+ . n^+; for example avg(u) . n^+ for a DG velocity,
+    so that the upwind decision and the flux use the same velocity (plan section 3.3). v is then not used.
     """
-    return upwind_alpha(alpha_s, normal_component(v('+'), n('+')))
+    un = normal_component(v('+'), n('+')) if facet_normal_velocity is None else facet_normal_velocity
+    return upwind_alpha(alpha_s, un)
 
 
-def upwind_trace(a, v, n, alpha_s):
+def upwind_trace(a, v, n, alpha_s, facet_normal_velocity=None):
     """Upwind facet value a~ = ((1 + alpha) a^+ + (1 - alpha) a^-) / 2 with alpha = upwind_weight.
 
     For alpha_s = 1 (sign switch) this is the value on the side the velocity v comes from; for
     alpha_s = 0 it is the average. alpha_s may be a number or an UpwindSwitch. a may be a scalar,
-    vector or tensor expression.
+    vector or tensor expression. facet_normal_velocity: see upwind_weight.
     """
-    alpha = upwind_weight(v, n, alpha_s)
+    alpha = upwind_weight(v, n, alpha_s, facet_normal_velocity)
     return 0.5 * ((1. + alpha) * a('+') + (1. - alpha) * a('-'))
+
+
+def llf_speed(un, width):
+    """The LLF dissipation speed lambda = sqrt(un^2 + width^2) >= abs(un) (smooth in un)."""
+    return sqrt(un * un + width * width)
+
+
+def llf_facet_flux(a, u_facet, n, width, dim, complex, facet_normal_velocity=None):
+    """The smooth local Lax-Friedrichs facet value of the flux i_u a of a density a (degree dim).
+
+    i_{u_f}({a}) + i_{n^+}(lambda (a^+ - a^-) / 2), so that its pairing with n^+ is
+    u_n {a} + lambda (a^+ - a^-) / 2 with u_n = u_f . n^+ and lambda = sqrt(u_n^2 + width^2).
+    Built with interior_product, which is linear in both slots, so it is the facet value of the same
+    (dim - 1)-form proxy as the trace-based flux in every complex. It is single valued, monotone
+    (lambda >= abs(u_n)) and smooth in u_n, and it equals upwinding up to a relative width^2 / (2 abs(u_n)).
+
+    Args:
+        a: the density (DG top form) whose flux is built.
+        u_facet: the single-valued facet velocity (for example avg(u) or avg(F) / avg(rho)).
+        n: the FacetNormal; width: the velocity scale delta of lambda.
+        dim, complex: the dimension and the complex of the density's form type.
+        facet_normal_velocity: u_n if already available (else u_facet . n^+).
+    """
+    n_plus = n('+')
+    un = normal_component(u_facet, n_plus) if facet_normal_velocity is None else facet_normal_velocity
+    lam = llf_speed(un, width)
+    central = interior_product(u_facet, 0.5 * (a('+') + a('-')), dim, dim, complex)
+    dissipation = interior_product(n_plus, 0.5 * lam * (a('+') - a('-')), dim, dim, complex)
+    return central + dissipation
+
+
+def exterior_llf_flux(a, a_exterior, u_boundary, n, width, dim, complex):
+    """The LLF boundary value of the flux of a density a on exterior facets (n the outward normal).
+
+    Its pairing with n is u_n (a + a_ext) / 2 + lambda (a - a_ext) / 2: the interior value on outflow
+    (u_n >> width), the exterior data on inflow. With a_exterior None (no data, free outflow) the
+    flux is i_u a. Positivity needs a_exterior >= 0.
+    """
+    if a_exterior is None:
+        return interior_product(u_boundary, a, dim, dim, complex)
+    un = normal_component(u_boundary, n)
+    lam = llf_speed(un, width)
+    central = interior_product(u_boundary, 0.5 * (a + a_exterior), dim, dim, complex)
+    dissipation = interior_product(n, 0.5 * lam * (a - a_exterior), dim, dim, complex)
+    return central + dissipation
 
 
 def facet_pairing(w_trace, z, j, dim, complex, n):

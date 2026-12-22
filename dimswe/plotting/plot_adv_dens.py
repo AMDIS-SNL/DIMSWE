@@ -8,7 +8,7 @@ from ..models import get_model
 from ..logger import Logger
 
 from ..meshes import set_dimension
-from ..output_units import PlotUnits, read_run_metadata
+from ..output_units import PlotUnits, read_time_step
 from .plotting import plot_mesh, plot_scalar2D, plot_scalar1D, plot_vector2D_mag, plot_vector2D_quiver, plot_variable, plot_statistic, plot_positivity_statistics, animate_scalar2D, vector_variable_names
 from firedrake import CheckpointFile
 import numpy as np
@@ -46,7 +46,7 @@ def plot_adv_dens(parameters):
         #    plot_mesh(mesh)
 
         h5file = chkpoint_file.h5pyfile
-        units = PlotUnits.from_parameters(parameters, dt=read_run_metadata(h5file).get('dt'))
+        units = PlotUnits.from_parameters(parameters, dt=read_time_step(h5file))
         stat_freq, output_freq = parameters['output']['stat_freq'], parameters['output']['output_freq']
         stats = {}
         for stat in model.get_statistics_list():

@@ -241,6 +241,13 @@ def convert_parameters(parameters: dict[str, Any]) -> tuple[dict[str, Any], Unit
     width = DEFAULT_UPWIND_WIDTH if disc.get("upwind_width") is None else float(disc["upwind_width"])
     disc["upwind_width"] = width / units.velocity
 
+    # the dimensional path has no positivity limiter (it resolves densities: auto to []); the limiter is on
+    # by default on the nondimensional path, so the equivalent cfg switches it off explicitly
+    limiter = dict(disc.get("positivity_limiter") or {})
+    if limiter.get("densities", "auto") == "auto":
+        limiter["densities"] = []
+    disc["positivity_limiter"] = limiter
+
     # nu = c0 Delta^s, so c0 has the unit (L^4/T)/L^s of its own exponent s
     hyperviscosity = new.get("hyperviscosity") or {}
     if hyperviscosity.get("s") is not None:

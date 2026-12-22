@@ -67,8 +67,9 @@ The velocity need not be divergence-free.
   fluxes ($\alpha_s = 0$) and a divergence-free velocity on a periodic mesh. With upwinding it decays by the
   non-negative dissipation $\propto \alpha\,(u\cdot n)\,[a]^2$. For divergent velocities, and for the
   intermediate-degree forms, it is not conserved even in the continuum.
-- **Bounds**: the scheme has no limiter, so minima and maxima are not preserved; the statistics report the
-  over- and undershoots.
+- **Bounds**: densities are kept non-negative by the positivity limiter ({doc}`positivity_limiter`), on by default:
+  their cell means with an SSP integrator, and the state itself with the `positivitylimiter` step. Other bounds
+  (maxima, and the lower-degree forms) are not preserved; the statistics report the over- and undershoots.
 
 (adv-boundaries)=
 ## Boundary conditions
@@ -156,7 +157,7 @@ and, in 1D and 2D, animations and a numerical-vs-exact pair ({py:mod}`dimswe.plo
 ## Limitations
 
 - Natural faces only; strong (essential) inflow data are future work.
-- No limiters: bounds are reported, not preserved.
+- Only positivity of the densities is preserved (by the limiter); other bounds are reported, not preserved.
 - The velocity parameters are not optimizable (they are frozen at the model's own initial condition).
 - Vector-valued forms and covector-valued forms below top degree are not implemented.
 - 3D fields are not plotted (statistics only).

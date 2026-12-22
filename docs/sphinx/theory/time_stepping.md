@@ -144,7 +144,9 @@ stored in their published Shu–Osher form and converted to Butcher form exactly
 ({py:func}`~dimswe.rk_tableaux.shu_osher_to_butcher`); `SSPRK53`, `SSPRK63` and `SSPRK54` have irrational
 coefficients and are stored in double precision. DIMSWE evaluates every method in Butcher form, which is
 algebraically the same method. The SSP property is a property of the method only: no limiter is applied
-between stages, so it guarantees a bound only where the spatial discretization's forward Euler step does.
+between stages, so it guarantees a bound only where the spatial discretization's forward Euler step does. The
+positivity limiter provides such a step for DG densities: it acts inside the right-hand side, and it requires an
+SSP method for the term that advances limited densities ({doc}`positivity_limiter`).
 The second-order SSP family SSPRK($s$,2) is not offered: like `SSPRK22`, it has no imaginary-axis
 stability.
 

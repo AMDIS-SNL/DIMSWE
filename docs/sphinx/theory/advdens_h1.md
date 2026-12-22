@@ -141,8 +141,10 @@ $$
 $$
 
 a weak form of $\partial_t d + \div(d\,v) = 0$, with the upwinded facet value $\tilde d$ of
-{ref}`metri-transport` ($\alpha_s$ = `spatial-discretization.alpha_s`). Despite the name, no limiter is
-applied.
+{ref}`metri-transport` ($\alpha_s$ = `spatial-discretization.alpha_s`). On the nondimensional path the DG
+tracers are limited by default: the term then transports $\Lambda(d)$ with the smooth local Lax–Friedrichs flux, and
+the `positivitylimiter` step can limit the state after it ({doc}`positivity_limiter`). Unlimited tracers (the
+dimensional path, or `positivity_limiter.densities: []`) keep the form above.
 
 **Moist physics** ({py:class}`~dimswe.physics.ThreeWayPhysics`, `threewayphysics`, moist model only)
 exchanges water between $Q_v$, $Q_c$ and $Q_r$ and adds the matching source to $S$, heating by $L/B_S$ with the

@@ -417,8 +417,54 @@ def root_print(message: str) -> None:
         print(message, flush=True)
 
 
+# HDF5 group of a checkpoint whose attribute dt is the time step the run took. Mirrors
+# dimswe.output_units.TIME_STEP_GROUP: importing dimswe needs Firedrake, which dry runs do without
+# (tests/unit/test_truth_time_step.py compares the two).
+TIME_STEP_GROUP = "timestepping"
+
+
+def with_time_step_taken(parameters: dict[str, Any], checkpoint: str | Path) -> dict[str, Any]:
+    """Return a run's cfg with the time step that the run took, as ``dt_type: direct``.
+
+    With ``dt_type: cfl`` run_model computes the step from the initial condition and ignores the cfg's ``dt``.
+    Whatever reuses the run (an optimization, its validation) must take the same step: neither the unused
+    ``dt`` nor a step recomputed from other parameters gives states at the times of the saved outputs. The step
+    is read from the checkpoint. Other cfgs are returned unchanged.
+
+    Args:
+        parameters: the run's cfg (not modified).
+        checkpoint: path of its ``sim.h5``.
+
+    Raises:
+        ValueError: a cfl run whose checkpoint has no time step (written before it was stored), or whose
+            learned rates have a default scale, which depends on the cfg's own ``dt``.
+    """
+    if (parameters.get("timestepping") or {}).get("dt_type") != "cfl":
+        return parameters
+    import h5py
+
+    with h5py.File(checkpoint, "r") as handle:
+        dt = float(handle[TIME_STEP_GROUP].attrs["dt"]) if TIME_STEP_GROUP in handle else None
+    if dt is None:
+        raise ValueError(f"{checkpoint} was run with timestepping.dt_type: cfl, but does not contain the time step it took. "
+                         "Run it again, or set dt_type: direct and dt to the step in the run's log in its run.cfg")
+    rates = parameters.get("neuralthreewayphysics") or {}
+    if ("neuralthreewayphysics" in (parameters["model"].get("forcing_terms") or [])
+            and rates.get("mode") == "rates" and rates.get("rate_scale") is None):
+        raise ValueError(f"{checkpoint} was run with timestepping.dt_type: cfl and learned rates without "
+                         "neuralthreewayphysics.rate_scale. The default scale is q0/dt with the cfg's dt, which the run did "
+                         "not take; set rate_scale to that value in its run.cfg")
+    parameters = deep_copy_parameters(parameters)
+    parameters["timestepping"].update(dt_type="direct", dt=dt)
+    parameters["timestepping"].pop("cfl_const", None)
+    return parameters
+
+
 def load_run_directory(run_dir: str | Path, base_dir: str | Path | None = None) -> dict[str, Any]:
-    """Load the resolved cfg, metadata, and checkpoint path of an existing run directory."""
+    """Load the resolved cfg, metadata, and checkpoint path of an existing run directory.
+
+    The parameters have the time step that the run took (``with_time_step_taken``).
+    """
     run_dir = resolve_path(run_dir, base_dir)
     cfg_path = run_dir / "run.cfg"
     checkpoint = run_dir / "sim.h5"
@@ -433,7 +479,7 @@ def load_run_directory(run_dir: str | Path, base_dir: str | Path | None = None) 
         "run_dir": run_dir,
         "cfg_path": cfg_path,
         "checkpoint": checkpoint,
-        "parameters": load_yaml(cfg_path),
+        "parameters": with_time_step_taken(load_yaml(cfg_path), checkpoint),
         "parameter_values": metadata.get("parameter_values", {}),
     }
 

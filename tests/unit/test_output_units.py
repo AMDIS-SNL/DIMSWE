@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 
 from dimswe.nondimensional import Units, read_flow_numbers
-from dimswe.output_units import OutputUnits, PlotUnits, read_physical_scales, read_run_metadata, write_run_metadata
+from dimswe.output_units import (OutputUnits, PlotUnits, read_physical_scales, read_run_metadata, read_time_step,
+                                 write_run_metadata, write_time_step)
 
 SCALES = {'length': 5.0e6, 'depth': 750.0, 'gravity': 9.80616, 'humidity': 0.002}
 
@@ -119,11 +120,13 @@ def test_metadata_round_trip(tmp_path, section):
     flow = read_flow_numbers(section, 0.075, {'Bu': 13.8, 'Ro': 0.84}, 'doublevortex')
     path = tmp_path / 'sim.h5'
     with h5py.File(path, 'w') as h5file:
-        assert read_run_metadata(h5file) == {}
-        write_run_metadata(h5file, flow, 2.5e-3)
+        assert read_run_metadata(h5file) == {} and read_time_step(h5file) is None
+        write_run_metadata(h5file, flow)
+        write_time_step(h5file, 2.5e-3)
     with h5py.File(path, 'r') as h5file:
         metadata = read_run_metadata(h5file)
-    assert metadata == {'Ro': flow.Ro, 'Fr': flow.Fr, 'Bu': flow.Bu, 'flow_length': 0.075, 'coriolis': flow.coriolis, 'dt': 2.5e-3}
+        assert read_time_step(h5file) == 2.5e-3
+    assert metadata == {'Ro': flow.Ro, 'Fr': flow.Fr, 'Bu': flow.Bu, 'flow_length': 0.075, 'coriolis': flow.coriolis}
     # the plots take the time step from the checkpoint: a cfl run does not have it in its cfg
     assert PlotUnits.from_checkpoint(parameters(), path).dt == 2.5e-3
     assert PlotUnits.from_checkpoint(parameters(), tmp_path / 'none.h5').dt == parameters()['timestepping']['dt']
@@ -133,8 +136,8 @@ def test_metadata_omits_numbers_the_case_does_not_have(tmp_path):
     """A pulse from rest has no Ro and no Fr."""
     h5py = pytest.importorskip('h5py')
     with h5py.File(tmp_path / 'sim.h5', 'w') as h5file:
-        write_run_metadata(h5file, read_flow_numbers({'Bu': 31.1}, 0.05, {'Bu': 31.1}, 'gravitywave'), 1e-3)
-        assert set(read_run_metadata(h5file)) == {'Bu', 'flow_length', 'coriolis', 'dt'}
+        write_run_metadata(h5file, read_flow_numbers({'Bu': 31.1}, 0.05, {'Bu': 31.1}, 'gravitywave'))
+        assert set(read_run_metadata(h5file)) == {'Bu', 'flow_length', 'coriolis'}
 
 
 # ---------------------------------------------------------------------------------- compare_runs
