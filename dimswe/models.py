@@ -27,6 +27,7 @@ from .dynamics import AdvDensCF_H1_Dynamics, MetriplecticDynamics, complete_mode
 from .initial_conditions import get_advdens_initcond
 from .meshes import get_mesh_and_spaces
 from .nondimensional import is_nondimensional
+from .output_units import read_physical_scales
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
 from .entropies import EmptyEntropy, MoistEntropy
 from .metric_brackets import THREEWAYMETRIC, ThreeWayMetricBracket, ThreeWayMetricPhysics
@@ -781,6 +782,8 @@ def get_model(parameters, logger, has_dynamics_statistics=True, mesh=None):
     The transition key ``nondimensional: true`` (dimswe.nondimensional) is only accepted by the
     shallow-water models (ValueError otherwise).
     """
+    # only the plots use the block, but a wrong one should not wait until the run is over
+    read_physical_scales(parameters)
     if is_nondimensional(parameters) and parameters['model']['type'] not in SHALLOW_WATER_MODEL_TYPES:
         raise ValueError("nondimensional: true applies to the shallow-water models (model.type "
                          + ", ".join(SHALLOW_WATER_MODEL_TYPES) + "), not to " + repr(parameters['model']['type']))

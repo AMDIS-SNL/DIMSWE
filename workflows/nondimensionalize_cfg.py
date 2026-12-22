@@ -37,7 +37,7 @@ SHALLOW_WATER_MODELS = ("metriplectic", "advdens-cf-h1")
 # default of the dimensional models (dimswe.dg_forms.DEFAULT_UPWIND_WIDTH), m/s
 DEFAULT_UPWIND_WIDTH = 1e-2
 # dimensional defaults of the threewaymetric block that have a unit
-THREEWAYMETRIC_DEFAULTS = {"k_r": 2.5e-6, "q_p": 1e-4, "switch_scale": 1e-7}
+THREEWAYMETRIC_DEFAULTS = {"k_cv": 1.0 / 600.0, "k_r": 2.5e-6, "q_p": 1e-4, "switch_scale": 1e-7}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -230,6 +230,9 @@ def convert_parameters(parameters: dict[str, Any]) -> tuple[dict[str, Any], Unit
     case, units = physical_case(parameters), case_units(parameters)
     new = {"nondimensional": True, **deep_copy_parameters(parameters)}
     new["initial-conditions"] = convert_initial_conditions(new["initial-conditions"], case, units)
+    # the units themselves, so that the plots of the converted run can still show physical values
+    new["physical_scales"] = {"length": units.length, "depth": units.depth, "gravity": units.gravity,
+                              "humidity": units.humidity}
 
     scale_keys(new.get("timestepping") or {}, {"dt": 1.0 / units.time})
 
