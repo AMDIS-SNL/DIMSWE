@@ -622,8 +622,9 @@ the dimension). Completing the square at each point then gives $(\mathcal F, \ma
 inverse inequality is used, which would not hold for these ratios and exponentials. The discrete derivatives $F$ or $u$,
 $B_S$ (or $B_\mathrm{Eta}$, $B_{Q_v}$) and `dSdS`, `dSdQv` are the projected aux variables of {ref}`metri-threewaymetric`, so
 energy, water and the second law hold to round-off before time discretization. Interior-penalty diffusion does not
-keep cell means non-negative at sharp edges; `positivitylimiter` after the stage repairs the values inside a cell, not a
-negative mean.
+keep densities non-negative at sharp edges: on LP at order 2 a block of cloud goes 11–12 % of its height below zero, its cell
+means 1.3 %. `positivitylimiter` after the stage reduces this to 0.007–0.5 %, less for smaller steps. In entropy form $Q_v$
+is an active density, which that term does not limit.
 
 **Cloud and rain.** The entropy does not depend on $q_c$ and $q_r$, so their gradients drive no flux in the bracket. Their
 diffusion $J = -hD\nabla q$ (`D_c`, `D_r`) is added outside it, with the same facet terms; it changes neither energy nor

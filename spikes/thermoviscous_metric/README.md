@@ -7,8 +7,26 @@ The structure of the Firedrake forms is checked by `tests/unit/test_dissipative_
 | script | needs | measures | output |
 |---|---|---|---|
 | `spike_firedrake.py` | Firedrake (part 2: Firedrake main) | first (compile) and later assembly times of the bracket's forward, adjoint and second-order forms on LP, CF and H1; networks evaluated at the facet points: values, structure, weight and state gradients | `results_firedrake.json` |
+| `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phase 2) | `results_undershoot.json` |
 
 Run from the repository root: `python spikes/thermoviscous_metric/spike_firedrake.py`.
+
+## Undershoots at a sharp cloud edge (phase 2, 2026-12-22)
+
+A block of `Qc` or `Qv` on 16 × 16 LP cells at order 2, only the diffusive stage acting, until `D t = (2 Δx)²`. Smallest
+values relative to the height of the block:
+
+| | time step / stability limit | smallest cell mean | smallest value in a cell |
+|---|---|---|---|
+| no limiter | 0.05 – 0.8 | −1.3 % | −11 to −12 % |
+| `positivitylimiter` after the stage | 0.05 | −0.004 % | −0.007 % |
+| | 0.2 | −0.045 % | −0.086 % |
+| | 0.8 | −0.28 % | −0.54 % |
+
+- Cloud (`D_c`) and vapour in buoyancy form (`D_v`) behave the same.
+- The limiter cannot raise a negative cell mean, so what remains is what one step produces: it shrinks with the step.
+- **In entropy form vapour is an active density, which `positivitylimiter` does not touch: its undershoot stays at −1.3 %
+  and −11 %.** The bounds of `plans/entropy-bounds-limiter-plan.md` cover the transport only, not this stage.
 
 ## Findings (GitHub runners, 2026-12-22)
 

@@ -11,7 +11,8 @@ block of vapour or cloud (1 inside, 0 outside, at uniform depth) goes when only 
 `Qc` diffuses by the neutral form (`D_c`), `Qv` by the bracket (`D_v`), in buoyancy and in entropy form.
 
 Run from the repository root:  python spikes/thermoviscous_metric/undershoot.py [--cells 16]
-Results: printed, and written to `undershoot.json` in the working directory.
+Results: printed, and written to `undershoot.json` in the working directory (`results_undershoot.json` next to this script
+holds those of the CI runner, 16 x 16 cells).
 """
 import argparse
 import json
