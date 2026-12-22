@@ -2,13 +2,15 @@
 
 - A slotted cylinder (discontinuous, zero background) transported with SSPRK33 and the limiter, plus
   the positivitylimiter step (LieSplit [SSPRK33, Euler]): the state stays non-negative on the whole
-  cell at every step (whole-cell minimum of the Bernstein coefficients), and the total is conserved.
+  cell at every step, the limited initial state included (whole-cell minimum of the Bernstein
+  coefficients), and the total is conserved. With initial_condition: false step 0 undershoots.
   Without the limiter the same run undershoots, so the test is meaningful.
 - The same with bound: zhang-shu (the cell means stay non-negative).
 - A non-SSP integrator is rejected for limited densities; the positivitylimiter entry must be Euler
   with one substep; the forcing term needs limited densities.
 - The aux variables: the bound's (with the model terms) and the forcing term's (with its own term).
-- The default (no positivity_limiter section) leaves the model unchanged: no limiter aux variables.
+- The default (no positivity_limiter section) limits every density and needs an SSP integrator;
+  densities: [] leaves the model unlimited.
 """
 import copy
 
@@ -54,9 +56,9 @@ def test_limited_slotted_cylinder_stays_positive(bound, tmp_path):
     stats = run(limited_parameters(bound), tmp_path, 'limited')
     scale = np.max(stats['max_rho'])
     if bound == 'bernstein':
-        # Part 2 with the whole-cell bound: after every step the state is non-negative on every cell.
-        # Step 0 is the unlimited L2 projection of the discontinuous initial condition, which undershoots.
-        assert np.min(stats['rho_cellmin_min'][1:]) >= -1e-12 * scale
+        # Part 2 with the whole-cell bound: the state is non-negative on every cell at every step,
+        # step 0 included (the initial state is limited too: initial_condition, the default)
+        assert np.min(stats['rho_cellmin_min']) >= -1e-12 * scale
     assert np.min(stats['rho_cellmean_min']) >= -1e-12 * scale
     assert np.allclose(stats['total_rho'], stats['total_rho'][0], rtol=1e-11)
 
@@ -65,6 +67,19 @@ def test_limited_slotted_cylinder_stays_positive(bound, tmp_path):
     reference = run(unlimited, tmp_path, 'unlimited')
     undershoot = np.min(reference['rho_cellmin_min'])
     assert undershoot < -1e-6 * scale, f'the unlimited run must undershoot (min {undershoot}, scale {scale})'
+
+
+def test_initial_state_limiting_is_optional(tmp_path):
+    """With initial_condition: false the projected slotted cylinder undershoots at step 0, and not after it."""
+    parameters = limited_parameters(steps=2)
+    parameters['spatial-discretization']['positivity_limiter']['initial_condition'] = False
+    stats = run(parameters, tmp_path, 'unlimited_ic')
+    scale = np.max(stats['max_rho'])
+    assert stats['rho_cellmin_min'][0] < -1e-6 * scale
+    assert np.min(stats['rho_cellmin_min'][1:]) >= -1e-12 * scale
+    limited = run(limited_parameters(steps=2), tmp_path, 'limited_ic')
+    # the limiter conserves the projected mass
+    assert np.isclose(limited['total_rho'][0], stats['total_rho'][0], rtol=1e-12)
 
 
 def test_non_ssp_integrator_is_rejected():
@@ -102,8 +117,19 @@ def test_aux_variables_of_the_terms():
     assert zhang_shu.get_aux_var_list(terms=['model']) == ['rho_mean', 'rho_npow']
 
 
-def test_default_leaves_the_model_unchanged():
-    """Without a positivity_limiter section nothing is limited and no aux variables are added."""
-    parameters = make_advection_parameters(2, QUANTITIES, ic='advection-translation', n=4)
+def test_default_limits_every_density():
+    """Without a positivity_limiter section every density is limited ('auto'), and RK4 is rejected.
+
+    densities: [] restores the unlimited model: no aux variables, RK4 allowed.
+    """
+    parameters = make_advection_parameters(2, [{'name': 'rho'}, {'name': 'phi', 'degree': 0}], n=4)
+    del parameters['spatial-discretization']['positivity_limiter']
+    with pytest.raises(ValueError, match='SSPKG64'):
+        get_model(copy.deepcopy(parameters), EmptyLogger())
+    parameters['timestepping']['method'] = 'SSPRK54'
     model = get_model(copy.deepcopy(parameters), EmptyLogger())
-    assert model.get_aux_var_list() == [] and model.dynamics.limited == []
+    assert model.dynamics.limited == ['rho'] and model.initial_state_limiter is not None
+    parameters['spatial-discretization']['positivity_limiter'] = {'densities': []}
+    parameters['timestepping']['method'] = 'RK4'
+    model = get_model(copy.deepcopy(parameters), EmptyLogger())
+    assert model.get_aux_var_list() == [] and model.dynamics.limited == [] and model.initial_state_limiter is None

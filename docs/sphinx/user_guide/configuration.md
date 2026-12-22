@@ -150,7 +150,7 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). A dimensiona
 | `quantities` | list | *required* | One mapping per advected form: `name` (an identifier, not `u`, `velocity`, `div_velocity` or `t`), `degree` (0 to the dimension; default the dimension, a density), `complex` (2D 1-forms: `curl-div` = H(div), default, or `grad-curl` = H(curl)), `index_set` (the directions of the constant form $dx^I$ that shapes a `0 < k < dim` form; default the first `k`), `bundle` (`S`, default, or `CV` for a covector-valued top form in DGV; `VV` is not implemented) and `direction` (the constant covector of a `CV` form; default $e_x$). A bare string is a density. |
 | `velocity_space` | string | `hdiv` | `hdiv` (H(div)) or `dgv` (vector DG). |
 | `velocity_mode` | string | `auto` | `fixed` (one projection at $t_0$, steady velocities only), `aux` (an auxiliary variable: the velocity at every stage time) or `auto` (`fixed` if the velocity is steady). |
-| `forcing_terms` | list | `[]` | Must be empty. |
+| `forcing_terms` | list | `[]` | Empty, or `[positivitylimiter]`: applies the positivity limiter to the state ({ref}`cfg-positivity-limiter`). It needs its own `LieSplit` entry with `Euler` and one substep, for example `timestepper_list: [SSPRK33, Euler]`, `termlist: [[model], [positivitylimiter]]`, `subcycle_list: [1, 1]`. |
 | `boundary_conditions` | mapping | `{}` | Non-periodic meshes: every face `natural` (inflow data from the initial condition at the current time, outflow the interior value); `essential` is rejected. |
 | `boundary_data` | string | `initial-condition` | `initial-condition` or `homogeneous` (the interior values). |
 
@@ -214,6 +214,34 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | `boundary_quadrature_degree` | int | `2 * order + 2` | CF/LP with `model.boundary_conditions`: quadrature degree of the natural-face integrals. It is fixed (not estimated) so that every boundary term, inside the bracket or in the `boundary_flux_<dens>` statistics, uses the same rule; the statistics then equal the bracket's mass rate to round-off. |
 | `well_balanced_init` | bool | `true` (CF, LP) | CF/LP with `tswe` or `mtswe`: initialize $h$ from the analytic free surface minus the discrete (CG-interpolated) topography, $h + B - b$, and rescale $S$, `Qv`, `Qc` and `Qr` with the new depth, so a lake at rest is discretely steady to round-off (to the solver tolerance with iterative auxiliary solves). It changes $h$ by $P(B - b)$ and nothing without topography. `false` projects the analytic fields as before. Rejected for `advdens-cf-h1`. See {ref}`tswe-well-balanced`. |
 | `use_split_form` | mapping | *required* (`advdens-cf-h1`) | One bool per advected density of the H1 formulation (`h`, `S`, tracers, DG tracers): `true` uses the split (skew-symmetric) form of its advection terms. |
+| `positivity_limiter` | mapping | on (see below) | The positivity limiter of the DG densities ({ref}`cfg-positivity-limiter`). |
+
+(cfg-positivity-limiter)=
+### `spatial-discretization.positivity_limiter`
+
+A differentiable positivity-preserving limiter for DG densities: a smoothed Zhang–Shu scaling
+$\Lambda(q) = \bar q + \theta_K (q - \bar q)$ per cell, with $\theta_K$ from a smooth bound of the
+density's negative part. It conserves each cell's mass, and with an SSP integrator (under the
+positivity CFL condition) it keeps the cell means non-negative. Today it applies to the advection
+model's densities; the H1 and CF/LP densities follow.
+
+**On by default.** Without this block every density of the advection model is limited, and the
+integrator that advances them must be SSP: `RK4` and the Kinnmark–Gray methods are rejected with a
+message that names an SSP replacement (`SSPKG64` for `RK4`) and `densities: []`. The shipped
+advection cfgs use `LieSplit` with `[SSPRK33, Euler]` over `[[model], [positivitylimiter]]`.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `densities` | string or list | `auto` | `auto`: every eligible density. A list: those densities. `[]`: no limiter, the unlimited forms (any integrator). |
+| `bound` | string | `bernstein` | `bernstein`: Bernstein coefficients, so $\Lambda(q) \ge 0$ on the whole cell. `zhang-shu`: the Zhang–Shu point set (the facet quadrature points and interior points), less limiting of smooth solutions for degree $\ge 2$. |
+| `width` | float or mapping | `1e-6` | Width $\delta$ of the smooth negative part, a pure number (densities are of order 1), or `{name: number}`. |
+| `exponent` | `auto` or int | `auto` | Exponent of the smooth maximum: `auto` grows with the number of bound values (at most `bound_slack` overestimate), or an integer from 2 to 64. |
+| `bound_slack` | float | `0.1` | The overestimate allowed for the smooth maximum (`exponent: auto`). |
+| `kind` | string | `smooth` | `smooth`, or `exact` (classical Zhang–Shu scaling, not differentiable; `bernstein` only). |
+| `flux` | string | `llf` | The facet flux of limited densities: `llf` (smooth local Lax–Friedrichs, monotone and differentiable) or `sign` (exact upwinding). |
+| `active_flux` | string | `smooth` | CF/LP active densities (not implemented yet). |
+| `extra_points` | list | `[]` | `zhang-shu` only: `[volume]` adds the cell quadrature points to the bound. |
+| `initial_condition` | bool | `true` | Limit the projected initial state once, so it is non-negative where the bound applies already at step 0. The IC-parameter optimization (`ic-params`) maps its parameters through the same limiter, with exact first and second derivatives. The `ics` / `ic-field` targets optimize the initial state itself and are not limited. |
 
 (cfg-timestepping)=
 ## `timestepping`

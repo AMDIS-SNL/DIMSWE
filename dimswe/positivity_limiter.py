@@ -44,11 +44,10 @@ UFL_OPS = SimpleNamespace(sqrt=ufl.sqrt, min=ufl.min_value, max=ufl.max_value, a
 NUMPY_OPS = SimpleNamespace(sqrt=np.sqrt, min=np.minimum, max=np.maximum, abs=np.abs,
                             select_positive=lambda x, a, b: np.where(x > 0, a, b))
 
-# Defaults of spatial-discretization.positivity_limiter (plan section 5).
-# The plan's default is 'auto' (on by default). It is switched together with the migration of the
-# shipped cfgs to SSP integrators and the regenerated regression values (plan Phase 5); until then
-# the limiter is off unless a cfg lists densities or sets 'auto'.
-DEFAULT_DENSITIES = ()
+# Defaults of spatial-discretization.positivity_limiter (plan section 5). The limiter is on by default:
+# 'auto' limits every density the model can limit (today the advection model's; H1 and CF/LP follow
+# with plan Phases 2 and 4). densities: [] switches it off.
+DEFAULT_DENSITIES = 'auto'
 DEFAULT_WIDTH = 1e-6
 DEFAULT_BOUND_SLACK = 0.1
 FLOOR_FACTOR = 1e-12          # eta = FLOOR_FACTOR * width (and tau of the exact variant)
@@ -183,8 +182,10 @@ class LimiterConfig:
         flux: the flux of densities without a diamond term: 'llf' or 'sign'.
         active_flux: the flux of CF/LP active densities: 'smooth' or 'sign'.
         extra_points: zhang-shu only; ['volume'] adds the cell quadrature points to the bound.
+        initial_condition: limit the projected initial state once (InitialStateLimiter), so that it is
+            non-negative where the bound applies before the first step. Default True.
     """
-    densities: Union[str, List[str]] = field(default_factory=lambda: list(DEFAULT_DENSITIES))
+    densities: Union[str, List[str]] = DEFAULT_DENSITIES
     bound: str = 'bernstein'
     width: Union[float, Dict[str, float]] = DEFAULT_WIDTH
     exponent: Union[str, int] = 'auto'
@@ -193,6 +194,7 @@ class LimiterConfig:
     flux: str = 'llf'
     active_flux: str = 'smooth'
     extra_points: List[str] = field(default_factory=list)
+    initial_condition: bool = True
 
     def __post_init__(self):
         """Validate every setting; errors name the key and the allowed values."""
@@ -218,6 +220,8 @@ class LimiterConfig:
             raise ValueError(prefix + f'bound_slack must be a number in (0, 1], got {self.bound_slack!r}')
         if not isinstance(self.extra_points, (list, tuple)) or any(p not in EXTRA_POINTS for p in self.extra_points):
             raise ValueError(prefix + f'extra_points must be a list of {list(EXTRA_POINTS)}, got {self.extra_points!r}')
+        if not isinstance(self.initial_condition, bool):
+            raise ValueError(prefix + f'initial_condition must be true or false, got {self.initial_condition!r}')
         if self.extra_points and self.bound != 'zhang-shu':
             raise ValueError(prefix + "extra_points only applies to bound: zhang-shu")
         if self.kind == 'exact' and self.bound != 'bernstein':
@@ -479,6 +483,195 @@ class PositivityLimiter(ForcingBase):
     def linear_rhs(self, const_state, xvars, xhats):
         """Not implemented (as for the other forcing terms)."""
         raise NotImplementedError('positivitylimiter has no linear_rhs')
+
+
+def _copy(target, source):
+    """Copy the dof values of source into target (a sub-Function of a mixed Function, or a plain one)."""
+    target.dat.data[:] = source.dat.data_ro
+    return target
+
+
+class InitialStateLimiter:
+    """The limiter applied once to the projected initial state: x0 = Lambda(P e), with derivatives.
+
+    Model.initialize applies it after projecting the initial condition (``initial_condition: true``,
+    the default), so the initial state is non-negative where the bound applies, also before the first
+    step. ParametricInitialCondition (the ``ic-params`` target) applies the same map and its first and
+    second derivatives, so the map from the IC parameters to the initial state stays exact.
+
+    Lambda(q) = Lambda(q, A(q)) depends on q directly and through the bound aux A(q) (the Bernstein
+    coefficients, or the mean and point sum of the Zhang-Shu bound), each the solution of a diagonal
+    DG0 equation lhs(W) = rhs(q). With D the derivative in (q, A) and A', A'' the derivatives of the aux
+    (the same lhs with the derivatives of rhs):
+
+    - first derivative: Lambda'[d] = D Lambda[(d, A' d)];
+    - second derivative: Lambda''[d1, d2] = D^2 Lambda[(d1, A' d1), (d2, A' d2)] + D_A Lambda[A''[d1, d2]].
+
+    Lambda(q) - q = (theta - 1)(q - qbar) and its derivatives are cellwise affine in q, so they lie in
+    the density's DG space, and the L2 projection with the model's measure reproduces them exactly.
+
+    Every state argument is a dict {density name: Function}; only the limited densities are read or
+    written. ``set_point`` must be called with the unlimited state before ``tangent`` or ``second``.
+
+    Args:
+        bounds: {density name: bound}, the bounds of the transport (their aux are not shared: this map
+            keeps its own Functions).
+        spaces: {density name: the density's function space}.
+        dx: the model's cell measure (spaces.dx).
+    """
+
+    _PROJECTION = {'ksp_type': 'preonly', 'pc_type': 'lu'}
+
+    def __init__(self, bounds, spaces, dx):
+        from firedrake import Function, TestFunction, TrialFunction
+        self.bounds = dict(bounds)
+        self.dx = dx
+        self.spaces = {name: spaces[name] for name in self.bounds}
+        self._solvers = {}
+        self.q, self.d1, self.d2, self.s, self.out = {}, {}, {}, {}, {}
+        # aux Functions: value A(q), first derivatives A' d1, A' d2, A' s, and A''[d1, d2]
+        self.aux = {key: {} for key in ('value', 'd1', 'd2', 's', 'd12')}
+        self._equations = {}
+        for name, bound in self.bounds.items():
+            V = self.spaces[name]
+            for store in (self.q, self.d1, self.d2, self.s, self.out):
+                store[name] = Function(V)
+            hats = {n: TestFunction(W) for n, W in zip(bound.aux_names, bound.aux_spaces)}
+            trials = {n: TrialFunction(W) for n, W in zip(bound.aux_names, bound.aux_spaces)}
+            for key in self.aux:
+                self.aux[key][name] = {n: Function(W) for n, W in zip(bound.aux_names, bound.aux_spaces)}
+            self._equations[name] = bound.aux_expressions(self.q[name], hats, trials)
+
+    # -- symbolic pieces ------------------------------------------------------------------------
+
+    def _limited(self, name):
+        """Lambda(q, A) with the value Functions."""
+        return self.bounds[name].limited(self.q[name], self.aux['value'][name])
+
+    def _first(self, name, direction, aux_key):
+        """D Lambda[(direction, aux[aux_key])], without expanding derivatives."""
+        import ufl
+        limited = self._limited(name)
+        expr = ufl.derivative(limited, self.q[name], direction)
+        for aux_name, aux in self.aux['value'][name].items():
+            expr = expr + ufl.derivative(limited, aux, self.aux[aux_key][name][aux_name])
+        return expr
+
+    def _second(self, name):
+        """D^2 Lambda[(d1, A' d1), (d2, A' d2)] + D_A Lambda[A''[d1, d2]] + D Lambda[(s, A' s)]."""
+        import ufl
+        from ufl.algorithms import expand_derivatives
+        first = expand_derivatives(self._first(name, self.d1[name], 'd1'))
+        expr = ufl.derivative(first, self.q[name], self.d2[name])
+        for aux_name, aux in self.aux['value'][name].items():
+            expr = expr + ufl.derivative(first, aux, self.aux['d2'][name][aux_name])
+        limited = self._limited(name)
+        for aux_name, aux in self.aux['value'][name].items():
+            expr = expr + ufl.derivative(limited, aux, self.aux['d12'][name][aux_name])
+        return expr + self._first(name, self.s[name], 's')
+
+    def _aux_rhs(self, name, aux_name, key):
+        """The right-hand side of one aux equation for the value or a derivative (key)."""
+        import ufl
+        from ufl.algorithms import expand_derivatives
+        rhs = self._equations[name][aux_name][1]
+        q = self.q[name]
+        if key == 'value':
+            return rhs
+        if key == 'd12':
+            return expand_derivatives(ufl.derivative(ufl.derivative(rhs, q, self.d1[name]), q, self.d2[name]))
+        return expand_derivatives(ufl.derivative(rhs, q, {'d1': self.d1, 'd2': self.d2, 's': self.s}[key][name]))
+
+    # -- solves ---------------------------------------------------------------------------------
+
+    def _solve_aux(self, name, key):
+        """Solve every aux equation of a density for the value or a derivative (key)."""
+        from firedrake import LinearVariationalProblem, LinearVariationalSolver
+        for aux_name, target in self.aux[key][name].items():
+            solver_key = ('aux', name, aux_name, key)
+            if solver_key not in self._solvers:
+                rhs = self._aux_rhs(name, aux_name, key)
+                if rhs.empty():
+                    # a right-hand side linear in q has no second derivative (the Bernstein coefficients)
+                    self._solvers[solver_key] = None
+                else:
+                    lhs = self._equations[name][aux_name][0]
+                    problem = LinearVariationalProblem(lhs, rhs, target, constant_jacobian=True)
+                    self._solvers[solver_key] = LinearVariationalSolver(problem, solver_parameters=self._PROJECTION)
+            solver = self._solvers[solver_key]
+            if solver is None:
+                target.assign(0)
+            else:
+                solver.solve()
+
+    def _project(self, name, key, expr_builder):
+        """L2-project the expression of key (built on first use, with its solver) into self.out[name]; return it."""
+        from firedrake import (LinearVariationalProblem, LinearVariationalSolver, TestFunction, TrialFunction,
+                               inner)
+        from ufl.algorithms import expand_derivatives
+
+        from ufl.constantvalue import Zero
+
+        solver_key = ('project', name, key)
+        if solver_key not in self._solvers:
+            expr = expand_derivatives(expr_builder())
+            if isinstance(expr, Zero):
+                self._solvers[solver_key] = None
+            else:
+                V = self.spaces[name]
+                u, v = TrialFunction(V), TestFunction(V)
+                problem = LinearVariationalProblem(inner(u, v) * self.dx, inner(expr, v) * self.dx, self.out[name],
+                                                   constant_jacobian=True)
+                self._solvers[solver_key] = LinearVariationalSolver(problem, solver_parameters=self._PROJECTION)
+        solver = self._solvers[solver_key]
+        if solver is None:
+            self.out[name].assign(0)
+        else:
+            solver.solve()
+        return self.out[name]
+
+    # -- public interface -----------------------------------------------------------------------
+
+    def set_point(self, state):
+        """Store the unlimited state (copied) and solve its bound aux."""
+        for name in self.bounds:
+            _copy(self.q[name], state[name])
+            self._solve_aux(name, 'value')
+
+    def apply(self, state):
+        """Replace every limited density of state by Lambda(q), with q the current values; returns state."""
+        self.set_point(state)
+        for name in self.bounds:
+            _copy(state[name], self._project(name, 'value', lambda name=name: self._limited(name)))
+        return state
+
+    def tangent(self, direction):
+        """Replace every limited density of direction (a dict of Functions) by Lambda'(q)[direction].
+
+        q is the state of the last set_point (or apply). Returns direction.
+        """
+        for name in self.bounds:
+            _copy(self.d1[name], direction[name])
+            self._solve_aux(name, 'd1')
+            out = self._project(name, 'first', lambda name=name: self._first(name, self.d1[name], 'd1'))
+            _copy(direction[name], out)
+        return direction
+
+    def second(self, d1, d2, second):
+        """Replace every limited density of second by Lambda''(q)[d1, d2] + Lambda'(q)[second].
+
+        d1, d2 are the unlimited first derivatives of the projected state (dicts of Functions) and
+        second its unlimited second derivative, overwritten with the limited one. q is the state of
+        the last set_point. Returns second.
+        """
+        for name in self.bounds:
+            _copy(self.d1[name], d1[name])
+            _copy(self.d2[name], d2[name])
+            _copy(self.s[name], second[name])
+            for key in ('d1', 'd2', 's', 'd12'):
+                self._solve_aux(name, key)
+            _copy(second[name], self._project(name, 'second', lambda name=name: self._second(name)))
+        return second
 
 
 def check_positivity_limiter_entry(parameters):

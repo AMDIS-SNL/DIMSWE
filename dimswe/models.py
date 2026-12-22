@@ -187,6 +187,16 @@ class Model():
             if hasattr(term, 'set_timestep'):
                 term.set_timestep(dt)
 
+    @property
+    def initial_state_limiter(self):
+        """The positivity limiter applied to the projected initial state, or None.
+
+        A dimswe.positivity_limiter.InitialStateLimiter when the dynamics limit densities with
+        positivity_limiter.initial_condition (the default). initialize applies it, and
+        ParametricInitialCondition applies it with its derivatives, so both give the same state.
+        """
+        return getattr(self.dynamics, 'initial_state_limiter', None)
+
     def get_cfl_spacing(self, cell_spacing):
         """The length scale of dt_type: cfl, from the smallest cell spacing of the mesh.
 

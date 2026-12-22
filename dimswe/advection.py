@@ -41,7 +41,7 @@ from .advection_config import AdvectionConfig, mesh_dimension
 from .dg_forms import BoundaryTrace, UpwindSwitch
 from .dynamics import Dynamics
 from .models import Model
-from .positivity_limiter import (LimiterConfig, PositivityLimiter, check_positivity_limiter_entry,
+from .positivity_limiter import (InitialStateLimiter, LimiterConfig, PositivityLimiter, check_positivity_limiter_entry,
                                  check_ssp_integrators, density_degree, make_bound)
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 from .variables import FormVariable, VariablesBase
@@ -184,10 +184,18 @@ class AdvectionDynamics(Dynamics):
         self.limiter = LimiterConfig.from_parameters(disc)
         self.limited = self.limiter.resolve_densities(quantities.density_names)
         check_ssp_integrators(parameters, ['model'], self.limited)
+        # one setup line, so that the default-on limiter is visible in every run
+        logger.output('positivity limiter: ' + (', '.join(self.limited) + ' (bound ' + self.limiter.bound + ')'
+                                                if self.limited else 'off'), 1)
         self.limited_switch = (UpwindSwitch(1.0, 'llf', self.switch.width) if self.limiter.flux == 'llf'
                                else UpwindSwitch(1.0, 'sign'))
         self.bounds = {name: make_bound(spaces, density_degree(quantities.get_variable(name).space(spaces)), name,
                                         self.limiter) for name in self.limited}
+        # the limiter applied once to the projected initial state (initialize, and the ic-params map)
+        self.initial_state_limiter = None
+        if self.limited and self.limiter.initial_condition:
+            self.initial_state_limiter = InitialStateLimiter(
+                self.bounds, {name: quantities.get_variable(name).space(spaces) for name in self.limited}, spaces.dx)
         self.forcing_terms = self._make_forcing_terms(parameters, spaces, quantities)
         # no trainable parameters: no coefficients and no network weights (sets coeffspacelist,
         # coefflist, network_weights, ... as the other dynamics do, so the parameter-vector API of
@@ -376,7 +384,9 @@ class AdvectionDynamics(Dynamics):
         """Put the initial values into the state and project the velocity at t0.
 
         In the aux mode the projected velocity is also written into the aux sub-Function 'u' of
-        x, if present (the initial guess, and the value written at output step 0).
+        x, if present (the initial guess, and the value written at output step 0). With limited
+        densities and positivity_limiter.initial_condition (the default), the limiter is applied
+        to them once after the projection (InitialStateLimiter).
 
         Args:
             x: dict name -> state (and aux) sub-Function.
@@ -384,6 +394,8 @@ class AdvectionDynamics(Dynamics):
         """
         from .harmonic_forms import l2_project
         self.vars.initialize(varexpr, x)
+        if self.initial_state_limiter is not None:
+            self.initial_state_limiter.apply(x)
         # the model's measure, as for the aux solve and project_velocity
         l2_project(varexpr[VELOCITY_NAME], self.velocity, self.dx)
         if self.velocity_aux and VELOCITY_NAME in x:

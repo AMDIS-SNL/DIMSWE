@@ -126,15 +126,13 @@ def test_ufl_derivatives_taylor(values):
 
 
 def test_config_defaults_and_resolution():
-    """Defaults: bernstein, width 1e-6, exponent from M; 'auto', explicit lists and the dimensional path.
-
-    The default densities stay off (DEFAULT_DENSITIES) until the cfg migration of plan Phase 5 makes
-    them 'auto'.
-    """
+    """Defaults: on ('auto'), bernstein, width 1e-6, exponent from M, initial state limited; explicit
+    lists and the dimensional path."""
     config = LimiterConfig.from_parameters({})
-    assert config.densities == list(DEFAULT_DENSITIES) and config.bound == 'bernstein' and config.kind == 'smooth'
-    assert config.flux == 'llf' and config.active_flux == 'smooth'
-    assert config.resolve_densities(['h', 'S', 'Qc']) == ([] if not DEFAULT_DENSITIES else ['h', 'S', 'Qc'])
+    assert DEFAULT_DENSITIES == 'auto'
+    assert config.densities == 'auto' and config.bound == 'bernstein' and config.kind == 'smooth'
+    assert config.flux == 'llf' and config.active_flux == 'smooth' and config.initial_condition is True
+    assert config.resolve_densities(['h', 'S', 'Qc']) == ['h', 'S', 'Qc']
     assert config.exponent_for_size(4) == 15 and config.width_for('h') == DEFAULT_WIDTH
     auto = LimiterConfig.from_parameters({'positivity_limiter': {'densities': 'auto'}})
     assert auto.resolve_densities(['h', 'S', 'Qc']) == ['h', 'S', 'Qc']
@@ -156,7 +154,7 @@ def test_config_defaults_and_resolution():
     {'bound': 'minmod'}, {'width': 0.0}, {'width': {'Qc': -1.0}}, {'exponent': 1}, {'exponent': 65},
     {'bound_slack': 0.0}, {'kind': 'hard'}, {'flux': 'tanh'}, {'active_flux': 'llf'},
     {'extra_points': ['volume']}, {'densities': 'all'}, {'unknown_key': 1},
-    {'kind': 'exact', 'bound': 'zhang-shu'},
+    {'kind': 'exact', 'bound': 'zhang-shu'}, {'initial_condition': 'yes'}, {'initial_condition': 1},
 ], ids=str)
 def test_config_validation(section):
     """Invalid settings raise ValueError naming the key."""

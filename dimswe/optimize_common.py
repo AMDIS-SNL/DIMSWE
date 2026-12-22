@@ -594,6 +594,11 @@ class ParametricInitialCondition():
     Only the prognostic x variables are differentiated. Quantities that are interpolated once at
     model initialization (coriolis, bottom topography) are held fixed.
 
+    Positivity limiter: when the model limits its initial state (model.initial_state_limiter), the
+    projected densities are mapped through the limiter as in Model.initialize, x0 = Lambda(P e(p)).
+    The map is then nonlinear: the tangents are Lambda'[P de/dp_j] and the second tangents
+    Lambda''[P de/dp_j, P de/dp_k] + Lambda'[P d^2e/dp_j dp_k], all at the projected state P e(p).
+
     Point cache: the initial state, the
     tangents and the second tangents depend only on the parameter values, not on the HVP
     direction or the model trajectory. With cache=True (the default) they are kept for the most
@@ -679,6 +684,10 @@ class ParametricInitialCondition():
         # same dict as the RK stage solves use; a different space gives a different entry)
         self._projectors = {}
         self._mass_solvers = model.__dict__.setdefault('_shared_mass_solvers', {})
+        # the limiter of the initial state (None without one), and the unlimited projected tangents
+        # P de/dp_j it needs for the second tangents ({var: Function} per parameter)
+        self.limiter = model.initial_state_limiter
+        self._unlimited_tangents = None
 
     def clear_cache(self):
         """Drop the cached initial state, tangents and second tangents (they are recomputed on use)."""
@@ -760,6 +769,9 @@ class ParametricInitialCondition():
         self.x0.assign(0)
         for var, expr in self.exprs.items():
             self._project(('x0', var), self.x0_sub[var], expr)
+        if self.limiter is not None:
+            # also stores the projected (unlimited) state for the tangents
+            self.limiter.apply(self.x0_sub)
         self._apply_walls(self.x0)
         return create_flattened_numpy_arr_from_mixed_function(self.x0).copy()
 
@@ -783,13 +795,29 @@ class ParametricInitialCondition():
         return [tangent.copy() for tangent in self._cached('tangents', self._project_tangents)]
 
     def _project_tangents(self):
-        """Project the tangent expressions d(expr)/dp_j at the current parameter values."""
+        """Project the tangent expressions d(expr)/dp_j at the current parameter values.
+
+        With a limiter, each projected tangent t_j is kept (for the second tangents) and replaced by
+        Lambda'[t_j] at the projected state, which _project_x0 stores in the limiter.
+        """
+        from firedrake import Function
+        if self.limiter is not None:
+            # the limiter must hold the projected state of this point
+            self._project_x0()
+            self._unlimited_tangents = []
         tangent_arrs = []
         for j, ((tangent, tangent_sub, _), dexprs) in enumerate(zip(self.tangent_vars, self.tangent_exprs)):
             tangent.assign(0)
             for var, dexpr in dexprs.items():
                 if dexpr is not None:
                     self._project(('tangent', j, var), tangent_sub[var], dexpr)
+            if self.limiter is not None:
+                unlimited = {}
+                for var in self.limiter.bounds:
+                    unlimited[var] = Function(self.limiter.spaces[var])
+                    unlimited[var].dat.data[:] = tangent_sub[var].dat.data_ro
+                self._unlimited_tangents.append(unlimited)
+                self.limiter.tangent(tangent_sub)
             self._apply_walls(tangent)
             tangent_arrs.append(create_flattened_numpy_arr_from_mixed_function(tangent).copy())
         return tangent_arrs
@@ -860,18 +888,28 @@ class ParametricInitialCondition():
         """Project the second-derivative expressions d^2(expr)/dp_j dp_k at the current parameter values."""
         if self._second_tangent_exprs is None:
             self._build_second_tangent_exprs()
+        limiter = self.limiter
+        if limiter is not None:
+            # sets the limiter's projected state and the unlimited tangents of this point
+            self._project_tangents()
         nparams = len(self.param_names)
         second, second_sub, _ = self._second_tangent_var
         result = [[None] * nparams for _ in range(nparams)]
         for j in range(nparams):
             for k in range(j, nparams):
                 exprs = self._second_tangent_exprs[j][k]
-                if all(d2expr is None for d2expr in exprs.values()):
+                # the limiter's curvature term is nonzero when both tangents of a limited density are
+                limited_curvature = limiter is not None and any(
+                    self.tangent_exprs[j].get(var) is not None and self.tangent_exprs[k].get(var) is not None
+                    for var in limiter.bounds)
+                if all(d2expr is None for d2expr in exprs.values()) and not limited_curvature:
                     continue
                 second.assign(0)
                 for var, d2expr in exprs.items():
                     if d2expr is not None:
                         self._project(('second', j, k, var), second_sub[var], d2expr)
+                if limiter is not None:
+                    limiter.second(self._unlimited_tangents[j], self._unlimited_tangents[k], second_sub)
                 self._apply_walls(second)
                 arr = create_flattened_numpy_arr_from_mixed_function(second).copy()
                 result[j][k] = arr
