@@ -10,6 +10,7 @@ These classes are passed as ``metric_brackets`` to ``MetriplecticDynamics``.
 """
 from .parameters import overall_solver_parameters
 from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
+from .nondimensional import is_nondimensional
 from .operators import BracketBase, ForcingBase
 
 class ThermodynamicallyCompatibleViscousRegularization_Base(BracketBase):
@@ -74,7 +75,9 @@ THREEWAYMETRIC_COEFFS = ('k_cv', 'k_rv', 'k_r', 'q_p')
 _TWM_SCALES = {'k_cv': 1.0 / 600.0, 'k_rv': 1.0 / 3600.0, 'k_r': 2.5e-6, 'q_p': 1e-4}
 #: defaults of the block's keys that have a unit, in the units of dimswe.nondimensional (the double vortex's rates and
 #: thresholds, rounded): they replace the dimensional defaults of ThreeWayMetricConfig in a nondimensional run
-NONDIMENSIONAL_DEFAULTS = {'k_r': 0.15, 'q_p': 0.05, 'switch_scale': 5e-5}
+NONDIMENSIONAL_DEFAULTS = {'k_cv': 100.0, 'k_r': 0.15, 'q_p': 0.05, 'switch_scale': 5e-5}
+#: _TWM_SCALES in the units of dimswe.nondimensional
+_NONDIMENSIONAL_TWM_SCALES = {'k_cv': 100.0, 'k_rv': 16.0, 'k_r': 0.15, 'q_p': 0.05}
 #: largest k dt (relaxation rate times substep) of the explicit methods: min(real-axis limit, linear
 #: positivity limit), Phase 0 results (plans/metriplectic-moist-tswe-phase0-results.md)
 STIFFNESS_LIMITS = {'Euler': 1.0, 'SSPRK33': 1.6, 'RK4': 2.78, 'SSPRK63': 7.2, 'SSPRK104': 9.38}
@@ -165,7 +168,6 @@ def parse_threewaymetric_config(parameters):
     Raises:
         ValueError: unknown keys, negative rates, a bad switch, unknown coefficients, a bad mobility network.
     """
-    from .nondimensional import is_nondimensional
     from .thermodynamics import SWITCHES
     block = dict(parameters.get(THREEWAYMETRIC) or {})
     if is_nondimensional(parameters):
@@ -284,6 +286,7 @@ class ThreeWayMetricBracket(BracketBase):
         self.k_cv, self.k_rv, self.k_r, self.q_p = config.k_cv, config.k_rv, config.k_r, config.q_p
         self.coeff_names = tuple(config.coeffs or THREEWAYMETRIC_COEFFS) if config.treat_as_coeffs else ()
         self.treat_as_coeffs = bool(self.coeff_names)
+        self.coeff_scale = _NONDIMENSIONAL_TWM_SCALES if is_nondimensional(parameters) else _TWM_SCALES
         if initcond is not None:
             self.time_step_ratio = stiffness_check(parameters, config, thermodynamics.entropy,
                                                    float(initcond.H0), float(initcond.g))
@@ -401,8 +404,8 @@ class ThreeWayMetricBracket(BracketBase):
         return np.zeros(n), np.full(n, np.inf)
 
     def get_coeff_scaling_factors(self):
-        """Typical sizes of the coefficients."""
-        return np.array([_TWM_SCALES[name] for name in self.coeff_names])
+        """Typical sizes of the coefficients, in the units of the run."""
+        return np.array([self.coeff_scale[name] for name in self.coeff_names])
 
     def _coefficient(self, name, coeff):
         """A coefficient: its Function when optimizable, else the block's value."""

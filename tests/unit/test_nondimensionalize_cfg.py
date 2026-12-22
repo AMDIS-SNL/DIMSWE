@@ -70,6 +70,8 @@ def test_unit_defaults_are_written_out():
     parameters['spatial-discretization'].pop('upwind_width', None)
     converted, _ = convert_parameters(parameters)
     assert {'k_r', 'q_p', 'switch_scale'} <= set(converted['threewaymetric'])
+    parameters['threewaymetric'] = {}
+    assert convert_parameters(parameters)[0]['threewaymetric']['k_cv'] == pytest.approx(97.17, rel=1e-3)
     assert 'upwind_width' in converted['spatial-discretization']
     assert 'k_rv' not in converted['threewaymetric']
 

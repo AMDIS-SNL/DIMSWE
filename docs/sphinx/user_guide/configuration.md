@@ -81,8 +81,12 @@ three is an error. `Bu: .inf` is a flow without rotation, which needs `Fr`.
 - The dimensional keys `q0`, `H0`, `f0`, `u0`, `U_rms` and `Lx` raise an error that names the replacement.
 - For `galewsky`, `Ly`, `jet_width` and the bump widths are fractions of $L$, and `perturbation_height` is a fraction of $H_0$.
 - `beta` is in units of $c/L^2$, and `thermodynamics.L` is $L_v q_0/(gH_0)$.
-- The defaults of `upwind_width` ($10^{-4}$) and of the `threewaymetric` keys `k_r` (0.15), `q_p` (0.05) and `switch_scale`
-  ($5\cdot10^{-5}$) are those of this form.
+- The defaults of `upwind_width` ($10^{-4}$) and of the `threewaymetric` keys `k_cv` (100), `k_r` (0.15), `q_p` (0.05) and
+  `switch_scale` ($5\cdot10^{-5}$) are those of this form. As optimization targets, `k_cv`, `k_rv`, `k_r` and `q_p` have the scales
+  100, 16, 0.15 and 0.05.
+- Weights of the learned components carry over between the forms, because their networks take features scaled by $H_0$, $g$ and
+  $q_0$. The exception is the learned entropy-form energy with `model.entropy: idealgas`: its entropy $c\ln\theta$ shifts by a
+  constant when the unit of $\theta$ changes.
 - As `ic-params`, `Ro` or `Fr` can be optimized at a fixed `Bu`. `Bu`, the pair (`Ro`, `Fr`) and the flow length set the Coriolis
   parameter, which is fixed when the model is built, so they raise.
 
