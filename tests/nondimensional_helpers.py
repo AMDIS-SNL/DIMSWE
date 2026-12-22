@@ -51,45 +51,60 @@ def fill_moist_state(model, sub):
             sub[name].interpolate(value)
 
 
-def run_steps(parameters, num_steps, moist_state=False):
-    """Build the model of parameters, take num_steps steps with direct solves, and sample the state.
+def sample_state(setup):
+    """Point values of the state of a ``build_model`` setup.
 
     Returns:
-        (samples, coordinates): the values of every state variable at the nodes of a DG space (physical
-        point values, whatever the variable's own space and Piola map), with the total energy under
-        ``'energy'``; and the coordinates of the mesh.
+        dict of arrays: every state variable at the nodes of a DG space (physical point values, whatever
+        the variable's own space and Piola map), the total energy under ``'energy'`` and the mesh
+        coordinates under ``'mesh'``.
     """
     from firedrake import Function, FunctionSpace, VectorFunctionSpace, assemble
-    setup = build_model(parameters=parameters)
     model = setup.model
-    if moist_state:
-        fill_moist_state(model, setup.x0_sub)
-    for _ in range(num_steps):
-        setup.timestepper.take_forward_step(setup.x0, setup.x0_sub, setup.x0, setup.t0, setup.dt)
-        setup.t0.assign(setup.t0 + setup.dt)
-    samples = {}
-    order = model.spaces.order
+    samples = {'mesh': model.mesh.coordinates.dat.data_ro.copy()}
     for name in model.get_x_var_list():
         field = setup.x0_sub[name]
         make_space = VectorFunctionSpace if len(field.ufl_shape) == 1 else FunctionSpace
-        samples[name] = Function(make_space(model.mesh, 'DG', order)).interpolate(field).dat.data_ro.copy()
+        space = make_space(model.mesh, 'DG', model.spaces.order)
+        samples[name] = Function(space).interpolate(field).dat.data_ro.copy()
     energy = model.dynamics.hamiltonian.total_energy_form(setup.x0_sub, setup.coeff_sub, model.spaces.dx)
     samples['energy'] = np.array([float(assemble(energy))])
-    return samples, model.mesh.coordinates.dat.data_ro.copy()
+    return samples
+
+
+def run_steps(parameters, num_steps, moist_state=False):
+    """Build the model of parameters and take num_steps steps with direct solves.
+
+    Args:
+        parameters: the cfg dict.
+        num_steps: number of time steps.
+        moist_state: start from ``fill_moist_state`` instead of the initial condition's own fields.
+
+    Returns:
+        (start, end): ``sample_state`` before and after the steps.
+    """
+    setup = build_model(parameters=parameters)
+    if moist_state:
+        fill_moist_state(setup.model, setup.x0_sub)
+    start = sample_state(setup)
+    for _ in range(num_steps):
+        setup.timestepper.take_forward_step(setup.x0, setup.x0_sub, setup.x0, setup.t0, setup.dt)
+        setup.t0.assign(setup.t0 + setup.dt)
+    return start, sample_state(setup)
 
 
 def relative_differences(dimensional, nondimensional, units):
     """Per variable, max |dimensional / unit - nondimensional| / max |nondimensional| (inf if not finite).
 
     Args:
-        dimensional, nondimensional: the results of ``run_steps``.
+        dimensional, nondimensional: ``sample_state`` of the two runs at the same step.
         units: Units of the dimensional run.
 
     Returns:
-        dict of floats, with the mesh coordinates under ``'mesh'``.
+        dict of floats, by variable (with ``'energy'`` and ``'mesh'``).
     """
-    (old, old_mesh), (new, new_mesh) = dimensional, nondimensional
-    assert set(old) == set(new)
+    assert set(dimensional) == set(nondimensional)
+    unit_of = {'mesh': units.length, 'energy': units.depth * units.velocity ** 2 * units.length ** 2}
 
     def difference(a, b):
         """Relative maximum difference; a run that blew up differs."""
@@ -99,8 +114,5 @@ def relative_differences(dimensional, nondimensional, units):
         error = float(np.max(np.abs(a - b)))
         return error / scale if scale > 0 else error
 
-    result = {'mesh': difference(old_mesh / units.length, new_mesh)}
-    for name in old:
-        unit = units.depth * units.velocity ** 2 * units.length ** 2 if name == 'energy' else units.state(name)
-        result[name] = difference(old[name] / unit, new[name])
-    return result
+    return {name: difference(values / (unit_of[name] if name in unit_of else units.state(name)), nondimensional[name])
+            for name, values in dimensional.items()}

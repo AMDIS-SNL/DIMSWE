@@ -8,8 +8,6 @@ the comparison would notice a value that was not converted.
 
 These tests go when the dimensional models are removed (phase 6 of the plan).
 """
-import warnings
-
 import pytest
 
 from dimswe.logger import EmptyLogger
@@ -20,8 +18,9 @@ from workflows.common import dump_yaml, get_by_dotted_path, load_yaml, set_by_do
 from workflows.nondimensionalize_cfg import convert_parameters
 from workflows.nondimensionalize_cfg import main as convert_main
 
-# largest accepted relative difference, and how far above it a wrong value must stand out
-TOLERANCE = 1e-9
+# Largest accepted relative difference. Phase 0 measured at most 2e-13 (the cloud water), and 2e-14 or
+# less for the other fields. A wrong value must exceed 100 times the tolerance.
+TOLERANCE = 1e-11
 NUM_STEPS = 2
 
 # name: (cfg, thermo_variable, moist state with every phase change active)
@@ -64,14 +63,9 @@ def test_nondimensional_run_equals_the_dimensional_one(case, nondimensional_doub
     parameters, moist_state = case_parameters(case)
     converted, units = convert_parameters(parameters)
     nondimensional_double_vortex(units)
-    start = relative_differences(run_steps(parameters, 0, moist_state), run_steps(converted, 0, moist_state), units)
-    end = relative_differences(run_steps(parameters, NUM_STEPS, moist_state),
-                               run_steps(converted, NUM_STEPS, moist_state), units)
-    # the measured level sets TOLERANCE (phase 0); shown in pytest's warnings summary
-    warnings.warn('nondimensional comparison ' + case + ': start ' + repr(start) + ', end ' + repr(end), stacklevel=1)
-    assert start['mesh'] < 1e-14
-    assert max(start.values()) < TOLERANCE, start
-    assert max(end.values()) < TOLERANCE, end
+    for old, new in zip(run_steps(parameters, NUM_STEPS, moist_state), run_steps(converted, NUM_STEPS, moist_state)):
+        differences = relative_differences(old, new, units)
+        assert max(differences.values()) < TOLERANCE, differences
 
 
 @pytest.mark.slow
@@ -91,8 +85,8 @@ def test_comparison_notices_a_wrong_value(case, path, factor, nondimensional_dou
     converted, units = convert_parameters(parameters)
     nondimensional_double_vortex(units)
     set_by_dotted_path(converted, path, factor * get_by_dotted_path(converted, path))
-    differences = relative_differences(run_steps(parameters, NUM_STEPS, moist_state),
-                                       run_steps(converted, NUM_STEPS, moist_state), units)
+    differences = relative_differences(run_steps(parameters, NUM_STEPS, moist_state)[1],
+                                       run_steps(converted, NUM_STEPS, moist_state)[1], units)
     assert max(differences.values()) > 100.0 * TOLERANCE, differences
 
 
