@@ -8,9 +8,8 @@ from copy import deepcopy
 
 import pytest
 
-from dimswe.output_units import write_time_step
-from workflows.common import dump_yaml, load_run_directory, with_time_step_taken
 from tests.unit.test_truth_checks import moist_truth, truth_runs, write_spec
+from workflows.common import TIME_STEP_GROUP, dump_yaml, load_run_directory, with_time_step_taken
 from workflows.optimize_params import plan_jobs
 
 h5py = pytest.importorskip("h5py")
@@ -23,8 +22,19 @@ def checkpoint(directory, dt=None):
     path = directory / "sim.h5"
     with h5py.File(path, "w") as handle:
         if dt is not None:
-            write_time_step(handle, dt)
+            handle.create_group(TIME_STEP_GROUP).attrs["dt"] = dt
     return path
+
+
+def test_the_step_is_read_where_the_model_writes_it(tmp_path):
+    """The workflows read the checkpoint without importing dimswe, which needs Firedrake."""
+    pytest.importorskip("firedrake")
+    from dimswe.output_units import write_time_step
+
+    path = tmp_path / "sim.h5"
+    with h5py.File(path, "w") as handle:
+        write_time_step(handle, 161.8)
+    assert with_time_step_taken(moist_truth(timestepping=CFL), path)["timestepping"]["dt"] == 161.8
 
 
 def test_a_cfl_run_is_loaded_with_the_step_it_took(tmp_path):

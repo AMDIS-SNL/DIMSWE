@@ -417,6 +417,12 @@ def root_print(message: str) -> None:
         print(message, flush=True)
 
 
+# HDF5 group of a checkpoint whose attribute dt is the time step the run took. Mirrors
+# dimswe.output_units.TIME_STEP_GROUP: importing dimswe needs Firedrake, which dry runs do without
+# (tests/unit/test_truth_time_step.py compares the two).
+TIME_STEP_GROUP = "timestepping"
+
+
 def with_time_step_taken(parameters: dict[str, Any], checkpoint: str | Path) -> dict[str, Any]:
     """Return a run's cfg with the time step that the run took, as ``dt_type: direct``.
 
@@ -437,10 +443,8 @@ def with_time_step_taken(parameters: dict[str, Any], checkpoint: str | Path) -> 
         return parameters
     import h5py
 
-    from dimswe.output_units import read_time_step
-
     with h5py.File(checkpoint, "r") as handle:
-        dt = read_time_step(handle)
+        dt = float(handle[TIME_STEP_GROUP].attrs["dt"]) if TIME_STEP_GROUP in handle else None
     if dt is None:
         raise ValueError(f"{checkpoint} was run with timestepping.dt_type: cfl, but does not contain the time step it took. "
                          "Run it again, or set dt_type: direct and dt to the step in the run's log in its run.cfg")
