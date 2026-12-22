@@ -147,3 +147,40 @@ def test_diffusive_time_step_takes_the_fastest_process():
                                                    ({'timestepping': {'method': 'LieSplit', 'termlist': []}}, 2, 0.1)])
 def test_unknown_cases_are_not_checked(parameters, order, dt):
     assert diffusive_time_step(parameters, parse(nu=1e-3), 'cf', order, 0.1, dt) is None
+
+
+# ------------------------------------------------------------------------- numbers relative to other parameters
+@pytest.mark.parametrize('relative, message', [({'Pr': 1}, 'Pr cannot give kappa'), ({'Sc': 2}, 'Sc cannot give D_v'),
+                                               ({'Pr': 1, 'Sc': 2}, 'Pr and Sc cannot give kappa and D_v')])
+def test_an_optimized_viscosity_excludes_numbers_relative_to_it(relative, message):
+    """Training would keep kappa and D_v, but the cfg with the optimal nu would derive new ones."""
+    for coeffs in (['nu'], []):  # listed, or selected because it is nonzero
+        with pytest.raises(ValueError, match=message):
+            parse(nu=1e-4, treat_as_coeffs=True, coeffs=coeffs, **relative)
+    # without an optimized nu they are fine, and so are the values the message gives
+    assert parse(nu=1e-4, **relative).values['nu'] == 1e-4
+    values = parse(nu=1e-4, **relative).values
+    assert parse(nu=1e-4, kappa=values['kappa'], D_v=values['D_v'], treat_as_coeffs=True, coeffs=['nu']).values == values
+
+
+def test_the_viscosity_of_a_reynolds_number_follows_the_flow():
+    other = FlowNumbers(Bu=13.8, Ro=1.68, Fr=0.452, flow_length=0.075)
+    config = parse(Re=50)
+    assert config.flow_viscosity(FLOW) == config.values['nu'] and config.flow_viscosity(other) == pytest.approx(2 * config.values['nu'])
+    assert parse(nu=1e-4).flow_viscosity(other) is None
+
+
+@pytest.mark.parametrize('block, message', [
+    ({'networks': True}, 'networks must be a mapping'), ({'networks': ['transport']}, 'networks must be a mapping'),
+    ({'nu': True}, 'nu must be a number'), ({'D_c': True}, 'D_c must be a number'), ({'penalty': True}, 'penalty must be a number'),
+    ({'treat_as_coeffs': True, 'coeffs': 'nu', 'nu': 1e-4}, 'coeffs must be a list'),
+    ({'treat_as_coeffs': True, 'coeffs': True, 'nu': 1e-4}, 'coeffs must be a list'),
+])
+def test_values_of_the_wrong_type_are_config_errors(block, message):
+    with pytest.raises(ValueError, match=message):
+        parse(**block)
+
+
+def test_a_block_that_is_not_a_mapping_is_a_config_error():
+    with pytest.raises(ValueError, match='must be a mapping'):
+        parse_thermoviscous_config({'nondimensional': True, 'thermoviscousmetric': ['nu']}, FLOW)

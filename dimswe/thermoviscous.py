@@ -60,6 +60,7 @@ class ThermoviscousConfig:
         coupling_scale: ``q_s`` of the factors ``q/(q + q_s)`` that switch couplings off with the water they act on.
         penalty: ``C >= 1`` of the interior-penalty form.
         coeffs: the optimizable coefficients, in parameter order (empty: none).
+        reynolds: ``Re`` when it gives the viscosity, else None. Then ``ν = Fr ℓ*/Re`` depends on the initial condition.
     """
 
     values: dict
@@ -67,6 +68,11 @@ class ThermoviscousConfig:
     coupling_scale: float = 0.01
     penalty: float = 1.0
     coeffs: tuple = ()
+    reynolds: float | None = None
+
+    def flow_viscosity(self, flow):
+        """The viscosity that ``Re`` gives for a flow (FlowNumbers; ``Fr`` may be symbolic), or None without ``Re``."""
+        return None if self.reynolds is None else flow.Fr * flow.flow_length / self.reynolds
 
     def active(self, name):
         """True when a coefficient takes part in the forms: it is nonzero or optimizable."""
@@ -91,6 +97,8 @@ def _number(block, key, default, where=THERMOVISCOUSMETRIC):
     if value is None:
         return default
     try:
+        if isinstance(value, bool):  # float(True) is 1
+            raise TypeError
         value = float(value)
     except (TypeError, ValueError):
         raise ValueError(where + '.' + key + ' must be a number, got ' + repr(value)) from None
@@ -120,7 +128,10 @@ def _coupling_values(block, key, prefix, allowed, inert=()):
 
 def _select_coeffs(block, values, bulk_tied):
     """The optimizable coefficients: the block's ``coeffs``, or the nonzero ones when it is empty."""
-    requested = tuple(block.get('coeffs') or ())
+    requested = block.get('coeffs') or ()
+    if not isinstance(requested, (list, tuple)):
+        raise ValueError(THERMOVISCOUSMETRIC + '.coeffs must be a list of coefficient names, got ' + repr(requested))
+    requested = tuple(requested)
     treat_as_coeffs = block.get('treat_as_coeffs', False)
     if not isinstance(treat_as_coeffs, bool):
         raise ValueError(THERMOVISCOUSMETRIC + '.treat_as_coeffs must be true or false, got ' + repr(treat_as_coeffs))
@@ -148,16 +159,21 @@ def parse_thermoviscous_config(parameters, flow):
         ThermoviscousConfig.
 
     Raises:
-        ValueError: a dimensional run, unknown or inert entries, values out of range, a coefficient given twice, or a
-            coupling whose channel is switched off.
+        ValueError: a dimensional run, unknown or inert entries, values out of range, a coefficient given twice, a
+            coupling whose channel is switched off, or an optimized ``nu`` with ``Pr`` or ``Sc`` (relative to it).
     """
     if not is_nondimensional(parameters):
         raise ValueError(THERMOVISCOUSMETRIC + ' runs only in nondimensional models (nondimensional: true)')
-    block = dict(parameters.get(THERMOVISCOUSMETRIC) or {})
+    block = parameters.get(THERMOVISCOUSMETRIC) or {}
+    if not isinstance(block, dict):
+        raise ValueError(THERMOVISCOUSMETRIC + ' must be a mapping, got ' + repr(block))
     unknown = sorted(set(block) - set(_BLOCK_KEYS))
     if unknown:
         raise ValueError('unknown ' + THERMOVISCOUSMETRIC + ' keys ' + str(unknown) + '; allowed: ' + str(list(_BLOCK_KEYS)))
-    if any((block.get('networks') or {}).values()):
+    networks = block.get('networks') or {}
+    if not isinstance(networks, dict):
+        raise ValueError(THERMOVISCOUSMETRIC + '.networks must be a mapping, got ' + repr(networks))
+    if any(networks.values()):
         raise ValueError(THERMOVISCOUSMETRIC + '.networks is not implemented yet (Phase 5 of plans/thermoviscous-metric-plan.md)')
 
     values = read_transport_numbers(block, flow, THERMOVISCOUSMETRIC)
@@ -182,7 +198,15 @@ def parse_thermoviscous_config(parameters, flow):
     coeffs = _select_coeffs(block, values, bulk_tied)
     if 'lam' in coeffs:
         bulk_tied = False  # optimized on its own, starting from 2 ν unless given
-    config = ThermoviscousConfig(values, bulk_tied, coupling_scale, penalty, coeffs)
+    relative = [number for number in ('Pr', 'Sc') if block.get(number) is not None]
+    if 'nu' in coeffs and relative:
+        # κ and D_v keep their values while ν is optimized, but a cfg with the optimal ν would derive new ones from it
+        raise ValueError(THERMOVISCOUSMETRIC + ': nu is optimized, so ' + ' and '.join(relative) + ' cannot give '
+                         + ' and '.join(TRANSPORT_NUMBERS[number] for number in relative) + ' relative to it; give '
+                         + ' and '.join(TRANSPORT_NUMBERS[number] + ' = ' + format(values[TRANSPORT_NUMBERS[number]], '.6g')
+                                        for number in relative) + ' instead')
+    config = ThermoviscousConfig(values, bulk_tied, coupling_scale, penalty, coeffs,
+                                 None if block.get('Re') is None else float(block['Re']))
     for name, carrier in _CARRIER.items():
         if config.active(name) and not config.active(carrier):
             raise ValueError(THERMOVISCOUSMETRIC + ': ' + name + ' has no effect while ' + carrier + ' = 0, because it acts '

@@ -32,3 +32,18 @@ def test_run_with_both_metric_brackets(tmp_path):
     assert np.min(parts[1:]) > 0 and np.min(parts) >= 0
     assert np.ptp(statistics['total_water']) < 1e-12 * statistics['total_water'][0]
     assert np.all(np.diff(statistics['total_entropy']) > 0)
+
+
+@pytest.mark.parametrize('block', [{'D_c': 1e-3}, {}])
+def test_run_without_an_entropy_producing_process(block, tmp_path):
+    """Only cloud diffusion, or an empty block: run_model finishes, with zero production in the statistics."""
+    parameters = get_parameters('tests/mtswe-lp-thermoviscous.cfg')
+    parameters['mesh'].update(nx=4, ny=4)
+    parameters['model'].update(metric_bracket='thermoviscousmetric', forcing_terms=[])
+    parameters['spatial-discretization']['positivity_limiter'] = {'densities': []}
+    parameters['thermoviscousmetric'] = block
+    parameters['output'].update(outfile_name=str(tmp_path / 'sim'))
+    parameters['timestepping'].update(termlist=[['thermoviscousmetric']], timestepper_list=['SSPRK33'], subcycle_list=[1])
+    statistics = run_model(parameters).get_statistics()
+    assert np.all(np.asarray(statistics['entropy_production']) == 0)
+    assert np.all(np.isfinite(np.asarray(statistics['total_energy'])))

@@ -369,6 +369,8 @@ def read_transport_numbers(section, flow, name='thermoviscousmetric'):
         if value is None:
             continue
         try:
+            if isinstance(value, bool):  # float(True) is 1
+                raise TypeError
             value = float(value)
         except (TypeError, ValueError):
             raise ValueError(name + '.' + key + ' must be a number, got ' + repr(value)) from None

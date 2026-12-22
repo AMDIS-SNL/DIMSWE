@@ -11,6 +11,8 @@ base class, and two concrete subclasses:
 ``get_forcing_terms`` assembles the list of ``ForcingBase`` objects requested in
 ``model.forcing_terms``.
 """
+import math
+
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
 from .hamiltonians import ThermalShallowWaterEntropy_Hamiltonian_CF, ThermalShallowWaterEntropy_Hamiltonian_LP
 from .moist_thermodynamics import ModelThermodynamics, thermo_variable_name
@@ -208,14 +210,17 @@ class Model():
         Args:
             dt: the time step (a positive float).
         """
-        for term in list(getattr(self.dynamics, 'metric_brackets', [])) + list(getattr(self.dynamics, 'forcing_terms', [])):
+        for term in self._terms():
             if hasattr(term, 'set_timestep'):
                 term.set_timestep(dt)
 
+    def _terms(self):
+        """The metric brackets and the forcing terms of the dynamics."""
+        return list(getattr(self.dynamics, 'metric_brackets', [])) + list(getattr(self.dynamics, 'forcing_terms', []))
+
     def term_reports(self):
         """Lines the model's metric brackets and forcing terms give for the setup log (``setup_report``)."""
-        terms = list(getattr(self.dynamics, 'metric_brackets', [])) + list(getattr(self.dynamics, 'forcing_terms', []))
-        return [line for term in terms if hasattr(term, 'setup_report') for line in term.setup_report()]
+        return [line for term in self._terms() if hasattr(term, 'setup_report') for line in term.setup_report()]
 
     @property
     def initial_state_limiter(self):
@@ -403,10 +408,35 @@ class Model():
 
         A fresh initial condition is created from parameters, so the model's own initial condition
         (and the forcing-term data it was initialized with) is left unchanged.
+
+        Raises:
+            ValueError: the initial condition would change a constant of the model (``flow_constants``), for example
+                an optimized ``Fr`` when the viscosity is given by ``Re``.
         """
         initcond = self.create_initcond(parameters)
+        for name, value in self.flow_constants(initcond).items():
+            own = self.flow_constants(self.initcond)[name]
+            if not isinstance(value, (int, float)) or not math.isclose(value, own, rel_tol=1e-12):
+                raise ValueError("this initial condition changes " + name + ", which is fixed when the model is built: a run with "
+                                 "these initial-condition parameters would be a different model. Give the coefficient directly "
+                                 "instead of the flow number")
         t.assign(initcond.get_t0())
         return initcond.get_value(self.mesh, t)
+
+    def flow_constants(self, initcond):
+        """The constants that the model's metric brackets and forcing terms take from an initial condition's flow numbers.
+
+        Args:
+            initcond: an initial condition (its ``flow``, None in dimensional runs).
+
+        Returns:
+            ``{name: value}``; a value is symbolic when a flow number is.
+        """
+        flow, constants = getattr(initcond, 'flow', None), {}
+        for term in self._terms():
+            if flow is not None and hasattr(term, 'flow_constants'):
+                constants.update(term.flow_constants(flow))
+        return constants
 
     def initial_state_expressions(self, varexpr):
         """The expressions the prognostic state is projected from, given initial-condition ones.
