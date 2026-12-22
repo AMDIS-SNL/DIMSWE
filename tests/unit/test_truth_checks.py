@@ -180,6 +180,12 @@ def test_joint_runs_may_differ_in_blocks_the_trained_model_does_not_use(tmp_path
     assert plan_jobs(spec, runs, tmp_path)
 
 
+def test_joint_runs_may_have_different_plot_units(tmp_path):
+    """physical_scales only sets the units of a nondimensional run's plots."""
+    runs = truth_runs(moist_truth(physical_scales={"length": 5.0e6}), moist_truth(physical_scales={"length": 1.0e6}))
+    assert plan_jobs(write_spec(tmp_path), runs, tmp_path)
+
+
 def test_separate_runs_may_be_different_models(tmp_path):
     """With truth.mode: per-run every run has its own model."""
     runs = truth_runs(moist_truth(), moist_truth(mesh={"nx": 7}))
@@ -199,6 +205,7 @@ def check_initial_conditions(base, section, changes):
     first = get_parameters(base)
     if section is not None:
         first["initial-conditions"] = {"tracer_init_conds": [], "dg_tracer_init_conds": [], **section}
+        first["nondimensional"] = "Bu" in section
     second = deepcopy(first)
     second["initial-conditions"].update(changes)
     check_joint_initial_conditions(build_model(first, None), ["first", "second"], [first, second])
@@ -206,15 +213,17 @@ def check_initial_conditions(base, section, changes):
 
 SEAMOUNT = {"name": "vortexovertopography", "topography_height": 0.1, "ox": 0.1, "subsaturation": 0.01}
 WAVE = {"name": "gravitywave", "mode": "plane-wave", "amplitude": 1.0e-3}
+NONDIMENSIONAL_VORTEX = {"name": "doublevortex", "ox": 0.1, "oy": 0.1, "Bu": 13.8, "Ro": 0.84}
 
 
 @pytest.mark.parametrize("base, section, changes", [
     ("tests/tswe_small.cfg", None, {"ox": 0.12}),
     ("tests/tswe_small.cfg", WAVE, {"amplitude": 2.0e-3}),
     ("tests/mtswe-cf.cfg", SEAMOUNT, {"ox": 0.15, "subsaturation": 0.02}),
+    ("tests/tswe_small.cfg", NONDIMENSIONAL_VORTEX, {"Ro": 0.5}),
 ])
 def test_different_initial_states_share_a_model(base, section, changes):
-    """The vortex position, wave amplitude and initial humidity only change the initial state."""
+    """Vortex position, wave amplitude, initial humidity and Rossby number (at a fixed Bu) only change the initial state."""
     check_initial_conditions(base, section, changes)
 
 
@@ -222,6 +231,7 @@ def test_different_initial_states_share_a_model(base, section, changes):
     ("tests/mtswe-cf.cfg", SEAMOUNT, {"topography_height": 0.05}, "bottom_topography"),
     ("tests/tswe_small.cfg", WAVE, {"f0": 1.0e-4}, "coriolis"),
     ("tests/mtswe-cf.cfg", None, {"q0": 0.004}, "q0"),
+    ("tests/tswe_small.cfg", NONDIMENSIONAL_VORTEX, {"Bu": 20.0}, "coriolis"),
 ])
 def test_initial_conditions_that_change_the_model_are_rejected(base, section, changes, different):
     """Topography, rotation and the reference humidity belong to the model, although the initial condition sets them."""

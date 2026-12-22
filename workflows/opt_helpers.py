@@ -192,22 +192,22 @@ def _initial_condition_data(model: Any, parameters: dict[str, Any]) -> tuple[dic
     initial condition does not define are None, and fields it does not define are 0. The reference humidity
     q0 is left out for dry models, which do not use it.
     """
-    from firedrake import Function, FunctionSpace
+    from firedrake import Constant, Function, FunctionSpace
     from ufl import as_ufl
-    from ufl.constantvalue import Zero
+    from ufl.domain import extract_domains
 
     initcond = model.create_initcond(parameters)
-    t = model.get_t_var()
-    t.assign(initcond.get_t0())
-    expressions = initcond.get_value(model.mesh, t)
+    # a time of its own, so that the model's is not changed
+    expressions = initcond.get_value(model.mesh, Constant(initcond.get_t0()))
     space = FunctionSpace(model.mesh, "DG", max(1, model.spaces.order))
     fields = {}
     for name in INITIAL_CONDITION_FIELDS:
         field = Function(space, name=name)
         expression = as_ufl(expressions.get(name, 0.0))  # some initial conditions give plain numbers
-        # a symbolic zero has no mesh to be interpolated on; the Function is zero already
-        if not isinstance(expression, Zero):
+        if extract_domains(expression):
             field.interpolate(expression)
+        else:
+            field.assign(float(expression))  # a constant has no mesh to be interpolated on
         fields[name] = field
     moist = str(parameters["model"].get("hamiltonian", "")).startswith("mtswe")
     constants = {name: getattr(initcond, name, None) for name in INITIAL_CONDITION_CONSTANTS if moist or name != "q0"}
