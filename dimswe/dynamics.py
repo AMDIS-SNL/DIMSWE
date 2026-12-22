@@ -743,7 +743,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
     active densities enter the momentum equation. DG tracers are transported by
     the ``dg1limiter`` forcing term.
 
-    Auxiliary variables are collected from the ``forcing_terms`` list; the
+    Auxiliary variables are collected from the ``forcing_terms`` list (the metric terms
+    share the entropy derivatives, which then exist once); the
     Hamiltonian's functional derivatives are computed on the fly in ``_rhs``
     rather than stored as auxiliary variables. A learned Hamiltonian adds the CG
     projections of its learned parts, ``dB_h`` and ``dB_S`` (``hamiltonian.h1_derivatives``,
@@ -806,8 +807,14 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             self.auxvarlist += self.hamiltonian_derivatives.get_aux_vars_list()
             self.auxspacelist += self.hamiltonian_derivatives.get_spacelist()
         for term in self.forcing_terms:
-            self.auxvarlist += term.get_aux_vars_list()
-            self.auxspacelist += term.get_spacelist()
+            shared = getattr(term, 'shared_aux_names', list)()
+            for name, space in zip(term.get_aux_vars_list(), term.get_spacelist(), strict=True):
+                if name not in self.auxvarlist:
+                    self.auxvarlist.append(name)
+                    self.auxspacelist.append(space)
+                elif name not in shared:
+                    # only the metric terms share aux (the entropy derivatives, with one equation in each of them)
+                    raise ValueError("the forcing terms define the aux variable " + name + " twice")
 
         self.fullspacelist = self.xspacelist + self.auxspacelist
         self.fullvarlist = self.xvarlist + self.auxvarlist

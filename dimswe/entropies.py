@@ -94,14 +94,17 @@ class MoistEntropy(FunctionalBase):
             derivatives['dSdQv'] = entropy.eta_q('Qv', xvars['Qv'] / h)
         return derivatives
 
-    def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
-        """L2 projections of the entropy derivatives (buoyancy form; nothing in entropy form)."""
+    def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions, names=None):
+        """L2 projections of the entropy derivatives (buoyancy form; nothing in entropy form).
+
+        names: only these aux variables (default: all), for a term that does not read every one (H1).
+        """
         if not self.aux:
             return
         from firedrake import inner
         raw = self.raw_derivatives(xvars, coeff)
         dx = self.spaces.dx
-        for name, _ in self.aux:
+        for name in self.get_aux_vars_list() if names is None else names:
             expressions[name] = [inner(xhats[name], xvars[name])*dx, inner(xhats[name], raw[name])*dx]
 
     def compute_total_entropy(self, state, coeff=None):

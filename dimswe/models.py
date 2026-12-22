@@ -31,7 +31,7 @@ from .output_units import read_physical_scales
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
 from .entropies import EmptyEntropy, MoistEntropy
 from .metric_brackets import (THERMOVISCOUSMETRIC, THREEWAYMETRIC, ThermoViscousMetricBracket, ThreeWayMetricBracket,
-                              ThreeWayMetricPhysics)
+                              ThermoViscousMetricPhysics, ThreeWayMetricPhysics)
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
@@ -695,19 +695,17 @@ class AdvDensH1Model(AdvDensModel):
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='raw',
                                           positivity_densities=positivity_densities)
-        # threewaymetric on H1: a forcing term with its own entropy aux (dSdS, dSdQv) and the pointwise B_S
-        self.dissipative_terms = []
+        # the metric brackets on H1 are forcing terms, in cfg order after the listed ones: threewaymetric and
+        # thermoviscousmetric, with the pointwise B_S. They share one entropy, so its derivatives (aux dSdS, dSdQv)
+        # exist once
         metric_names = metric_bracket_names(parameters)
-        if THERMOVISCOUSMETRIC in metric_names:
-            raise ValueError("model.metric_bracket thermoviscousmetric is not implemented for advdens-cf-h1 yet (Phase 3 of "
-                             "plans/thermoviscous-metric-plan.md); use a metriplectic model (CF or LP)")
-        if THREEWAYMETRIC in metric_names:
-            if not moist:
-                raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
-            metric = ThreeWayMetricPhysics(parameters, self.spaces, vars, hamiltonian, thermodynamics,
-                                           MoistEntropy(self.spaces, vars, thermodynamics), self.initcond)
-            forcing_terms.append(metric)
-            self.dissipative_terms.append(metric)
+        if THREEWAYMETRIC in metric_names and not moist:
+            raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
+        term_classes = {THREEWAYMETRIC: ThreeWayMetricPhysics, THERMOVISCOUSMETRIC: ThermoViscousMetricPhysics}
+        entropy = MoistEntropy(self.spaces, vars, thermodynamics) if metric_names else None
+        self.dissipative_terms = [term_classes[name](parameters, self.spaces, vars, hamiltonian, thermodynamics, entropy,
+                                                     self.initcond) for name in metric_names]
+        forcing_terms = list(forcing_terms) + self.dissipative_terms
         if has_dynamics_statistics:
             self.statistics.set_dissipative_terms(self.dissipative_terms)
         self.dynamics = AdvDensCF_H1_Dynamics(parameters, self.mesh, self.spaces, vars, hamiltonian, forcing_terms, logger,

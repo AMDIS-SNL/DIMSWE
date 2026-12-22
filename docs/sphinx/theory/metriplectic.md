@@ -626,6 +626,13 @@ keep densities non-negative at sharp edges: on LP at order 2 a block of cloud go
 means 1.3 %. `positivitylimiter` after the stage reduces this to 0.007–0.5 %, less for smaller steps. In entropy form $Q_v$
 is an active density, which that term does not limit.
 
+**H1** ({py:class}`~dimswe.metric_brackets.ThermoViscousMetricPhysics`, a forcing term). The same form is used with
+$\mathcal F_M = \hat v/h$. The variables $v$, $h$ and $S$ are continuous, so viscosity and conduction have no facet terms;
+the DG1 water keeps them. $B_S = h/2 + b$ lies in the space of $S$ and is used pointwise. The velocity is $F_v/h$ with
+$F_v = P(hv)$, the projection into the CG velocity space, an aux variable of the term: $hv$ itself is not a member of
+that space, and with it the viscous heating would match the loss of kinetic energy only up to the discretization error.
+`dSdS` and `dSdQv` are shared with `threewaymetric`.
+
 **Cloud and rain.** The entropy does not depend on $q_c$ and $q_r$, so their gradients drive no flux in the bracket. Their
 diffusion $J = -hD\nabla q$ (`D_c`, `D_r`) is added outside it, with the same facet terms; it changes neither energy nor
 entropy.

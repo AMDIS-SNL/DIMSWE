@@ -5,7 +5,8 @@ where dissipation is modeled by a symmetric positive-semi-definite bracket that
 satisfies a degeneracy condition with respect to the entropy functional.
 
 - ``ThreeWayMetricBracket`` (CF, LP) and ``ThreeWayMetricPhysics`` (H1): the moist phase change ``threewaymetric``;
-- ``ThermoViscousMetricBracket`` (CF, LP): viscosity, conduction and diffusion, ``thermoviscousmetric``;
+- ``ThermoViscousMetricBracket`` (CF, LP) and ``ThermoViscousMetricPhysics`` (H1): viscosity, conduction and diffusion,
+  ``thermoviscousmetric``;
 - ``DissipativeMaxwell``: a stub for future use.
 
 These classes are passed as ``metric_brackets`` to ``MetriplecticDynamics`` (on H1 as forcing terms). Each one also
@@ -15,7 +16,7 @@ derivatives it reads (``derivative_sources``) to the statistics.
 from .parameters import overall_solver_parameters
 from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
 from .nondimensional import is_nondimensional, transport_report
-from .operators import BracketBase, ForcingBase
+from .operators import BracketBase, ForcingBase, FunctionalBase
 from .thermoviscous import (DIAGONAL_COEFFS, THERMOVISCOUSMETRIC, THERMOVISCOUS_COEFFS, check_thermoviscous_setup,
                             diffusive_time_step, lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
 from .ufl_helpers import ufl_attribute
@@ -486,7 +487,11 @@ class ThreeWayMetricPhysics(ThreeWayMetricBracket, ForcingBase):
         return sources
 
     def get_aux_vars_list(self):
-        """The entropy derivatives ``dSdS``, ``dSdQv`` (owned by this term on H1)."""
+        """The entropy derivatives ``dSdS``, ``dSdQv`` (on H1 owned by the metric terms that read them)."""
+        return self.entropy_aux_names()
+
+    def shared_aux_names(self):
+        """The aux variables other metric terms of the H1 model may own as well (one entropy, one equation each)."""
         return self.entropy_aux_names()
 
     def get_spacelist(self):
@@ -527,7 +532,7 @@ class ThermoViscousMetricBracket(BracketBase):
     non-negative for any coefficients ``>= 0``. Cloud and rain can diffuse as well (``D_c``, ``D_r``): their fluxes
     ``−h D ∇q`` change neither energy nor entropy, and are added outside the bracket.
 
-    It works for ``tswe`` (viscosity and conduction) and ``mtswe``, in buoyancy and entropy form (the same operator in
+    On H1 it is ThermoViscousMetricPhysics. It works for ``tswe`` (viscosity and conduction) and ``mtswe``, in buoyancy and entropy form (the same operator in
     two sets of variables) and with a learned Hamiltonian, whose discrete derivatives it reads. Like every division by
     a discrete energy derivative, it needs ``B_S > 0`` (``B_Eta > 0``), so ``h > 0``.
 
@@ -563,9 +568,7 @@ class ThermoViscousMetricBracket(BracketBase):
         self.parameters = parameters
         self.moist = thermodynamics.moist
         self.thermo_variable = vars.entropy_name
-        self.momentum = vars.momentum
-        # the variable sets name the velocity variable v (CF) or the momentum m (LP)
-        self.formulation = 'cf' if self.momentum.name == 'v' else 'lp'
+        self.formulation, self.velocity_name, self.velocity_derivative = self._layout(vars)
         disc = parameters['spatial-discretization']
         self.order = disc['order']
         check_thermoviscous_setup(config, self.moist, parameters['mesh']['dim'], flow.coriolis > 0, self.formulation,
@@ -592,6 +595,20 @@ class ThermoViscousMetricBracket(BracketBase):
             if parameters['timestepping'].get('dt_type', 'direct') == 'direct':
                 self.set_timestep(parameters['timestepping'].get('dt'))
 
+    #: names of the derivatives that do not jump between cells (dimswe.dissipative_forms.FunctionalDerivatives)
+    continuous = frozenset()
+
+    @staticmethod
+    def _layout(vars):
+        """(formulation, velocity variable, aux variable of its energy derivative): CF has ``v`` and ``F``, LP ``m`` and ``u``."""
+        momentum = vars.momentum
+        return 'cf' if momentum.name == 'v' else 'lp', momentum.name, momentum.dfdx_name
+
+    @property
+    def stiffness_key(self):
+        """The formulation in STIFFNESS_CONSTANTS (the DG densities' eigenvalues do not depend on ``lump_mass``)."""
+        return self.formulation
+
     # --- the time step --------------------------------------------------------------------
 
     def set_timestep(self, dt):
@@ -599,7 +616,7 @@ class ThermoViscousMetricBracket(BracketBase):
 
         The model calls it again when ``dt_type: cfl`` has computed the step.
         """
-        self.time_step = diffusive_time_step(self.parameters, self.config, self.formulation, self.order, self.cell_size, dt)
+        self.time_step = diffusive_time_step(self.parameters, self.config, self.stiffness_key, self.order, self.cell_size, dt)
         warn_if_unstable(self.time_step)
 
     def setup_report(self):
@@ -621,7 +638,7 @@ class ThermoViscousMetricBracket(BracketBase):
         """The energy derivatives read: ``F`` or ``u`` with viscosity, ``B_S`` (or ``B_Eta``, and ``B_Qv`` when moist)."""
         if not self.dissipative:
             return []
-        names = [self.momentum.dfdx_name] if self.viscous else []
+        names = [self.velocity_derivative] if self.viscous else []
         if self.thermo_variable == 'S':
             return names + ['B_S']
         return names + ['B_Eta'] + (['B_Qv'] if self.config.active('D_v') else [])
@@ -670,16 +687,21 @@ class ThermoViscousMetricBracket(BracketBase):
 
     # --- the bracket ----------------------------------------------------------------------
 
+    def discrete_B_S(self, xvars):
+        """The discrete energy derivative of ``S`` (buoyancy form): the projected aux ``B_S``."""
+        return xvars['B_S']
+
     def _velocity(self, member, h):
-        """``δF/δM`` (M the momentum density) from the derivative in the prognostic variable: ``v = M/h`` on CF."""
-        return member / h if self.formulation == 'cf' else member
+        """``δF/δM`` (M the momentum density) from the derivative in the prognostic variable: ``v = M/h`` on CF and H1."""
+        return member if self.formulation == 'lp' else member / h
 
     def _slot(self, values, h):
         """The FunctionalDerivatives of a dict of derivatives keyed by state variable (test functions or aux)."""
         from .dissipative_forms import FunctionalDerivatives
-        velocity = values.get(self.momentum.name)
+        velocity = values.get(self.velocity_name)
         species = {'v': values['Qv']} if values.get('Qv') is not None else {}
-        return FunctionalDerivatives(None if velocity is None else self._velocity(velocity, h), values[self.thermo_variable], species)
+        return FunctionalDerivatives(None if velocity is None else self._velocity(velocity, h), values[self.thermo_variable], species,
+                                     self.continuous)
 
     def _entropy_slot(self, xvars):
         """The entropy's derivatives: ``dSdS``, ``dSdQv`` in buoyancy form, 1 in entropy form."""
@@ -694,12 +716,12 @@ class ThermoViscousMetricBracket(BracketBase):
         entropy = self.thermodynamics.entropy_for(coeff)
         h, on = xvars['h'], self.config.active
         qv = xvars['Qv'] / h if self.moist else None
-        energy = {self.momentum.name: xvars[self.momentum.dfdx_name] if self.viscous else None}
+        energy = {self.velocity_name: xvars[self.velocity_derivative] if self.viscous else None}
         if self.thermo_variable == 'S':
             # H_Qv = −L is constant in space, so it drives no flux
             theta, conversion, uniform = xvars['S'] / h, None, ('v', 'c', 'r')
-            energy['S'] = xvars['B_S']
-            temperature = entropy.temperature(xvars['B_S'], theta)
+            energy['S'] = self.discrete_B_S(xvars)
+            temperature = entropy.temperature(energy['S'], theta)
         else:
             theta, uniform = entropy.vartheta(xvars['Eta'] / h, qv), ('c', 'r')
             conversion = (entropy.eta_theta(theta), entropy.eta_q('Qv', qv) if self.moist else None)
@@ -721,7 +743,7 @@ class ThermoViscousMetricBracket(BracketBase):
         # with every coefficient 0 the stage needs a form that changes nothing
         form = 0 if self.config.dissipates else _zero_form(xhats['h'], self.measures.dx)
         if self.dissipative:
-            tests = {name: xhats[name] for name in (self.momentum.name, self.thermo_variable)}
+            tests = {name: xhats[name] for name in (self.velocity_name, self.thermo_variable)}
             if self.config.active('D_v'):
                 tests['Qv'] = xhats['Qv']
             form = form - dissipative_form(self.channels(xvars, coeff), self._slot(tests, xvars['h']), self._entropy_slot(xvars),
@@ -745,6 +767,106 @@ class ThermoViscousMetricBracket(BracketBase):
         entropy = self._entropy_slot(xvars)
         return {channel.name: dissipative_form([channel], entropy, entropy, self.measures, self.config.penalty)
                 for channel in self.channels(xvars, coeff)}
+
+
+class MassFluxProjection(FunctionalBase):
+    """``F_v = P(h v)``: the discrete derivative of the energy in the H1 velocity, as an aux variable.
+
+    With ``H = ∫ h|v|²/2 + ...`` the derivative of the discrete energy in ``v`` is the L2 projection of ``h v`` into the
+    CG velocity space, in the model's measure. The H1 dynamics uses ``h v`` itself, which is not a member of that space; a
+    bracket that must annihilate the energy needs the projection.
+
+    Args:
+        spaces: the model's spaces (None during symbolic tracing).
+    """
+
+    name = 'F_v'
+
+    def __init__(self, spaces):
+        """Store the spaces."""
+        self.spaces = spaces
+
+    def get_aux_vars_list(self):
+        """``['F_v']``."""
+        return [self.name]
+
+    def get_spacelist(self):
+        """The CG velocity space."""
+        return [self.spaces.CGV] if self.spaces is not None else []
+
+    def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
+        """``(F̂, F_v) = (F̂, h v)``: a diagonal solve with ``lump_mass``."""
+        from firedrake import inner
+        dx, test = self.spaces.dx, xhats[self.name]
+        expressions[self.name] = [inner(test, xvars[self.name]) * dx, inner(test, xvars['h'] * xvars['v']) * dx]
+
+
+class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
+    """``thermoviscousmetric`` on the H1 model (``advdens-cf-h1``, buoyancy form), as a forcing term.
+
+    The same bracket as ThermoViscousMetricBracket, with the H1 discrete derivatives:
+
+    - the velocity ``F_v/h`` with ``F_v = P(h v)`` (MassFluxProjection), an aux variable of this term. With ``v`` itself
+      the viscous heating would match the loss of kinetic energy only up to the discretization error;
+    - ``B_S = h/2 + b`` pointwise, which lies in the CG ``S`` space (plus ``dB_S`` with a learned energy);
+    - ``dSdS`` and ``dSdQv``, aux variables shared with ``threewaymetric`` when both brackets are on.
+
+    ``v``, ``h`` and ``S`` are continuous, so viscosity and conduction have no facet terms: they are the Galerkin form.
+    The DG1 water keeps the interior-penalty terms. It is a ``LieSplit`` stage of its own, next to ``dg1limiter`` and
+    ``hyperviscosity``. Arguments as ThermoViscousMetricBracket.
+    """
+
+    continuous = frozenset(('velocity', 'thermal'))
+
+    def __init__(self, parameters, spaces, vars, hamiltonian, thermodynamics, entropy_functional, initcond):
+        """As ThermoViscousMetricBracket, with the projection of ``h v``."""
+        self.lumped = bool(parameters['spatial-discretization'].get('lump_mass', False))
+        self.mass_flux = MassFluxProjection(spaces)
+        super().__init__(parameters, spaces, vars, hamiltonian, thermodynamics, entropy_functional, initcond)
+
+    @staticmethod
+    def _layout(vars):
+        """H1 has the velocity ``v`` and the projected mass flux ``F_v``."""
+        return 'h1', 'v', MassFluxProjection.name
+
+    @property
+    def stiffness_key(self):
+        """``'h1-lumped'`` with ``lump_mass``: the lumped CG mass gives much smaller largest eigenvalues."""
+        return 'h1-lumped' if self.lumped else 'h1'
+
+    def discrete_B_S(self, xvars):
+        """``h/2 + b`` with the Hamiltonian's (CG) topography, plus ``dB_S`` with a learned energy (pointwise_B_S)."""
+        return pointwise_B_S(self.hamiltonian, xvars)
+
+    def hamiltonian_aux_names(self):
+        """``['dB_S']`` with a learned energy, else none: the other H1 energy derivatives are pointwise or owned here."""
+        return pointwise_B_S_aux_names(self.hamiltonian) if self.dissipative else []
+
+    def derivative_sources(self):
+        """``F_v``, the entropy derivatives and, with a learned energy, ``dB_S``, for the statistics."""
+        sources = [(self.mass_flux, [self.mass_flux.name] if self.viscous else []), (self.entropy_functional, self.entropy_aux_names())]
+        if self.hamiltonian_aux_names():
+            sources.append((self.hamiltonian.h1_derivatives, self.hamiltonian_aux_names()))
+        return sources
+
+    def get_aux_vars_list(self):
+        """``F_v`` with viscosity, and the entropy derivatives read."""
+        return ([self.mass_flux.name] if self.viscous else []) + self.entropy_aux_names()
+
+    def shared_aux_names(self):
+        """The aux variables other metric terms of the H1 model may own as well (one entropy, one equation each)."""
+        return self.entropy_aux_names()
+
+    def get_spacelist(self):
+        """The spaces of ``get_aux_vars_list``: CG vector, then those of ``S`` and ``Qv``."""
+        entropy_spaces = dict(zip(self.entropy_functional.get_aux_vars_list(), self.entropy_functional.get_spacelist()))
+        return (self.mass_flux.get_spacelist() if self.viscous else []) + [entropy_spaces[name] for name in self.entropy_aux_names()]
+
+    def compute_aux_expressions(self, x, t, coeff, xhats, expressions):
+        """The L2 projections of ``h v`` and of the entropy derivatives."""
+        if self.viscous:
+            self.mass_flux.compute_dfdx_expressions(x, t, coeff, xhats, expressions)
+        self.entropy_functional.compute_dfdx_expressions(x, t, coeff, xhats, expressions, names=self.entropy_aux_names())
 
 
 def _zero_form(test, dx):

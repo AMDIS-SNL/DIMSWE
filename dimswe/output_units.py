@@ -152,7 +152,7 @@ class OutputUnits:
             'bottom_topography': _DEPTH, 'entropy_density': state['Eta'], 'buoyancy_density': state['S'],
             'temperature': temperature, 'affinity_cv': _product(eta, (_HUMIDITY, -1)), 'rh': _ONE, 'qsat': _HUMIDITY,
             # auxiliary variables: the derivatives of the energy and of the entropy
-            'F': _product(_DEPTH, _VELOCITY), 'u': _VELOCITY, 'B_h': energy, 'B_S': _DEPTH, 'B_Eta': temperature,
+            'F': _product(_DEPTH, _VELOCITY), 'F_v': _product(_DEPTH, _VELOCITY), 'u': _VELOCITY, 'B_h': energy, 'B_S': _DEPTH, 'B_Eta': temperature,
             'dSdS': _product(eta, (_BUOYANCY, -1)), 'dSdQv': _product(eta, (_HUMIDITY, -1)),
             'dB_h': energy, 'dB_S': _DEPTH, **{'B_' + q: _product(energy, (_HUMIDITY, -1)) for q in ('Qv', 'Qc', 'Qr')}}
         if name in others:

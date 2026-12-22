@@ -1,5 +1,5 @@
-"""Firedrake tests of the metric bracket ``thermoviscousmetric`` in the CF and LP models
-(plans/thermoviscous-metric-plan.md, phase 2).
+"""Firedrake tests of the metric bracket ``thermoviscousmetric`` in the CF, LP and H1 models
+(plans/thermoviscous-metric-plan.md, phases 2 and 3).
 
 - structure at a model state, with the aux variables solved as the dynamics solves them (buoyancy and entropy form,
   moist and dry): energy, total water and, on LP, momentum to round-off; entropy production positive in every process
@@ -7,6 +7,7 @@
 - the tendencies converge to the strong form of the equations, the same one in both thermodynamic forms;
 - equilibria: rest with uniform temperature; a lake over topography, which conduction moves and viscosity does not;
 - walls; the stage step; the statistics; both metric brackets in one run;
+- on H1: the projected mass flux ``F_v`` that energy needs, and the entropy derivatives both brackets share;
 - the largest eigenvalues behind the time-step rule;
 - gradients and Hessian-vector products in the coefficients and the initial state;
 - configuration errors.
@@ -16,7 +17,7 @@ import pytest
 
 pytest.importorskip('firedrake')
 
-from firedrake import (FacetNormal, FunctionSpace, Identity, MixedFunctionSpace, PeriodicRectangleMesh, SpatialCoordinate, TestFunction,  # noqa: E402
+from firedrake import (FacetNormal, Function, FunctionSpace, Identity, MixedFunctionSpace, PeriodicRectangleMesh, SpatialCoordinate, TestFunction,  # noqa: E402
                        TrialFunction, VectorFunctionSpace, as_vector, assemble, cos, div, dx, grad, inner, ln, pi, sin,
                        split, sym, tr)
 
@@ -37,12 +38,18 @@ COEFFICIENTS = {'nu': 2.0e-3, 'lam': 1.0e-3, 'kappa': 1.5e-3, 'D_v': 1.0e-3}
 
 
 def parameters_for(bracket='lp', form='S', moist=True, n=6, **block):
-    """The test cfg with thermoviscousmetric as its only metric bracket and the given block (default COEFFICIENTS)."""
+    """The test cfg with thermoviscousmetric as its only metric bracket and the given block (default COEFFICIENTS).
+
+    bracket 'h1' is the model advdens-cf-h1 at order 3 with lumped mass, the setting of the shipped H1 cfgs.
+    """
     parameters = get_parameters(CFG)
     parameters['mesh'].update(nx=n, ny=n)
     parameters['model'].update(poisson_bracket=bracket, metric_bracket=THERMOVISCOUSMETRIC, forcing_terms=[],
                                thermo_variable='entropy' if form == 'Eta' else 'buoyancy')
     parameters['spatial-discretization']['positivity_limiter'] = {'densities': []}
+    if bracket == 'h1':
+        parameters['model'].update(type='advdens-cf-h1', poisson_bracket='none')
+        parameters['spatial-discretization'].update(order=3, lump_mass=True, use_split_form={'h': True, 'S': True})
     if not moist:
         parameters['model']['hamiltonian'] = 'tswe'
         block = block or {name: value for name, value in COEFFICIENTS.items() if name != 'D_v'}
@@ -110,6 +117,12 @@ def fill_rough(model, sub, thermo_variable):
             data[...] = data + 0.02 * np.abs(data).max() * rng.uniform(-1, 1, data.shape)
 
 
+def metric_term(model):
+    """The model's thermoviscousmetric: a metric bracket on CF and LP, a forcing term on H1."""
+    terms = getattr(model.dynamics, 'metric_brackets', None) or model.dynamics.forcing_terms
+    return next(term for term in terms if term.name == THERMOVISCOUSMETRIC)
+
+
 def assembled(setup, form='S', fill=fill_rough, bcs=()):
     """(rhs vector, full, full_sub, full_split) of the bracket's stage at a state."""
     full, full_sub, full_split, xhats = state_with_aux(setup, TERMS, form, fill, bcs)
@@ -120,8 +133,13 @@ def assembled(setup, form='S', fill=fill_rough, bcs=()):
 def functional_derivatives(model, full_sub, form):
     """The discrete derivatives of the energy and of the entropy, as vectors of the state space."""
     dynamics = model.dynamics
-    momentum = dynamics.vars.momentum
     moist = dynamics.thermodynamics.moist
+    if not hasattr(dynamics, 'vars'):  # H1: B_S is pointwise, and a member of the S space
+        B_S = Function(full_sub['S'].function_space()).interpolate(full_sub['h'] / 2 + dynamics.hamiltonian.bottom_topography)
+        latent = {'Qv': -float(dynamics.thermodynamics.latent_energy())} if moist else {}
+        entropy = {'S': full_sub['dSdS'], **({'Qv': full_sub['dSdQv']} if moist else {})}
+        return direction(model, {'v': full_sub['F_v'], 'S': B_S, **latent}), direction(model, entropy)
+    momentum = dynamics.vars.momentum
     if form == 'S':
         energy = {'S': full_sub['B_S'], **({'Qv': -float(dynamics.thermodynamics.latent_energy())} if moist else {})}
         entropy = {'S': full_sub['dSdS'], **({'Qv': full_sub['dSdQv']} if moist else {})}
@@ -140,11 +158,12 @@ def assert_annihilated(rhs, vector, name, tolerance=1e-12):
 
 # ------------------------------------------------------------------------------------------ structure
 @pytest.mark.parametrize('bracket, form, moist', [('lp', 'S', True), ('cf', 'S', True), ('lp', 'Eta', True), ('cf', 'Eta', True),
-                                                  ('cf', 'S', False), pytest.param('lp', 'Eta', False, marks=pytest.mark.slow)])
+                                                  ('cf', 'S', False), pytest.param('lp', 'Eta', False, marks=pytest.mark.slow),
+                                                  ('h1', 'S', True), pytest.param('h1', 'S', False, marks=pytest.mark.slow)])
 def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form, moist):
     """``(H, ·) = 0``, water and LP momentum to round-off; ``(S, S)`` positive by process and equal to its forms."""
     setup = build_model(parameters=parameters_for(bracket, form, moist))
-    model, metric = setup.model, setup.model.dynamics.metric_brackets[0]
+    model, metric = setup.model, metric_term(setup.model)
     rhs, _, full_sub, full_split = assembled(setup, form)
     energy, entropy = functional_derivatives(model, full_sub, form)
     assert_annihilated(rhs, energy, 'energy')
@@ -161,7 +180,7 @@ def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form, 
 
 
 @pytest.mark.jax
-@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('cf', 'Eta')])
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('cf', 'Eta'), ('h1', 'S')])
 def test_structure_with_a_learned_energy(bracket, form):
     """With a learned internal energy (random weights) the bracket reads its discrete derivatives: energy stays exact."""
     from dimswe.ml.compat import learned_components_problems
@@ -175,13 +194,17 @@ def test_structure_with_a_learned_energy(bracket, form):
     setup = build_model(parameters=parameters)
     assert randomize_weights(setup.model) > 0
     rhs, _, full_sub, full_split = assembled(setup, form)
-    if form == 'S':
+    if bracket == 'h1':
+        assert np.abs(full_sub['dB_S'].dat.data_ro).max() > 1e-3
+    elif form == 'S':
         # the learned part is there: B_S is not the projection of h/2 + b
         analytic = full_sub['h'] / 2 + setup.model.dynamics.hamiltonian.bottom_topography
         assert float(assemble((full_sub['B_S'] - analytic) ** 2 * dx)) ** 0.5 > 1e-3
     energy, _ = functional_derivatives(setup.model, full_sub, form)
+    if bracket == 'h1':
+        energy = energy + direction(setup.model, {'S': full_sub['dB_S']})
     assert_annihilated(rhs, energy, 'energy')
-    forms = setup.model.dynamics.metric_brackets[0].entropy_production_forms(full_split, {})
+    forms = metric_term(setup.model).entropy_production_forms(full_split, {})
     assert min(float(assemble(form_)) for form_ in forms.values()) > 0
 
 
@@ -195,8 +218,45 @@ def test_depth_and_unselected_terms_are_untouched():
     assert np.all(rhs[direction(model, {'h': 1.0}) != 0] == 0)
 
 
+# ---------------------------------------------------------------------------------------------------- H1
+def test_h1_needs_the_projected_mass_flux():
+    """With ``h v`` in place of ``F_v = P(h v)`` the energy error is far above round-off, so the aux variable is needed."""
+    setup = build_model(parameters=parameters_for('h1', nu=2e-3))
+    model = setup.model
+    full, full_sub, full_split, xhats = state_with_aux(setup, TERMS, 'S', fill_smooth)
+    energy, _ = functional_derivatives(model, full_sub, 'S')
+    errors = []
+    for flux in (full_split['F_v'], full_split['h'] * full_split['v']):
+        rhs = flat(assemble(model.rhs(dict(full_split, F_v=flux), setup.t0, {}, xhats, terms=TERMS)))
+        errors.append(abs(float(rhs @ energy)) / float(np.sum(np.abs(rhs * energy))))
+    assert errors[0] < 1e-13 and errors[1] > 1e3 * errors[0], errors
+
+
+def test_h1_metric_brackets_share_the_entropy_derivatives():
+    """With both brackets dSdS and dSdQv exist once, each stage solves what it reads, and the tendencies do not change."""
+    alone = build_model(parameters=parameters_for('h1'))
+    parameters = parameters_for('h1')
+    parameters['model']['metric_bracket'] = [THERMOVISCOUSMETRIC, 'threewaymetric']
+    parameters['timestepping'].update(termlist=[TERMS, ['threewaymetric']], timestepper_list=['SSPRK33', 'SSPRK33'])
+    both = build_model(parameters=parameters)
+    names = both.model.dynamics.auxvarlist
+    assert sorted(names) == ['F_v', 'dSdQv', 'dSdS'] and len(both.model.dynamics.auxspacelist) == 3
+    assert both.model.get_aux_var_list(terms=TERMS) == ['F_v', 'dSdS', 'dSdQv']
+    assert both.model.get_aux_var_list(terms=['threewaymetric']) == ['dSdS', 'dSdQv']
+    np.testing.assert_allclose(assembled(both)[0], assembled(alone)[0], rtol=0, atol=1e-15)
+
+
+def test_h1_solves_only_what_it_reads():
+    """Conduction alone reads dSdS only, viscosity F_v and dSdS, and neutral diffusion nothing."""
+    for block, names in (({'kappa': 1e-3}, ['dSdS']), ({'nu': 1e-3}, ['F_v', 'dSdS']), ({'D_c': 1e-3}, [])):
+        setup = build_model(parameters=parameters_for('h1', **block))
+        assert setup.model.get_aux_var_list(terms=TERMS) == names
+        rhs, *_ = assembled(setup)
+        assert np.abs(rhs).max() > 0
+
+
 # -------------------------------------------------------------------------------------- continuous limit
-@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('cf', 'S'), ('cf', 'Eta'), pytest.param('lp', 'Eta', marks=pytest.mark.slow)])
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('cf', 'S'), ('cf', 'Eta'), ('h1', 'S'), pytest.param('lp', 'Eta', marks=pytest.mark.slow)])
 def test_tendencies_converge_to_the_strong_form(bracket, form):
     """``⟨φ, ẋ⟩`` for smooth φ, variable by variable, against the strong form at order >= 1.7.
 
@@ -205,7 +265,7 @@ def test_tendencies_converge_to_the_strong_form(bracket, form):
     block = dict(COEFFICIENTS, D_c=2.0e-3, D_r=1.0e-3)
     names = ['m' if bracket == 'lp' else 'v', form, 'Qv', 'Qc', 'Qr']
     errors = []
-    for n in (6, 12):
+    for n in ((4, 8) if bracket == 'h1' else (6, 12)):
         setup = build_model(parameters=parameters_for(bracket, form, n=n, **block))
         model = setup.model
         rhs, *_ = assembled(setup, form, fill_smooth)
@@ -284,7 +344,7 @@ def test_walls_keep_energy_exact():
 
 
 # ----------------------------------------------------------------------------------- stage, statistics, run
-@pytest.mark.parametrize('bracket', ['lp', 'cf'])
+@pytest.mark.parametrize('bracket', ['lp', 'cf', 'h1'])
 def test_conduction_and_diffusion_conserve_energy_in_a_stage_step(bracket):
     """In buoyancy form the energy is linear in S and Q_v, so an SSPRK33 step keeps it, and water, to round-off."""
     setup = build_model(parameters=parameters_for(bracket, kappa=1.5e-3, D_v=1e-3, D_c=1e-3))
@@ -304,9 +364,10 @@ def test_conduction_and_diffusion_conserve_energy_in_a_stage_step(bracket):
         assert moved > 1e-7 and abs(float(assemble(increments[name] * measure))) < 1e-11 * moved
 
 
-def test_statistics_record_the_production_by_process():
+@pytest.mark.parametrize('bracket', ['lp', 'h1'])
+def test_statistics_record_the_production_by_process(bracket):
     """The statistics equal the bracket's production at the state, in total and by process."""
-    setup = build_model(parameters=parameters_for('lp'))
+    setup = build_model(parameters=parameters_for(bracket))
     rhs, _, full_sub, _ = assembled(setup)
     _, entropy = functional_derivatives(setup.model, full_sub, 'S')
     model = get_model(setup.parameters, EmptyLogger(), has_dynamics_statistics=True, mesh=setup.model.mesh)
@@ -345,6 +406,29 @@ def test_both_metric_brackets_run_together(bracket, form, limited):
     assert np.all(np.diff(entropy) > 0), entropy
 
 
+def test_h1_runs_with_both_metric_brackets():
+    """Two steps of the converted H1 cfg with every stage: hyperviscosity, water transport, both brackets, the limiter."""
+    from dimswe.optimize_common import compute_states, create_states
+    parameters, _ = convert_parameters(get_parameters('tests/mtswe-h1-threewaymetric.cfg'))
+    parameters['mesh'].update(nx=4, ny=4)
+    parameters['model'].update(metric_bracket=[THERMOVISCOUSMETRIC, 'threewaymetric'],
+                               forcing_terms=['hyperviscosity', 'dg1limiter', 'positivitylimiter'])
+    parameters['spatial-discretization']['positivity_limiter'] = {'densities': 'auto'}
+    parameters[THERMOVISCOUSMETRIC] = dict(COEFFICIENTS, D_c=1e-3)
+    parameters['timestepping'].update(
+        num_steps=2, dt=0.25 * parameters['timestepping']['dt'], subcycle_list=[1] * 6,
+        termlist=[['model'], ['hyperviscosity'], ['dg1limiter'], TERMS, ['positivitylimiter'], ['threewaymetric']],
+        timestepper_list=['RK4', 'Euler', 'SSPRK33', 'SSPRK33', 'Euler', 'SSPRK33'])
+    setup = build_model(parameters=parameters)
+    model = setup.model
+    xns, xn_subs, tns = create_states(model, 2)
+    compute_states(xns, xn_subs, tns, model, setup.timestepper, 2, setup.dt, setup.x0, setup.t0)
+    assert np.all(np.isfinite(flat(xns[2][0])))
+    assert np.abs(flat(xns[2][0]) - flat(xns[0][0])).max() > 0
+    water = [float(assemble((sub['Qv'] + sub['Qc'] + sub['Qr']) * model.spaces.dx)) for sub in xn_subs]
+    assert water[-1] == pytest.approx(water[0], rel=1e-12)
+
+
 def test_zero_coefficients_change_nothing():
     """A block with every coefficient 0 is a stage without a tendency."""
     setup = build_model(parameters=parameters_for('lp', nu=0.0))
@@ -354,32 +438,45 @@ def test_zero_coefficients_change_nothing():
 
 
 # ----------------------------------------------------------------------------------------------- stiffness
-@pytest.mark.parametrize('formulation, order', [('lp', 2), ('cf', 2), pytest.param('lp', 3, marks=pytest.mark.slow),
+@pytest.mark.parametrize('formulation, order', [('lp', 2), ('cf', 2), ('h1-lumped', 3), ('h1', 3), ('h1-lumped', 2), ('h1', 2),
+                                                pytest.param('lp', 3, marks=pytest.mark.slow),
                                                 pytest.param('cf', 3, marks=pytest.mark.slow)])
 def test_time_step_constants_are_the_largest_eigenvalues(formulation, order):
-    """``λ_max Δx²`` of ν, λ and scalar diffusion on a uniform mesh, against STIFFNESS_CONSTANTS (0.5 %)."""
+    """``λ_max Δx²`` of ν, λ, κ and D on a uniform mesh, against STIFFNESS_CONSTANTS (0.5 %).
+
+    On H1 the velocity and the buoyancy are CG and the water is DG1, with the lumped or the consistent mass matrix.
+    """
     from scipy.linalg import eigh
     n = 4
     mesh = PeriodicRectangleMesh(n, n, 1.0, 1.0, quadrilateral=True)
-    velocity = VectorFunctionSpace(mesh, 'DG', order - 1) if formulation == 'lp' else FunctionSpace(mesh, 'RTCF', order)
-    space = MixedFunctionSpace([velocity, FunctionSpace(mesh, 'DG', order - 1)])
+    scalars = [FunctionSpace(mesh, 'DG', order - 1)] * 2
+    if formulation == 'lp':
+        velocity = VectorFunctionSpace(mesh, 'DG', order - 1)
+    elif formulation == 'cf':
+        velocity = FunctionSpace(mesh, 'RTCF', order)
+    else:
+        velocity = VectorFunctionSpace(mesh, 'CG', order)
+        scalars = [FunctionSpace(mesh, 'CG', order), FunctionSpace(mesh, 'DG', 1)]
+    space = MixedFunctionSpace([velocity] + scalars)
+    continuous = frozenset(('velocity', 'thermal')) if formulation.startswith('h1') else frozenset()
     one = 1.0 + 0.0 * SpatialCoordinate(mesh)[0]
     # at rest R = 0 for these variations, so the energy derivatives do not enter
     forces = ThermoviscousForces(FunctionalDerivatives(thermal=one), FacetNormal(mesh))
     measures = bracket_measures(mesh, order)
 
     def slot(function):
-        """Velocity and one species."""
+        """Velocity, the thermal derivative (without its heating of the strain: the energy has no velocity) and a species."""
         parts = split(function)
-        return FunctionalDerivatives(parts[0], None, {'v': parts[1]})
+        return FunctionalDerivatives(parts[0], parts[1], {'v': parts[2]}, continuous)
 
     def matrix(form):
         """Dense matrix of a bilinear form."""
         return np.array(assemble(form, mat_type='aij').petscmat.convert('dense').getDenseArray())
 
     test, trial = TestFunction(space), TrialFunction(space)
-    mass = matrix(inner(test, trial) * dx)
-    channels = (forces.viscous_channels(shear=2.0 * one), forces.viscous_channels(bulk=one), forces.transport_channels({'v': one}))
+    mass = matrix(inner(test, trial) * (measures.dx if formulation == 'h1-lumped' else dx))
+    channels = (forces.viscous_channels(shear=2.0 * one), forces.viscous_channels(bulk=one), forces.transport_channels({'theta': one}),
+                forces.transport_channels({'v': one}))
     for process, expected in zip(channels, STIFFNESS_CONSTANTS[formulation, order]):
         operator = matrix(dissipative_form(process, slot(test), slot(trial), measures))
         largest = eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] / n ** 2
@@ -400,7 +497,7 @@ def optimization(bracket, form='S'):
                          prepare=lambda setup: fill_smooth(setup.model, setup.x0_sub, variable))
 
 
-@pytest.mark.parametrize('bracket, form', [('lp', 'S'), pytest.param('cf', 'Eta', marks=pytest.mark.slow)])
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S'), pytest.param('cf', 'Eta', marks=pytest.mark.slow)])
 def test_gradient_in_the_coefficients(bracket, form):
     """Taylor test of the gradient in [nu, kappa, D_v, D_c] with the model's own scales."""
     setup = optimization(bracket, form)
@@ -458,7 +555,6 @@ def _change(parameters, change):
 
 @pytest.mark.parametrize('change, message', [
     ({'timestepping.termlist': [['model'], ['model']]}, 'no entry of timestepping.termlist'),
-    ({'model.type': 'advdens-cf-h1', 'model.tracer_names': []}, 'Phase 3'),
     ({'spatial-discretization.order': 1}, 'order >= 2'),
     ({'thermoviscousmetric.slopes': {'v_theta': 0.1}}, 'Phase 4'),
     ({'thermoviscousmetric.bulk_coupling': {'cv': 0.1}}, 'Phase 4'),
