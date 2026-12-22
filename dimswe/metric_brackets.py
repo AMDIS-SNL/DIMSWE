@@ -627,6 +627,21 @@ class ThermoViscousMetricBracket(BracketBase):
             lines.append(self.name + ': ' + str(self.time_step))
         return lines
 
+    def flow_constants(self, flow):
+        """What the bracket takes from the flow numbers of the initial condition: ``ν`` when ``Re`` gives it.
+
+        It is fixed when the model is built, so a model cannot be used with an initial condition that gives another value
+        (Model.get_initial_expressions and the joint optimization of several truth runs check this).
+
+        Args:
+            flow: FlowNumbers of an initial condition; ``Fr`` may be symbolic.
+
+        Returns:
+            ``{name: value}``, empty when ``nu`` is given directly.
+        """
+        viscosity = self.config.flow_viscosity(flow)
+        return {} if viscosity is None else {self.name + '.nu (from Re)': viscosity}
+
     # --- aux variables it reads -----------------------------------------------------------
 
     @property
@@ -741,7 +756,7 @@ class ThermoViscousMetricBracket(BracketBase):
         """``−(x̂, S)`` plus the neutral diffusion of cloud and rain (``M ẋ + rhs = 0``)."""
         from .dissipative_forms import dissipative_form, neutral_diffusion_form
         # with every coefficient 0 the stage needs a form that changes nothing
-        form = 0 if self.config.dissipates else _zero_form(xhats['h'], self.measures.dx)
+        form = 0 if self.config.dissipates else _zero_form(xvars['h'], xhats['h'], self.measures.dx)
         if self.dissipative:
             tests = {name: xhats[name] for name in (self.velocity_name, self.thermo_variable)}
             if self.config.active('D_v'):
@@ -762,7 +777,13 @@ class ThermoViscousMetricBracket(BracketBase):
                      if self.config.active(name))
 
     def entropy_production_forms(self, xvars, coeff):
-        """``{process: form}``: each channel's part of ``(S, S)``, facet terms included (each one >= 0)."""
+        """``{process: form}``: each channel's part of ``(S, S)``, facet terms included (each one >= 0).
+
+        Empty when no process produces entropy (only ``D_c`` or ``D_r``, or every coefficient 0): then the bracket reads
+        no derivatives either (``derivative_sources``).
+        """
+        if not self.dissipative:
+            return {}
         from .dissipative_forms import dissipative_form
         entropy = self._entropy_slot(xvars)
         return {channel.name: dissipative_form([channel], entropy, entropy, self.measures, self.config.penalty)
@@ -869,10 +890,10 @@ class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
         self.entropy_functional.compute_dfdx_expressions(x, t, coeff, xhats, expressions, names=self.entropy_aux_names())
 
 
-def _zero_form(test, dx):
-    """A form that assembles to zero."""
+def _zero_form(depth, test, dx):
+    """A form that assembles to zero. It contains the state, so its derivatives in the state are forms too."""
     from firedrake import Constant
-    return Constant(0.0) * test * dx
+    return Constant(0.0) * depth * test * dx
 
 
 def smallest_cell_size(mesh):

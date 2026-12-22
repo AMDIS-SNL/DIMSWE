@@ -88,7 +88,9 @@ three is an error. `Bu: .inf` is a flow without rotation, which needs `Fr`.
   $q_0$. The exception is the learned entropy-form energy with `model.entropy: idealgas`: its entropy $c\ln\theta$ shifts by a
   constant when the unit of $\theta$ changes.
 - As `ic-params`, `Ro` or `Fr` can be optimized at a fixed `Bu`. `Bu`, the pair (`Ro`, `Fr`) and the flow length set the Coriolis
-  parameter, which is fixed when the model is built, so they raise.
+  parameter, which is fixed when the model is built, so they raise. `Ro` and `Fr` raise too when `thermoviscousmetric.Re` gives the
+  viscosity, which would change with them: give `nu` instead. For the same reason, truth runs with different `Fr` and one `Re`
+  cannot be optimized jointly.
 
 - `hyperviscosity.c0` is in units of $L^{4-s}c/L$: 0.07 at $s=3.2$ on the 5000 km box becomes 0.018. As an optimization
   target its scale is 0.018 and its default bounds are 0.0025 and 0.5 (0.07, and 0.01 and 2, in the dimensional form).
@@ -565,7 +567,7 @@ So on H1 lumping allows a viscous step five to six times larger. The setup log r
 | `nu` or `Re` | float | `0` | Shear viscosity $\nu$, or the Reynolds number $\mathrm{Re} = \mathrm{Fr}\,\ell_*/\nu$ (for initial conditions with a velocity scale). |
 | `lam` | float | $2\nu$ | Bulk viscosity $\lambda$. By default it follows $\nu$, also while $\nu$ is optimized (an isotropic three-dimensional parent). |
 | `kappa` or `Pr` | float | `0` | Diffusivity $\kappa$ of buoyancy, or $\mathrm{Pr} = \nu/\kappa$. Conduction acts on the temperature $\varpi/\eta_\theta$, which contains the depth, so it moves a lake at rest over topography. |
-| `D_v` or `Sc` | float | `0` | Diffusivity of vapour, or $\mathrm{Sc} = \nu/D_v$ (`mtswe`). |
+| `D_v` or `Sc` | float | `0` | Diffusivity of vapour, or $\mathrm{Sc} = \nu/D_v$ (`mtswe`). `Pr` and `Sc` are relative to $\nu$, so they raise when `nu` is an optimized coefficient; give `kappa` and `D_v` then. |
 | `D_c`, `D_r` | float | `0` | Neutral diffusion of cloud and rain (`mtswe`). |
 | `penalty` | float | `1` | Interior-penalty factor $C \ge 1$. Larger values only reduce the stable time step. |
 | `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients, bounds $[0, \infty)$. |

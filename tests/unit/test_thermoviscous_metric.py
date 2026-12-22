@@ -12,6 +12,8 @@
 - gradients and Hessian-vector products in the coefficients and the initial state;
 - configuration errors.
 """
+import copy
+
 import numpy as np
 import pytest
 
@@ -385,6 +387,43 @@ def test_statistics_record_the_production_by_process(bracket):
     assert values['entropy_production'] == pytest.approx(-float(rhs @ entropy), rel=1e-8)
 
 
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('cf', 'Eta'), ('h1', 'S')])
+@pytest.mark.parametrize('block', [{'D_c': 1e-3}, {'nu': 0.0}])
+def test_statistics_without_entropy_production(bracket, form, block):
+    """Only cloud diffusion, or every coefficient 0: no derivatives are read, and the recorded production is 0."""
+    model = get_model(parameters_for(bracket, form, **block), EmptyLogger(), has_dynamics_statistics=True)
+    state, state_sub, _ = model.get_x_var('state')
+    fill_smooth(model, state_sub, form)
+    model.create_statistics(state_sub, model.get_t_var(), {})
+    model.compute_statistics(0, 0)
+    values = {name: array[0] for name, array in model.get_statistics().items() if name.startswith('entropy_production')}
+    assert values == {'entropy_production': 0.0}
+
+
+@pytest.mark.parametrize('bracket', ['lp', 'h1'])
+def test_flow_numbers_that_change_the_viscosity_are_rejected(bracket):
+    """With Re the viscosity follows Fr, but a model's viscosity is fixed: optimizing Ro, other initial conditions and
+    joint truth runs with another Ro raise. With nu they are fine."""
+    from dimswe.optimize_common import ParametricInitialCondition
+    from workflows.opt_helpers import check_joint_initial_conditions
+    for block, fixed in (({'Re': 50.0, 'Pr': 1.0}, True), ({'nu': 1e-3}, False)):
+        parameters = parameters_for(bracket, **block)
+        parameters['initial-conditions'].update(Bu=13.8, Ro=0.84)
+        model = build_model(parameters=parameters).model
+        stronger = get_changed(parameters, Ro=0.9)
+        model.get_initial_expressions(parameters, model.get_t_var())  # its own
+        check_joint_initial_conditions(model, ['a', 'b'], [parameters, get_changed(parameters, ox=0.12)])
+        checks = [lambda: ParametricInitialCondition(model, parameters, ['Ro']),
+                  lambda: model.get_initial_expressions(stronger, model.get_t_var()),
+                  lambda: check_joint_initial_conditions(model, ['a', 'b'], [parameters, stronger])]
+        for check in checks:
+            if fixed:
+                with pytest.raises(ValueError, match='from Re'):
+                    check()
+            else:
+                check()
+
+
 @pytest.mark.parametrize('bracket, form, limited', [('lp', 'buoyancy', ['Qc', 'Qr']),
                                                     pytest.param('cf', 'entropy', 'auto', marks=pytest.mark.slow)])
 def test_both_metric_brackets_run_together(bracket, form, limited):
@@ -517,6 +556,18 @@ def test_gradient_in_the_coefficients(bracket, form):
     assert_taylor_convergence(rates)
 
 
+def test_gradient_without_auxiliary_variables():
+    """Neutral diffusion alone on H1: the model has no aux variables, which the adjoint must handle."""
+    parameters = parameters_for('h1', D_c=1e-3, D_r=5e-4, treat_as_coeffs=True)
+    parameters['timestepping'].update(termlist=[TERMS], timestepper_list=['SSPRK33'], subcycle_list=[1])
+    setup = setup_problem(3, obs_steps=[1, 3], parameters=parameters, prepare=lambda setup: fill_smooth(setup.model, setup.x0_sub, 'S'))
+    assert setup.model.dynamics.auxvarlist == [] and setup.model.get_coeff_list() == ['D_c', 'D_r']
+    x, scale = 1.2 * flat(setup.coeff), setup.model.get_coeff_scaling_factors()
+    problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale)
+    _, _, rates = reduced_taylor_test(problem, np.array([1.0, -0.7]), eps_list=list(5e-2 * 0.5 ** np.arange(5)))
+    assert_taylor_convergence(rates)
+
+
 @pytest.mark.slow
 def test_hessian_vector_product_in_the_coefficients():
     """The second-order adjoint through the bracket's stage, against gradient differences."""
@@ -544,6 +595,13 @@ def test_bad_metric_bracket_names(value, message):
     """Unknown and repeated names."""
     with pytest.raises(ValueError, match=message):
         metric_bracket_names({'model': {'metric_bracket': value}})
+
+
+def get_changed(parameters, **values):
+    """A copy of a parameter dict with other initial-condition entries."""
+    changed = copy.deepcopy(parameters)
+    changed['initial-conditions'].update(values)
+    return changed
 
 
 def _change(parameters, change):
