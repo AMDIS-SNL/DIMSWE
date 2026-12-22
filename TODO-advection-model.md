@@ -932,7 +932,8 @@ New files, following `AGENTS.md` naming; the shared fixture `make_advection_para
 ## 8. Explicitly out of scope
 
 - `VV` forms and `CV` forms below top degree (they still raise `NotImplementedError`).
-- Limiters / bound preservation (min/max are only reported).
+- Limiters / bound preservation: positivity of densities done (`docs/sphinx/theory/positivity_limiter.md`, PR #46);
+  other bounds (maxima, lower-degree forms) are still only reported.
 - Strong (essential) inflow data.
 - Coupling to the shallow-water models (the velocity is prescribed, not dynamic).
 - 3D plotting.

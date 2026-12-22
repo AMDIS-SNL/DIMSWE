@@ -111,6 +111,7 @@ def test_ufl_derivatives_taylor(values):
     dv = rng.normal(size=M) * max(1e-6, np.abs(bv).max())
 
     def evaluate(expr, bvalue, dvalue):
+        """The UFL expression at one point with the coefficients b, db set to the given values."""
         return float(expr((0.5, 0.5), {b: tuple(bvalue), db: tuple(dvalue)}))
 
     f0 = evaluate(theta, bv, 0 * dv)

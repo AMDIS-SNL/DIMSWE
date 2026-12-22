@@ -47,6 +47,7 @@ def limited_setup(request):
 
 
 def _rates(remainders):
+    """Convergence rates log2(r_i / r_{i+1}) of successive Taylor remainders (eps halves)."""
     return np.log2(np.asarray(remainders[:-1]) / np.asarray(remainders[1:]))
 
 
@@ -111,6 +112,7 @@ def test_ic_params_gradient_and_hessp_with_limiter(bound):
     setup = setup_problem(2, parameters=limited_parameters(bound, order=3))
 
     def make_problem():
+        """A fresh ic-params reduced problem at slightly perturbed IC parameters."""
         ic_map = ParametricInitialCondition(setup.model, setup.parameters, PARAM_NAMES)
         params = ic_map.get_initial_values(setup.parameters) + np.array([0.01, -0.005])
         return setup.optimizer.reduced_problem(params, opt_type='ic-params', coeffs0=None, ic_map=ic_map)

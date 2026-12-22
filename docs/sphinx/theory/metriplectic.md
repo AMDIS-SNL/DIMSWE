@@ -368,6 +368,13 @@ terms, with arguments exchanged. The momentum operator $\mathcal{T}_m(u, m, \hat
 LP is the analogous upwinded form for the `CV` $n$-form $m$: facet terms with the upwinded $\tilde m$ and the volume terms
 $-\int (m\otimes u):\nabla\hat m + \int (m\otimes\hat m):\nabla u$.
 
+**Positivity limiter.** On the nondimensional path every density except `Eta` is limited by default
+({doc}`positivity_limiter`). The limited value $\Lambda(a)$ replaces $a$ in $\mathcal{T}$; for an active density
+it does so in both the transport and the diamond term, with the same trace, so the energy still cancels exactly.
+Inactive limited densities use the smooth local Lax–Friedrichs flux instead of the trace form. Limited densities
+decide the upwind side on the transport velocity's own facet normal component, $\{u\}\cdot n$ (LP) or
+$\{F\}/\{\rho\}\cdot n$ (CF), rather than on $v^+\cdot n^+$ or $u^+\cdot n^+$.
+
 (metri-cf)=
 ### CF: discrete curl-form bracket
 
@@ -582,6 +589,7 @@ Forcing terms listed in `model.forcing_terms` add their own `rhs` to {eq}`metri-
   main): the same exchange with learned condensation, evaporation and autoconversion rates, see
   {ref}`metri-learned-physics`;
 - `hyperviscosity` and `dg1limiter` are written for the H1 formulation, see {doc}`advdens_h1`.
+- `positivitylimiter` applies the positivity limiter to the inactive densities ({doc}`positivity_limiter`).
 
 (metri-learned-physics)=
 ### Learned moist physics

@@ -92,6 +92,7 @@ def simplex_gram_matrix(dim, degree):
     denominator = factorial(2 * degree + dim)
 
     def entry(a, b):
+        """G_ab = (k!/a!)(k!/b!)(a+b)!/(2k+d)!, exactly."""
         numerator = k_fact * k_fact * _multi_factorial([x + y for x, y in zip(a, b)])
         return Fraction(numerator, _multi_factorial(a) * _multi_factorial(b) * denominator)
 
