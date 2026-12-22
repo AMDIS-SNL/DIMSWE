@@ -73,7 +73,7 @@ def test_absent_derivatives_are_zero():
     np.testing.assert_allclose(flat(swapped), reference, rtol=0, atol=1e-12 * np.abs(reference).max())
 
 
-@pytest.mark.parametrize('n_coarse, order', [(8, 2), (4, 3)])
+@pytest.mark.parametrize('n_coarse, order', [(8, 2), (8, 3)])
 def test_diffusion_converges_at_the_optimal_order(n_coarse, order):
     """``u − ∇·(d ∇u) = f`` with the vapour channel on DG(order − 1), and with the neutral diffusion form."""
     errors = {'bracket': [], 'neutral': []}
