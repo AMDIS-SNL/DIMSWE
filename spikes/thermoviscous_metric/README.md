@@ -7,7 +7,7 @@ The structure of the Firedrake forms is checked by `tests/unit/test_dissipative_
 | script | needs | measures | output |
 |---|---|---|---|
 | `spike_firedrake.py` | Firedrake (part 2: Firedrake main) | first (compile) and later assembly times of the bracket's forward, adjoint and second-order forms on LP, CF and H1; networks evaluated at the facet points: values, structure, weight and state gradients | `results_firedrake.json` |
-| `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phase 2) | `results_undershoot.json` |
+| `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phases 2 and 3; `--model h1`) | `results_undershoot.json`, `results_undershoot_h1.json` |
 
 Run from the repository root: `python spikes/thermoviscous_metric/spike_firedrake.py`.
 
@@ -22,6 +22,15 @@ values relative to the height of the block:
 | `positivitylimiter` after the stage | 0.05 | −0.004 % | −0.007 % |
 | | 0.2 | −0.045 % | −0.086 % |
 | | 0.8 | −0.28 % | −0.54 % |
+
+The DG1 water of H1 at order 3 (`--model h1`):
+
+| | time step / stability limit | smallest cell mean | smallest value in a cell |
+|---|---|---|---|
+| no limiter | 0.05 – 0.8 | −2.7 % | −14 % |
+| `positivitylimiter` after the stage | 0.05 | −0.009 % | −0.020 % |
+| | 0.2 | −0.087 % | −0.21 % |
+| | 0.8 | −0.46 % | −0.89 % |
 
 - Cloud (`D_c`) and vapour in buoyancy form (`D_v`) behave the same.
 - The limiter cannot raise a negative cell mean, so what remains is what one step produces: it shrinks with the step.
