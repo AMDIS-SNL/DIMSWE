@@ -299,8 +299,9 @@ def derivative_parameters(case):
     """Cases whose derivatives pass through every kind of limited density.
 
     cf, lp: the active densities h and S are limited (Lambda in the transport and the diamond terms). h1: the DG
-    tracer of dg1limiter and the positivitylimiter step. Every Runge-Kutta method has two stages: each stage has its
-    own derivative forms, and with six the kernels took over an hour to compile.
+    tracer of dg1limiter and the positivitylimiter step. Every integrator is forward Euler: each stage has its own
+    second-order forms, and with two stages the release Firedrake took over an hour to compile them. The coupling of
+    the stages is tested with advection (test_positivity_limiter_derivatives.py).
 
     The Taylor test needs a smooth model besides the limiter. So the model is dry (the H1 mtswe model has a kink
     within reach of the perturbations, also without the limiter), and the upwind width is large (the cfgs' width is 1e-4
@@ -309,11 +310,11 @@ def derivative_parameters(case):
     if case == 'h1':
         parameters = h1_parameters({'densities': ['T1'], 'width': 0.05})
         timestepping = parameters['timestepping']
-        timestepping['timestepper_list'] = ['Euler' if name == 'Euler' else 'SSPRK22'
-                                            for name in timestepping['timestepper_list']]
+        timestepping['timestepper_list'] = ['Euler'] * len(timestepping['timestepper_list'])
+        timestepping['subcycle_list'] = [1] * len(timestepping['subcycle_list'])
     else:
         parameters = nondimensional('tests/mtswe-' + case + '.cfg', {'densities': 'auto', 'width': 0.2})
-        parameters['timestepping']['method'] = 'SSPRK22'
+        parameters['timestepping']['method'] = 'Euler'
     parameters['model']['hamiltonian'] = 'tswe'
     parameters['spatial-discretization']['upwind_width'] = 0.5
     return parameters
