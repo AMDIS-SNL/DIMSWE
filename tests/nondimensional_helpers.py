@@ -25,9 +25,10 @@ def fill_moist_state(model, sub):
     b = model.dynamics.hamiltonian.bottom_topography
     h = ic.H0 * (1. + 0.013 * sin(x) * cos(y))
     theta = ic.g * (1. + 0.002 * cos(y))
-    qv = entropy.qsat(theta, h / 2. + b) * (1. + 0.05 * sin(3. * x))
-    values = {'h': h, 'S': h * theta, 'Eta': h * entropy.eta(theta, qv), 'Qv': h * qv,
-              'Qc': 0.05 * ic.q0 * h * (1. + 0.8 * sin(3. * y)), 'Qr': 0.025 * ic.q0 * h}
+    qv = entropy.qsat(theta, h / 2. + b) * (1. + 0.05 * sin(3. * x)) if entropy.moist else None
+    values = {'h': h, 'S': h * theta, 'Eta': h * entropy.eta(theta, qv)}
+    if entropy.moist:
+        values.update(Qv=h * qv, Qc=0.05 * ic.q0 * h * (1. + 0.8 * sin(3. * y)), Qr=0.025 * ic.q0 * h)
     for name, value in values.items():
         if name in sub:
             sub[name].interpolate(value)
@@ -65,7 +66,7 @@ def randomize_weights(model, seed=5, scale=0.3):
     """
     from dimswe.ml.weights import get_weights, set_weights
     rng, total = np.random.default_rng(seed), 0
-    for _, weights in model.get_network_weights():
+    for weights in model.get_network_weights():
         size = get_weights(weights).size
         set_weights(weights, scale * rng.standard_normal(size))
         total += size

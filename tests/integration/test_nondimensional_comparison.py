@@ -219,6 +219,8 @@ def test_statistics_and_diagnostics_correspond(case, tmp_path, monkeypatch):
             monkeypatch.setitem(overall_solver_parameters, name, direct)
     parameters, _ = case_parameters(case)
     parameters['timestepping'].update(num_steps=NUM_STEPS)
+    for section in ('output', 'plot'):  # the H1 cfg has none, as it is not made for run_model
+        parameters.setdefault(section, get_parameters('tests/mtswe-cf-threewaymetric.cfg')[section])
     parameters['output'].update(loglevel=-1, output_freq=1, stat_freq=1)
     converted, units = convert_parameters(parameters)
 
