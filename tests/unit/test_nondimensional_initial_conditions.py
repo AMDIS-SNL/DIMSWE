@@ -31,7 +31,8 @@ CHANNEL = {'type': 'rectangle', 'periodic_directions': ['x']}
 COMPARED = {
     'doublevortex': ({}, {}),
     'TC2': ({}, {}),
-    'TC5': ({'subsaturation': 0.01}, {}),
+    # 6 x 6 cells put a DG2 node on the mountain top; coarser meshes miss the mountain, and compare round-off
+    'TC5': ({'subsaturation': 0.01}, {'nx': 6, 'ny': 6}),
     'densitywave': ({}, {}),
     'gaussian': ({}, {'type': 'line-periodic'}),
     'isolatedvortices': ({}, {}),
@@ -55,7 +56,7 @@ def case_parameters(name, mesh=None, **ics):
     parameters = get_parameters('tests/mtswe-cf.cfg')
     offsets = {'ox': 0.1, 'oy': 0.15} if name == 'doublevortex' else {}  # required keys of that case
     parameters['initial-conditions'] = {'name': name, 'tracer_init_conds': [], 'dg_tracer_init_conds': [], **offsets, **ics}
-    parameters['mesh'].update(nx=4, ny=4, **(mesh or {}))
+    parameters['mesh'].update({'nx': 4, 'ny': 4, **(mesh or {})})
     return parameters
 
 
