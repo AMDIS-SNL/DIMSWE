@@ -86,7 +86,11 @@ three is an error. `Bu: .inf` is a flow without rotation, which needs `Fr`.
 - As `ic-params`, `Ro` or `Fr` can be optimized at a fixed `Bu`. `Bu`, the pair (`Ro`, `Fr`) and the flow length set the Coriolis
   parameter, which is fixed when the model is built, so they raise.
 
-`workflows/nondimensionalize_cfg.py` converts a dimensional cfg.
+- `hyperviscosity.c0` is in units of $L^{4-s}c/L$: 0.07 at $s=3.2$ on the 5000 km box becomes 0.018. As an optimization
+  target its scale is 0.018 and its default bounds are 0.0025 and 0.5 (0.07, and 0.01 and 2, in the dimensional form).
+
+`run_model.py` logs `Ro`, `Fr`, `Bu` and the gravity-wave crossing time, inertial period and turnover time, in units of
+$L/c$ and in time steps. `workflows/nondimensionalize_cfg.py` converts a dimensional cfg.
 
 (cfg-model)=
 ## `model`

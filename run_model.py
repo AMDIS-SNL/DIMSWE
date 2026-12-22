@@ -1,4 +1,5 @@
 from dimswe.models import get_model
+from dimswe.nondimensional import setup_report
 from dimswe.output import Output
 from dimswe.timestepping import get_timestepper
 from dimswe.parameters import get_parameters, overall_solver_parameters
@@ -104,6 +105,12 @@ def run_model(parameters, mesh=None, initial_state=None, output_callback=None):
         # forcing terms built with the cfg's dt (ThreeWayPhysics) must use the computed one
         if hasattr(model, 'set_timestep'):
             model.set_timestep(parameters['timestepping']['dt'])
+
+    # nondimensional runs: the flow numbers, and the time scales in steps
+    flow = getattr(getattr(model, 'initcond', None), 'flow', None)
+    if flow is not None:
+        for line in setup_report(flow, parameters['timestepping']['dt']):
+            logger.output(line, 0)
 
     coeff, coeff_sub, coeff_split = model.get_coeff_var('coeff')
     t = model.get_t_var()

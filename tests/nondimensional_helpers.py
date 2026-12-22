@@ -102,25 +102,28 @@ def initial_fields(parameters, t=0.0):
     return samples
 
 
-def relative_differences(dimensional, nondimensional, units):
+def relative_differences(dimensional, nondimensional, units, floor=0.0):
     """Per variable, max |dimensional / unit - nondimensional| / max |nondimensional| (inf if not finite).
 
     Args:
         dimensional, nondimensional: ``sample_state`` (or ``initial_fields``) of the two runs at the same step.
         units: Units of the dimensional run.
+        floor: smallest scale to divide by, in model units. Fields that are zero up to round-off, such as the velocity of
+            a lake at rest, need one: every unit is the size of a typical value, so 1 is natural.
 
     Returns:
         dict of floats, by variable (with ``'mesh'`` and, for runs, ``'energy'``).
     """
     assert set(dimensional) == set(nondimensional)
-    unit_of = {'mesh': units.length, 'energy': units.depth * units.velocity ** 2 * units.length ** 2,
+    dim = dimensional['mesh'].shape[1] if dimensional['mesh'].ndim == 2 else 1
+    unit_of = {'mesh': units.length, 'energy': units.depth * units.velocity ** 2 * units.length ** dim,
                'coriolis': units.coriolis, 'bottom_topography': units.depth}
 
     def difference(a, b):
         """Relative maximum difference; a run that blew up differs."""
         if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
             return math.inf
-        scale = float(np.max(np.abs(b)))
+        scale = max(float(np.max(np.abs(b))), floor)
         error = float(np.max(np.abs(a - b)))
         return error / scale if scale > 0 else error
 

@@ -11,11 +11,13 @@
   cannot.
 """
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from dimswe.dg_forms import shallow_water_upwind_switch
+from dimswe.dissipation import Hyperviscosity
 from dimswe.initial_conditions import get_advdens_initcond
 from dimswe.metric_brackets import parse_threewaymetric_config
 from dimswe.nondimensional import REMOVED_KEYS
@@ -194,6 +196,22 @@ def test_defaults_with_a_unit_follow_the_form():
     assert shallow_water_upwind_switch(parameters).width == 1e-4
     parameters['spatial-discretization']['upwind_width'] = 1e-3
     assert shallow_water_upwind_switch(parameters).width == 1e-3
+
+
+def test_hyperviscosity_scale_and_bounds_follow_the_form():
+    """The optimizer's scale and bounds of c0, ordered [s, c0]."""
+    parameters = get_parameters('tests/tswe_small.cfg')
+    dimensional = Hyperviscosity(parameters, SimpleNamespace(active_density_names=['h', 'S']), None)
+    parameters['nondimensional'] = True
+    nondimensional = Hyperviscosity(parameters, SimpleNamespace(active_density_names=['h', 'S']), None)
+    assert list(dimensional.get_coeff_scaling_factors()) == [3.2, 0.07]
+    assert [list(b) for b in dimensional.get_coeff_bounds()] == [[2.0, 0.01], [4.0, 2.0]]
+    assert list(nondimensional.get_coeff_scaling_factors()) == [3.2, 0.018]
+    lower, upper = nondimensional.get_coeff_bounds()
+    # the same interval in the units of the 5000 km box, up to rounding
+    factor = 5.0e6 ** 0.2 / math.sqrt(9.80616 * 750.0)
+    assert (lower[1], upper[1]) == pytest.approx((0.01 * factor, 2.0 * factor), rel=0.03)
+    assert lower[1] < nondimensional.get_coeff_scaling_factors()[1] < upper[1]
 
 
 # ------------------------------------------------------------------------------------ ic-params
