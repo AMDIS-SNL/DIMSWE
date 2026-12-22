@@ -59,6 +59,9 @@ outside the geometric-mechanics framework.
    dimswe.metriplectic_bcs
    dimswe.ufl_helpers
    dimswe.bernstein
+   dimswe.bernstein_basis
+   dimswe.positivity_limiter
+   dimswe.zhang_shu_points
    dimswe.assembly
    dimswe.initial_conditions
    dimswe.nondimensional

@@ -940,6 +940,13 @@ class DeRhamComplex():
         facets). Both are UFL measure sums: multiply an integrand by them, do not call them.
         """
         extruded = self.cell.startswith('extruded')
+        # The rule behind dx, dS and ds, for code that must evaluate at the same points (the
+        # Zhang-Shu positivity bound, dimswe.zhang_shu_points): ('gll', r) per direction, or
+        # ('degree', d) for FInAT's default rules of degree d.
+        if parameters['spatial-discretization'].get('lump_mass', False):
+            self.quadrature_spec = ('gll', ufl_attribute(self.CG.ufl_element(), 'degree'))
+        else:
+            self.quadrature_spec = ('degree', quadrature_degree(parameters))
         if parameters['spatial-discretization'].get('lump_mass', False):
             gll_rule = gauss_lobatto_legendre_cube_rule(dimension=parameters['mesh']['dim'], degree=ufl_attribute(self.CG.ufl_element(), 'degree'))
             gll_surf_rule = gauss_lobatto_legendre_cube_rule(dimension=parameters['mesh']['dim']-1, degree=ufl_attribute(self.CG.ufl_element(), 'degree'))

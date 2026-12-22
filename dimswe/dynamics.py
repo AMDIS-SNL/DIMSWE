@@ -815,6 +815,18 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         self.has_aux = not (len(self.auxspacelist) == 0)
         self.has_coeff = not (len(self.coeffspacelist) == 0)
 
+        # the positivity limiter applied once to the projected DG tracers (initialize, and the ic-params map)
+        self.initial_state_limiter = None
+        if not spaces is None:
+            from .positivity_limiter import InitialStateLimiter, density_degree, make_bound, shallow_water_limiter
+            config, limited = shallow_water_limiter(parameters, self.variableset.dg_inactive_density_names)
+            if limited and config.initial_condition:
+                varlist, spacelist = self.variableset.get_varlist(), self.variableset.get_spacelist()
+                limited_spaces = {name: spacelist[varlist.index(name)] for name in limited}
+                bounds = {name: make_bound(spaces, density_degree(limited_spaces[name]), name, config, suffix='_ic')
+                          for name in limited}
+                self.initial_state_limiter = InitialStateLimiter(bounds, limited_spaces, spaces.dx)
+
         if not spaces is None:
             self.coriolis = Function(spaces.CG, name='coriolis')
             self.bottom_topography = Function(spaces.CG, name='topo')
@@ -848,10 +860,15 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             varexpr: dict of UFL expressions; reads ``'coriolis'`` and
                 ``'bottom_topography'`` directly, and passes everything to
                 ``variableset.initialize`` and each forcing term's ``initialize``.
+
+        With limited DG tracers and ``positivity_limiter.initial_condition`` (the default) the limiter is
+        applied to them once after the projection (InitialStateLimiter).
         """
         # an initial condition may supply S or the entropy density Eta (H1 is buoyancy form: S is prognostic)
         varexpr = complete_model_thermo_expressions(varexpr, self.thermodynamics, self.variableset)
         self.variableset.initialize(varexpr, x)
+        if self.initial_state_limiter is not None:
+            self.initial_state_limiter.apply(x)
         # the Hamiltonian's bottom topography (in H and B_S); it used to be left at zero
         self.hamiltonian.initialize(varexpr)
         for term in self.forcing_terms:
@@ -1093,6 +1110,14 @@ class MetriplecticDynamics(Dynamics):
         self.well_balanced_init = well_balanced_init_enabled(parameters, default=True)
         # the thermodynamics of thermal shallow-water models (dimswe.moist_thermodynamics), or None
         self.thermodynamics = thermodynamics
+        # the positivity limiter applied once to the projected limited densities (initialize, ic-params map),
+        # with the bounds of the Poisson bracket that limits them
+        self.initial_state_limiter = None
+        bounds = {name: bound for bracket in poisson_brackets for name, bound in getattr(bracket, 'bounds', {}).items()}
+        if bounds and spaces is not None and poisson_brackets[0].limiter.initial_condition:
+            from .positivity_limiter import InitialStateLimiter
+            limited_spaces = {var.name: var.space(spaces) for var in vars.variables if var.name in bounds}
+            self.initial_state_limiter = InitialStateLimiter(bounds, limited_spaces, spaces.dx)
 
         # trainable parameters: Hamiltonian, thermodynamics, entropy, the metric brackets (threewaymetric), then
         # the forcing terms in config order (the Poisson brackets own none)
@@ -1211,11 +1236,16 @@ class MetriplecticDynamics(Dynamics):
                 ``initialize`` (bottom topography), ``vars.initialize`` (through
                 ``initial_expressions``), each bracket's ``initialize``, and each forcing term's
                 ``initialize``.
+
+        With limited densities and ``positivity_limiter.initial_condition`` (the default) the limiter is
+        applied to them once after the projection (InitialStateLimiter).
         """
         # the Hamiltonian's bottom topography (in H and B_S); it used to be left at zero
         self.hamiltonian.initialize(varexpr)
         self.vars.initialize(self.initial_expressions(varexpr), x,
                              solver_parameters=self.initial_projection_parameters(varexpr))
+        if self.initial_state_limiter is not None:
+            self.initial_state_limiter.apply(x)
         for bracket in self.poisson_brackets:
             bracket.initialize(varexpr)
         for metric_bracket in self.metric_brackets:

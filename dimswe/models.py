@@ -34,6 +34,8 @@ from .metric_brackets import THREEWAYMETRIC, ThreeWayMetricBracket, ThreeWayMetr
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
+from .positivity_limiter import (LimiterConfig, PositivityLimiter, check_positivity_limiter_entry,
+                                 shallow_water_limiter)
 from .metriplectic_bcs import build_boundary_data
 from .assembly import zero_bc_rows
 from .dg_forms import shallow_water_upwind_switch
@@ -115,11 +117,13 @@ def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, 
     return hamiltonian
 
 
-def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None, derivatives='projected'):
+def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None, derivatives='projected',
+                      positivity_densities=None):
     """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
 
     Supported names are ``'hyperviscosity'``, ``'threewayphysics'``, ``'neuralthreewayphysics'``
-    (learned rates, Firedrake main) and ``'dg1limiter'``.
+    (learned rates, Firedrake main), ``'dg1limiter'`` and ``'positivitylimiter'`` (the positivity limiter
+    applied to the state, plans/dg-positivity-limiter-plan.md section 4.5).
     (The former ``'cgtransport'`` term is gone: the H1 dynamics transport the CG tracers of
     ``model.tracer_names`` themselves, and the CF/LP brackets transport all tracers.)
 
@@ -132,6 +136,8 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
         thermodynamics: the model's ModelThermodynamics (entropy, latent energy), or None.
         derivatives: ``'projected'`` (CF/LP: the physics reads the projected aux ``B_S``) or ``'raw'``
             (H1: the pointwise ``h/2 + b``, which is the discrete derivative there).
+        positivity_densities: the densities ``positivitylimiter`` limits, as (name, space) pairs: the limited
+            DG tracers (H1) or the limited inactive densities (CF/LP). It needs at least one.
 
     Returns:
         List of ``ForcingBase`` instances in the order given by ``model.forcing_terms``.
@@ -148,6 +154,14 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
                                                        thermodynamics=thermodynamics, derivatives=derivatives))
         elif forcing_term == 'dg1limiter':
             forcing_terms.append(DG1LimiterTransport(parameters, vars, spaces))
+        elif forcing_term == 'positivitylimiter':
+            if not positivity_densities:
+                raise ValueError("model.forcing_terms lists positivitylimiter, but no density it may limit is limited: "
+                                 "it limits the DG tracers (H1) or the inactive densities (CF/LP) of "
+                                 "spatial-discretization.positivity_limiter.densities (nondimensional path only)")
+            check_positivity_limiter_entry(parameters)
+            config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
+            forcing_terms.append(PositivityLimiter(parameters, spaces, list(positivity_densities), config))
         else:
             raise ValueError("forcing term " + forcing_term + " is unknown")
     return forcing_terms
@@ -186,6 +200,16 @@ class Model():
         for term in getattr(self.dynamics, 'forcing_terms', []):
             if hasattr(term, 'set_timestep'):
                 term.set_timestep(dt)
+
+    @property
+    def initial_state_limiter(self):
+        """The positivity limiter applied to the projected initial state, or None.
+
+        A dimswe.positivity_limiter.InitialStateLimiter when the dynamics limit densities with
+        positivity_limiter.initial_condition (the default). initialize applies it, and
+        ParametricInitialCondition applies it with its derivatives, so both give the same state.
+        """
+        return getattr(self.dynamics, 'initial_state_limiter', None)
 
     def get_cfl_spacing(self, cell_spacing):
         """The length scale of dt_type: cfl, from the smallest cell spacing of the mesh.
@@ -649,8 +673,12 @@ class AdvDensH1Model(AdvDensModel):
             self.diagnostics = AdvDensDiagnostics_CF_H1(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'])
         # H1 evaluates the energy derivatives pointwise (no aux): its physics uses the raw B_S = h/2 + b, which
         # lies in the S space (h and the Hamiltonian's b are CG of one degree), so it is exactly the discrete one
+        # the positivity limiter acts on the DG tracers (dg1limiter, and positivitylimiter on the state)
+        _, limited = shallow_water_limiter(parameters, vars.dg_inactive_density_names)
+        positivity_densities = [(name, vars.get_spacelist()[vars.get_varlist().index(name)]) for name in limited]
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
-                                          thermodynamics=thermodynamics, derivatives='raw')
+                                          thermodynamics=thermodynamics, derivatives='raw',
+                                          positivity_densities=positivity_densities)
         # threewaymetric on H1: a forcing term with its own entropy aux (dSdS, dSdQv) and the pointwise B_S
         self.dissipative_terms = []
         if metric_bracket_name(parameters) == THREEWAYMETRIC:
@@ -756,8 +784,13 @@ class MetriplecticModel(AdvDensModel):
                 self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             # the entropy production of the metric brackets (plan section 3.3)
             self.statistics.set_dissipative_terms(metric_brackets)
+        # positivitylimiter (on the state) limits the limited inactive densities; the bracket limits all of them
+        bracket = poisson_brackets[0]
+        positivity_densities = [(var.name, var.space(self.spaces)) for var in bracket.inactive
+                                if var.name in bracket.limited]
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
-                                          thermodynamics=thermodynamics, derivatives='projected')
+                                          thermodynamics=thermodynamics, derivatives='projected',
+                                          positivity_densities=positivity_densities)
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets,
                                              hamiltonian, entropy, forcing_terms, logger, thermodynamics=thermodynamics)
         # Essential walls (CF only, TODO-diff-forms step 8): v . n = 0 on the x space and

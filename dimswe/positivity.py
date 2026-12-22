@@ -4,7 +4,8 @@ For every density, CellPositivity computes two DG0 fields:
 
 - <dens>_cellmean: the cell mean;
 - <dens>_cellmin: a lower bound of the density over the whole cell, its smallest Bernstein
-  coefficient (exact for degree <= 1). Only available when the cells are axis-aligned boxes.
+  coefficient in reference coordinates (exact for degree <= 1). Available on every cell type that is a
+  product of simplices, which is every cell type DIMSWE builds (dimswe.bernstein).
 
 The diagnostics output these fields, and the statistics record their domain minima and maxima,
 <dens>_cellmean_min, <dens>_cellmean_max, <dens>_cellmin_min and <dens>_cellmin_max.
@@ -13,7 +14,7 @@ import numpy as np
 from firedrake import (Function, FunctionSpace, LinearVariationalProblem, LinearVariationalSolver,
                        TestFunction, TrialFunction, inner)
 
-from .bernstein import BernsteinCoefficients, field_degree, has_cell_box_geometry
+from .bernstein import BernsteinCoefficients, field_degree, has_bernstein_coefficients
 from .parameters import overall_solver_parameters
 
 MEASURES = ('cellmean', 'cellmin')
@@ -37,8 +38,8 @@ class CellPositivity():
         self.variableset = variableset
         self.density_names = list(density_names)
         self.dx = dx
-        # without spaces (no mesh yet) the names are listed as if box cells were available
-        self.whole_cell_minimum = spaces is None or has_cell_box_geometry(spaces)
+        # without spaces (no mesh yet) the names are listed as if the coefficients were available
+        self.whole_cell_minimum = spaces is None or has_bernstein_coefficients(spaces)
         self.measures = MEASURES if self.whole_cell_minimum else ('cellmean',)
         self.fields = {}
         if spaces is not None:
@@ -64,15 +65,16 @@ class CellPositivity():
     def create(self, xn):
         """Set up the solvers computing the positivity fields of the densities in xn.
 
-        With box cells, the Bernstein coefficients of each density are projected onto a DG0 vector
-        space (a diagonal solve); the cell mean is their average and the lower bound their minimum.
-        Otherwise the cell mean is the projection onto DG0.
+        The Bernstein coefficients of each density are projected onto a DG0 vector space (a diagonal
+        solve); the cell mean is their weighted average (the mean with the measure dx) and the lower
+        bound their minimum. On cells without Bernstein coefficients the cell mean is the projection
+        onto DG0.
         """
         self.solvers = {}
         self.coefficients = {}
         for density in self.density_names:
             if self.whole_cell_minimum:
-                bernstein = BernsteinCoefficients(self.spaces, field_degree(self.density_space(density)))
+                bernstein = BernsteinCoefficients(self.spaces, field_degree(self.density_space(density)), measure=self.dx)
                 coefficients = Function(bernstein.space, name=density + '_bernstein')
                 lhs, rhs = bernstein.coefficient_expressions(xn[density], TestFunction(bernstein.space), TrialFunction(bernstein.space))
                 problem = LinearVariationalProblem(lhs, rhs, coefficients)

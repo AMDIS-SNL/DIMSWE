@@ -48,6 +48,7 @@ theory/metriplectic
 theory/moist_thermodynamics
 theory/advection
 theory/advdens_h1
+theory/positivity_limiter
 theory/tswe_test_cases
 theory/time_stepping
 theory/optimization
