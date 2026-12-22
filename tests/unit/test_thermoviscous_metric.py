@@ -160,6 +160,31 @@ def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form, 
     assert -float(rhs @ entropy) == pytest.approx(sum(production.values()), rel=1e-10)
 
 
+@pytest.mark.jax
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('cf', 'Eta')])
+def test_structure_with_a_learned_energy(bracket, form):
+    """With a learned internal energy (random weights) the bracket reads its discrete derivatives: energy stays exact."""
+    from dimswe.ml.compat import learned_components_problems
+    from tests.nondimensional_helpers import randomize_weights
+    problems = learned_components_problems()
+    if problems:
+        pytest.skip('learned components unsupported here: ' + '; '.join(map(str, problems)))
+    parameters = parameters_for(bracket, form)
+    parameters['model']['hamiltonian'] = 'mtswe-nn'
+    parameters['neural_hamiltonian'] = {'architecture': 'residual', 'hidden': [6], 'residual_scale': 0.05}
+    setup = build_model(parameters=parameters)
+    assert randomize_weights(setup.model) > 0
+    rhs, _, full_sub, full_split = assembled(setup, form)
+    if form == 'S':
+        # the learned part is there: B_S is not the projection of h/2 + b
+        analytic = full_sub['h'] / 2 + setup.model.dynamics.hamiltonian.bottom_topography
+        assert float(assemble((full_sub['B_S'] - analytic) ** 2 * dx)) ** 0.5 > 1e-3
+    energy, _ = functional_derivatives(setup.model, full_sub, form)
+    assert_annihilated(rhs, energy, 'energy')
+    forms = setup.model.dynamics.metric_brackets[0].entropy_production_forms(full_split, {})
+    assert min(float(assemble(form_)) for form_ in forms.values()) > 0
+
+
 def test_depth_and_unselected_terms_are_untouched():
     """The bracket has no tendency of h, 'model' does not include it, and it solves only the derivatives it reads."""
     setup = build_model(parameters=parameters_for('cf'))
