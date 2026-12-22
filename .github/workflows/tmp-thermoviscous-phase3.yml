@@ -28,7 +28,7 @@ jobs:
       env: {PYOP2_CFLAGS: "${{ matrix.firedrake == 'release' && '-march=x86-64-v3' || '' }}"}
       run: |
         [ -n "$PYOP2_CFLAGS" ] || unset PYOP2_CFLAGS
-        pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_threewaymetric_h1.py tests/unit/test_threewaymetric.py -k "h1 or eigenvalues or unsupported or warns" -n logical -rfEs --durations=40
+        pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_threewaymetric_h1.py tests/unit/test_threewaymetric.py -k "strong_form or h1_needs or h1_solves or eigenvalues or learned_energy or statistics" -n logical -rfEs --durations=40
     - name: Undershoot
       if: ${{ !cancelled() && matrix.firedrake == 'main' }}
       run: python3 spikes/thermoviscous_metric/undershoot.py --model h1
