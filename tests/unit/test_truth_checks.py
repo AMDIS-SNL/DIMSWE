@@ -91,7 +91,8 @@ def test_pretraining_checks_the_state_variables():
     pytest.importorskip("firedrake")
     from workflows.pretrain_nn import gather_points
 
-    truth = load_yaml(PROJECT_ROOT / "tswe-nn.cfg")
+    # pretraining needs an architecture that does not start at the analytic energy
+    truth = cfg("tswe-nn.cfg", neural_hamiltonian={"architecture": "mlp"})
     bracket = "lp" if truth["model"]["poisson_bracket"] == "cf" else "cf"
     spec = {"model_changes": normalize_model_changes({"overrides": {"model.poisson_bracket": bracket}}),
             "block": "neural_hamiltonian", "outputs": None}

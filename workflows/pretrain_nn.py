@@ -63,6 +63,7 @@ from workflows.learned import (  # noqa: E402
     apply_model_changes,
     normalize_model_changes,
 )
+from workflows.truth_checks import check_state_variables  # noqa: E402
 
 DEFAULT_OPTIMIZER = {"maxiter": 500, "gtol": 1.0e-10}
 
@@ -153,7 +154,6 @@ def gather_points(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> tup
     from mpi4py import MPI
 
     from workflows.opt_helpers import TRUTH_STATE_NAME, build_model, load_truth_run, truth_states_on_model
-    from workflows.truth_checks import check_state_variables
 
     local = []
     owner = None
@@ -288,7 +288,10 @@ def main() -> None:
     spec = load_pretrain_spec(spec_path)
     truth_runs = resolve_truth_runs(spec.get("truth") or {}, spec_path.parent)
     for run in truth_runs:
-        check_block(spec, apply_model_changes(run["parameters"], spec["model_changes"]))
+        parameters = apply_model_changes(run["parameters"], spec["model_changes"])
+        check_block(spec, parameters)
+        # checked here as well as in gather_points, so that a dry run reports it
+        check_state_variables(run["parameters"], parameters, f"pretraining on {run['run_name']}")
     output_dir = resolve_runs_root(spec.get("output_root", "runs/pretrain")) / spec["pretrain_name"]
     root_print(f"Pretraining {spec['block']} on {[run['run_name'] for run in truth_runs]} -> {output_dir}")
     if args.dry_run:
