@@ -11,7 +11,11 @@ model, as ``test_optimize_gradients.py`` does for ``ox``/``oy``:
 - the parametric map's initial state equals ``Model.initialize`` for the new case;
 - ``ParametricInitialCondition.default_bounds``: ζ in [0, 1], ``q0`` in [0, inf), others unbounded (§4a);
 - a bounded optimization of ζ whose upper bound lies below the truth ends on the bound with the
-  gradient pointing out of the box (a KKT check of the bounded ic-params target).
+  gradient pointing out of the box (a KKT check of the bounded ic-params target);
+- in entropy form (``model.thermo_variable: entropy``, prognostic ``Eta``) on CF and LP, with the case supplying
+  the buoyancy or the entropy (``thermo_input``), the parametric map equals ``Model.initialize``, and the gradient in
+  ``(Ro, ζ)`` converges at second order (the completion of ``S``/``Eta`` and the vapour at fixed entropy are
+  differentiated through UFL).
 """
 import pytest
 import numpy as np
@@ -25,9 +29,12 @@ from tests.gradient_helpers import (assert_repeatable, assert_taylor_convergence
 CFG = 'tests/mtswe-cf.cfg'
 
 
-def moist_parameters(name, **ic):
-    """The moist CF test cfg with initial condition ``name`` and the given ``initial-conditions`` keys."""
-    parameters = get_parameters(CFG)
+def moist_parameters(name, thermo_variable=None, cfg=CFG, **ic):
+    """The moist test cfg (CF, or cfg) with initial condition ``name``, the given ``initial-conditions`` keys and,
+    when given, ``model.thermo_variable``."""
+    parameters = get_parameters(cfg)
+    if thermo_variable is not None:
+        parameters['model']['thermo_variable'] = thermo_variable
     section = {'name': name, 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
     section.update(ic)
     parameters['initial-conditions'] = section
@@ -115,3 +122,27 @@ def test_bounded_subsaturation_stops_on_the_bound():
     assert problem.jac(z)[0] < 0.0
     assert problem.fun(z) < start_loss
 
+
+
+@pytest.mark.parametrize('cfg, thermo_input', [('tests/mtswe-cf.cfg', 'buoyancy'), ('tests/mtswe-cf.cfg', 'entropy'),
+                                               ('tests/mtswe-lp.cfg', 'entropy')])
+def test_parametric_map_matches_model_initialize_in_entropy_form(cfg, thermo_input):
+    """Entropy form: the ic-params map projects the completed Eta (and the vapour) as Model.initialize does."""
+    parameters = moist_parameters('vortexovertopography', thermo_variable='entropy', cfg=cfg, Ro=0.3,
+                                  subsaturation=0.01, thermo_input=thermo_input)
+    setup = setup_problem(1, obs_steps=[1], parameters=parameters)
+    assert 'Eta' in setup.x0_sub
+    ic_map = ParametricInitialCondition(setup.model, setup.parameters, ['Ro', 'subsaturation'])
+    x0_map = ic_map.forward(ic_map.get_initial_values(setup.parameters))
+    x0_model = flat(setup.x0[0])
+    assert np.allclose(x0_map, x0_model, rtol=1e-6, atol=1e-8 * np.max(np.abs(x0_model)))
+
+
+@pytest.mark.parametrize('thermo_input', ['buoyancy', 'entropy'])
+def test_entropy_form_gradient(thermo_input):
+    """d loss / d(Ro, ζ) in entropy form (CF) converges at second order, for both thermo inputs."""
+    parameters = moist_parameters('vortexovertopography', thermo_variable='entropy', Ro=0.3, subsaturation=0.01,
+                                  thermo_input=thermo_input)
+    remainders, rates = ic_params_rates(parameters, ['Ro', 'subsaturation'], [0.02, 0.003], [0.1, 0.01], [1.0, 0.5])
+    print(remainders, rates)
+    assert_taylor_convergence(rates)

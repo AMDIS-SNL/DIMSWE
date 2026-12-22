@@ -40,8 +40,8 @@ def build_model(parameters: dict[str, Any], mesh: Any, with_statistics: bool = F
     """Build a model on an existing mesh, without logging output, and initialize its fixed data.
 
     model.initialize sets the time-independent data the dynamics depends on, such as the
-    Coriolis parameter, the bottom topography and forcing-term data (the topography used by
-    threewayphysics), exactly as run_model does for the truth run. Without it these Functions keep
+    Coriolis parameter, the bottom topography (the Hamiltonian's, which threewayphysics also reads)
+    and forcing-term data, exactly as run_model does for the truth run. Without it these Functions keep
     their zero defaults and the model being optimized is not the model that made the truth. The
     analytic initial state written to a scratch variable is not used: optimizations start from
     truth states or from their own initial guess.

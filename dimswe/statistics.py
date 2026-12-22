@@ -1,7 +1,9 @@
 """Scalar statistics for advected-density models.
 
-This module computes conserved and diagnostic scalar quantities—total energy, total
-density, per-density totals, total water (moist models), and cell-positivity extrema—
+This module computes conserved and diagnostic scalar quantities—total energy (with the latent
+energy of moist models), total density, per-density totals, total water (moist models), total
+entropy (thermal shallow water), the entropy production of the metric bracket (threewaymetric), and
+cell-positivity extrema—
 accumulated into NumPy arrays over the course of a simulation run.
 
 The main class is ``AdvDensStatistics``.  Three thin subclasses,
@@ -22,6 +24,69 @@ from .transport_operators import boundary_transport_terms
 
 #hamiltonian/bracket specific: total entropy, various energy comparments, likely some magnetic ones
 #2D swe specific: total potential enstrophy
+
+
+def positive_density_names(density_names):
+    """The densities whose positivity is tracked: all but the entropy density ``Eta`` (arbitrary datum)."""
+    return [name for name in density_names if name != 'Eta']
+
+
+def total_entropy_density(thermodynamics, xn, coeff=None):
+    """The entropy density ``h η``: the state's ``Eta`` in entropy form, else ``h η(S/h, Q_v/h)``.
+
+    Args:
+        thermodynamics: the model's ModelThermodynamics.
+        xn: dict of state functions.
+        coeff: coefficient dict (optimizable L, alpha) or None.
+    """
+    if 'Eta' in xn:
+        return xn['Eta']
+    entropy = thermodynamics.entropy_for(coeff)
+    h = xn['h']
+    qv = xn['Qv'] / h if entropy.moist else None
+    return h * entropy.eta(xn['S'] / h, qv)
+
+
+#: solver of the derivative projections of the entropy-production statistic
+PROJECTION_SOLVER = {'ksp_type': 'preonly', 'pc_type': 'lu'}
+
+
+def projected_derivatives(sources, xn, t, coeff=None):
+    """The projected functional derivatives a dissipative term reads, computed from a state.
+
+    For each (functional, names) of ``sources`` (a Hamiltonian or an entropy and the names of its aux variables),
+    the functional's own aux equations ``(q, x)_dx = (q, raw)`` are solved for the named derivatives with a
+    linear solver per derivative, so the result is the dynamics' discrete derivative at the state.
+
+    Args:
+        sources: list of (functional, list of aux names).
+        xn: dict of state Functions.
+        t: time (passed to the functional).
+        coeff: coefficient dict (or None).
+
+    Returns:
+        (state, solvers): xn extended with one Function per named derivative, and the solvers to call before use.
+    """
+    import ufl
+    state = dict(xn)
+    solvers = []
+    for functional, names in sources:
+        if not names:
+            continue
+        aux_names = functional.get_aux_vars_list()
+        unknowns = {name: Function(space, name=name) for name, space in zip(aux_names, functional.get_spacelist())}
+        tests = {name: TestFunction(unknowns[name].function_space()) for name in aux_names}
+        expressions = {}
+        functional.compute_dfdx_expressions(dict(state, **unknowns), t, coeff, tests, expressions)
+        for name in names:
+            lhs, rhs = expressions[name]
+            lhs = ufl.replace(lhs, {unknowns[name]: TrialFunction(unknowns[name].function_space())})
+            problem = LinearVariationalProblem(lhs, rhs, unknowns[name])
+            # direct: the affinity is a near-cancelling difference of these derivatives near saturation
+            solvers.append(LinearVariationalSolver(problem, solver_parameters=PROJECTION_SOLVER,
+                                                   options_prefix=name + 'stat'))
+            state[name] = unknowns[name]
+    return state, solvers
 
 
 class AdvDensStatistics():
@@ -100,10 +165,21 @@ class AdvDensStatistics():
         if 'Qv' in vars.varlist:
             self.statistic_names.append('total_water')
             self.statistics['total_water'] = np.zeros(nstat)
+        # thermal shallow water: the total entropy ∫ h η (total_energy includes the latent energy of mtswe,
+        # so it is the moist energy that the phase change conserves)
+        self.thermodynamics = getattr(hamiltonian, 'thermodynamics', None)
+        if self.thermodynamics is not None:
+            self.statistic_names.append('total_entropy')
+            self.statistics['total_entropy'] = np.zeros(nstat)
+        # dissipative terms (the metric bracket threewaymetric) whose entropy production is recorded; set by the
+        # model with set_dissipative_terms
+        self.dissipative_terms = []
 
         # positivity statistics: domain min and max of the cell means and whole-cell lower bounds
-        # of every density (an own CellPositivity, since statistics are computed every stat step)
-        self.positivity = CellPositivity(spaces, vars, self.density_names, spaces.dx if spaces is not None else None)
+        # of every density (an own CellPositivity, since statistics are computed every stat step).
+        # The entropy density Eta is not a positive quantity (an entropy's datum is arbitrary): skipped.
+        self.positivity = CellPositivity(spaces, vars, positive_density_names(self.density_names),
+                                         spaces.dx if spaces is not None else None)
         for name in self.positivity.statistic_names():
             self.statistic_names.append(name)
             self.statistics[name] = np.zeros(nstat)
@@ -111,6 +187,22 @@ class AdvDensStatistics():
         if not self.spaces is None:
             self.dx = spaces.dx
             self.ds = spaces.ds
+
+    def set_dissipative_terms(self, terms):
+        """Record the entropy production of these dissipative terms as the statistic ``entropy_production``.
+
+        Each term (ThreeWayMetricBracket on CF/LP, ThreeWayMetricPhysics on H1) gives the integrand of its
+        ``(S, S) = Σ ∫ Λ A²`` (``entropy_production``), its measure (``physics_dx``) and the projected derivatives it
+        reads (``derivative_sources``). The statistic projects those derivatives from the state at every
+        statistics step, as the dynamics does, so it is the semi-discrete rate ``dS/dt`` of the bracket (≥ 0).
+
+        Args:
+            terms: list of dissipative terms (empty: no statistic).
+        """
+        self.dissipative_terms = list(terms)
+        if self.dissipative_terms and 'entropy_production' not in self.statistics:
+            self.statistic_names.append('entropy_production')
+            self.statistics['entropy_production'] = np.zeros(self.nstat)
 
     def get_statistics_list(self):
         """Return the list of statistic names.
@@ -179,6 +271,14 @@ class AdvDensStatistics():
                 self.boundary_flux_expressions[dens] = None if isinstance(terms, int) else terms
         if 'Qv' in self.vars.varlist:
             self.water_expression = (xn['Qv'] + xn['Qr'] + xn['Qc'])*self.dx
+        if self.thermodynamics is not None:
+            self.entropy_expression = total_entropy_density(self.thermodynamics, xn, coeff)*self.dx
+        self.production_solvers = []
+        self.production_forms = []
+        for term in self.dissipative_terms:
+            state, solvers = projected_derivatives(term.derivative_sources(), xn, t, coeff)
+            self.production_solvers += solvers
+            self.production_forms.append(term.entropy_production(state, coeff) * term.physics_dx)
         self.positivity.create(xn)
 
     def compute_statistics(self, step, stat_step):
@@ -200,6 +300,12 @@ class AdvDensStatistics():
             self.statistics['boundary_flux_' + dens][stat_step] = 0.0 if expression is None else assemble(expression)
         if 'Qv' in self.vars.varlist:
             self.statistics['total_water'][stat_step] = assemble(self.water_expression)
+        if self.thermodynamics is not None:
+            self.statistics['total_entropy'][stat_step] = assemble(self.entropy_expression)
+        if self.dissipative_terms:
+            for solver in self.production_solvers:
+                solver.solve()
+            self.statistics['entropy_production'][stat_step] = sum(float(assemble(form)) for form in self.production_forms)
         self.positivity.compute()
         for name, value in self.positivity.domain_extrema().items():
             self.statistics[name][stat_step] = value

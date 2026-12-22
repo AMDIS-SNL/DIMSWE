@@ -15,6 +15,8 @@ CFG = 'tests/mtswe-cf-physics.cfg'
 def physics_step(qv_over_qsat, qc, qr=0.0):
     """Take one physics stage step from constant fields at h = H0, s = g (so qsat = q0, no topography).
 
+    The stage solves the Hamiltonian's aux B_S = P(h/2) itself (the physics reads the discrete B_S).
+
     The vapour mixing ratio is qv_over_qsat * q0. Returns (setup, physics term, old means, new values)
     of Qv, Qc and Qr.
     """
@@ -39,10 +41,10 @@ def physics_step(qv_over_qsat, qc, qr=0.0):
 
 
 def test_full_evaporation_with_rain_keeps_cloud_water_non_negative():
-    """Subsaturated air evaporating all its cloud while qc > qprecip ends with Qc = 0, not < 0."""
-    # qsat - qv = q0/2 evaporates more than qc in one step (gamma_v (qsat - qv) > qc), and qc > qprecip
+    """Subsaturated air evaporating all its cloud while qc > q_p ends with Qc = 0, not < 0."""
+    # qsat - qv = q0/2 evaporates more than qc in one step (the KKT cap of the adjustment), and qc > q_p
     _, physics, old, new = physics_step(qv_over_qsat=0.5, qc=5.0e-4)
-    assert 5.0e-4 > physics.qprecip, 'the cloud water should be above the rain threshold'
+    assert 5.0e-4 > physics.q_p, 'the cloud water should be above the rain threshold'
     scale = old['Qc']
     assert np.min(new['Qc']) >= -1e-12 * scale, np.min(new['Qc'])
     assert np.allclose(new['Qc'], 0.0, atol=1e-12 * scale)
@@ -53,10 +55,13 @@ def test_full_evaporation_with_rain_keeps_cloud_water_non_negative():
 
 
 def test_rain_is_unchanged_when_cloud_is_not_evaporating():
-    """In supersaturated air the cap is inactive: rain production is gamma_r (qc - qprecip) per step."""
+    """In supersaturated air the cap is inactive: rain is k_r dt (q_c⁺ - q_p), q_c⁺ the cloud after condensation."""
     qc = 5.0e-4
     setup, physics, old, new = physics_step(qv_over_qsat=1.2, qc=qc)
     h0 = setup.model.initcond.H0
-    expected_rain = h0 * physics.gamma_r * (qc - physics.qprecip)
+    kdt = physics.k_r * physics.dt
+    # new Qc = h (q_c⁺ - rain) and rain = kdt (q_c⁺ - q_p), so rain = kdt (new q_c - q_p) / (1 - kdt)
+    qc_new = new['Qc'] / h0
+    expected_rain = h0 * kdt * (qc_new - physics.q_p) / (1.0 - kdt)
     assert np.allclose(new['Qr'], old['Qr'] + expected_rain, rtol=1e-10)
-    assert np.min(new['Qc']) > 0
+    assert np.min(new['Qc']) > h0 * qc, 'condensation should add cloud water'

@@ -164,6 +164,27 @@ def get_thermo(thermochoice):
     else:
         raise ValueError("thermo " + thermochoice + " is unknown")
 
+def pointwise_B_S(hamiltonian, xvars):
+    """The discrete ``B_S`` where it is not a projected aux: ``h/2 + b``, or with a learned energy on H1 its
+    pointwise analytic part plus the projected learned part ``dB_S`` (``raw_B_S``).
+
+    On H1 both lie in the CG ``S`` space, so the moist physics that heats with it conserves the energy.
+
+    Args:
+        hamiltonian: the model's Hamiltonian (its ``bottom_topography``; ``h1_derivatives`` and ``raw_B_S`` when
+            learned on H1).
+        xvars: dict of state (and aux) functions; reads ``h`` (and ``dB_S``).
+    """
+    if getattr(hamiltonian, 'h1_derivatives', None) is not None:
+        return hamiltonian.raw_B_S(xvars)
+    return xvars['h'] / 2. + hamiltonian.bottom_topography
+
+
+def pointwise_B_S_aux_names(hamiltonian):
+    """The aux variables ``pointwise_B_S`` reads: ``['dB_S']`` with a learned energy on H1, else none."""
+    return ['dB_S'] if getattr(hamiltonian, 'h1_derivatives', None) is not None else []
+
+
 class Hamiltonian_Base(FunctionalBase):
     """Base class for Hamiltonian functionals.
 
@@ -264,12 +285,30 @@ class ThermalShallowWater_Hamiltonian_Base(Hamiltonian_Base):
             topography field.
     """
 
-    def __init__(self, vars, spaces):
+    def __init__(self, vars, spaces, thermodynamics=None):
         Hamiltonian_Base.__init__(self, vars, spaces)
         if not spaces is None:
             self.bottom_topography = Function(vars.spaces.CG, name='topo')
         # set by initialize; the well-balanced initial state refers to the discrete topography
         self.topography_initialized = False
+        # the model's thermodynamics (dimswe.moist_thermodynamics.ModelThermodynamics), or None; for
+        # mtswe it adds the latent energy L_v Q_v (L_v = -L) to the energy
+        self.thermodynamics = thermodynamics
+
+    def latent_energy_density(self, state, coeff=None):
+        """The latent energy density ``Σ L_α Q_α = −L Q_v`` of moist models (0 otherwise).
+
+        In buoyancy form ``∂H/∂Q_α = L_α`` is constant: the term is a Casimir of the Poisson bracket, so
+        it changes no dynamics, only the energy (the moist energy that the phase change conserves).
+
+        Args:
+            state: dict of state UFL functions; reads ``'Qv'`` when present.
+            coeff: coefficient dict (``L`` when optimizable) or None.
+        """
+        thermodynamics = getattr(self, 'thermodynamics', None)
+        if thermodynamics is None or not thermodynamics.moist or 'Qv' not in state:
+            return 0
+        return -thermodynamics.latent_energy(coeff) * state['Qv']
 
     def initialize(self, varexpr):
         """Interpolate the bottom topography b (in H and B_S = h/2 + b) from ``varexpr``.
@@ -289,7 +328,7 @@ class ThermalShallowWater_Hamiltonian_LP(ThermalShallowWater_Hamiltonian_Base):
 
     State variables are momentum ``m``, layer depth ``h``, and buoyancy ``S``.
     The total energy is ``|m|^2 / (2h) + hS/2 + S*b`` where ``b`` is the
-    bottom topography.  Functional derivatives are velocity ``u = m/h``,
+    bottom topography, plus the latent energy ``−L Q_v`` for moist models.  Functional derivatives are velocity ``u = m/h``,
     Bernoulli potential ``B_h``, and buoyancy-height potential ``B_S``.
 
     ``compute_dfdx_linear`` raises ``NotImplementedError``.
@@ -308,7 +347,8 @@ class ThermalShallowWater_Hamiltonian_LP(ThermalShallowWater_Hamiltonian_Base):
         m = state['m']
         h = state['h']
         S = state['S']
-        return inner(m,m)/(2. * h) + inner(h,S)/2. + inner(S,self.bottom_topography)
+        return (inner(m,m)/(2. * h) + inner(h,S)/2. + inner(S,self.bottom_topography)
+                + self.latent_energy_density(state, coeff))
 
     def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
         """Build the weak-form linear systems for ``u``, ``B_h``, and ``B_S``.
@@ -389,7 +429,7 @@ class ThermalShallowWater_Hamiltonian_CF(ThermalShallowWater_Hamiltonian_Base):
 
     State variables are velocity ``v``, layer depth ``h``, and buoyancy ``S``.
     The total energy is ``h|v|^2/2 + hS/2 + S*b`` where ``b`` is the bottom
-    topography.  Functional derivatives are mass flux ``F = hv``,
+    topography, plus the latent energy ``−L Q_v`` for moist models.  Functional derivatives are mass flux ``F = hv``,
     Bernoulli potential ``B_h``, and buoyancy-height potential ``B_S``.
 
     ``compute_dfdx_linear`` raises ``NotImplementedError``.
@@ -409,7 +449,8 @@ class ThermalShallowWater_Hamiltonian_CF(ThermalShallowWater_Hamiltonian_Base):
         v = state['v']
         h = state['h']
         S = state['S']
-        return h*inner(v,v)/2. + inner(h,S)/2. + inner(S,self.bottom_topography)
+        return (h*inner(v,v)/2. + inner(h,S)/2. + inner(S,self.bottom_topography)
+                + self.latent_energy_density(state, coeff))
 
     def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
         """Build the weak-form linear systems for ``F``, ``B_h``, and ``B_S``.
@@ -480,6 +521,112 @@ class ThermalShallowWater_Hamiltonian_CF(ThermalShallowWater_Hamiltonian_Base):
         # dfdx_linear_vars['B_S'] = (H0 + h)/2. + self.bottom_topography
         #for tracer_name in self.vars.tracer_names:
         #    dfdx_linear_vars['B_' + tracer_name] = 0.0
+
+class ThermalShallowWaterEntropy_Hamiltonian_Mixin():
+    """The thermodynamic part of the thermal shallow-water energy in entropy form (CF and LP).
+
+    The prognostic thermodynamic density is the entropy density ``Eta = h η``; the buoyancy is
+    ``θ = ϑ(η, q_v)`` (the entropy's closed-form inverse) and the energy density is
+
+        kinetic + ϖ h θ + Σ L_α Q_α,      ϖ = h/2 + b,
+
+    the same energy as the buoyancy form, written in other variables. Its derivatives are (plan 3.2)
+
+    - ``B_Eta = T = ϖ/η_θ``;
+    - ``B_Qv = μ_v = L_v − T η_{q_v}`` (moist models; ``Qv`` is active in entropy form);
+    - ``B_h = kinetic + (h + b) θ − T η + T η_{q_v} q_v``.
+
+    The concrete classes provide the kinetic part (``_kinetic_density``, ``_kinetic_derivatives``).
+    """
+
+    def _entropy(self, coeff):
+        """The model's entropy (with the optimizable constants from coeff)."""
+        return self.thermodynamics.entropy_for(coeff)
+
+    def _thermo_state(self, state, coeff):
+        """(entropy, h, ϖ, η, q_v or None, θ) at a state."""
+        entropy = self._entropy(coeff)
+        h = state['h']
+        eta = state['Eta'] / h
+        qv = state['Qv'] / h if entropy.moist else None
+        theta = entropy.vartheta(eta, qv)
+        varpi = h / 2. + self.bottom_topography
+        return entropy, h, varpi, eta, qv, theta
+
+    def compute_total_energy(self, state, coeff=None):
+        """Energy density: kinetic + ϖ h ϑ(Eta/h, Q_v/h) + the latent energy."""
+        _, h, varpi, _, _, theta = self._thermo_state(state, coeff)
+        return self._kinetic_density(state) + varpi * h * theta + self.latent_energy_density(state, coeff)
+
+    def compute_raw_dfdx_expressions(self, xvars, t, coeff, expressions):
+        """Pointwise derivatives: the kinetic ones and B_h, B_Eta (= T), B_Qv (= μ_v, moist models)."""
+        entropy, h, varpi, eta, qv, theta = self._thermo_state(xvars, coeff)
+        flux_name, flux, B_h_kinetic = self._kinetic_derivatives(xvars)
+        T = entropy.temperature(varpi, theta)
+        B_h = B_h_kinetic + (h + self.bottom_topography) * theta - T * eta
+        expressions[flux_name] = flux
+        expressions['B_Eta'] = T
+        if entropy.moist:
+            eta_qv = entropy.eta_q('Qv', qv)
+            B_h = B_h + T * eta_qv * qv
+            expressions['B_Qv'] = -self.thermodynamics.latent_energy(coeff) - T * eta_qv
+        expressions['B_h'] = B_h
+
+    def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
+        """L2 projections of every derivative of ``vars.dhdx_var_list`` (flux, B_h, B_Eta[, B_Qv])."""
+        raw = {}
+        self.compute_raw_dfdx_expressions(xvars, t, coeff, raw)
+        for name in self.vars.get_dhdx_var_list():
+            expressions[name] = [inner(xhats[name], xvars[name])*self.spaces.dx,
+                                 inner(xhats[name], raw[name])*self.spaces.dx]
+
+
+class ThermalShallowWaterEntropy_Hamiltonian_CF(ThermalShallowWaterEntropy_Hamiltonian_Mixin,
+                                                ThermalShallowWater_Hamiltonian_CF):
+    """Curl-form thermal shallow-water Hamiltonian in entropy form (state ``v, h, Eta[, Qv, ...]``).
+
+    See ThermalShallowWaterEntropy_Hamiltonian_Mixin. Needs the model's thermodynamics.
+    """
+
+    def __init__(self, vars, spaces, thermodynamics):
+        """Initialize; ``thermodynamics`` (a ModelThermodynamics) is required."""
+        if thermodynamics is None:
+            raise ValueError("the entropy-form Hamiltonian needs the model's thermodynamics")
+        ThermalShallowWater_Hamiltonian_CF.__init__(self, vars, spaces, thermodynamics)
+
+    def _kinetic_density(self, state):
+        """``h |v|²/2``."""
+        v = state['v']
+        return state['h']*inner(v, v)/2.
+
+    def _kinetic_derivatives(self, xvars):
+        """``('F', h v, |v|²/2)``."""
+        v = xvars['v']
+        return 'F', xvars['h']*v, inner(v, v)/2.
+
+
+class ThermalShallowWaterEntropy_Hamiltonian_LP(ThermalShallowWaterEntropy_Hamiltonian_Mixin,
+                                                ThermalShallowWater_Hamiltonian_LP):
+    """Lie-Poisson thermal shallow-water Hamiltonian in entropy form (state ``m, h, Eta[, Qv, ...]``).
+
+    See ThermalShallowWaterEntropy_Hamiltonian_Mixin. Needs the model's thermodynamics.
+    """
+
+    def __init__(self, vars, spaces, thermodynamics):
+        """Initialize; ``thermodynamics`` (a ModelThermodynamics) is required."""
+        if thermodynamics is None:
+            raise ValueError("the entropy-form Hamiltonian needs the model's thermodynamics")
+        ThermalShallowWater_Hamiltonian_LP.__init__(self, vars, spaces, thermodynamics)
+
+    def _kinetic_density(self, state):
+        """``|m|²/(2h)``."""
+        m = state['m']
+        return inner(m, m)/(2.*state['h'])
+
+    def _kinetic_derivatives(self, xvars):
+        """``('u', m/h, −|m|²/(2h²))``."""
+        m, h = xvars['m'], xvars['h']
+        return 'u', m/h, -inner(m, m)/(2.*inner(h, h))
 
 #
 #

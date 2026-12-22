@@ -69,6 +69,10 @@ The repository root contains example cfgs:
 | `mtswe-cf.cfg`, `mtswe-cf-physics.cfg` | Moist thermal shallow water, CF formulation, without / with three-way physics |
 | `mtswe-lp.cfg`, `mtswe-lp-physics.cfg` | Moist thermal shallow water, LP formulation, without / with three-way physics |
 | `mtswe-h1.cfg`, `mtswe-h1-physics.cfg` | Moist thermal shallow water, H1 formulation, without / with three-way physics |
+| `mtswe-cf-threewaymetric.cfg`, `mtswe-h1-threewaymetric.cfg` | Moist phase change at finite rates as a metric bracket (`threewaymetric`), CF and H1 ({doc}`theory/moist_thermodynamics`) |
+| `mtswe-lp-entropy-threewaymetric.cfg` | The same in entropy form (prognostic entropy density `Eta`), LP |
+| `mtswe-cf-entropy-nn.cfg`, `mtswe-h1-nn.cfg` | Learned energies with `threewaymetric` (Firedrake main): a learned equation of state and learned mobilities in entropy form (CF); a learned internal energy on H1 |
+| `mtswe-cf-nnphysics.cfg`, `tswe-nn.cfg` | Learned moist physics rates; a learned internal energy (Firedrake main) |
 | `advection.cfg` | Advection of differential forms by a prescribed velocity (the deformation flow) |
 | `advection-rotation-3d.cfg`, `advection-reversing.cfg` | Advection: 3D rotation of every form degree; a reversing shear flow (exact solutions) |
 | `elliptic.cfg` | Hodge Laplacian problem for a k-form |

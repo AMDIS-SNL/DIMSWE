@@ -50,9 +50,9 @@ def test_default_cfl_spacing_is_the_cell_spacing():
 
 
 def test_set_timestep_reaches_the_moist_physics():
-    """Model.set_timestep sets the dt and relaxation times of ThreeWayPhysics."""
+    """Model.set_timestep sets the dt over which ThreeWayPhysics turns its increments into rates."""
     model = build('tests/mtswe-cf-physics.cfg')
     physics = [term for term in model.dynamics.forcing_terms if isinstance(term, ThreeWayPhysics)]
     assert len(physics) == 1
     model.set_timestep(123.0)
-    assert physics[0].dt == physics[0].tau_v == physics[0].tau_r == 123.0
+    assert physics[0].dt == 123.0

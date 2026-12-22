@@ -2,10 +2,13 @@
 
 - Configuration (any Firedrake).
 - NeuralThreeWayPhysics (Firedrake main; skipped elsewhere with the reason):
-  - the residual mode with a zero last layer gives exactly the ThreeWayPhysics sources, in a
-    state that switches every branch;
+  - the residual mode with a zero last layer gives exactly the ThreeWayPhysics sources
+    (``newton_iterations: 1``), in a state that switches every branch;
   - a JAX copy of the analytic rates, evaluated by the rates-mode operators, gives the
     ThreeWayPhysics sources too (both brackets), and the same trajectory;
+  - in entropy form (CF, LP) and on H1, the residual mode with a zero last layer gives the
+    ThreeWayPhysics sources too; with random weights the sources conserve water, and on H1 they
+    annihilate the moist-energy direction ``(h/2 + b, −L)``;
   - total water is conserved with random weights, in both modes;
   - one Euler physics step keeps vapour and cloud water nonnegative with large learned rates;
   - coefficients (per mode) and network weights in the parameter vector, and weights files;
@@ -26,6 +29,7 @@ from firedrake import SpatialCoordinate, assemble, cos, pi, sin  # noqa: E402
 from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
 from dimswe.neural_physics import parse_neural_physics_config  # noqa: E402
 from dimswe.physics import ThreeWayPhysics, qsat  # noqa: E402
+from tests.moist_helpers import fill_moist_state, with_discrete_B_S  # noqa: E402
 from tests.gradient_helpers import (  # noqa: E402
     assert_repeatable,
     assert_taylor_convergence,
@@ -41,28 +45,38 @@ needs_learned_components = pytest.mark.skipif(
     bool(_PROBLEMS), reason="learned components unsupported here: "
     + (incompatibility_message(_PROBLEMS) if _PROBLEMS else ""))
 
-BASE_CFGS = {'cf': 'tests/mtswe-cf-physics.cfg', 'lp': 'tests/mtswe-lp-physics.cfg'}
+BASE_CFGS = {'cf': 'tests/mtswe-cf-physics.cfg', 'lp': 'tests/mtswe-lp-physics.cfg', 'h1': 'tests/mtswe-h1.cfg'}
 NAME = 'neuralthreewayphysics'
 
 
 def block(**changes):
     """A small neuralthreewayphysics block (hidden [8]) with the threewayphysics values, with changes."""
     values = {'mode': 'residual', 'hidden': [8], 'seed': 3, 'treat_as_coeffs': True,
-              'gamma_r': 0.001, 'qprecip': 0.0001, 'L': 10.0}
+              'k_r': 2.5e-6, 'q_p': 0.0001}
     values.update(changes)
     return values
 
 
-def write_cfg(tmp_path, bracket='cf', name=None, **changes):
+def write_cfg(tmp_path, bracket='cf', name=None, thermo_variable=None, **changes):
     """Write tests/mtswe-{cf,lp}-physics.cfg with neuralthreewayphysics in place of threewayphysics.
 
     The threewayphysics block is kept (treat_as_coeffs false), so a ThreeWayPhysics with the same
-    values can be built from the same parameters for comparison.
+    values can be built from the same parameters for comparison. bracket 'h1' takes tests/mtswe-h1.cfg
+    (lump_mass) and appends neuralthreewayphysics to its forcing terms and LieSplit stages.
     """
     with open(BASE_CFGS[bracket]) as handle:
         parameters = yaml.safe_load(handle)
-    parameters['model']['forcing_terms'] = [NAME]
-    parameters['timestepping']['termlist'] = [['model'], [NAME]]
+    if bracket == 'h1':
+        parameters['model']['forcing_terms'] = list(parameters['model']['forcing_terms']) + [NAME]
+        stepping = parameters['timestepping']
+        stepping['termlist'] = list(stepping['termlist']) + [[NAME]]
+        stepping['timestepper_list'] = list(stepping['timestepper_list']) + ['Euler']
+        stepping['subcycle_list'] = list(stepping['subcycle_list']) + [1]
+    else:
+        parameters['model']['forcing_terms'] = [NAME]
+        parameters['timestepping']['termlist'] = [['model'], [NAME]]
+    if thermo_variable is not None:
+        parameters['model']['thermo_variable'] = thermo_variable
     parameters[NAME] = block(**changes)
     path = tmp_path / (name or f"neural-physics-{bracket}.cfg")
     path.write_text(yaml.safe_dump(parameters), encoding="utf-8")
@@ -86,7 +100,7 @@ def branch_switching_state(model, qprecip=1.0e-4):
     """A state switching every branch inside cells (as test_physics_water_conservation).
 
     Vapour oscillates around saturation (condensation and evaporation) and cloud water around
-    qprecip (rain on and off). Returns (x_split, xhats).
+    the threshold q_p (rain on and off). Returns (x_split with the projected B_S, xhats).
     """
     x, x_sub, x_split = model.get_x_var('physics_state')
     _, xhats = model.get_x_test_vars()
@@ -99,7 +113,7 @@ def branch_switching_state(model, qprecip=1.0e-4):
     x_sub['Qv'].interpolate(h0 * q0 * (1.0 + 0.05 * sin(6 * pi * X / L)))
     x_sub['Qc'].interpolate(h0 * qprecip * (1.0 + 0.8 * sin(6 * pi * Y / L)))
     x_sub['Qr'].interpolate(h0 * qprecip * 0.5)
-    return x_split, xhats
+    return with_discrete_B_S(model, x_split), xhats
 
 
 # ---------------------------------------------------------------------------------------------
@@ -107,19 +121,21 @@ def branch_switching_state(model, qprecip=1.0e-4):
 # ---------------------------------------------------------------------------------------------
 
 def test_config_modes_and_coefficients():
-    """Residual mode uses gamma_r, qprecip and L; rates mode only L."""
+    """Residual mode uses k_r and q_p; rates mode has no scalar coefficients (L is thermodynamics.L)."""
     config = parse_neural_physics_config({NAME: block()})
-    assert config.mode == 'residual' and config.coeff_names == ('gamma_r', 'qprecip', 'L')
-    config = parse_neural_physics_config({NAME: {'mode': 'rates', 'L': 10, 'hidden': [4]}})
-    assert config.coeff_names == ('L',) and config.hidden == (4,) and config.L == 10.0
+    assert config.mode == 'residual' and config.coeff_names == ('k_r', 'q_p')
+    config = parse_neural_physics_config({NAME: {'mode': 'rates', 'hidden': [4]}})
+    assert config.coeff_names == () and config.hidden == (4,)
 
 
 @pytest.mark.parametrize("parameters, match", [
     ({}, "needs a 'neuralthreewayphysics' block"),
     ({NAME: block(features=['v'])}, "unknown"),
     ({NAME: block(mode='direct')}, "mode"),
-    ({NAME: {'mode': 'residual', 'L': 10.0}}, "gamma_r"),
-    ({NAME: {'mode': 'rates'}}, "'L'"),
+    ({NAME: {'mode': 'residual', 'q_p': 1e-4}}, "k_r"),
+    ({NAME: block(L=10.0)}, "thermodynamics.L"),
+    ({NAME: block(gamma_r=0.001)}, "k_r = gamma_r / dt"),
+    ({NAME: block(qprecip=0.0001)}, "renamed q_p"),
     ({NAME: block(mode='rates', rate_scale=-1.0)}, "rate_scale must be positive"),
 ])
 def test_config_errors(parameters, match):
@@ -140,7 +156,7 @@ def test_residual_starts_at_analytic_physics(tmp_path, bracket):
     setup = build_model(write_cfg(tmp_path, bracket, treat_as_coeffs=False))
     model = setup.model
     learned = physics_term(model)
-    analytic = ThreeWayPhysics(setup.parameters, model.dynamics.vars, model.spaces, model.initcond)
+    analytic = analytic_physics(setup)
     x_split, xhats = branch_switching_state(model)
     learned_sources = flat(assemble(learned.rhs(x_split, setup.t0, None, xhats)))
     analytic_sources = flat(assemble(analytic.rhs(x_split, setup.t0, None, xhats)))
@@ -149,14 +165,80 @@ def test_residual_starts_at_analytic_physics(tmp_path, bracket):
     assert np.allclose(learned_sources, analytic_sources, rtol=0, atol=1e-12 * scale)
 
 
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket, form", [("cf", "Eta"), ("lp", "Eta"), ("h1", "S")])
+def test_residual_starts_at_analytic_physics_in_entropy_form_and_on_h1(tmp_path, bracket, form):
+    """Zero last layer: the sources equal ThreeWayPhysics' (one Newton step), in entropy form and on H1."""
+    thermo = 'entropy' if form == 'Eta' else None
+    setup = build_model(write_cfg(tmp_path, bracket, thermo_variable=thermo, treat_as_coeffs=False))
+    model = setup.model
+    learned = physics_term(model)
+    analytic = analytic_physics(setup)
+    x, x_sub, x_split = model.get_x_var('physics_state')
+    fill_moist_state(model, x_sub, form)
+    _, xhats = model.get_x_test_vars()
+    learned_sources = flat(assemble(learned.rhs(x_split, setup.t0, None, xhats)))
+    analytic_sources = flat(assemble(analytic.rhs(x_split, setup.t0, None, xhats)))
+    scale = np.max(np.abs(analytic_sources))
+    assert scale > 0
+    assert np.allclose(learned_sources, analytic_sources, rtol=0, atol=1e-11 * scale)
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket, form", [("cf", "Eta"), ("h1", "S")])
+def test_random_weights_conserve_water_and_h1_moist_energy(tmp_path, bracket, form):
+    """Random weights: the assembled sources annihilate water, and on H1 the moist-energy direction.
+
+    On H1 (buoyancy form, lump_mass: the GLL physics measure) the energy direction is (h/2 + b interpolated
+    into the CG S space, −L), exact on the physics measure. In entropy form the energy is conserved by the
+    step (the Eta source is the increment of η over a step that conserves ϖθ − L q_v), not by the linearized
+    pairing, so only water is checked here.
+    """
+    from firedrake import Function
+
+    from tests.moist_helpers import direction
+
+    thermo = 'entropy' if form == 'Eta' else None
+    setup = build_model(write_cfg(tmp_path, bracket, thermo_variable=thermo, treat_as_coeffs=False))
+    model = setup.model
+    physics = physics_term(model)
+    randomize_weights(physics, seed=5)
+    x, x_sub, x_split = model.get_x_var('physics_state')
+    fill_moist_state(model, x_sub, form)
+    _, xhats = model.get_x_test_vars()
+    rhs = flat(assemble(physics.rhs(x_split, setup.t0, None, xhats)))
+    directions = {'water': direction(model, {'Qv': 1.0, 'Qc': 1.0, 'Qr': 1.0})}
+    if form == 'S':
+        B_S = Function(x_sub['S'].function_space())
+        B_S.interpolate(x_sub['h'] / 2. + model.dynamics.hamiltonian.bottom_topography)
+        directions['energy'] = direction(model, {'S': B_S, 'Qv': -model.dynamics.thermodynamics.latent_energy()})
+    for name, f in directions.items():
+        scale = float(np.sum(np.abs(rhs * f)))
+        assert scale > 0, name
+        assert abs(float(rhs @ f)) <= 1e-11 * scale, (name, float(rhs @ f), scale)
+
+
+def analytic_physics(setup):
+    """A ThreeWayPhysics (one Newton step) on the same model, from the cfg's threewayphysics block."""
+    model = setup.model
+    assert setup.parameters['threewayphysics'].get('newton_iterations', 1) == 1
+    # the learned term's variable set (H1 dynamics do not keep one)
+    return ThreeWayPhysics(setup.parameters, physics_term(model).vars, model.spaces, model.initcond,
+                           hamiltonian=model.dynamics.hamiltonian, thermodynamics=model.dynamics.thermodynamics,
+                           derivatives=physics_term(model).derivatives)
+
+
 def jax_analytic_rates(monkeypatch, parameters):
     """Make the rates-mode network rates the analytic ThreeWayPhysics rates, in JAX (call before building).
 
-    Condensation, evaporation and autoconversion before the caps, from the features
-    (qv, qc, qr, s, h, q_sat, b), with gamma_r, qprecip and L from the neuralthreewayphysics block
-    and tau = dt; the network and its weights are ignored. The caps, sources and measure of
-    NeuralThreeWayPhysics then run unchanged on these rates, so the term must reproduce
-    ThreeWayPhysics.
+    Condensation, evaporation and autoconversion of one threewayphysics Newton step, from the features
+    (qv, qc, qr, s, h, q_sat, b), with k_r, q_p from the neuralthreewayphysics block, L and alpha from
+    the thermodynamics block, and ``ϖ = h/2 + b`` (the projected B_S equals it here: b = 0 and h is in
+    the B_S space); the network and its weights are ignored. Autoconversion acts on the cloud after the
+    phase change, ``max(q_c + γ (q_v − q_sat), 0)``. The caps, sources and measure of
+    NeuralThreeWayPhysics then run unchanged on these rates, so the term must reproduce ThreeWayPhysics.
     """
     import jax.numpy as jnp
 
@@ -164,14 +246,17 @@ def jax_analytic_rates(monkeypatch, parameters):
 
     block_values = parameters[NAME]
     dt = float(parameters['timestepping']['dt'])
-    gamma_r, qprecip, L = (float(block_values[name]) for name in ('gamma_r', 'qprecip', 'L'))
+    k_r, q_p = (float(block_values[name]) for name in ('k_r', 'q_p'))
+    L = float(parameters['thermodynamics']['L'])
+    alpha = float(parameters['thermodynamics'].get('alpha', 20.0))
 
     def analytic(self, z, theta):
         """The analytic rate of this component at one point."""
-        qv, qc, q_sat = z[0], z[1], z[5]
-        gamma_v = 1. / (1. + q_sat * 20. * L)  # beta2 / g = L
-        rates = (jnp.maximum(0.0, gamma_v * (qv - q_sat) / dt), jnp.maximum(0.0, gamma_v * (q_sat - qv) / dt),
-                 jnp.maximum(0.0, gamma_r * (qc - qprecip) / dt))
+        qv, qc, h, q_sat, b = z[0], z[1], z[4], z[5], z[6]
+        gamma = 1. / (1. + alpha * L * q_sat / (self.g * (h / 2. + b)))
+        cloud = jnp.maximum(qc + gamma * (qv - q_sat), 0.0)
+        rates = (jnp.maximum(0.0, gamma * (qv - q_sat) / dt), jnp.maximum(0.0, gamma * (q_sat - qv) / dt),
+                 k_r * jnp.maximum(0.0, cloud - q_p))
         return rates[self.component]
 
     monkeypatch.setattr(PhysicsRate, '__call__', analytic)
@@ -188,7 +273,7 @@ def test_jax_analytic_rates_reproduce_three_way_physics(tmp_path, monkeypatch, b
     setup = build_model(cfg)
     model = setup.model
     learned = physics_term(model)
-    analytic = ThreeWayPhysics(setup.parameters, model.dynamics.vars, model.spaces, model.initcond)
+    analytic = analytic_physics(setup)
     x_split, xhats = branch_switching_state(model)
     learned_sources = flat(assemble(learned.rhs(x_split, setup.t0, None, xhats)))
     analytic_sources = flat(assemble(analytic.rhs(x_split, setup.t0, None, xhats)))
@@ -273,7 +358,7 @@ def test_one_step_keeps_vapour_and_cloud_nonnegative(tmp_path):
 @needs_learned_components
 @pytest.mark.jax
 @pytest.mark.parametrize("mode, coefficients", [
-    ("residual", ['gamma_r', 'qprecip', 'L']), ("rates", ['L']),
+    ("residual", ['k_r', 'q_p']), ("rates", []),
 ])
 def test_parameters(tmp_path, mode, coefficients):
     """The mode's coefficients and the network weights make up the parameter vector."""
@@ -282,8 +367,9 @@ def test_parameters(tmp_path, mode, coefficients):
     assert model.get_coeff_list() == coefficients
     assert model.get_network_weight_names() == [NAME + '.weights']
     assert model.get_parameter_size() == len(coefficients) + physics_term(model).network.n_params
-    expected = {'gamma_r': 0.001, 'qprecip': 0.0001, 'L': 10.0}
-    assert np.allclose(flat(setup.coeff), [expected[name] for name in coefficients])
+    expected = {'k_r': 2.5e-6, 'q_p': 0.0001}
+    if coefficients:
+        assert np.allclose(flat(setup.coeff), [expected[name] for name in coefficients])
 
 
 @needs_learned_components
@@ -297,6 +383,11 @@ def test_weights_file(tmp_path):
     physics_term(setup.model).save_weights(path)
     loaded = build_model(write_cfg(tmp_path, 'cf', name="load.cfg", weights_file=path))
     assert np.array_equal(get_weights(physics_term(loaded.model).weights), values)
+
+
+def coefficients_of(setup):
+    """The scalar coefficients as an array (empty in rates mode, which has none)."""
+    return flat(setup.coeff) if setup.coeff is not None else np.zeros(0)
 
 
 def away_from_kinks(setup):
@@ -330,7 +421,7 @@ def test_gradient_in_coefficients_and_weights(tmp_path, bracket, mode, which):
     ncoeff = model.get_coeff_size()
     rng = np.random.default_rng(6)
     weights = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
-    x = np.concatenate([flat(setup.coeff) * 1.05, weights])
+    x = np.concatenate([coefficients_of(setup) * 1.05, weights])
     free = np.ones(x.size, dtype=bool)
     if which == "weights":
         free[:ncoeff] = False
@@ -360,7 +451,7 @@ def test_hessp_in_coefficients_and_weights(tmp_path, bracket, mode):
     model = setup.model
     rng = np.random.default_rng(7)
     weights = model.get_numpy_weights() + 0.05 * rng.standard_normal(model.get_weights_size())
-    x = np.concatenate([flat(setup.coeff) * 1.05, weights])
+    x = np.concatenate([coefficients_of(setup) * 1.05, weights])
     scale = np.abs(x)
     scale[model.get_coeff_size():] += 1.0e-2
     full_jac = setup.optimizer.reduced_problem(x, opt_type='coeffs').full_jac

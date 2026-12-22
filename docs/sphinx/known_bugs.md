@@ -26,8 +26,8 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
   {py:class}`~dimswe.dynamics.MetriplecticDynamics`, {py:class}`~dimswe.dissipation.Hyperviscosity`,
   {py:class}`~dimswe.transport_operators.DG1LimiterTransport` and {py:class}`~dimswe.physics.ThreeWayPhysics`
   (the last two are marked `#THIS IS BROKEN!`), and `compute_dfdx_linear` of the shallow-water Hamiltonians.
-- **Metric brackets:** the classes in {py:mod}`dimswe.metric_brackets` are placeholders, and the metriplectic
-  models use no metric bracket and {py:class}`~dimswe.entropies.EmptyEntropy`.
+- **Metric brackets:** only the moist phase change (`threewaymetric`) is implemented; viscosity, conduction and
+  water diffusion as metric brackets are not ({doc}`theory/moist_thermodynamics`).
 - **3D:** the H1 dynamics are 2D only, and the 3D branch of the H1 diagnostics
   (`AdvDensDiagnostics_CF_H1.create_diagnostics`) is empty, so 3D H1 diagnostics fail. The CF and LP brackets
   and diagnostics work in 1D, 2D and 3D, but there is no 3D initial condition yet, so 3D CF/LP models cannot be

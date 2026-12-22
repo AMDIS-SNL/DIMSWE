@@ -41,7 +41,7 @@ tracer needs an entry in `spatial-discretization.use_split_form`.
 The functional derivatives of the curl-form Hamiltonian, $F = hv$, $B_h = \tfrac12 v\cdot v + \tfrac12 S$
 and $B_S = \tfrac12 h + b$, are **evaluated pointwise** as UFL expressions
 ({py:meth}`~dimswe.hamiltonians.ThermalShallowWater_Hamiltonian_CF.compute_raw_dfdx_expressions`). Unlike CF
-and LP, they are not projected, so the H1 dynamics have no auxiliary variables of their own. With the same
+and LP, they are not projected, so the analytic H1 dynamics have no auxiliary variables of their own (a learned energy adds two, see {ref}`h1-learned-hamiltonians`). With the same
 sign convention as the other models, $\ip{\hat x}{\partial_t x} = -\mathrm{rhs}(x; \hat x)$, and with
 $F^\perp = k\times F$, $\zeta = \curltwo v$ and Coriolis parameter $f$:
 
@@ -61,6 +61,27 @@ $F^\perp = k\times F$, $\zeta = \curltwo v$ and Coriolis parameter $f$:
 Since every field is continuous, all derivatives are taken directly, with no integration by parts and no
 facet terms. For $a = h$, $a/h = 1$ and {eq}`h1-density` is the continuity equation $\partial_t h + \div F = 0$,
 and the pressure term of {eq}`h1-momentum` is $\nabla B_h$.
+
+(h1-learned-hamiltonians)=
+### Learned Hamiltonians
+
+With `tswe-nn` or `mtswe-nn` ({ref}`cfg-neural-hamiltonian`, energy parts `internal` and `potential`) part of the
+energy is a network $\varepsilon e_\theta(h, S[, b])$ evaluated at the quadrature points of a point space (measure
+$\mathrm{d}x_P$). Its derivatives exist only there, so on H1 each $B_a$ ($a = h, S$) is split:
+
+$$
+B_a = B_a^\mathrm{analytic} + \mathrm{d}B_a, \qquad
+\ip{q}{\mathrm{d}B_a} = \int \varepsilon\,\partial_a e_\theta\, q\,\mathrm{d}x_P \quad \text{for all } q \in \mathrm{CG}_r .
+$$
+
+$B_a^\mathrm{analytic}$ is evaluated pointwise as above (the kinetic part, and the analytic potential parts the
+architecture keeps), and the learned part $\mathrm{d}B_a$ is its CG projection, an auxiliary variable of `model`
+(`dB_h`, `dB_S`; diagonal with `lump_mass`). For CG states, $\ip{q}{\mathrm{d}B_a}$ is exactly the derivative of the
+discrete learned energy in the direction $q$, so the learned part enters with its exact discrete variational derivative
+and the analytic part is discretized as before. The `residual` architecture at zero correction is the analytic H1 model
+exactly. The moist physics (`threewayphysics`, `neuralthreewayphysics`, `threewaymetric`) heats with the learned
+$B_S = B_S^\mathrm{analytic} + \mathrm{d}B_S$, which lies in the $S$ space, so its stages read `dB_S` and keep the moist
+energy budget to round-off. Weights trained on CF or LP load on H1 (same network and features).
 
 The passive CG tracers ($a$ in `model.tracer_names`) obey the same equation {eq}`h1-density` but are not in
 the Hamiltonian, so they have no term in {eq}`h1-momentum`. Transporting them with the mass flux $F$ (rather
@@ -124,10 +145,26 @@ a weak form of $\partial_t d + \div(d\,v) = 0$, with the upwinded facet value $\
 applied.
 
 **Moist physics** ({py:class}`~dimswe.physics.ThreeWayPhysics`, `threewayphysics`, moist model only)
-exchanges water between $Q_v$, $Q_c$ and $Q_r$ and adds the matching source to $S$. All its source terms use
-one quadrature rule (`threewayphysics.quadrature_degree`, default $2r + 2$, or the GLL rule with
-`lump_mass`), so that total water is conserved. `neuralthreewayphysics` is the same with learned rates
-(see {ref}`metri-learned-physics`).
+exchanges water between $Q_v$, $Q_c$ and $Q_r$ and adds the matching source to $S$, heating by $L/B_S$ with the
+pointwise $B_S = h/2 + b$. On H1, $h$, $b$ and $S$ are CG of one degree, so this $B_S$ lies in the $S$ space and
+is the discrete energy derivative: one physics step conserves the moist energy $\int B_S S - L Q_v$ to
+round-off, with or without `lump_mass`. All its source terms use one quadrature rule
+(`threewayphysics.quadrature_degree`, default $2r + 2$, or the GLL rule with `lump_mass`), so that total water
+and the moist energy are conserved. H1 is buoyancy form only (`model.thermo_variable: buoyancy`): the water
+species keep their own DG1 transport.
+
+**Metriplectic phase change** ({py:class}`~dimswe.metric_brackets.ThreeWayMetricPhysics`, `model.metric_bracket:
+threewaymetric`) is the bracket of {ref}`metri-threewaymetric` as a forcing term in its own `LieSplit` stage
+`[threewaymetric]`. It uses the pointwise $B_S = h/2 + b$, which is the discrete energy derivative on H1, and owns
+the entropy derivatives $\mathtt{dSdS} = P(\eta_\theta)$ (CG, the $S$ space) and $\mathtt{dSdQv} = P(\eta_{q_v})$
+(DG1, the $Q_v$ space) as aux variables. So, as on CF/LP, the energy is conserved to round-off (with or without
+`lump_mass`), water too, and the entropy production is $\sum_\rho\int\Lambda_\rho A_\rho^2 \ge 0$; its tendencies
+touch only $S$, $Q_v$, $Q_c$, $Q_r$. A learned mobility (`threewaymetric.networks.mobility`,
+{ref}`metri-learned-mobility`) keeps all of this for any weights.
+
+**Learned moist physics** (`neuralthreewayphysics`) is `threewayphysics` with learned rates
+(see {ref}`metri-learned-physics`); on H1 it uses the same pointwise $B_S$ and measure, so it conserves water and
+the moist energy for any weights too.
 
 (h1-time)=
 ## Time integration
@@ -150,6 +187,4 @@ See {ref}`cfg-timestepping` for the options.
 
 - The linearized dynamics (`linear_rhs`) are not implemented for the H1 dynamics, the hyperviscosity, the
   DG1 transport or the moist physics.
-- The learned Hamiltonians (`tswe-nn`, `mtswe-nn`) are not available: their functional derivatives live at
-  quadrature points and must be projected, while this model differentiates the raw $B$ expressions.
 - The 3D diagnostics of the H1 model are not implemented.

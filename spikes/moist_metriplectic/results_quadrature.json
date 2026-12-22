@@ -1,0 +1,174 @@
+{
+  "cloud edges (saturation crossed)": {
+    "P1, 16 cells": {
+      "interpolation error of j (rel. L2)": 0.17506742113681645,
+      "quadrature error of F_S at degree 2r+2=4 (rel.)": 0.006277205059850541,
+      "quadrature error of F_S at degree 3r=3 (rel.)": 0.018638287629804684,
+      "quadrature error of F_S at degree 2r=2 (rel.)": 0.018638287629804684,
+      "max |energy pairing| / scale over the degrees": 6.464956559970564e-17
+    },
+    "P1, 32 cells": {
+      "interpolation error of j (rel. L2)": 0.06082093057902194,
+      "quadrature error of F_S at degree 2r+2=4 (rel.)": 0.0022161494219165925,
+      "quadrature error of F_S at degree 3r=3 (rel.)": 0.005496187958996844,
+      "quadrature error of F_S at degree 2r=2 (rel.)": 0.005496187958996844,
+      "max |energy pairing| / scale over the degrees": 6.032307187735357e-17
+    },
+    "P1, 64 cells": {
+      "interpolation error of j (rel. L2)": 0.017041048742244304,
+      "quadrature error of F_S at degree 2r+2=4 (rel.)": 0.0006604973341498424,
+      "quadrature error of F_S at degree 3r=3 (rel.)": 0.001117798055192559,
+      "quadrature error of F_S at degree 2r=2 (rel.)": 0.001117798055192559,
+      "max |energy pairing| / scale over the degrees": 5.932971225899115e-17
+    },
+    "P1, 128 cells": {
+      "interpolation error of j (rel. L2)": 0.005299345534879746,
+      "quadrature error of F_S at degree 2r+2=4 (rel.)": 0.0002605934647682438,
+      "quadrature error of F_S at degree 3r=3 (rel.)": 0.00035163652681695535,
+      "quadrature error of F_S at degree 2r=2 (rel.)": 0.00035163652681695535,
+      "max |energy pairing| / scale over the degrees": 5.908764933938861e-17
+    },
+    "P2, 16 cells": {
+      "interpolation error of j (rel. L2)": 0.04324584417056044,
+      "quadrature error of F_S at degree 2r+2=6 (rel.)": 0.008432800330952726,
+      "quadrature error of F_S at degree 3r=6 (rel.)": 0.008432800330952726,
+      "quadrature error of F_S at degree 2r=4 (rel.)": 0.008722208044807224,
+      "max |energy pairing| / scale over the degrees": 1.1817365214646485e-16
+    },
+    "P2, 32 cells": {
+      "interpolation error of j (rel. L2)": 0.00993185042892034,
+      "quadrature error of F_S at degree 2r+2=6 (rel.)": 0.0033115182980996893,
+      "quadrature error of F_S at degree 3r=6 (rel.)": 0.0033115182980996893,
+      "quadrature error of F_S at degree 2r=4 (rel.)": 0.002231107359300917,
+      "max |energy pairing| / scale over the degrees": 5.883871736152373e-17
+    },
+    "P2, 64 cells": {
+      "interpolation error of j (rel. L2)": 0.003296849970282862,
+      "quadrature error of F_S at degree 2r+2=6 (rel.)": 0.0011479457446457277,
+      "quadrature error of F_S at degree 3r=6 (rel.)": 0.0011479457446457277,
+      "quadrature error of F_S at degree 2r=4 (rel.)": 0.0007394851641656471,
+      "max |energy pairing| / scale over the degrees": 5.898562362900614e-17
+    },
+    "P2, 128 cells": {
+      "interpolation error of j (rel. L2)": 0.0011312439770819625,
+      "quadrature error of F_S at degree 2r+2=6 (rel.)": 0.00040229022480611364,
+      "quadrature error of F_S at degree 3r=6 (rel.)": 0.00040229022480611364,
+      "quadrature error of F_S at degree 2r=4 (rel.)": 0.0002582398100280089,
+      "max |energy pairing| / scale over the degrees": 0.0
+    },
+    "P3, 16 cells": {
+      "interpolation error of j (rel. L2)": 0.02438343119232792,
+      "quadrature error of F_S at degree 2r+2=8 (rel.)": 0.004685965361358648,
+      "quadrature error of F_S at degree 3r=9 (rel.)": 0.004685965361358648,
+      "quadrature error of F_S at degree 2r=6 (rel.)": 0.0154286939212059,
+      "max |energy pairing| / scale over the degrees": 5.790868597735577e-17
+    },
+    "P3, 32 cells": {
+      "interpolation error of j (rel. L2)": 0.008093929961209027,
+      "quadrature error of F_S at degree 2r+2=8 (rel.)": 0.0016294465307024654,
+      "quadrature error of F_S at degree 3r=9 (rel.)": 0.0016294465307024654,
+      "quadrature error of F_S at degree 2r=6 (rel.)": 0.005146745410345599,
+      "max |energy pairing| / scale over the degrees": 1.1720138600428386e-16
+    },
+    "P3, 64 cells": {
+      "interpolation error of j (rel. L2)": 0.002792416561483423,
+      "quadrature error of F_S at degree 2r+2=8 (rel.)": 0.0005766578275983108,
+      "quadrature error of F_S at degree 3r=9 (rel.)": 0.0005766578275983108,
+      "quadrature error of F_S at degree 2r=6 (rel.)": 0.0018285186435417376,
+      "max |energy pairing| / scale over the degrees": 1.1783707767877838e-16
+    },
+    "P3, 128 cells": {
+      "interpolation error of j (rel. L2)": 0.0009859073593887619,
+      "quadrature error of F_S at degree 2r+2=8 (rel.)": 0.00020419143652821323,
+      "quadrature error of F_S at degree 3r=9 (rel.)": 0.00020419143652821323,
+      "quadrature error of F_S at degree 2r=6 (rel.)": 0.0006451378582727274,
+      "max |energy pairing| / scale over the degrees": 5.898508622651208e-17
+    }
+  },
+  "smooth (supersaturated everywhere)": {
+    "P1, 16 cells": {
+      "interpolation error of j (rel. L2)": 0.054586118348694916,
+      "quadrature error of F_S at degree 2r+2=4 (rel.)": 5.647050133550012e-07,
+      "quadrature error of F_S at degree 3r=3 (rel.)": 0.000669578810407998,
+      "quadrature error of F_S at degree 2r=2 (rel.)": 0.000669578810407998,
+      "max |energy pairing| / scale over the degrees": 1.8845157415096269e-16
+    },
+    "P1, 32 cells": {
+      "interpolation error of j (rel. L2)": 0.014082030949287267,
+      "quadrature error of F_S at degree 2r+2=4 (rel.)": 1.935503906704543e-08,
+      "quadrature error of F_S at degree 3r=3 (rel.)": 8.998858460154566e-05,
+      "quadrature error of F_S at degree 2r=2 (rel.)": 8.998858460154566e-05,
+      "max |energy pairing| / scale over the degrees": 1.9885498801995706e-16
+    },
+    "P1, 64 cells": {
+      "interpolation error of j (rel. L2)": 0.00354787791739045,
+      "quadrature error of F_S at degree 2r+2=4 (rel.)": 6.191446095891563e-10,
+      "quadrature error of F_S at degree 3r=3 (rel.)": 1.1446438897622918e-05,
+      "quadrature error of F_S at degree 2r=2 (rel.)": 1.1446438897622918e-05,
+      "max |energy pairing| / scale over the degrees": 0.0
+    },
+    "P1, 128 cells": {
+      "interpolation error of j (rel. L2)": 0.0008886923462323463,
+      "quadrature error of F_S at degree 2r+2=4 (rel.)": 1.946094476477255e-11,
+      "quadrature error of F_S at degree 3r=3 (rel.)": 1.4369922841501767e-06,
+      "quadrature error of F_S at degree 2r=2 (rel.)": 1.4369922841501767e-06,
+      "max |energy pairing| / scale over the degrees": 0.0
+    },
+    "P2, 16 cells": {
+      "interpolation error of j (rel. L2)": 0.00478326731572819,
+      "quadrature error of F_S at degree 2r+2=6 (rel.)": 4.801321325870875e-07,
+      "quadrature error of F_S at degree 3r=6 (rel.)": 4.801321325870875e-07,
+      "quadrature error of F_S at degree 2r=4 (rel.)": 0.00019778172096022003,
+      "max |energy pairing| / scale over the degrees": 2.0266871884556138e-16
+    },
+    "P2, 32 cells": {
+      "interpolation error of j (rel. L2)": 0.0006118410465856268,
+      "quadrature error of F_S at degree 2r+2=6 (rel.)": 7.614368947323398e-09,
+      "quadrature error of F_S at degree 3r=6 (rel.)": 7.614368947323398e-09,
+      "quadrature error of F_S at degree 2r=4 (rel.)": 1.2584124742209025e-05,
+      "max |energy pairing| / scale over the degrees": 0.0
+    },
+    "P2, 64 cells": {
+      "interpolation error of j (rel. L2)": 7.700438737735977e-05,
+      "quadrature error of F_S at degree 2r+2=6 (rel.)": 1.1980425776225294e-10,
+      "quadrature error of F_S at degree 3r=6 (rel.)": 1.1980425776225294e-10,
+      "quadrature error of F_S at degree 2r=4 (rel.)": 7.902411195572996e-07,
+      "max |energy pairing| / scale over the degrees": 2.0278791686382622e-16
+    },
+    "P2, 128 cells": {
+      "interpolation error of j (rel. L2)": 9.642041737386154e-06,
+      "quadrature error of F_S at degree 2r+2=6 (rel.)": 1.8720119262216728e-12,
+      "quadrature error of F_S at degree 3r=6 (rel.)": 1.8720119262216728e-12,
+      "quadrature error of F_S at degree 2r=4 (rel.)": 4.9448385667975934e-08,
+      "max |energy pairing| / scale over the degrees": 2.0278836604730122e-16
+    },
+    "P3, 16 cells": {
+      "interpolation error of j (rel. L2)": 0.00041940190185718764,
+      "quadrature error of F_S at degree 2r+2=8 (rel.)": 7.654466843036153e-08,
+      "quadrature error of F_S at degree 3r=9 (rel.)": 7.654466843036153e-08,
+      "quadrature error of F_S at degree 2r=6 (rel.)": 2.2991313865934833e-05,
+      "max |energy pairing| / scale over the degrees": 2.0280585065171962e-16
+    },
+    "P3, 32 cells": {
+      "interpolation error of j (rel. L2)": 2.7393841245337737e-05,
+      "quadrature error of F_S at degree 2r+2=8 (rel.)": 6.448829528706385e-10,
+      "quadrature error of F_S at degree 3r=9 (rel.)": 6.448829528706385e-10,
+      "quadrature error of F_S at degree 2r=6 (rel.)": 7.409678217236093e-07,
+      "max |energy pairing| / scale over the degrees": 2.027895218372021e-16
+    },
+    "P3, 64 cells": {
+      "interpolation error of j (rel. L2)": 1.7241903098042686e-06,
+      "quadrature error of F_S at degree 2r+2=8 (rel.)": 5.078357688199392e-12,
+      "quadrature error of F_S at degree 3r=9 (rel.)": 5.078357688199392e-12,
+      "quadrature error of F_S at degree 2r=6 (rel.)": 2.3299110685204415e-08,
+      "max |energy pairing| / scale over the degrees": 2.027884669472604e-16
+    },
+    "P3, 128 cells": {
+      "interpolation error of j (rel. L2)": 1.0795174238272631e-07,
+      "quadrature error of F_S at degree 2r+2=8 (rel.)": 5.782292825405028e-14,
+      "quadrature error of F_S at degree 3r=9 (rel.)": 5.782292825405028e-14,
+      "quadrature error of F_S at degree 2r=6 (rel.)": 7.292303435873656e-10,
+      "max |energy pairing| / scale over the degrees": 0.0
+    }
+  }
+}

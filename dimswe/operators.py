@@ -206,6 +206,15 @@ class ForcingBase(OperatorBase):
     right-hand side (``linear_rhs``) for use in tangent-linear time steps.
     """
 
+    def hamiltonian_aux_names(self):
+        """Names of the Hamiltonian's projected derivatives this term reads (none by default).
+
+        A term that needs a discrete energy derivative (``threewayphysics`` reads ``B_S`` on CF/LP) lists
+        it here; the metriplectic dynamics then solves that aux variable in every stage that selects the
+        term, also when ``'model'`` is not selected (a ``LieSplit`` physics stage).
+        """
+        return []
+
     def linear_rhs(self, const_state, xvars, xhats):
         """Assemble the linearized forcing contribution about ``const_state``.
 

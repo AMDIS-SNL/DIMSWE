@@ -65,6 +65,8 @@ outside the geometric-mechanics framework.
    dimswe.tswe_ic_helpers
    dimswe.advection_initial_conditions
    dimswe.physics
+   dimswe.thermodynamics
+   dimswe.moist_thermodynamics
    dimswe.neural_physics
    dimswe.positivity
    dimswe.wavespeeds
@@ -91,6 +93,7 @@ built without them); see :doc:`../theory/neural_operators` for the design.
    dimswe.ml.pointwise_operator
    dimswe.ml.operator_cache
    dimswe.ml.energies
+   dimswe.ml.mobilities
    dimswe.ml.rates
 
 Time stepping

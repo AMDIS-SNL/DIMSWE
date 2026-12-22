@@ -1,218 +1,319 @@
-"""Three-way moist physics forcing term for the moist thermal shallow water equations.
+"""Three-way moist physics: the thermodynamically consistent fast-relaxation limit (``threewayphysics``).
 
-This module provides ``ThreeWayPhysics``, a ``ForcingBase`` subclass that implements
-the vapour-cloud-rain moisture source terms for the ``mtswe`` Hamiltonian.  It is listed
-in ``model.forcing_terms`` as ``'threewayphysics'`` and configured via the
-``threewayphysics`` config block.
+``ThreeWayPhysics`` is the forcing term ``threewayphysics`` of the ``mtswe`` models, configured by the
+block of the same name. It is the fast-relaxation (instantaneous saturation adjustment) limit of the
+metriplectic phase change (plan ``plans/metriplectic-moist-tswe-plan.md`` section 7.1; the theory note,
+"fast-relaxation limit"):
+
+- condensation/evaporation: the energy-conserving saturation adjustment of
+  :func:`dimswe.thermodynamics.saturation_adjustment`, by ``newton_iterations`` unrolled Newton steps
+  (1: one step, the structure of the former ThreeWayPhysics; more: the converged projection). It heats
+  by ``L/B_S`` with the **discrete** ``B_S`` (the projected aux on CF/LP, the pointwise ``h/2 + b`` on H1),
+  so each physics step conserves the moist energy ``∫ B_S S − L Q_v`` to round-off;
+- autoconversion ``c -> r`` at the physical rate ``k_r (q_c − q_p)_+`` (1/s), after the adjustment;
+- in entropy form (``model.thermo_variable: entropy``) the ``Eta`` source is the entropy change of the same
+  step, ``h [η(θ⁺, q_v⁺) − η(θ, q_v)]/dt``, so both forms give the same state pointwise.
+
+The increments are turned into rates over ``timestepping.dt`` (``set_timestep`` follows a CFL step):
+integrate the term with ``Euler`` and one subcycle in its own ``LieSplit`` stage, as before.
+
+The former keys ``L`` (now ``thermodynamics.L``), ``gamma_r`` and ``qprecip`` raise with their replacement.
 """
 
-from .operators import ForcingBase
-from firedrake import exp, Function, FunctionSpace, inner
-import ufl
-import numpy as np
+import dataclasses
 
-def qsat(h, s, B, q0, H0, g):
-    """Return the saturation specific humidity as a UFL expression.
+import numpy as np
+import ufl
+from firedrake import FunctionSpace, exp, inner
+
+from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
+from .operators import ForcingBase
+from .thermodynamics import saturation_adjustment
+
+BLOCK_NAME = 'threewayphysics'
+#: coefficient names (the block's keys) and their scales for the optimizer
+COEFFS = ('k_r', 'q_p')
+_COEFF_LOWER = {'k_r': 0.0, 'q_p': 0.0}
+_COEFF_SCALE = {'k_r': 2.5e-6, 'q_p': 1e-4}
+#: keys of the former ThreeWayPhysics, with the replacement each error message names
+REMOVED_KEYS = {
+    'L': "the latent energy moved to thermodynamics.L (energy units): L = g * L_D * H0 / 2 for the old L_D",
+    'gamma_r': "autoconversion is a rate now: k_r = gamma_r / dt (1/s)",
+    'qprecip': "renamed q_p",
+}
+
+
+def qsat(h, s, B, q0, H0, g, alpha=20.):
+    """Saturation mixing ratio of the DIMSWE entropy, ``q0 H0 e^{α(1 − s/g)} / (h + 2B)``.
+
+    This is ``DimsweEntropy.qsat(s, ϖ)`` at ``ϖ = h/2 + B``. It equals the former DIMSWE curve
+    ``q0 H0 e^{20(1 − s/g)}/(h + B)`` without topography; with topography the consistent depth is
+    ``h + 2B`` (plan section 4, risk "Topography").
 
     Args:
-        h: fluid-column depth (UFL expression).
-        s: specific entropy ``S/h`` (UFL expression).
-        B: bottom topography (UFL expression or Function).
-        q0: reference saturation specific humidity (scalar).
-        H0: reference depth (scalar).
-        g: gravitational acceleration (scalar).
+        h: depth.
+        s: buoyancy ``S/h``.
+        B: bottom topography.
+        q0, H0, g: the initial condition's reference humidity, depth and gravity.
+        alpha: the saturation exponent (``thermodynamics.alpha``, default 20).
 
     Returns:
-        UFL expression for the saturation specific humidity.
+        UFL expression (or number).
     """
-    return q0 * H0 / (h + B) * exp(20.*(1.-s/g))
+    return q0 * H0 / (h + 2. * B) * exp(alpha * (1. - s / g))
+
+
+@dataclasses.dataclass(frozen=True)
+class ThreeWayPhysicsConfig:
+    """The parsed ``threewayphysics`` block.
+
+    Attributes:
+        newton_iterations: Newton steps of the saturation adjustment per physics step (any integer >= 1).
+        k_r: autoconversion rate (1/s).
+        q_p: autoconversion threshold (cloud mixing ratio).
+        quadrature_degree: degree of the physics quadrature (None: 2 * order + 2).
+        treat_as_coeffs: k_r and q_p (or the subset ``coeffs``) are optimizable.
+        coeffs: the optimizable subset of ``('k_r', 'q_p')`` (empty: both).
+    """
+
+    newton_iterations: int = 1
+    k_r: float = None
+    q_p: float = None
+    quadrature_degree: int = None
+    treat_as_coeffs: bool = False
+    coeffs: tuple = ()
+
+
+_CONFIG_KEYS = tuple(field.name for field in dataclasses.fields(ThreeWayPhysicsConfig))
+
+
+def check_removed_keys(block, block_name):
+    """Raise for the keys of the former moist physics, naming the replacement."""
+    for key, replacement in REMOVED_KEYS.items():
+        if key in block:
+            raise ValueError(block_name + "." + key + " was removed: " + replacement)
+
+
+def parse_threewayphysics_config(parameters):
+    """Parse and check the ``threewayphysics`` block.
+
+    Raises:
+        ValueError: removed or unknown keys, missing or negative k_r/q_p, a bad iteration count, unknown
+            coefficients.
+    """
+    block = dict(parameters.get(BLOCK_NAME) or {})
+    check_removed_keys(block, BLOCK_NAME)
+    unknown = sorted(set(block) - set(_CONFIG_KEYS))
+    if unknown:
+        raise ValueError("unknown " + BLOCK_NAME + " keys " + str(unknown) + "; allowed: " + str(list(_CONFIG_KEYS)))
+    for name in ('k_r', 'q_p'):
+        if block.get(name) is None:
+            raise ValueError(BLOCK_NAME + "." + name + " is required")
+        block[name] = float(block[name])
+        if not block[name] >= 0:
+            raise ValueError(BLOCK_NAME + "." + name + " must be >= 0, got " + repr(block[name]))
+    iterations = block.get('newton_iterations', 1)
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
+        raise ValueError(BLOCK_NAME + ".newton_iterations must be an integer >= 1, got " + repr(iterations))
+    block['newton_iterations'] = iterations
+    block['treat_as_coeffs'] = bool(block.get('treat_as_coeffs', False))
+    block['coeffs'] = tuple(block.get('coeffs') or ())
+    bad = [name for name in block['coeffs'] if name not in COEFFS]
+    if bad:
+        raise ValueError(BLOCK_NAME + ".coeffs may contain " + str(list(COEFFS)) + ", got " + str(bad))
+    return ThreeWayPhysicsConfig(**block)
+
+
+def physics_measure(parameters, spaces, quadrature_degree=None):
+    """The single quadrature measure of all moist-physics sources.
+
+    The vapour, cloud, rain and thermodynamic sources cancel pointwise (water; the moist energy), so they
+    must share one quadrature rule. A lumped-mass measure is already one fixed (GLL) scheme and is used as
+    is; otherwise a fixed degree is attached (default 2 * order + 2).
+    """
+    if parameters['spatial-discretization']['lump_mass']:
+        return spaces.dx
+    degree = 2 * spaces.order + 2 if quadrature_degree is None else quadrature_degree
+    return spaces.dx(degree=degree)
+
 
 class ThreeWayPhysics(ForcingBase):
-    """Moist-physics forcing term for the moist thermal shallow water equations.
-
-    Implements the three-way vapour (Qv), cloud (Qc) and rain (Qr) source terms
-    together with the matching entropy (S) source.  Source magnitudes are controlled
-    by the rain conversion rate ``gamma_r``, the precipitation threshold ``qprecip``,
-    and the latent-heat scaling ``L``; these may optionally be treated as optimizable
-    model coefficients (``treat_as_coeffs``).
+    """The consistent fast-limit moist physics (forcing term ``threewayphysics``; module docstring).
 
     Args:
-        parameters: nested config dict; reads ``timestepping.dt``,
-            ``threewayphysics.*`` and ``spatial-discretization.lump_mass``.
-        vars: variable-set object (must expose ``'h'``, ``'S'``, ``'Qv'``, ``'Qc'``, ``'Qr'``).
-        spaces: Firedrake spaces object (may be ``None`` for adjoint-only use).
-        initcond: initial-condition object; provides ``g``, ``q0``, ``H0``.
+        parameters: nested config dict; reads ``timestepping.dt``, the ``threewayphysics`` block and
+            ``spatial-discretization.lump_mass``.
+        vars: the variable set (``h``, ``S`` or ``Eta``, ``Qv``, ``Qc``, ``Qr``); ``vars.entropy_name`` is the form.
+        spaces: Firedrake spaces object (None for symbolic use).
+        initcond: initial-condition object (unused; kept for the forcing-term interface).
+        hamiltonian: the model's Hamiltonian (its ``bottom_topography`` gives the pointwise ``B_S``).
+        thermodynamics: the model's ModelThermodynamics (entropy, ``L``); must be moist.
+        derivatives: ``'projected'`` (CF/LP buoyancy form: read the aux ``B_S``) or ``'raw'`` (H1, and the
+            entropy form: ``h/2 + b`` pointwise).
     """
-    def __init__(self, parameters, vars, spaces, initcond):
+
+    name = BLOCK_NAME
+    coeff_order = COEFFS
+
+    def __init__(self, parameters, vars, spaces, initcond=None, hamiltonian=None, thermodynamics=None,
+                 derivatives='projected'):
+        """Parse the block and set up the coefficient spaces and the physics measure."""
         self.vars = vars
         self.spaces = spaces
-        self.name = 'threewayphysics'
-
-        self.g = initcond.g
-        self.q0 = initcond.q0
-        self.H0 = initcond.H0
+        self.config = self.parse_config(parameters)
+        if thermodynamics is None or not thermodynamics.moist:
+            raise ValueError(self.name + " needs a moist model (hamiltonian mtswe) and its thermodynamics block")
+        if derivatives not in ('projected', 'raw'):
+            raise ValueError("derivatives must be 'projected' or 'raw', got " + repr(derivatives))
+        self.hamiltonian = hamiltonian
+        self.thermodynamics = thermodynamics
+        self.thermo_variable = getattr(vars, 'entropy_name', 'S')
+        if self.thermo_variable == 'Eta' and getattr(getattr(hamiltonian, 'config', None), 'entropy_form', False):
+            # the fast-limit step converts with the analytic equation of state and ϖ = h/2 + b; a learned
+            # entropy-form energy has its own T and μ_v, so this step would not conserve the model's energy
+            raise ValueError(self.name + " uses the analytic equation of state, which a learned entropy-form "
+                             "Hamiltonian replaces; use model.metric_bracket: threewaymetric, which relaxes to the learned "
+                             "saturation through B_Eta and B_Qv, or model.thermo_variable: buoyancy")
+        self.derivatives = derivatives
         self.dt = parameters['timestepping']['dt']
-        #self.L = 10
-        #self.beta2 = self.g * self.L
-        #self.gamma_r = 10.**(-3.)
-        self.treat_as_coeffs = parameters['threewayphysics']['treat_as_coeffs']
-        if not self.treat_as_coeffs:
-            self.gamma_r = parameters['threewayphysics']['gamma_r']
-            self.qprecip = parameters['threewayphysics']['qprecip']
-            self.L = parameters['threewayphysics']['L']
-
-        self.tau_v = self.dt
-        self.tau_r = self.dt
-        #self.qprecip = 10.**(-4.)
-
-
-
-        if not self.spaces is None:
+        self.newton_iterations = self.config.newton_iterations
+        self.k_r, self.q_p = self.config.k_r, self.config.q_p
+        self.coeff_names = self.optimizable_coefficients()
+        self.treat_as_coeffs = bool(self.coeff_names)
+        if spaces is not None:
             self.dx = spaces.dx
             self.physics_dx = self.get_physics_measure(parameters)
-            self.B = Function(FunctionSpace(self.spaces.mesh, 'CG', self.spaces.order, variant="spectral"), name='topo')
-            if self.treat_as_coeffs:
-                self.gamma_r_space = FunctionSpace(self.spaces.mesh, 'R', 0)
-                self.qprecip_space = FunctionSpace(self.spaces.mesh, 'R', 0)
-                self.L_space = FunctionSpace(self.spaces.mesh, 'R', 0)
+            self.coeff_spaces = {name: FunctionSpace(spaces.mesh, 'R', 0) for name in self.coeff_names}
+
+    # --- configuration --------------------------------------------------------------------
+
+    def parse_config(self, parameters):
+        """Parse this term's block (``threewayphysics``)."""
+        return parse_threewayphysics_config(parameters)
+
+    def optimizable_coefficients(self):
+        """The optimizable coefficients: ``coeffs`` (default all of k_r, q_p) when ``treat_as_coeffs``."""
+        if not self.config.treat_as_coeffs:
+            return ()
+        return tuple(self.config.coeffs or self.coeff_order)
+
+    def get_physics_measure(self, parameters):
+        """The single quadrature measure of the sources (physics_measure)."""
+        return physics_measure(parameters, self.spaces, self.config.quadrature_degree)
 
     def set_timestep(self, dt):
-        """Use the time step dt as the relaxation times (tau_v = tau_r = dt) and the limiter step.
+        """Use the time step actually taken (dt_type: cfl) to turn increments into rates.
 
-        run_model calls this (through Model.set_timestep) with the time step that dt_type: cfl
-        computes after the model is built, so the physics uses the step that is actually taken
-        rather than the cfg's ``timestepping.dt``. The rhs forms are built later, by the time
-        stepper, so they see the new value.
+        run_model calls this (through Model.set_timestep) after the model is built; the rhs forms are built
+        later, by the time stepper, so they see the new value.
 
         Args:
             dt: the time step (a positive float).
         """
         self.dt = dt
-        self.tau_v = dt
-        self.tau_r = dt
 
-    def get_physics_measure(self, parameters):
-        """Return the single quadrature measure used for all of the physics source terms.
+    def hamiltonian_aux_names(self):
+        """The Hamiltonian aux read for the discrete ``B_S``.
 
-        The vapour, cloud, rain (and entropy) sources cancel pointwise (Sv + Sc + Sr = 0), so total
-        water is conserved only if every source integral uses the same quadrature rule. With the
-        default dx, UFL estimates a quadrature degree per integral; the rain source Sr = Dqr does
-        not involve qsat and gets a lower degree than Sc, which contains -Dqr, so the kinked rain
-        term is integrated differently in the Qr and Qc equations and water leaks once it rains.
-        A lumped-mass measure is already one fixed (GLL) scheme and is used as is; otherwise a fixed
-        degree is attached, set by threewayphysics.quadrature_degree (default 2 * order + 2).
+        ``['B_S']`` on CF/LP in buoyancy form (the projected derivative); on H1 ``['dB_S']`` with a learned energy
+        (the projected learned part, ``pointwise_B_S``); none otherwise.
         """
-        if parameters['spatial-discretization']['lump_mass']:
-            return self.dx
-        default_degree = 2 * self.spaces.order + 2
-        degree = parameters['threewayphysics'].get('quadrature_degree', default_degree)
-        return self.dx(degree=degree)
+        if self.derivatives == 'projected' and self.thermo_variable == 'S':
+            return ['B_S']
+        if self.derivatives == 'raw':
+            return pointwise_B_S_aux_names(self.hamiltonian)
+        return []
+
+    # --- coefficients ---------------------------------------------------------------------
 
     def has_coeff(self):
-        """Return True when ``gamma_r``, ``qprecip`` and ``L`` are optimizable coefficients."""
+        """True when k_r and/or q_p are optimizable."""
         return self.treat_as_coeffs
 
+    def get_coeff(self):
+        """[name, R space] for each optimizable coefficient."""
+        return [[name, self.coeff_spaces[name]] for name in self.coeff_names]
+
     def set_coeffs(self, parameters, coeff):
-        """Assign ``gamma_r``, ``qprecip`` and ``L`` from parameters into the coefficient Functions.
+        """Assign the optimizable coefficients from the block (a dict)."""
+        for name in self.coeff_names:
+            coeff[name].assign(float(parameters[name]))
 
-        Args:
-            parameters: dict with keys ``'gamma_r'``, ``'qprecip'`` and ``'L'``.
-            coeff: dict of Firedrake Functions keyed by coefficient name.
-        """
-        gamma_r = parameters['gamma_r']
-        qprecip = parameters['qprecip']
-        L = parameters['L']
-
-        coeff['gamma_r'].assign(gamma_r)
-        coeff['qprecip'].assign(qprecip)
-        coeff['L'].assign(L)
-
-#WHAT ARE SOME REASONABLE BOUNDS HERE?
     def get_coeff_bounds(self):
-        """Return lower and upper bounds for ``[gamma_r, qprecip, L]`` as numpy arrays."""
-        return np.array([1e-6, 1e-6, 1e-6]), np.array([np.inf, np.inf, np.inf])
+        """Bounds ``[0, inf)`` (a rate of 0 switches autoconversion off)."""
+        return (np.array([_COEFF_LOWER[name] for name in self.coeff_names]),
+                np.full(len(self.coeff_names), np.inf))
 
     def get_coeff_scaling_factors(self):
-        """Return characteristic scaling factors for ``[gamma_r, qprecip, L]`` used by the optimizer."""
-        return np.array([.001, .0001, 10.])
+        """Typical sizes of k_r and q_p."""
+        return np.array([_COEFF_SCALE[name] for name in self.coeff_names])
 
-    def get_coeff(self):
-        """Return the list of ``[name, FunctionSpace]`` pairs for the three physics coefficients.
+    def _coefficient(self, name, coeff):
+        """A coefficient: its Function when optimizable, else the block's value."""
+        if name in self.coeff_names and coeff:
+            return coeff[name]
+        return getattr(self, name)
+
+    # --- thermodynamic state --------------------------------------------------------------
+
+    def varpi(self, xvars):
+        """The discrete ``B_S``: the aux on CF/LP in buoyancy form, else pointwise (``pointwise_B_S``: ``h/2 + b``,
+        plus the projected learned part on H1 with a learned energy)."""
+        if self.derivatives == 'projected' and self.thermo_variable == 'S':
+            return xvars['B_S']
+        return pointwise_B_S(self.hamiltonian, xvars)
+
+    def thermo_state(self, xvars, coeff):
+        """(entropy, h, ϖ, θ, q_v, q_c, q_r) at a state, in either form."""
+        entropy = self.thermodynamics.entropy_for(coeff)
+        h = xvars['h']
+        qv, qc, qr = xvars['Qv'] / h, xvars['Qc'] / h, xvars['Qr'] / h
+        if self.thermo_variable == 'Eta':
+            theta = entropy.vartheta(xvars['Eta'] / h, qv)
+        else:
+            theta = xvars['S'] / h
+        return entropy, h, self.varpi(xvars), theta, qv, qc, qr
+
+    def increments(self, xvars, coeff):
+        """Per-step increments ``(dθ, dq_v, dq_c, dq_r)`` of one physics step, and the entropy and state.
+
+        The saturation adjustment conserves ``ϖ θ − L q_v`` and water; autoconversion then moves
+        ``min(k_r (q_c⁺ − q_p)_+ dt, q_c⁺)`` from cloud to rain, so ``q_c`` stays nonnegative.
 
         Returns:
-            List of ``['gamma_r', space]``, ``['qprecip', space]``, ``['L', space]`` pairs,
-            each using a scalar ``'R'`` (global constant) FunctionSpace.
+            (dtheta, dqv, dqc, dqr, entropy, h, theta, qv)
         """
-        return [['gamma_r', self.gamma_r_space], ['qprecip', self.qprecip_space], ['L', self.L_space]]
+        entropy, h, varpi, theta, qv, qc, _ = self.thermo_state(xvars, coeff)
+        dtheta, dqv, dqc = saturation_adjustment(entropy, theta, qv, qc, varpi, self.newton_iterations)
+        qc_adjusted = qc + dqc
+        k_r, q_p = self._coefficient('k_r', coeff), self._coefficient('q_p', coeff)
+        rain = ufl.min_value(k_r * ufl.max_value(qc_adjusted - q_p, 0.0) * self.dt, qc_adjusted)
+        return dtheta, dqv, dqc - rain, rain, entropy, h, theta, qv
 
-    def initialize(self, varexpr):
-        """Interpolate the bottom topography into the internal ``B`` Function.
-
-        Args:
-            varexpr: dict of initial-condition expressions; must contain ``'bottom_topography'``.
-        """
-        self.B.interpolate(varexpr['bottom_topography'])
+    def thermo_source(self, xvars, coeff, dtheta, dqv, entropy, h, theta, qv):
+        """The thermodynamic density's increment: ``h dθ`` (buoyancy) or ``h Δη`` (entropy form)."""
+        if self.thermo_variable == 'Eta':
+            return h * (entropy.eta(theta + dtheta, qv + dqv) - entropy.eta(theta, qv))
+        return h * dtheta
 
     def rhs(self, xvars, t, coeff, xhats):
-        """Assemble the moist-physics source terms as a negative UFL form.
+        """The moist-physics sources as one integrand on one measure (negated: ``M ẋ + rhs = 0``).
 
-        Computes the saturation specific humidity ``q_sat``, the condensation
-        rate ``Dqv``, evaporation rate ``Dqc`` and rain-formation rate ``Dqr``,
-        and assembles the corresponding source integrals for Qv, Qc, Qr and S.
-        The four source terms share a single quadrature measure so that the
-        pointwise cancellation ``Sv + Sc + Sr = 0`` is preserved discretely.
+        Rates are the increments of one physics step over dt. Water (``Qv + Qc + Qr``) is conserved
+        pointwise, and in buoyancy form ``∫ B_S Ṡ − L ∫ Q̇_v`` vanishes on the physics measure.
 
         Args:
-            xvars: dict of state functions; must contain ``'h'``, ``'S'``, ``'Qv'``, ``'Qc'``, ``'Qr'``.
-            t: current time (unused, present for interface compatibility).
-            coeff: dict of coefficient Functions (used when ``treat_as_coeffs`` is True).
-            xhats: dict of test functions keyed by variable name.
-
-        Returns:
-            A UFL form: the negated sum of the four physics source integrals.
+            xvars: dict of state (and aux) functions.
+            t: current time (unused).
+            coeff: dict of coefficient Functions.
+            xhats: dict of test functions.
         """
-        h = xvars['h']
-        S = xvars['S']
-        Qv = xvars['Qv']
-        Qr = xvars['Qr']
-        Qc = xvars['Qc']
-        qv = Qv / h
-        qc = Qc / h
-        qr = Qr / h
-        sl = S/h
+        dtheta, dqv, dqc, dqr, entropy, h, theta, qv = self.increments(xvars, coeff)
+        thermo = self.thermo_source(xvars, coeff, dtheta, dqv, entropy, h, theta, qv)
+        integrand = (inner(xhats['Qv'], h * dqv) + inner(xhats['Qc'], h * dqc) + inner(xhats['Qr'], h * dqr)
+                     + inner(xhats[self.thermo_variable], thermo))
+        return -integrand / self.dt * self.physics_dx
 
-        if self.treat_as_coeffs:
-            beta2 = self.g * coeff['L']
-        else:
-            beta2 = self.g * self.L
-        q_sat = qsat(h, sl, self.B, self.q0, self.H0, self.g)
-        gamma_v = 1./(1. + q_sat * 20. * beta2 / self.g)
-        Dqv = ufl.max_value(0.0, gamma_v*(qv-q_sat)/self.tau_v)
-        Dqc = ufl.min_value(qc/self.dt, ufl.max_value(0., gamma_v * (q_sat - qv)/self.tau_v))
-        if self.treat_as_coeffs:
-            Dqr = ufl.max_value(0.0, coeff['gamma_r'] * (qc-coeff['qprecip'])/self.tau_r)
-        else:
-            Dqr = ufl.max_value(0.0, self.gamma_r * (qc-self.qprecip)/self.tau_r)
-        # Cap rain production by the cloud water left after evaporation, so that one Euler step of
-        # length dt keeps qc >= 0 pointwise: qc + dt*(Dqv - Dqc - Dqr) >= qc - dt*Dqc - dt*Dqr >= 0.
-        # Without it, subsaturated air that evaporates all its cloud in one step (dt*Dqc = qc) while
-        # qc > qprecip would end with qc = -gamma_r*(qc - qprecip) < 0. Condensation and evaporation
-        # are mutually exclusive, so the cap is only active in that case.
-        Dqr = ufl.min_value(Dqr, ufl.max_value(0.0, qc/self.dt - Dqc))
-        Sv = Dqc - Dqv
-        Sr = Dqr
-        Sc = Dqv - Dqc - Dqr
-        Sb = Dqc - Dqv
-        Qvhat = xhats['Qv']
-        Qrhat = xhats['Qr']
-        Qchat = xhats['Qc']
-        Shat = xhats['S']
-        # one integrand on one fixed measure, so the cancelling sources share a quadrature rule
-        integrand = inner(Qvhat, h*Sv) + inner(Qrhat, h*Sr) + inner(Qchat, h*Sc) + inner(Shat, h*beta2*Sb)
-        return -integrand*self.physics_dx
-
-
-#THIS IS BROKEN!
     def linear_rhs(self, const_state, xvars, xhats):
         """Not implemented: raises NotImplementedError."""
         raise NotImplementedError

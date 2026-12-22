@@ -15,10 +15,11 @@
   - H1: Curl form Hamiltonian formulation for advected densities, discretized with H^1 (CG) for the velocity and a choice of either H^1 or DG for the densities
 - There are currently two Hamiltonians implemented:
   - Thermal shallow water
-  - Moist thermal shallow water
+  - Moist thermal shallow water, with the latent energy and a moist entropy (`thermodynamics` block); its thermodynamic variable is the buoyancy density `S` or, on CF and LP, the entropy density `Eta` (`model.thermo_variable`)
+- One metric bracket is implemented: `threewaymetric`, the phase change between vapour, cloud and rain at finite rates (CF, LP and H1). It conserves energy and water and produces entropy, to round-off after spatial discretization (see the [moist thermodynamics notes](https://amdis-snl.github.io/DIMSWE/theory/moist_thermodynamics.html))
 
 - Forcing terms that fall outside of the geometric mechanics framework can be added, currently there are three forcings:
-  - Three way physics for moist thermal shallow water (CF, LP and H1 formulations)
+  - Three way physics for moist thermal shallow water (CF, LP and H1 formulations): the energy-conserving saturation adjustment, the fast-relaxation limit of `threewaymetric`
   - DG1 transport for the DG densities in the H1 formulation
   - Hyperviscosity for the H1 formulation
 
@@ -39,8 +40,9 @@
 - See `docs/hessian_vector_products.md` for the derivation and design, and `workflows/README.md` for how to choose a method in the optimization workflow and compare methods
 
 - Learned (JAX neural-network) components can replace parts of the thermal shallow water models (see the [neural operator notes](https://amdis-snl.github.io/DIMSWE/theory/neural_operators.html)):
-  - A learned internal or potential energy in the Hamiltonian (`tswe-nn`, `mtswe-nn`, CF and LP): energy is still conserved, since the brackets are unchanged
-  - Learned condensation, evaporation and autoconversion rates (`neuralthreewayphysics`): water is still conserved, since the rates only move water between species
+  - A learned internal or potential energy in the Hamiltonian (`tswe-nn`, `mtswe-nn`, CF, LP and H1), or in entropy form a learned equation of state: energy is still conserved, since the brackets are unchanged
+  - Learned condensation, evaporation and autoconversion rates (`neuralthreewayphysics`): water and energy are still conserved, since the rates only move water between species with energy-conserving heating
+  - Learned mobilities of `threewaymetric` (`threewaymetric.networks.mobility`): energy, water and the second law hold for any weights, since only the positive mobility is learned
   - The networks are evaluated at the quadrature points through Firedrake's `JaxOperator`. Their weights are model coefficients with adjoint gradients and Hessian-vector products, so they are trained with the same optimization workflow (`workflows/README.md`, "Learned components")
   - They need JAX and Firedrake and UFL from their `main` branches; in that environment install DIMSWE with `pip install --no-deps -e .` (plus `pip install matplotlib pyyaml`), since resolving its `firedrake` dependency can replace them by releases ([install notes](https://amdis-snl.github.io/DIMSWE/install_firedrake_main.html)); the analytic models need neither
 

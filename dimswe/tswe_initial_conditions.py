@@ -55,6 +55,10 @@ WALL_FACES = {'left': (0, 0), 'right': (0, 1), 'bottom': (1, 0), 'top': (1, 1)}
 Frame = namedtuple('Frame', ['x0', 'x1', 'y0', 'y1', 'periodic'])
 
 
+#: values of initial-conditions.thermo_input (ThermalShallowWaterIC.finish)
+THERMO_INPUTS = ('buoyancy', 'entropy')
+
+
 class ThermalShallowWaterIC(IC2D):
     """Base class for 2D thermal shallow-water initial conditions.
 
@@ -79,13 +83,18 @@ class ThermalShallowWaterIC(IC2D):
     - ``beta`` (default 0): the β-plane ``f = f0 + beta (y - y_mid)`` (``coriolis``). A nonzero
       ``beta`` needs a mesh that is not periodic in ``y``. Cases whose balance uses ``f`` use the
       variable ``f`` where it has a closed form, and the local ``f`` at a vortex centre otherwise.
+    - ``thermo_input`` (default ``buoyancy``): ``entropy`` reads the case's buoyancy profile ``s`` as a
+      profile of the dry specific entropy, ``η = η_d(s)`` (the entropy anomaly equals the buoyancy anomaly to
+      first order), and supplies the entropy density ``Eta = h η`` instead of ``S`` (``finish``). The vapour is
+      then the one at relative humidity ``1 − ζ`` and that entropy (``vapour_at_humidity``), and the buoyancy
+      follows from the model's entropy: moisture makes the state warmer than ``s`` where ``η_m < 0``.
 
     Args:
         params: the full cfg dict.
     """
     DEFAULTS = {}
     #: keys every case reads, besides its ``DEFAULTS`` and the moisture keys
-    SHARED_DEFAULTS = {'beta': 0.0}
+    SHARED_DEFAULTS = {'beta': 0.0, 'thermo_input': 'buoyancy'}
     Q0_DEFAULT = 0.002
     PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
     g = 9.80616
@@ -117,6 +126,7 @@ class ThermalShallowWaterIC(IC2D):
         for key, value in read_ic_parameters(params, dict(self.SHARED_DEFAULTS, **self.DEFAULTS)).items():
             setattr(self, key, value)
         self.subsaturation, self.q0 = read_moisture_parameters(params, self.Q0_DEFAULT)
+        _check_choice('thermo_input', self.thermo_input, THERMO_INPUTS)
         self.set_domain()
         self.validate()
 
@@ -276,33 +286,78 @@ class ThermalShallowWaterIC(IC2D):
         return ufl.as_vector([factors[0] * u[0], factors[1] * u[1]])
 
     # ----------------------------------------------------------------- assembling the fields
-    def finish(self, xs, t, h, u, s, B=0.0, f=None):
+    def finish(self, xs, t, h, u, s=None, B=0.0, f=None, eta=None):
         """Assemble the full initial-condition dict from the case's primitive fields.
+
+        A case supplies the buoyancy ``s`` or the specific entropy ``eta`` (exactly one). With the buoyancy
+        and ``thermo_input: entropy``, ``s`` is read as a dry entropy profile, ``eta = η_d(s)``. With an entropy,
+        the dict has ``'Eta'`` and no ``'S'`` (the model computes ``S = h ϑ(Eta/h, Q_v/h)`` with its entropy,
+        ``moist_thermodynamics.complete_thermo_expressions``), and the vapour is the one at relative humidity
+        ``1 − ζ`` at that entropy.
 
         Args:
             xs: ``SpatialCoordinate`` of the mesh (for the tracers).
             t: time.
             h: depth (UFL expression).
             u: velocity (UFL 2-vector).
-            s: buoyancy ``S/h`` (UFL expression or number).
+            s: buoyancy ``S/h`` (UFL expression or number), or None with ``eta``.
             B: bottom topography (UFL expression or number).
             f: Coriolis parameter (number or UFL expression); defaults to ``self.f0``, which is only
                 allowed without ``beta`` (cases pass ``self.coriolis(xs, frame)``).
+            eta: specific entropy ``Eta/h`` (UFL expression or number), or None with ``s``.
 
         Returns:
-            dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'``, ``'coriolis'``, ``'bottom_topography'``,
-            ``'Qv'``, ``'Qc'``, ``'Qr'``, plus any tracers.
+            dict with keys ``'h'``, ``'v'``, ``'m'``, ``'S'`` or ``'Eta'``, ``'coriolis'``,
+            ``'bottom_topography'``, ``'Qv'``, ``'Qc'``, ``'Qr'``, plus any tracers.
 
         Raises:
             RuntimeError: ``beta`` is set and no ``f`` was given (a case that ignores the β-plane).
+            ValueError: both or neither of ``s`` and ``eta``.
         """
         if f is None and self.has_beta():
             raise RuntimeError('%s does not support initial-conditions.beta' % type(self).__name__)
-        initcond = {'h': h, 'v': u, 'm': h * u, 'S': h * s,
+        if (s is None) == (eta is None):
+            raise ValueError('%s.finish needs exactly one of the buoyancy s and the entropy eta' % type(self).__name__)
+        if eta is None and self.thermo_input == 'entropy':
+            eta, s = self.entropy().eta_dry(s), None
+        initcond = {'h': h, 'v': u, 'm': h * u,
                     'coriolis': self.f0 if f is None else f, 'bottom_topography': B}
-        initcond.update(moist_fields(h, s, B, self.subsaturation, self.q0, self.H0, self.g))
+        if s is not None:
+            initcond['S'] = h * s
+            initcond.update(moist_fields(h, s, B, self.subsaturation, self.q0, self.H0, self.g))
+        else:
+            initcond['Eta'] = h * eta
+            initcond.update(self.entropy_moist_fields(h, eta, B))
         self.set_tracers(xs, t, initcond)
         return initcond
+
+    def is_moist(self):
+        """True for the moist Hamiltonians (``mtswe``, ``mtswe-nn``): the entropy depends on the vapour."""
+        return str((self.parameters.get('model') or {}).get('hamiltonian', '')).startswith('mtswe')
+
+    def entropy(self):
+        """The model's entropy (``model.entropy`` and the ``thermodynamics`` block) with this case's constants.
+
+        Built from the cfg with the case's ``g``, ``H0`` and ``q0`` (which may be an ``ic-params`` R-space value),
+        so it is the entropy the model completes ``S`` with, as UFL when ``q0`` is a parameter.
+        """
+        from .thermodynamics import build_entropy, parse_thermodynamics_config
+        moist = self.is_moist()
+        config = parse_thermodynamics_config(self.parameters, moist=moist)
+        return build_entropy(config, self.g, self.q0, self.H0, moist=moist)
+
+    def entropy_moist_fields(self, h, eta, B):
+        """The moisture of an entropy-supplied state: ``Qv = h q_v`` at relative humidity ``1 − ζ`` and entropy ``η``.
+
+        ``q_v = (1 − ζ) q_sat(ϑ(η, q_v), ϖ)`` (``vapour_at_humidity``, closed form for the DIMSWE entropy), with
+        ``ϖ = h/2 + B``; no cloud or rain. A dry model has no vapour in its entropy: the vapour is the moist
+        default at the dry buoyancy ``ϑ_d(η)`` (it is not used).
+        """
+        entropy = self.entropy()
+        if not entropy.moist:
+            return moist_fields(h, entropy.vartheta_dry(eta), B, self.subsaturation, self.q0, self.H0, self.g)
+        qv = entropy.vapour_at_humidity(eta, h / 2. + B, 1. - self.subsaturation)
+        return {'Qv': h * qv, 'Qc': 0.0, 'Qr': 0.0}
 
 
 # ===================================================================== shared checks

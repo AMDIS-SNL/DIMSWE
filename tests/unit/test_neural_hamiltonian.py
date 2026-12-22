@@ -135,15 +135,26 @@ def test_config_errors(parameters, initcond, match):
         parse_neural_hamiltonian_config(parameters, initcond)
 
 
-def test_h1_model_rejects_learned_hamiltonian(tmp_path):
-    """The H1 model differentiates raw B expressions, which a learned energy cannot provide."""
+def test_h1_model_builds_learned_hamiltonian_aux(tmp_path):
+    """advdens-cf-h1 accepts tswe-nn: the learned parts of B_h, B_S are its 'model' aux dB_h, dB_S (phase 6b).
+
+    Building needs Firedrake main; elsewhere the learned-components check stops it with its explanation.
+    """
     with open('tests/tswe_small.cfg') as handle:
         parameters = yaml.safe_load(handle)
     parameters['model']['hamiltonian'] = 'tswe-nn'
+    parameters['neural_hamiltonian'] = block()
     path = tmp_path / 'h1.cfg'
     path.write_text(yaml.safe_dump(parameters), encoding="utf-8")
-    with pytest.raises(ValueError, match="metriplectic"):
-        AdvDensH1Model(get_parameters(str(path)), EmptyLogger(), has_dynamics_statistics=False)
+    if _PROBLEMS:
+        from dimswe.ml.compat import IncompatibleFiredrakeError
+        with pytest.raises(IncompatibleFiredrakeError):
+            AdvDensH1Model(get_parameters(str(path)), EmptyLogger(), has_dynamics_statistics=False)
+        return
+    model = AdvDensH1Model(get_parameters(str(path)), EmptyLogger(), has_dynamics_statistics=False)
+    assert model.dynamics.get_aux_var_list(terms=['model']) == ['dB_h', 'dB_S']
+    # a stage without the model (hyperviscosity) does not solve them
+    assert not set(model.dynamics.get_aux_var_list(terms=['hyperviscosity'])) & {'dB_h', 'dB_S'}
 
 
 @pytest.mark.parametrize("bracket", ["cf", "lp"])

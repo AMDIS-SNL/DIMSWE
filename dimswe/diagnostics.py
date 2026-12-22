@@ -20,7 +20,7 @@ from .differential_forms import boundary_pairing, codifferential
 from .ufl_helpers import curl2D
 from .variables import COVECTOR_COMPLEX
 from .parameters import overall_solver_parameters
-from .physics import qsat
+from .statistics import positive_density_names, total_entropy_density
 from .positivity import CellPositivity
 
 #Advected density diagnostics
@@ -99,12 +99,27 @@ class AdvDensDiagnostics():
         # positivity diagnostics: the cell mean of every density and, where the cells are
         # axis-aligned boxes, a lower bound of the density over the whole cell (its smallest
         # Bernstein coefficient; exact for degree <= 1), see positivity.py
-        self.positivity = CellPositivity(spaces, variableset, self.density_names, spaces.dx if spaces is not None else None)
+        self.positivity = CellPositivity(spaces, variableset, positive_density_names(self.density_names),
+                                         spaces.dx if spaces is not None else None)
         self.var_list += self.positivity.field_names()
         if self.has_coriolis:
             self.var_list.append('coriolis')
         self.var_list.append('bottom_topography')
 
+        # thermodynamic diagnostics (plan section 3.3): the non-prognostic thermodynamic density, the
+        # temperature T = ϖ/η_θ and, for moist models, rh and q_sat from the model's entropy and the
+        # condensation affinity A_cv (positive: evaporating)
+        self.thermodynamics = getattr(hamiltonian, 'thermodynamics', None)
+        self.thermo_name = getattr(variableset, 'entropy_name', None)
+        self.thermo_fields = []
+        # (moist models and the entropy form; the dry buoyancy-form outputs are unchanged)
+        if (self.thermodynamics is not None and self.thermo_name in ('S', 'Eta')
+                and (self.thermodynamics.moist or self.thermo_name == 'Eta')):
+            self.thermo_fields.append('entropy_density' if self.thermo_name == 'S' else 'buoyancy_density')
+            self.thermo_fields.append('temperature')
+            if self.thermodynamics.moist:
+                self.thermo_fields.append('affinity_cv')
+        self.var_list += self.thermo_fields
         if 'Qv' in variableset.varlist:
             self.var_list.append('rh')
             self.var_list.append('qsat')
@@ -134,6 +149,8 @@ class AdvDensDiagnostics():
             if self.has_coriolis:
                 self.vars['coriolis'] = self.coriolis
             self.vars['bottom_topography'] = self.bottom_topography
+            for name in self.thermo_fields:
+                self.vars[name] = Function(self.spaces.CG, name=name)
             if 'Qv' in variableset.varlist:
                 self.vars['rh'] = Function(self.spaces.CG, name='rh')
                 self.testvars['rh'] = TestFunction(self.spaces.CG)
@@ -172,6 +189,8 @@ class AdvDensDiagnostics():
         if 'Qv' in self.variableset.varlist:
             self.rh_solver.solve()
             self.qsat_solver.solve()
+        for solver in self.thermo_solvers:
+            solver.solve()
         self.positivity.compute()
 
     def create_diagnostics(self, xn, t, coeff):
@@ -190,17 +209,31 @@ class AdvDensDiagnostics():
         self.xn = xn
         self.t = t
         self.positivity.create(xn)
+        self.thermo_solvers = []
+        if not self.thermo_fields and 'Qv' not in self.variableset.varlist:
+            return
+        h = xn['h']
+        entropy = self.thermodynamics.entropy_for(coeff)
+        qv = xn['Qv'] / h if 'Qv' in xn else None
+        moist_qv = qv if entropy.moist else None
+        theta = xn['S'] / h if self.thermo_name == 'S' else entropy.vartheta(xn['Eta'] / h, moist_qv)
+        varpi = h / 2. + self.bottom_topography
+        expressions = {'entropy_density': lambda: total_entropy_density(self.thermodynamics, xn, coeff),
+                       'buoyancy_density': lambda: h * theta,
+                       'temperature': lambda: entropy.temperature(varpi, theta),
+                       'affinity_cv': lambda: entropy.affinity('cv', varpi, theta, qv)}
+        for name in self.thermo_fields:
+            test, trial = TestFunction(self.spaces.CG), TrialFunction(self.spaces.CG)
+            problem = LinearVariationalProblem(inner(test, trial)*self.dx, inner(test, expressions[name]())*self.dx,
+                                               self.vars[name])
+            self.thermo_solvers.append(LinearVariationalSolver(problem, solver_parameters=overall_solver_parameters['rhdiag'],
+                                                               options_prefix=name + 'diag'))
         if 'Qv' in self.variableset.varlist:
-            h = xn['h']
-            S = xn['S']
-            Qv = xn['Qv']
-            qv = Qv / h
-            sl = S / h
             rhhat = self.testvars['rh']
             rhtrial = self.trialvars['rh']
             qsathat = self.testvars['qsat']
             qsattrial = self.trialvars['qsat']
-            q_sat = qsat(h, sl, self.bottom_topography, self.initcond.q0, self.initcond.H0, self.initcond.g)
+            q_sat = entropy.qsat(theta, varpi)
             rh_expr = [inner(rhhat, rhtrial)*self.dx, inner(rhhat, qv/q_sat*100.)*self.dx]
             rh_problem = LinearVariationalProblem(rh_expr[0], rh_expr[1], self.vars['rh'])
             self.rh_solver = LinearVariationalSolver(rh_problem, solver_parameters=overall_solver_parameters['rhdiag'], options_prefix='rhdiag')

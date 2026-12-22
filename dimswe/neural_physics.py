@@ -5,21 +5,27 @@ the same name. It keeps the structure of ``ThreeWayPhysics`` exactly; a network 
 three nonnegative rates, condensation C, evaporation E and autoconversion A:
 
 - ``mode: residual`` (default): the analytic rates times exp(N_k), with N the network output
-  (zero last layer, so the model starts at the analytic physics). The scalar coefficients
-  gamma_r, qprecip and L stay available (``treat_as_coeffs``).
-- ``mode: rates``: the network gives the rates directly, ``rate_scale * softplus(N_k)``; L is the
-  only scalar coefficient (gamma_r and qprecip are not used).
+  (zero last layer, so the model starts at the analytic physics). The analytic rates are those of one
+  Newton step of ``threewayphysics``: condensation ``γ (q_v − q_sat)_+/dt``, evaporation
+  ``γ (q_sat − q_v)_+/dt`` (``γ`` the moist-adiabatic factor) and autoconversion ``k_r (q_c − q_p)_+``.
+  The scalar coefficients k_r and q_p are available (``treat_as_coeffs``).
+- ``mode: rates``: the network gives the rates directly, ``rate_scale * softplus(N_k)``; there are no
+  scalar coefficients (the latent energy ``L`` belongs to the ``thermodynamics`` block).
 
-The network's features are qv, qc, qr, s = S/h, h, the analytic q_sat and b (dimswe.ml.rates).
+The network's features are qv, qc, qr, s = S/h, h, the model's q_sat and b (dimswe.ml.rates).
 Then, in UFL and outside the network:
 
-- caps: ``C <- min(C, max(0, qv/dt))``, ``E <- min(E, qc/dt)``, ``A <- min(A, max(0, qc/dt - E))``, so one
-  Euler step of length dt keeps qv >= 0 and qc >= 0 (the evaporation and autoconversion caps are
-  those of ThreeWayPhysics; the analytic condensation, ``gamma_v (qv - q_sat)/dt`` with
-  ``0 < gamma_v <= 1``, is always below its cap, so that cap only bounds learned rates);
-- the antisymmetric sources ``Sv = E - C``, ``Sc = C - E - A``, ``Sr = A``, ``Sb = E - C`` and the S
-  source ``h beta2 Sb``, as one integrand on one measure (the point space's), so Sv + Sc + Sr = 0
-  pointwise and total water is conserved discretely.
+- caps: ``C <- min(C, max(0, qv/dt))``, ``E <- min(E, C + qc/dt)``, ``A <- min(A, q_c⁺/dt)`` with
+  ``q_c⁺ = q_c + dt (C − E)`` the cloud after the phase change, so one Euler step of length dt keeps
+  qv >= 0 and qc >= 0 (residual mode computes autoconversion from ``q_c⁺``, as ``threewayphysics``);
+- the antisymmetric sources ``Sv = E - C``, ``Sc = C - E - A``, ``Sr = A`` and the S source
+  ``h (L/B_S) (E − C)`` with the discrete ``B_S`` (as ``threewayphysics``), as one integrand on one measure
+  (the point space's). So water and the moist energy are conserved by each physics step for any network.
+  The second law is not guaranteed: only ``threewaymetric`` (plan section 6) has it by construction.
+
+Both thermodynamic forms (CF, LP): in entropy form (``model.thermo_variable: entropy``) θ is computed from
+``Eta`` and the ``Eta`` source is the entropy change of the step, ``h [η(θ + dθ, q_v + dq_v) − η(θ, q_v)]/dt``, as in
+``threewayphysics``. On H1 (buoyancy form) the point space is built on the H1 spaces.
 
 Configuration parsing has no JAX dependency; building the term needs Firedrake main
 (dimswe.ml.compat), and fails with IncompatibleFiredrakeError elsewhere.
@@ -27,18 +33,14 @@ Configuration parsing has no JAX dependency; building the term needs Firedrake m
 
 import dataclasses
 
-import numpy as np
 import ufl
-from firedrake import Function, FunctionSpace, exp, inner
+from firedrake import FunctionSpace, exp, inner
 
-from .physics import ThreeWayPhysics, qsat
+from .physics import COEFFS, ThreeWayPhysics, check_removed_keys
+from .thermodynamics import saturation_adjustment_gamma
 
 BLOCK_NAME = 'neuralthreewayphysics'
 MODES = ('residual', 'rates')
-# coefficient order, bounds and scales as in ThreeWayPhysics
-_COEFFS = ('gamma_r', 'qprecip', 'L')
-_COEFF_LOWER = {'gamma_r': 1e-6, 'qprecip': 1e-6, 'L': 1e-6}
-_COEFF_SCALE = {'gamma_r': .001, 'qprecip': .0001, 'L': 10.}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,31 +53,38 @@ class NeuralPhysicsConfig:
         activation: MLP activation.
         seed: seed of the weight initialization (when weights_file is None).
         weights_file: .npz written by dimswe.ml.networks.save_params, or None.
-        treat_as_coeffs: the scalar coefficients (gamma_r, qprecip, L in residual mode; L in rates
-            mode) are optimizable.
-        gamma_r: rain conversion rate (residual mode).
-        qprecip: rain threshold (residual mode).
-        L: latent-heat parameter.
+        treat_as_coeffs: the scalar coefficients (k_r, q_p; residual mode) are optimizable.
+        k_r: autoconversion rate, 1/s (residual mode).
+        q_p: autoconversion threshold (residual mode).
         quadrature_degree: degree of the physics quadrature (None: 2 * order + 2).
         rate_scale: scale of the rates in rates mode (None: q0 / dt).
     """
 
-    L: float
     mode: str = 'residual'
     hidden: tuple = (32, 32)
     activation: str = 'tanh'
     seed: int = 0
     weights_file: str = None
     treat_as_coeffs: bool = True
-    gamma_r: float = None
-    qprecip: float = None
+    k_r: float = None
+    q_p: float = None
     quadrature_degree: int = None
     rate_scale: float = None
 
     @property
     def coeff_names(self):
-        """The scalar coefficients this mode uses, in ThreeWayPhysics order."""
-        return _COEFFS if self.mode == 'residual' else ('L',)
+        """The scalar coefficients this mode uses, in ThreeWayPhysics order (none in rates mode)."""
+        return COEFFS if self.mode == 'residual' else ()
+
+    @property
+    def newton_iterations(self):
+        """One Newton step (the analytic residual-mode rates)."""
+        return 1
+
+    @property
+    def coeffs(self):
+        """All of the mode's coefficients are optimizable with treat_as_coeffs."""
+        return ()
 
 
 _FIELDS = tuple(field.name for field in dataclasses.fields(NeuralPhysicsConfig))
@@ -96,17 +105,18 @@ def parse_neural_physics_config(parameters):
     if BLOCK_NAME not in parameters:
         raise ValueError("the forcing term " + BLOCK_NAME + " needs a '" + BLOCK_NAME + "' block")
     block = dict(parameters[BLOCK_NAME] or {})
+    check_removed_keys(block, BLOCK_NAME)
     unknown = sorted(set(block) - set(_FIELDS))
     if unknown:
         raise ValueError("unknown " + BLOCK_NAME + " keys " + str(unknown) + "; allowed: " + str(list(_FIELDS)))
     mode = block.get('mode', 'residual')
     if mode not in MODES:
         raise ValueError(BLOCK_NAME + ".mode must be one of " + str(MODES) + ", got " + repr(mode))
-    required = ('gamma_r', 'qprecip', 'L') if mode == 'residual' else ('L',)
+    required = COEFFS if mode == 'residual' else ()
     missing = [name for name in required if block.get(name) is None]
     if missing:
         raise ValueError(BLOCK_NAME + " needs " + str(missing) + " in mode " + mode)
-    for name in ('gamma_r', 'qprecip', 'L', 'rate_scale'):
+    for name in ('k_r', 'q_p', 'rate_scale'):
         if block.get(name) is not None:
             block[name] = float(block[name])
     if block.get('rate_scale') is not None and block['rate_scale'] <= 0:
@@ -126,33 +136,32 @@ def parse_neural_physics_config(parameters):
 class NeuralThreeWayPhysics(ThreeWayPhysics):
     """ThreeWayPhysics with rates from a network (forcing term ``neuralthreewayphysics``).
 
-    Reuses qsat, the topography B (``initialize``), tau_v, tau_r and dt of ThreeWayPhysics; the
-    physics measure is the point space's (the same rule as ThreeWayPhysics.get_physics_measure:
-    the GLL rule with lumped mass, else degree ``quadrature_degree``, default 2 * order + 2).
+    Reuses the thermodynamic state, the discrete ``B_S``, dt and the coefficient handling of
+    ThreeWayPhysics; the physics measure is the point space's (the same rule as
+    ThreeWayPhysics.get_physics_measure: the GLL rule with lumped mass, else degree
+    ``quadrature_degree``, default 2 * order + 2).
 
     Args:
         parameters: nested config dict; reads ``timestepping.dt``, ``neuralthreewayphysics.*`` and
             ``spatial-discretization.lump_mass``.
         vars: variable-set object (must expose 'h', 'S', 'Qv', 'Qc', 'Qr').
         spaces: Firedrake spaces object (may be None).
-        initcond: initial-condition object; provides g, q0, H0.
+        initcond: initial-condition object; provides g, q0, H0 (feature scales).
+        hamiltonian, thermodynamics, derivatives: as ThreeWayPhysics.
     """
 
-    def __init__(self, parameters, vars, spaces, initcond):
+    name = BLOCK_NAME
+
+    def __init__(self, parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None,
+                 derivatives='projected'):
         """Parse the block, then (with spaces) build the network, weights, point space and operators."""
-        self.vars = vars
+        ThreeWayPhysics.__init__(self, parameters, vars, None, initcond, hamiltonian=hamiltonian,
+                                 thermodynamics=thermodynamics, derivatives=derivatives)
         self.spaces = spaces
-        self.name = BLOCK_NAME
-        self.config = config = parse_neural_physics_config(parameters)
+        config = self.config
         self.g = initcond.g
         self.q0 = initcond.q0
         self.H0 = initcond.H0
-        self.dt = parameters['timestepping']['dt']
-        self.tau_v = self.dt
-        self.tau_r = self.dt
-        self.treat_as_coeffs = config.treat_as_coeffs
-        # fixed values (used when the coefficients are not optimizable)
-        self.gamma_r, self.qprecip, self.L = config.gamma_r, config.qprecip, config.L
         self.rate_scale = config.rate_scale if config.rate_scale is not None else self.q0 / self.dt
         if spaces is None:
             return
@@ -168,12 +177,10 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
 
         mesh = spaces.mesh
         self.dx = spaces.dx
-        self.B = Function(FunctionSpace(mesh, 'CG', spaces.order, variant="spectral"), name='topo')
         lump_mass = parameters['spatial-discretization']['lump_mass']
         self.point_space = get_point_space(spaces, lump_mass, config.quadrature_degree)
         self.physics_dx = self.point_space.measure
-        self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in config.coeff_names} \
-            if self.treat_as_coeffs else {}
+        self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
 
         self.network = physics_network(config.mode, hidden=config.hidden, activation=config.activation)
         self.weights = weights_function(mesh, self.network.n_params, name=BLOCK_NAME + '_weights')
@@ -188,45 +195,27 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
             kernels = PointwiseKernels(rate, N_FEATURES, (), 'physics_' + rate_name)
             self.rate_operators.append(operator_factory(kernels, self.point_space))
 
-    # --- parameters -----------------------------------------------------------------------
+    # --- configuration and parameters ----------------------------------------------------------
 
-    def has_coeff(self):
-        """True when the mode's scalar coefficients are optimizable."""
-        return self.treat_as_coeffs
+    def parse_config(self, parameters):
+        """Parse the ``neuralthreewayphysics`` block."""
+        return parse_neural_physics_config(parameters)
+
+    def optimizable_coefficients(self):
+        """The mode's coefficients (k_r, q_p in residual mode) when ``treat_as_coeffs``."""
+        return tuple(self.config.coeff_names) if self.config.treat_as_coeffs else ()
 
     def set_timestep(self, dt):
-        """Use the time step actually taken (dt_type: cfl) for the relaxation times and the caps.
+        """Use the time step actually taken (dt_type: cfl) for the rates and the caps.
 
-        As in ThreeWayPhysics, tau_v, tau_r and the positivity caps (qv/dt, qc/dt) follow dt; the
-        rhs forms are built later, so they see it. The rates-mode ``rate_scale`` does not: it is
-        part of the network's definition (its outputs are rates in units of rate_scale), fixed
-        when the network was built, so that a weights file means the same rates whatever step a
-        later run takes.
+        The rates-mode ``rate_scale`` does not follow: it is part of the network's definition (its outputs
+        are rates in units of rate_scale), fixed when the network was built, so that a weights file means
+        the same rates whatever step a later run takes.
 
         Args:
             dt: the time step (a positive float).
         """
         super().set_timestep(dt)
-
-    def get_coeff(self):
-        """[name, R space] for each coefficient of the mode (gamma_r, qprecip, L or L)."""
-        if not self.treat_as_coeffs:
-            return []
-        return [[name, self.coeff_spaces[name]] for name in self.config.coeff_names]
-
-    def set_coeffs(self, parameters, coeff):
-        """Assign the mode's coefficients from the neuralthreewayphysics block."""
-        for name in self.config.coeff_names:
-            coeff[name].assign(float(parameters[name]))
-
-    def get_coeff_bounds(self):
-        """Bounds of the mode's coefficients (as ThreeWayPhysics)."""
-        names = self.config.coeff_names
-        return np.array([_COEFF_LOWER[n] for n in names]), np.full(len(names), np.inf)
-
-    def get_coeff_scaling_factors(self):
-        """Scaling factors of the mode's coefficients (as ThreeWayPhysics)."""
-        return np.array([_COEFF_SCALE[n] for n in self.config.coeff_names])
 
     def get_network_weights(self):
         """The rate network's weights."""
@@ -238,53 +227,68 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
         from .ml.weights import get_weights
         save_params(path, self.network, get_weights(self.weights))
 
-    def _coefficient(self, name, coeff):
-        """A scalar coefficient: the coefficient Function when optimizable, else its fixed value."""
-        return coeff[name] if self.treat_as_coeffs else getattr(self, name)
-
     # --- rates and sources ----------------------------------------------------------------
 
-    def rates(self, xvars, coeff):
-        """Return the capped rates (C, E, A) and beta2 as UFL expressions.
+    def analytic_rates(self, xvars, coeff):
+        """Condensation and evaporation rates of one ``threewayphysics`` Newton step (before the caps).
 
-        Residual mode: the analytic rates of ThreeWayPhysics (before its caps) times exp(N_k);
-        rates mode: the network rates. Then the caps C <= max(0, qv/dt), E <= qc/dt and
-        A <= max(0, qc/dt - E).
+        Returns (C, E, varpi, q_sat, theta), C and E per unit mass and time: ``γ (q_v − q_sat)_+/dt`` and
+        ``γ (q_sat − q_v)_+/dt``, so ``C − E`` is the first Newton step of the saturation adjustment.
         """
-        h, S = xvars['h'], xvars['S']
-        qv, qc, qr = xvars['Qv'] / h, xvars['Qc'] / h, xvars['Qr'] / h
-        sl = S / h
-        beta2 = self.g * self._coefficient('L', coeff)
-        q_sat = qsat(h, sl, self.B, self.q0, self.H0, self.g)
-        outputs = [operator(qv, qc, qr, sl, h, q_sat, self.B, self.weights) for operator in self.rate_operators]
-        if self.config.mode == 'residual':
-            gamma_v = 1. / (1. + q_sat * 20. * beta2 / self.g)
-            condensation = ufl.max_value(0.0, gamma_v * (qv - q_sat) / self.tau_v)
-            evaporation = ufl.max_value(0.0, gamma_v * (q_sat - qv) / self.tau_v)
-            gamma_r, qprecip = self._coefficient('gamma_r', coeff), self._coefficient('qprecip', coeff)
-            autoconversion = ufl.max_value(0.0, gamma_r * (qc - qprecip) / self.tau_r)
-            C, E, A = (rate * exp(output) for rate, output in
-                       zip((condensation, evaporation, autoconversion), outputs))
-        else:
-            C, E, A = outputs
-        # one Euler step keeps qv >= 0 and qc >= 0 (see the module docstring and ThreeWayPhysics.rhs)
-        C = ufl.min_value(C, ufl.max_value(0.0, qv / self.dt))
-        E = ufl.min_value(qc / self.dt, E)
-        A = ufl.min_value(A, ufl.max_value(0.0, qc / self.dt - E))
-        return C, E, A, beta2
+        entropy, h, varpi, theta, qv, qc, _ = self.thermo_state(xvars, coeff)
+        q_sat = entropy.qsat(theta, varpi)
+        gamma = saturation_adjustment_gamma(entropy, theta, varpi)
+        condensation = ufl.max_value(0.0, gamma * (qv - q_sat) / self.dt)
+        evaporation = ufl.max_value(0.0, gamma * (q_sat - qv) / self.dt)
+        return condensation, evaporation, varpi, q_sat, theta
 
-    def rhs(self, xvars, t, coeff, xhats):
-        """The moist-physics sources with the learned rates, as in ThreeWayPhysics.rhs.
+    def rates(self, xvars, coeff):
+        """Return the capped rates (C, E, A) and the heating factor L/B_S as UFL expressions.
 
-        Sv = E - C, Sc = C - E - A, Sr = A, Sb = E - C, as one integrand on the point-space
-        measure (negated, as in ThreeWayPhysics).
+        Residual mode: the analytic rates times exp(N_k); rates mode: the network rates. Caps:
+        ``C <= max(0, qv/dt)``, ``E <= C + qc/dt``, then autoconversion from the cloud left after the phase
+        change, ``q_c⁺ = q_c + dt (C − E) >= 0``: residual mode ``k_r (q_c⁺ − q_p)_+ exp(N_A)``, capped by
+        ``q_c⁺/dt``. With a zero last layer this is ``threewayphysics`` with ``newton_iterations: 1``.
         """
         h = xvars['h']
-        C, E, A, beta2 = self.rates(xvars, coeff)
+        qv, qc, qr = xvars['Qv'] / h, xvars['Qc'] / h, xvars['Qr'] / h
+        condensation, evaporation, varpi, q_sat, theta = self.analytic_rates(xvars, coeff)
+        b = self.hamiltonian.bottom_topography
+        outputs = [operator(qv, qc, qr, theta, h, q_sat, b, self.weights) for operator in self.rate_operators]
+        if self.config.mode == 'residual':
+            C, E = condensation * exp(outputs[0]), evaporation * exp(outputs[1])
+        else:
+            C, E, A = outputs
+        # one Euler step keeps qv >= 0 and qc >= 0: evaporation takes at most the cloud present plus the
+        # cloud condensed in the step, so the net rate is max(C - E, -qc/dt), the cap of the adjustment
+        # (threewayphysics: ε = max(ε, -q_c))
+        C = ufl.min_value(C, ufl.max_value(0.0, qv / self.dt))
+        E = ufl.min_value(E, C + qc / self.dt)
+        qc_adjusted = qc + self.dt * (C - E)
+        if self.config.mode == 'residual':
+            k_r, q_p = self._coefficient('k_r', coeff), self._coefficient('q_p', coeff)
+            A = k_r * ufl.max_value(0.0, qc_adjusted - q_p) * exp(outputs[2])
+        A = ufl.min_value(A, ufl.max_value(0.0, qc_adjusted / self.dt))
+        heating = self.thermodynamics.latent_energy(coeff) / varpi
+        return C, E, A, heating
+
+    def rhs(self, xvars, t, coeff, xhats):
+        """The moist-physics sources with the learned rates.
+
+        Sv = E - C, Sc = C - E - A, Sr = A and the S source h (L/B_S)(E - C), or in entropy form the Eta source
+        h [η(θ + dt (L/ϖ) Sv, q_v + dt Sv) − η(θ, q_v)]/dt, as one integrand on the point-space measure (negated,
+        as in ThreeWayPhysics).
+        """
+        h = xvars['h']
+        C, E, A, heating = self.rates(xvars, coeff)
         Sv = E - C
         Sr = A
         Sc = C - E - A
-        Sb = E - C
+        # the increment of one step, dq_v = dt Sv and dθ = dt (L/ϖ) Sv, as ThreeWayPhysics turns it into the S or
+        # Eta source
+        entropy, _, _, theta, qv, _, _ = self.thermo_state(xvars, coeff)
+        thermo = self.thermo_source(xvars, coeff, self.dt * heating * Sv, self.dt * Sv, entropy, h, theta,
+                                    qv) / self.dt
         integrand = (inner(xhats['Qv'], h * Sv) + inner(xhats['Qr'], h * Sr) + inner(xhats['Qc'], h * Sc)
-                     + inner(xhats['S'], h * beta2 * Sb))
+                     + inner(xhats[self.thermo_variable], thermo))
         return -integrand * self.physics_dx

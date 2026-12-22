@@ -19,10 +19,10 @@ densities, the case the code implements ({ref}`metri-densities`), and describes 
 ({ref}`metri-discrete`).
 
 ```{note}
-No metric bracket is implemented yet: {py:class}`~dimswe.models.MetriplecticModel` always uses an empty
-list of metric brackets and {py:class}`~dimswe.entropies.EmptyEntropy`
-(the classes in {py:mod}`dimswe.metric_brackets` are placeholders). The models are therefore currently
-Hamiltonian dynamics plus forcing terms; dissipation comes only from forcing terms.
+One metric bracket is implemented: the moist phase change `threewaymetric`
+(`model.metric_bracket: threewaymetric`, {ref}`metri-threewaymetric`), with the moist entropy
+{py:class}`~dimswe.entropies.MoistEntropy`. Its thermodynamics is derived in {doc}`moist_thermodynamics`. Without it
+the models use {py:class}`~dimswe.entropies.EmptyEntropy` and are Hamiltonian dynamics plus forcing terms.
 ```
 
 Both formulations work in 1D, 2D and 3D: the brackets and diagnostics are written with the differential-forms
@@ -184,11 +184,22 @@ depth-weighted buoyancy. The moist variables $Q_v$, $Q_c$, $Q_r$ (vapour, cloud 
 inactive densities: the dynamics only advect them, and they are coupled to $h$ and $S$ by the
 `threewayphysics` forcing term ({py:class}`~dimswe.physics.ThreeWayPhysics`).
 
+With `model.thermo_variable: entropy` the prognostic thermodynamic density is the entropy density
+$\mathrm{Eta} = h\eta(\theta, q_v)$ instead of $S$ ({py:mod}`dimswe.moist_thermodynamics`): the active densities
+are $h$, $\mathrm{Eta}$ and, for `mtswe`, $Q_v$, since the energy then depends on the vapour through
+$\theta = \vartheta(\eta, q_v)$. The derivatives are $B_\mathrm{Eta} = T = \varpi/\eta_\theta$,
+$B_{Q_v} = \mu_v = -L - T\eta_{q_v}$ and $B_h = (\text{kinetic}) + (h + b)\theta - T\eta + T\eta_{q_v} q_v$
+({py:class}`~dimswe.hamiltonians.ThermalShallowWaterEntropy_Hamiltonian_CF`, `_LP`). The energy is the same as in
+buoyancy form, written in other variables.
+
 (metri-hamiltonians)=
 ## Hamiltonians
 
 Both shallow-water models, thermal (`tswe`) and moist (`mtswe`), use the **thermal shallow water
-Hamiltonian**: moisture changes the dynamics only through the physics forcing. With bottom topography
+Hamiltonian**: moisture changes the dynamics only through the physics forcing. For `mtswe` the energy also
+contains the latent energy $-L\,Q_v$ ({ref}`cfg-thermodynamics`); in buoyancy form it is a Casimir of the Poisson
+bracket (constant derivative), so it changes no dynamics, and it makes `total_energy` the moist energy that the
+physics conserves. With bottom topography
 $b$ (a CG function):
 
 | Formulation | Class | $H$ | Functional derivatives |
@@ -224,9 +235,35 @@ zero-initialized last layer, so the model starts exactly at the analytic one. Th
 only, so $F = h v$ (CF) and $u = m/h$ (LP) stay analytic. The learned terms of $B_h$ and $B_S$ are projected
 with the same measure $\mathrm{d}x_P$ as the energy, so the projected $B$ is the exact discrete variational
 derivative of the discrete $H$, and the Poisson bracket conserves the learned energy as it does the analytic
-one. These Hamiltonians need projected functional derivatives, so they are available for `metriplectic`
-models only, not for `advdens-cf-h1`. How the network enters the forms and is differentiated is described in
-{doc}`neural_operators`.
+one. On `advdens-cf-h1` only the learned parts are projected, into CG ({ref}`h1-learned-hamiltonians`). How the
+network enters the forms and is differentiated is described in {doc}`neural_operators`.
+
+(metri-learned-entropy)=
+### Learned energy in entropy form
+
+With `model.thermo_variable: entropy` (CF, LP), {py:class}`~dimswe.neural_hamiltonians.NeuralThermalShallowWaterEntropy_Hamiltonian_CF`
+or `_LP` learns the thermodynamic energy $\varpi h \vartheta$, $\varpi = h/2 + b$, and keeps the kinetic and latent
+($-L Q_v$) energies analytic:
+
+| `energy_part` | learned density | features |
+| --- | --- | --- |
+| `equation_of_state` (default) | $\varepsilon\,\varpi h\, g\,\mathrm{NN}_\theta$: the buoyancy $\vartheta(\eta, q_v)$ (Ripa's structure kept) | $\eta/\eta_s$, $q_v/q_0$ |
+| `potential` | $\varepsilon\, g H_0^2\,\mathrm{NN}_\theta$: the whole $\varpi h\vartheta$ | $h/H_0$, $\eta/\eta_s$, $q_v/q_0$, $b/H_0$ |
+
+with $\eta = \mathrm{Eta}/h$, $q_v = Q_v/h$ and $\eta_s = c\,g/\alpha$, the natural scale of the DIMSWE entropy ($\eta$
+itself may vanish). `residual` adds the network to the analytic term ($\vartheta_\theta = \vartheta + \varepsilon g\,
+\mathrm{NN}$ for `equation_of_state`), `mlp` and `icnn` replace it; the `icnn` equation of state is convex in $\eta$, as
+$\vartheta$ is ($\vartheta_{\eta\eta} = -\eta_{\theta\theta}/\eta_\theta^3 > 0$), and the `icnn` potential is convex in
+$(h, \mathrm{Eta}, Q_v)$ (affine features). The learned parts of $B_h$, $B_\mathrm{Eta}$ and $B_{Q_v}$ are derivatives
+of the one pointwise density with respect to $h$, $\mathrm{Eta}$ and $Q_v$, projected on the point-space measure, so the
+projected derivatives are the discrete variational derivatives and the Poisson bracket conserves the learned energy.
+
+In entropy form the energy fixes the thermodynamics: $T = B_\mathrm{Eta}$ and $\mu_v = B_{Q_v}$ come from the learned
+energy, so learning $H$ learns the saturation curve too. `threewaymetric` reads these projected derivatives and keeps
+all its guarantees (energy, water, $\dot{\mathcal S} \ge 0$), relaxing to the learned saturation. The fast limit
+`threewayphysics` (and `neuralthreewayphysics`) converts with the analytic equation of state, so it is rejected with a
+learned entropy-form energy. An initial condition that supplies $S$ is converted to $\mathrm{Eta}$ with the analytic
+entropy: the learned energy changes $H$, not the definition of the state.
 
 (metri-discrete)=
 ## Discrete formulation
@@ -477,13 +514,70 @@ advected quantities, but not guaranteed to be well-posed for subcritical open bo
 system. The data are frozen at the model's own initial condition (they are not rebuilt when initial-condition
 parameters are optimized).
 
+(metri-threewaymetric)=
+## The metric bracket `threewaymetric`
+
+{py:class}`~dimswe.metric_brackets.ThreeWayMetricBracket` (`model.metric_bracket: threewaymetric`, `mtswe` on CF and
+LP) is the dissipative part of the metriplectic moist model: the phase change between vapour, cloud and rain at
+finite rates. Its continuous derivation (energy, entropy, affinities, fast limit) is in {doc}`moist_thermodynamics`;
+this section describes the discrete bracket. For the reactions $\rho \in \{cv, rv\}$ (cloud ⇌ vapour, rain → vapour) with stoichiometry $\nu^\rho$
+($\nu_v = 1$, $\nu_c = -1$ or $\nu_r = -1$) the bracket is
+
+$$
+(\mathcal F, \mathcal G) = \sum_\rho \int \Lambda_\rho\, X_\rho[\mathcal F]\, X_\rho[\mathcal G],
+\qquad \Lambda_\rho = \bar\Lambda\, k_\rho\, h\, m_\rho \ge 0,
+$$
+
+with the force $X_\rho$ that annihilates the energy:
+
+- buoyancy form: $X_\rho[\mathcal F] = \sum_\alpha \nu^\rho_\alpha \frac{\delta\mathcal F}{\delta Q_\alpha}
+  + L\,\frac{\delta \mathcal F}{\delta S}\big/B_S$ (since $\sum_\alpha \nu^\rho_\alpha L_\alpha = -L$);
+- entropy form: $X_\rho[\mathcal F] = \sum_\alpha \nu^\rho_\alpha \frac{\delta\mathcal F}{\delta Q_\alpha}
+  - \frac{\sum_\alpha \nu^\rho_\alpha \mu_\alpha}{T}\,\frac{\delta \mathcal F}{\delta \mathrm{Eta}}$ with
+  $T = B_\mathrm{Eta}$, $\mu_v = B_{Q_v}$, $\mu_c = \mu_r = 0$.
+
+The evolution is $\dot x = (x, \mathcal S)$ with the entropy $\mathcal S = \int h\eta$
+({py:class}`~dimswe.entropies.MoistEntropy`). The affinity $A_\rho = X_\rho[\mathcal S]$ uses the **discrete**
+derivatives: the projected $B_S$ (or $B_\mathrm{Eta}$, $B_{Q_v}$) of the Hamiltonian, learned or analytic, and the
+projected entropy derivatives $\mathtt{dSdS} = P(\eta_\theta)$, $\mathtt{dSdQv} = P(\eta_{q_v})$ in buoyancy form
+($\delta\mathcal S/\delta\mathrm{Eta} = 1$ in entropy form). So, before time discretization and to round-off,
+$(\mathcal H, \cdot) = 0$, $\dot{\mathcal S} = \sum_\rho \int \Lambda_\rho A_\rho^2 \ge 0$, and water is
+conserved; all terms are one integrand on one quadrature rule. For the DIMSWE entropy
+$\bar\Lambda A_{cv} = q_\mathrm{sat} - q_v$, so the condensation rate is $h k_{cv}(q_\mathrm{sat} - q_v) m$. The switch
+$m = w + (1 - w) m_c$ is 1 when condensing and vanishes with the condensate when evaporating
+({ref}`cfg-threewaymetric`). Autoconversion $c \to r$ has zero affinity ($L_c = L_r$, $\eta$ independent of $q_c, q_r$)
+and is added as the neutral source $h k_r (q_c - q_p)_+$.
+
+Metric brackets are selected by name: a `LieSplit` stage `[threewaymetric]` solves exactly the aux variables the
+bracket reads ($B_S$, `dSdS`, `dSdQv`; or $B_\mathrm{Eta}$, $B_{Q_v}$), and `model` does not include the bracket. Its
+coefficients (`k_cv`, `k_rv`, `k_r`, `q_p`) are model coefficients with `treat_as_coeffs`. With a large $k_{cv}$ the
+bracket relaxes to the saturation adjustment of `threewayphysics`, its fast-relaxation limit. The statistic
+`entropy_production` is $\sum_\rho\int\Lambda_\rho A_\rho^2$ at each statistics step, with the derivatives projected
+as in the dynamics. On the H1 model the same bracket is a forcing term, see {doc}`advdens_h1`.
+
+(metri-learned-mobility)=
+### Learned mobilities
+
+With `threewaymetric.networks.mobility` ({ref}`cfg-threewaymetric`) the mobility of each reaction gets a positive
+learned factor, $\Lambda_\rho = \bar\Lambda k_\rho h\, m_\rho\, f_\rho(z)$, from one network
+({py:class}`~dimswe.ml.mobilities.MobilityFactor`) of the pointwise state
+$z = (q_v, q_c, q_r, \theta, h, q_\mathrm{sat}, b)$. Only the rate at which each reaction relaxes is learned: the force
+$X_\rho$, and with it the energy and water directions, are unchanged, and $\Lambda_\rho \ge 0$. So the learned
+bracket still has $(\mathcal H, \cdot) = 0$, conserves water and produces entropy $\sum_\rho\int\Lambda_\rho A_\rho^2 \ge 0$
+to round-off, for any weights; the switch $m_\rho$ still stops evaporation with the condensate. `mode: residual`
+($f = \exp N$, zero last layer) starts at the analytic bracket. This is the metriplectic counterpart of
+{ref}`metri-learned-physics`, which learns the rates of the fast limit and keeps energy and water but not the
+second law.
+
 (metri-forcing)=
 ## Forcing terms
 
 Forcing terms listed in `model.forcing_terms` add their own `rhs` to {eq}`metri-weak`:
 
 - `threewayphysics` ({py:class}`~dimswe.physics.ThreeWayPhysics`, moist model): exchange between
-  $Q_v$, $Q_c$, $Q_r$ and the source of $S$;
+  $Q_v$, $Q_c$, $Q_r$ and the source of $S$ (or `Eta`), the energy-conserving saturation adjustment of
+  {ref}`cfg-threewayphysics`. On CF/LP in buoyancy form it reads the projected $B_S$, which the dynamics solves in
+  its `LieSplit` stage too, so one physics step conserves $\int B_S S - L Q_v$ to round-off;
 - `neuralthreewayphysics` ({py:class}`~dimswe.neural_physics.NeuralThreeWayPhysics`, moist model, Firedrake
   main): the same exchange with learned condensation, evaporation and autoconversion rates, see
   {ref}`metri-learned-physics`;
@@ -495,11 +589,14 @@ Forcing terms listed in `model.forcing_terms` add their own `rhs` to {eq}`metri-
 {py:class}`~dimswe.neural_physics.NeuralThreeWayPhysics` keeps the structure of `threewayphysics`; a network
 (JAX, evaluated at the quadrature points of the physics measure) only supplies the three rates, condensation
 $C$, evaporation $E$ and autoconversion $A$, from the features $q_v, q_c, q_r, s, h, q_\mathrm{sat}$ and $b$.
-With `mode: residual`, they are the analytic rates times $\exp(N_k)$ (a zero-initialized last layer starts at
-the analytic physics); with `mode: rates`, they are $r_0\,\mathrm{softplus}(N_k)$. In both modes the caps
-$C \le \max(0, q_v/\Delta t)$, $E \le q_c/\Delta t$ and $A \le \max(0, q_c/\Delta t - E)$ keep $q_v, q_c \ge 0$
-over one Euler step, and the sources $S_v = E - C$, $S_c = C - E - A$, $S_r = A$, $S_b = E - C$ are one
-integrand on one quadrature rule, so total water is conserved discretely.
+With `mode: residual`, they are the analytic rates of one Newton step times $\exp(N_k)$ (a zero-initialized last
+layer starts at the analytic physics); with `mode: rates`, they are $r_0\,\mathrm{softplus}(N_k)$. In both modes
+the caps $C \le \max(0, q_v/\Delta t)$, $E \le C + q_c/\Delta t$ and $A \le q_c^+/\Delta t$, with
+$q_c^+ = q_c + \Delta t(C - E)$, keep $q_v, q_c \ge 0$; the heating is $L/B_S\,(E - C)$ (in entropy form the
+`Eta` source is the entropy change of the step $\Delta q_v = \Delta t(E - C)$, $\Delta\theta = L/B_S\,\Delta q_v$, as in
+`threewayphysics`), so water and the moist energy are conserved for any network. The second law is not guaranteed by learned rates. The sources
+$S_v = E - C$, $S_c = C - E - A$, $S_r = A$ and the $S$ source are one integrand on one quadrature rule, so
+total water is conserved discretely.
 See {doc}`neural_operators` for the rate networks and how they are differentiated.
 
 ## Time integration

@@ -10,7 +10,9 @@ DIMSWE can replace two parts of the thermal shallow water models by neural netwo
   the {ref}`cfg-neural-hamiltonian` block; see {ref}`metri-learned-hamiltonians`);
 - the **condensation, evaporation and autoconversion rates** of the moist physics (the
   `neuralthreewayphysics` forcing term, the {ref}`cfg-neuralthreewayphysics` block; see
-  {ref}`metri-learned-physics`).
+  {ref}`metri-learned-physics`);
+- the **mobilities** of the metriplectic phase change (`threewaymetric.networks.mobility`, the
+  {ref}`cfg-threewaymetric` block; see {ref}`metri-learned-mobility`).
 
 The network weights are model parameters with discrete-adjoint gradients and Hessian-vector products, so
 they are trained with the same optimization stack and workflow as the scalar coefficients
@@ -171,7 +173,7 @@ stages, coefficients and weights) and the second-order adjoints is built once wi
 is the weight part of the Hessian-vector product increment. The optimizer vector is
 $[\text{coefficients}, \theta_1, \theta_2, \ldots]$ (`get_parameter_size`), so every `scipy.optimize` method
 DIMSWE supports, first or second order, trains the weights. The scalar coefficients of a learned block, such
-as the residual scale $\varepsilon$ or the physics' $L$, stay ordinary DIMSWE coefficients.
+as the residual scale $\varepsilon$ or the latent energy `thermodynamics.L`, stay ordinary DIMSWE coefficients.
 
 (nn-conservation)=
 ## Why conservation is kept
@@ -222,7 +224,8 @@ $$
 as one integrand on one measure (the point space's). So $S_v + S_c + S_r = 0$ at every quadrature point,
 and testing the three water equations with the constant function gives a zero total source: total water
 $\int (Q_v + Q_c + Q_r)\,\mathrm{d}x$ is conserved discretely, by any network. The caps
-$C \le \max(0, q_v/\Delta t)$, $E \le q_c/\Delta t$ and $A \le \max(0, q_c/\Delta t - E)$, applied in UFL after
+$C \le \max(0, q_v/\Delta t)$, $E \le C + q_c/\Delta t$ and $A \le \max(0, q_c^+/\Delta t)$ with
+$q_c^+ = q_c + \Delta t(C - E)$, applied in UFL after
 the network, keep $q_v$ and $q_c$ nonnegative over one Euler step of length $\Delta t$.
 
 (nn-architectures)=
@@ -251,6 +254,13 @@ inputs for any value of the others. Its features are affine in $(h, S)$, so the 
 $(h, S)$ and its Hessian is positive semidefinite, as a hyperbolic linearization needs. The topography $b$ is a non-convex conditioning input. A zero-output start is not possible with
 positive weights, so `mlp` and `icnn` are meant to start from pretrained weights (`workflows/pretrain_nn.py`).
 
+In entropy form ({ref}`metri-learned-entropy`) {py:class}`~dimswe.ml.energies.LearnedEntropyEnergyDensity` takes the
+raw operands $(h, \mathrm{Eta}[, Q_v][, b])$ and computes its features itself, so $B_h$, $B_\mathrm{Eta}$ and $B_{Q_v}$
+are its derivatives with respect to the first operands. `equation_of_state` is $\varpi h\,g\,\mathrm{NN}(\eta/\eta_s,
+q_v/q_0)$ (an `icnn` is convex in $\eta$); `potential` is $g H_0^2\,\mathrm{NN}$ of $(h/H_0, \eta/\eta_s, q_v/q_0, b/H_0)$,
+or of the affine features $(h/H_0, \mathrm{Eta}/(\eta_s H_0), Q_v/(q_0 H_0), b/H_0)$ for an `icnn` convex in the
+densities.
+
 (nn-rate-architectures)=
 ### Learned rates
 
@@ -261,10 +271,23 @@ correction rather than the thermodynamics. Each rate is its own scalar operator.
 
 | `mode` | rates | scalar coefficients | starts at |
 | --- | --- | --- | --- |
-| `residual` (default) | analytic rate $\times \exp(N_k)$, zero last layer | `gamma_r`, `qprecip`, `L` | the analytic physics |
-| `rates` | $r_0\,\mathrm{softplus}(N_k)$, with $r_0$ = `rate_scale` | `L` | a random positive rate (or pretrained weights) |
+| `residual` (default) | analytic rate $\times \exp(N_k)$, zero last layer | `k_r`, `q_p` | the analytic physics |
+| `rates` | $r_0\,\mathrm{softplus}(N_k)$, with $r_0$ = `rate_scale` | none (`thermodynamics.L` is its own block) | a random positive rate (or pretrained weights) |
 
 Both modes give nonnegative rates before the caps.
+
+(nn-mobility-architectures)=
+### Learned mobilities
+
+{py:class}`~dimswe.ml.mobilities.MobilityFactor`: one MLP with two outputs $N_{cv}, N_{rv}$ of the features
+$(h/H_0 - 1, \theta/g - 1, q_v/q_0, q_c/q_0, q_r/q_0, (q_\text{sat} - q_v)/q_0, b/H_0)$, with the model's $\theta$ and
+$q_\text{sat}$ (so the same features in buoyancy and entropy form). Each factor is its own scalar operator and
+multiplies the analytic mobility of the metric bracket; positivity of the factor is all the structure needs.
+
+| `mode` | factor | starts at |
+| --- | --- | --- |
+| `residual` (default) | $\exp(N_\rho)$, zero last layer | the analytic bracket |
+| `rates` | $\mathrm{softplus}(N_\rho)$ | a random positive factor (or a weights file) |
 
 (nn-training)=
 ## Training and verification
@@ -309,7 +332,9 @@ The tests check every piece against an analytic reference:
   and water conservation of the learned physics;
 - the same gradients and HVPs on several MPI ranks.
 
-Limitations: the H1 model (`advdens-cf-h1`) takes gradients of raw functional derivatives, not projected
-ones, so it cannot use the learned Hamiltonians. Optimizing initial-condition fields on more than one rank
+On the H1 model (`advdens-cf-h1`), which differentiates pointwise functional derivatives, only the learned parts
+of $B_h$, $B_S$ are projected, into the CG spaces of $h$ and $S$ ({ref}`h1-learned-hamiltonians`).
+
+Limitations: optimizing initial-condition fields on more than one rank
 needs the TAO or PyROL backend, as for the analytic models. JAX's CPU threads are limited by binding the MPI ranks to cores, not by
 `OMP_NUM_THREADS` (see {doc}`../getting_started`).

@@ -28,8 +28,11 @@ physics measure dx_P, as for ThreeWayPhysics) and integrated with dx_P, both in 
 the projections of B_h and B_S, while the analytic terms keep spaces.dx. So the projected B is the
 exact discrete variational derivative of the discrete energy, and the brackets conserve it.
 
-Projected functional derivatives are required: the H1 model (advdens-cf-h1), which takes
-gradients of the raw B expressions, cannot use these Hamiltonians.
+On CF/LP the functional derivatives are projected (aux B_h, B_S). On the H1 model (advdens-cf-h1, plan
+``metriplectic-moist-tswe-plan.md`` section 8.2), which takes gradients of pointwise B expressions, the
+analytic parts stay pointwise and only the learned parts are projected into the CG spaces of h and S
+(``LearnedDerivativeProjections``: aux ``dB_h``, ``dB_S``). For CG states this projection paired with a CG
+direction is exactly the derivative of the discrete learned energy, so H1 keeps its energy behaviour.
 
 Configuration parsing has no JAX dependency; building a Hamiltonian needs Firedrake main
 (dimswe.ml.compat), and fails with IncompatibleFiredrakeError elsewhere.
@@ -40,10 +43,14 @@ import dataclasses
 import numpy as np
 from firedrake import FunctionSpace, inner
 
-from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
+from .hamiltonians import (ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP,
+                           ThermalShallowWaterEntropy_Hamiltonian_CF, ThermalShallowWaterEntropy_Hamiltonian_LP)
 
 BLOCK_NAME = 'neural_hamiltonian'
-ENERGY_PARTS = ('internal', 'potential')
+ENERGY_PARTS = ('internal', 'potential', 'equation_of_state')
+#: energy parts by thermodynamic form ('S': buoyancy, 'Eta': entropy; plan metriplectic-moist-tswe-plan.md 8.1)
+FORM_ENERGY_PARTS = {'S': ('internal', 'potential'), 'Eta': ('equation_of_state', 'potential')}
+DEFAULT_ENERGY_PART = {'S': 'internal', 'Eta': 'equation_of_state'}
 ARCHITECTURES = ('residual', 'mlp', 'icnn')
 
 
@@ -52,7 +59,9 @@ class NeuralHamiltonianConfig:
     """The parsed ``neural_hamiltonian`` block.
 
     Attributes:
-        energy_part: 'internal' (learn hS/2) or 'potential' (learn hS/2 + S b).
+        energy_part: buoyancy form: 'internal' (learn hS/2) or 'potential' (learn hS/2 + S b); entropy form:
+            'equation_of_state' (learn the buoyancy ϑ(η, q_v) in ϖ h ϑ) or 'potential' (learn ϖ h ϑ).
+        thermo_variable: the model's form, 'S' (buoyancy) or 'Eta' (entropy).
         architecture: 'residual', 'mlp' or 'icnn'.
         hidden: hidden-layer widths.
         activation: MLP activation (see dimswe.ml.networks.ACTIVATIONS).
@@ -64,9 +73,12 @@ class NeuralHamiltonianConfig:
         reference_depth: H0 of the features and the energy scale.
         reference_buoyancy: g of the features and the energy scale.
         feature_scale: spread of the normalized features.
+        reference_entropy: η_s of the entropy-form features (None: g/α of the DIMSWE entropy, c of the ideal gas).
+        reference_moisture: q0 of the entropy-form features (None: the initial condition's q0).
     """
 
     energy_part: str = 'internal'
+    thermo_variable: str = 'S'
     architecture: str = 'residual'
     hidden: tuple = (32, 32)
     activation: str = 'tanh'
@@ -78,6 +90,13 @@ class NeuralHamiltonianConfig:
     reference_depth: float = None
     reference_buoyancy: float = None
     feature_scale: float = 0.1
+    reference_entropy: float = None
+    reference_moisture: float = None
+
+    @property
+    def entropy_form(self):
+        """True in entropy form (model.thermo_variable: entropy)."""
+        return self.thermo_variable == 'Eta'
 
     @property
     def is_residual(self):
@@ -86,7 +105,7 @@ class NeuralHamiltonianConfig:
 
     @property
     def learns_topography(self):
-        """True if the network replaces the topographic potential S b (and takes b as input)."""
+        """True if the network replaces the topographic potential (and takes b as input): energy_part potential."""
         return self.energy_part == 'potential'
 
     @property
@@ -95,18 +114,22 @@ class NeuralHamiltonianConfig:
         return self.is_residual and self.treat_as_coeffs
 
 
-_FIELDS = tuple(field.name for field in dataclasses.fields(NeuralHamiltonianConfig))
+_FIELDS = tuple(field.name for field in dataclasses.fields(NeuralHamiltonianConfig) if field.name != 'thermo_variable')
 
 
-def parse_neural_hamiltonian_config(parameters, initcond=None):
+def parse_neural_hamiltonian_config(parameters, initcond=None, thermo_variable=None):
     """Parse and check the ``neural_hamiltonian`` block of a configuration.
 
     reference_depth and reference_buoyancy default to the initial condition's H0 and g when it
-    has them (as DoubleVortex does); otherwise they must be given.
+    has them (as DoubleVortex does); otherwise they must be given. The energy parts depend on the
+    thermodynamic form: ``internal`` (default) and ``potential`` in buoyancy form, ``equation_of_state``
+    (default) and ``potential`` in entropy form (``internal`` would mix a learned temperature with an
+    analytic topographic term).
 
     Args:
         parameters: the nested configuration dict.
         initcond: the initial-condition object, for the reference scales.
+        thermo_variable: 'S' or 'Eta' (None: from model.thermo_variable).
 
     Returns:
         NeuralHamiltonianConfig.
@@ -123,8 +146,19 @@ def parse_neural_hamiltonian_config(parameters, initcond=None):
         raise ValueError("unknown " + BLOCK_NAME + " keys " + str(unknown) + "; allowed: " + str(list(_FIELDS))
                          + ". The learned energy depends on h and S (and b for energy_part potential) only; "
                          "the kinetic energy is never learned.")
-    if block.get('energy_part', 'internal') not in ENERGY_PARTS:
-        raise ValueError(BLOCK_NAME + ".energy_part must be one of " + str(ENERGY_PARTS) + ", got "
+    if thermo_variable is None:
+        from .moist_thermodynamics import thermo_variable_name
+        thermo_variable = thermo_variable_name(parameters)
+    block['thermo_variable'] = thermo_variable
+    allowed = FORM_ENERGY_PARTS[thermo_variable]
+    block.setdefault('energy_part', DEFAULT_ENERGY_PART[thermo_variable])
+    if block['energy_part'] not in allowed:
+        if block['energy_part'] in ENERGY_PARTS:
+            form = 'entropy' if thermo_variable == 'Eta' else 'buoyancy'
+            raise ValueError(BLOCK_NAME + ".energy_part " + block['energy_part'] + " is not available in " + form
+                             + " form (model.thermo_variable; equation_of_state is the entropy form on CF/LP); use one "
+                             "of " + str(allowed))
+        raise ValueError(BLOCK_NAME + ".energy_part must be one of " + str(allowed) + ", got "
                          + repr(block.get('energy_part')))
     if block.get('architecture', 'residual') not in ARCHITECTURES:
         raise ValueError(BLOCK_NAME + ".architecture must be one of " + str(ARCHITECTURES) + ", got "
@@ -148,7 +182,51 @@ def parse_neural_hamiltonian_config(parameters, initcond=None):
         raise ValueError(BLOCK_NAME + ".feature_scale must be positive")
     if block.get('quadrature_degree') is not None:
         block['quadrature_degree'] = int(block['quadrature_degree'])
+    for name in ('reference_entropy', 'reference_moisture'):
+        if block.get(name) is not None:
+            block[name] = float(block[name])
+            if block[name] <= 0:
+                raise ValueError(BLOCK_NAME + "." + name + " must be positive")
     return NeuralHamiltonianConfig(**block)
+
+
+H1_AUX_NAMES = ('dB_h', 'dB_S')
+
+
+class LearnedDerivativeProjections:
+    """The H1 aux of a learned Hamiltonian: CG projections of the learned parts of B_h and B_S.
+
+    ``(q, dB_a)_dx = (q, eps de/da)_dxP`` for every q in the space of ``a`` (``a = h, S``), with dx the
+    model's measure (diagonal with ``lump_mass``) and dx_P the learned energy's point-space measure. It has
+    the functional interface the dynamics and the statistics use for projected derivatives
+    (``get_aux_vars_list``, ``get_spacelist``, ``compute_dfdx_expressions``).
+
+    Args:
+        hamiltonian: the learned Hamiltonian (its ``learned_derivatives`` and variable set).
+    """
+
+    name = BLOCK_NAME
+
+    def __init__(self, hamiltonian):
+        """Keep the Hamiltonian whose learned parts are projected."""
+        self.hamiltonian = hamiltonian
+
+    def get_aux_vars_list(self):
+        """['dB_h', 'dB_S']."""
+        return list(H1_AUX_NAMES)
+
+    def get_spacelist(self):
+        """The spaces of h and S (CG on H1), in the order of get_aux_vars_list."""
+        vars = self.hamiltonian.vars
+        spaces = dict(zip(vars.get_varlist(), vars.get_spacelist()))
+        return [spaces['h'], spaces['S']]
+
+    def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
+        """The projection equations of dB_h and dB_S (lhs on dx, rhs on the point-space measure)."""
+        dx, dxP = self.hamiltonian.spaces.dx, self.hamiltonian.point_space.measure
+        learned = dict(zip(H1_AUX_NAMES, self.hamiltonian.learned_derivatives(xvars, coeff)))
+        for name in H1_AUX_NAMES:
+            expressions[name] = [inner(xhats[name], xvars[name]) * dx, inner(xhats[name], learned[name]) * dxP]
 
 
 class _NeuralThermalShallowWaterHamiltonian:
@@ -158,10 +236,15 @@ class _NeuralThermalShallowWaterHamiltonian:
     ``_kinetic_derivatives(state)``, returning (flux name, flux expression, kinetic part of B_h).
     """
 
-    def _setup_learned_energy(self, parameters, initcond):
-        """Parse the configuration and, with spaces, build the network, weights and point space."""
+    def _setup_learned_energy(self, parameters, initcond, h1=False):
+        """Parse the configuration and, with spaces, build the network, weights and point space.
+
+        With h1 (the advdens-cf-h1 model) the learned parts of B_h, B_S are the aux dB_h, dB_S of
+        ``h1_derivatives`` and the raw derivatives add them to the pointwise analytic parts.
+        """
         self.name = BLOCK_NAME
         self.config = parse_neural_hamiltonian_config(parameters, initcond)
+        self.h1_derivatives = LearnedDerivativeProjections(self) if h1 else None
         if self.spaces is None:
             return
         from .ml.compat import check_learned_components_support
@@ -293,8 +376,8 @@ class _NeuralThermalShallowWaterHamiltonian:
         raise NotImplementedError("the learned Hamiltonian's energy has parts on two measures; use total_energy_form")
 
     def total_energy_form(self, state, coeff, dx):
-        """Total energy: analytic kinetic and potential terms on dx plus the learned term on dx_P."""
-        density = self._kinetic_density(state)
+        """Total energy: analytic kinetic, potential and latent terms on dx plus the learned term on dx_P."""
+        density = self._kinetic_density(state) + self.latent_energy_density(state, coeff)
         analytic = self._analytic_potential_density(state['h'], state['S'])
         if analytic is not None:
             density = density + analytic
@@ -336,17 +419,32 @@ class _NeuralThermalShallowWaterHamiltonian:
         expressions['B_S'] = [inner(B_S_hat, xvars['B_S']) * dx, B_S_rhs]
 
     def compute_raw_dfdx_expressions(self, xvars, t, coeff, expressions):
-        """Store the raw flux (CF ``F = h v``) or velocity (LP ``u = m / h``) only.
+        """Store the raw flux (CF ``F = h v``) or velocity (LP ``u = m / h``), and on H1 also B_h, B_S.
 
         The kinetic energy is never learned, so the momentum derivative is the analytic one and
         is available pointwise; the natural boundary conditions of dimswe.metriplectic_bcs read
-        only this entry. ``B_h`` and ``B_S`` are not stored: their learned parts live at
+        only this entry. On CF/LP ``B_h`` and ``B_S`` are not stored: their learned parts live at
         quadrature points and exist only as projections (compute_dfdx_expressions), so a caller
-        that needs raw density derivatives gets a KeyError for them; the H1 model, which needs
-        them, rejects learned Hamiltonians when it is built.
+        that needs raw density derivatives gets a KeyError for them. On H1 they are the pointwise
+        analytic parts plus the projected learned parts, the aux ``dB_h``, ``dB_S`` (read from xvars).
         """
-        flux_name, flux, _ = self._kinetic_derivatives(xvars)
+        flux_name, flux, B_h_kinetic = self._kinetic_derivatives(xvars)
         expressions[flux_name] = flux
+        if self.h1_derivatives is None:
+            return
+        B_h_analytic, _ = self._analytic_potential_derivatives(xvars['h'], xvars['S'])
+        B_h = B_h_kinetic + xvars['dB_h']
+        expressions['B_h'] = B_h if B_h_analytic is None else B_h + B_h_analytic
+        expressions['B_S'] = self.raw_B_S(xvars)
+
+    def raw_B_S(self, xvars):
+        """On H1, the discrete ``B_S``: its pointwise analytic part plus the projected learned part ``dB_S``.
+
+        Both lie in the S space (CG): ``h/2 + b`` (residual), ``b`` (internal) or 0 (potential), plus dB_S.
+        This is the energy derivative the H1 moist physics heats with.
+        """
+        _, B_S_analytic = self._analytic_potential_derivatives(xvars['h'], xvars['S'])
+        return xvars['dB_S'] if B_S_analytic is None else B_S_analytic + xvars['dB_S']
 
 
 class NeuralThermalShallowWater_Hamiltonian_CF(_NeuralThermalShallowWaterHamiltonian, ThermalShallowWater_Hamiltonian_CF):
@@ -359,12 +457,13 @@ class NeuralThermalShallowWater_Hamiltonian_CF(_NeuralThermalShallowWaterHamilto
         spaces: the DIMSWE spaces (or None during symbolic tracing).
         parameters: the configuration (reads 'neural_hamiltonian' and 'spatial-discretization').
         initcond: initial-condition object (default reference scales).
+        h1: build it for the H1 model (advdens-cf-h1): learned parts of B_h, B_S as CG aux dB_h, dB_S.
     """
 
-    def __init__(self, vars, spaces, parameters, initcond=None):
+    def __init__(self, vars, spaces, parameters, initcond=None, h1=False):
         """Build the analytic CF Hamiltonian, then the learned energy."""
         ThermalShallowWater_Hamiltonian_CF.__init__(self, vars, spaces)
-        self._setup_learned_energy(parameters, initcond)
+        self._setup_learned_energy(parameters, initcond, h1=h1)
 
     def _kinetic_density(self, state):
         """The kinetic energy density ``h|v|^2/2``."""
@@ -401,3 +500,195 @@ class NeuralThermalShallowWater_Hamiltonian_LP(_NeuralThermalShallowWaterHamilto
         """The velocity and kinetic part of B_h: ``('u', m/h, -|m|^2/(2h^2))``."""
         m, h = state['m'], state['h']
         return 'u', m / h, -inner(m, m) / (2. * inner(h, h))
+
+
+# --- entropy form (CF, LP; plan metriplectic-moist-tswe-plan.md section 8.1) ----------------------
+
+ENTROPY_DERIVATIVES = ('B_h', 'B_Eta', 'B_Qv')
+
+
+def entropy_reference_scale(thermodynamics):
+    """η_s of the entropy-form features: ``c g/α`` (the DIMSWE entropy's supremum of η_d) or ``c`` (ideal gas)."""
+    entropy = thermodynamics.entropy
+    scale = getattr(entropy, 'max_dry_entropy', None)
+    return float(scale) if scale is not None else float(entropy.c)
+
+
+class _NeuralThermalShallowWaterEntropyHamiltonian(_NeuralThermalShallowWaterHamiltonian):
+    """Learned thermodynamic energy in entropy form, shared by CF and LP (a mixin before the analytic class).
+
+    The energy is kinetic + ``ϖ h ϑ`` + latent, with ``ϖ = h/2 + b``; the network (dimswe.ml.energies,
+    ``LearnedEntropyEnergyDensity``) replaces or corrects the thermodynamic part ``ϖ h ϑ(Eta/h, Qv/h)``:
+
+    - ``equation_of_state`` (default): the buoyancy ``ϑ`` is learned with Ripa's structure kept, ``ε ϖ h g N(η, q_v)``;
+    - ``potential``: the whole ``ϖ h ϑ``, as ``ε g H0² N(h, η, q_v[, b])``.
+
+    ``residual`` keeps the analytic ``ϖ h ϑ`` and adds the correction; ``mlp``/``icnn`` replace it. The kinetic and
+    latent (``−L Q_v``) energies stay analytic. The learned parts of ``B_h``, ``B_Eta`` and (moist) ``B_Qv`` are
+    feature derivatives of the one density, projected on the point-space measure, so the projected derivatives are
+    the discrete variational derivatives of the discrete energy, as in buoyancy form. Learning ``H`` in entropy form
+    learns the temperature ``T = B_Eta`` and the vapour potential ``μ_v = B_Qv``, hence the saturation curve that
+    ``threewaymetric`` relaxes to.
+    """
+
+    def _setup_learned_energy(self, parameters, initcond, h1=False):
+        """Parse the configuration (entropy form) and, with spaces, build the network, weights and operators."""
+        self.name = BLOCK_NAME
+        self.config = parse_neural_hamiltonian_config(parameters, initcond, thermo_variable='Eta')
+        self.h1_derivatives = None
+        if self.spaces is None:
+            return
+        from .ml.compat import check_learned_components_support
+        check_learned_components_support()
+        from .ml.energies import LearnedEntropyEnergyDensity, entropy_energy_network
+        from .ml.kernels import PointwiseKernels
+        from .ml.networks import load_params
+        from .ml.point_spaces import get_point_space
+        from .ml.pointwise_operator import operator_factory
+        from .ml.weights import set_weights, weights_function
+
+        config = self.config
+        thermodynamics = self.thermodynamics
+        moist = bool(thermodynamics.moist)
+        moisture = config.reference_moisture or (float(thermodynamics.q0) if moist else None)
+        network, affine = entropy_energy_network(config.architecture, config.energy_part, moist,
+                                                 with_topography=config.learns_topography, hidden=config.hidden,
+                                                 activation=config.activation, feature_scale=config.feature_scale)
+        self.network = network
+        self.density = LearnedEntropyEnergyDensity(network, config.energy_part, config.reference_depth,
+                                                   config.reference_buoyancy,
+                                                   config.reference_entropy or entropy_reference_scale(thermodynamics),
+                                                   moisture_scale=moisture if moist else None,
+                                                   with_topography=config.learns_topography, affine_features=affine)
+        mesh = self.spaces.mesh
+        self.weights = weights_function(mesh, network.n_params, name=BLOCK_NAME + '_weights')
+        if config.weights_file is not None:
+            set_weights(self.weights, load_params(config.weights_file, network))
+        else:
+            set_weights(self.weights, network.init_params(config.seed))
+        lump_mass = parameters['spatial-discretization'].get('lump_mass', False)
+        self.point_space = get_point_space(self.spaces, lump_mass, config.quadrature_degree)
+        kernels = PointwiseKernels(self.density, self.density.n_features, (), 'learned_entropy_energy')
+        self._energy_operator = operator_factory(kernels, self.point_space)
+        # B_h, B_Eta[, B_Qv]: derivatives with respect to the operands h, Eta[, Qv] (the first ones)
+        names = ENTROPY_DERIVATIVES[:2 + int(moist)]
+        self._derivative_operators = {name: operator_factory(kernels.feature_derivative(k), self.point_space)
+                                      for k, name in enumerate(names)}
+        self.scale_space = FunctionSpace(mesh, 'R', 0) if config.has_coeff else None
+
+    # --- the learned part -----------------------------------------------------------------
+
+    def _features(self, state):
+        """The operands (h, Eta[, Qv][, b]) of the learned operators."""
+        operands = {'h': state['h'], 'Eta': state['Eta'], 'Qv': state.get('Qv'), 'b': self.bottom_topography}
+        return tuple(operands[name] for name in self.density.operand_names)
+
+    def learned_derivatives(self, state, coeff):
+        """The learned parts {B_h, B_Eta[, B_Qv]}: eps times the operand derivatives (point-space operators)."""
+        operands = self._features(state) + (self.weights,)
+        scale = self._scale(coeff)
+        return {name: scale * operator(*operands) for name, operator in self._derivative_operators.items()}
+
+    # --- the analytic part ----------------------------------------------------------------
+
+    def _analytic_thermo(self, state, coeff):
+        """The analytic thermodynamic energy ϖ h ϑ and its derivatives {B_h, B_Eta[, B_Qv]} (residual only), else None.
+
+        From ThermalShallowWaterEntropy_Hamiltonian_Mixin: ``B_h = (h + b) θ − T η (+ T η_qv q_v)``, ``B_Eta = T``,
+        ``B_Qv = −T η_qv`` (without the latent part).
+        """
+        if not self.config.is_residual:
+            return None, None
+        entropy, h, varpi, eta, qv, theta = self._thermo_state(state, coeff)
+        T = entropy.temperature(varpi, theta)
+        derivatives = {'B_h': (h + self.bottom_topography) * theta - T * eta, 'B_Eta': T}
+        if entropy.moist:
+            eta_qv = entropy.eta_q('Qv', qv)
+            derivatives['B_h'] = derivatives['B_h'] + T * eta_qv * qv
+            derivatives['B_Qv'] = -T * eta_qv
+        return varpi * h * theta, derivatives
+
+    def _analytic_modelled_density(self, h, S):
+        """Not used in entropy form (see _analytic_thermo)."""
+        raise NotImplementedError
+
+    # --- Hamiltonian interface ------------------------------------------------------------
+
+    def total_energy_form(self, state, coeff, dx):
+        """Kinetic, latent and (residual) analytic ϖ h ϑ on dx, plus the learned term on dx_P."""
+        density = self._kinetic_density(state) + self.latent_energy_density(state, coeff)
+        analytic, _ = self._analytic_thermo(state, coeff)
+        if analytic is not None:
+            density = density + analytic
+        return density * dx + self.learned_density(state, coeff) * self.point_space.measure
+
+    def energy_statistic_names(self):
+        """The modelled thermodynamic energy ϖ h ϑ (internal and topographic) as 'potential_energy'."""
+        return ['potential_energy']
+
+    def energy_statistic_forms(self, state, coeff, dx):
+        """The modelled energy (analytic ϖ h ϑ kept by residual plus the learned term) as a 0-form."""
+        form = self.learned_density(state, coeff) * self.point_space.measure
+        analytic, _ = self._analytic_thermo(state, coeff)
+        if analytic is not None:
+            form = analytic * dx + form
+        return {'potential_energy': form}
+
+    def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions):
+        """Projections of the flux and of B_h, B_Eta[, B_Qv], with the learned terms on dx_P.
+
+        For a test function q of the B_a space, the rhs is (q, analytic part)_dx + (q, eps de/da)_dx_P = dH[q] in
+        the direction of a, so each projected B is the discrete variational derivative. B_Qv has the latent part
+        −L (analytic) in every architecture.
+        """
+        dx, dxP = self.spaces.dx, self.point_space.measure
+        flux_name, flux, B_h_kinetic = self._kinetic_derivatives(xvars)
+        _, analytic = self._analytic_thermo(xvars, coeff)
+        analytic = dict(analytic or {})
+        analytic['B_h'] = B_h_kinetic + analytic['B_h'] if 'B_h' in analytic else B_h_kinetic
+        if 'B_Qv' in self._derivative_operators:
+            latent = -self.thermodynamics.latent_energy(coeff)
+            analytic['B_Qv'] = latent + analytic['B_Qv'] if 'B_Qv' in analytic else latent
+        learned = self.learned_derivatives(xvars, coeff)
+        expressions[flux_name] = [inner(xhats[flux_name], xvars[flux_name]) * dx, inner(xhats[flux_name], flux) * dx]
+        for name, learned_part in learned.items():
+            rhs = inner(xhats[name], learned_part) * dxP
+            if name in analytic:
+                rhs = inner(xhats[name], analytic[name]) * dx + rhs
+            expressions[name] = [inner(xhats[name], xvars[name]) * dx, rhs]
+
+    def compute_raw_dfdx_expressions(self, xvars, t, coeff, expressions):
+        """The raw flux (F or u) only: the learned B's exist only as projections (see the buoyancy-form class)."""
+        flux_name, flux, _ = self._kinetic_derivatives(xvars)
+        expressions[flux_name] = flux
+
+
+class NeuralThermalShallowWaterEntropy_Hamiltonian_CF(_NeuralThermalShallowWaterEntropyHamiltonian,
+                                                      ThermalShallowWaterEntropy_Hamiltonian_CF):
+    """Curl-form TSWE Hamiltonian in entropy form with a learned thermodynamic energy.
+
+    Args:
+        vars: CF variable set in entropy form.
+        spaces: the DIMSWE spaces (or None during symbolic tracing).
+        parameters: the configuration (reads 'neural_hamiltonian' and 'spatial-discretization').
+        initcond: initial-condition object (default reference scales).
+        thermodynamics: the model's ModelThermodynamics (required: the analytic part and the feature scales).
+    """
+
+    def __init__(self, vars, spaces, parameters, initcond=None, thermodynamics=None):
+        """Build the analytic entropy-form CF Hamiltonian, then the learned energy."""
+        ThermalShallowWaterEntropy_Hamiltonian_CF.__init__(self, vars, spaces, thermodynamics)
+        self._setup_learned_energy(parameters, initcond)
+
+
+class NeuralThermalShallowWaterEntropy_Hamiltonian_LP(_NeuralThermalShallowWaterEntropyHamiltonian,
+                                                      ThermalShallowWaterEntropy_Hamiltonian_LP):
+    """Lie-Poisson TSWE Hamiltonian in entropy form with a learned thermodynamic energy.
+
+    Args: as NeuralThermalShallowWaterEntropy_Hamiltonian_CF (LP variable set).
+    """
+
+    def __init__(self, vars, spaces, parameters, initcond=None, thermodynamics=None):
+        """Build the analytic entropy-form LP Hamiltonian, then the learned energy."""
+        ThermalShallowWaterEntropy_Hamiltonian_LP.__init__(self, vars, spaces, thermodynamics)
+        self._setup_learned_energy(parameters, initcond)
