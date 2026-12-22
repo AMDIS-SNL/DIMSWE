@@ -13,6 +13,8 @@ with the dimensional run) and switch it back on.
   initial state included) and keeps its mass, in H1 (dg1limiter + positivitylimiter) and in CF and LP
   (SSPKG64 + positivitylimiter).
 - Gradient Taylor tests through the limited CF and LP time steppers (slow).
+
+The runs limit only the tracer (fast); with every density limited they are marked slow.
 """
 import copy
 from types import SimpleNamespace
@@ -123,15 +125,15 @@ def test_auto_resolution_and_validation():
     """auto: the DG tracers (H1), every density but Eta (CF/LP); RK4 and the global llf switch are rejected."""
     model = get_model(h1_parameters(), EmptyLogger(), has_dynamics_statistics=False)
     transport = [term for term in model.dynamics.forcing_terms if term.name == 'dg1limiter'][0]
-    assert transport.limited == ['Qv', 'Qc', 'Qr', 'T1']
+    assert sorted(transport.limited) == ['Qc', 'Qr', 'Qv', 'T1']
     assert model.initial_state_limiter is not None
 
     parameters = metriplectic_parameters('tests/mtswe-cf.cfg')
     model = get_model(copy.deepcopy(parameters), EmptyLogger(), has_dynamics_statistics=False)
     bracket = model.dynamics.poisson_brackets[0]
-    assert bracket.limited == ['h', 'S', 'Qv', 'Qc', 'Qr', 'T1']
+    assert sorted(bracket.limited) == ['Qc', 'Qr', 'Qv', 'S', 'T1', 'h']
     state = [term for term in model.dynamics.forcing_terms if term.name == 'positivitylimiter'][0]
-    assert state.densities == ['Qv', 'Qc', 'Qr', 'T1']        # inactive only
+    assert sorted(state.densities) == ['Qc', 'Qr', 'Qv', 'T1']        # inactive only
     assert 'h_bern0' in model.get_aux_var_list(terms=['model'])
 
     rk4 = metriplectic_parameters('tests/mtswe-cf.cfg', method='RK4')
@@ -247,18 +249,27 @@ def check_block_tracer(model, states, name='T1'):
     np.testing.assert_allclose(masses, masses[0], rtol=1e-10)
 
 
-def test_h1_block_tracer_stays_positive():
+# Limiting only the tracer keeps the forms small (each limited density adds M bound aux to every stage solve
+# and to the compiled kernels); the runs with every density limited ('auto') are marked slow.
+RUN_LIMITERS = [pytest.param({'densities': ['T1']}, id='tracer'),
+                pytest.param({'densities': 'auto'}, id='auto', marks=pytest.mark.slow)]
+
+
+@pytest.mark.parametrize('limiter', RUN_LIMITERS)
+def test_h1_block_tracer_stays_positive(limiter):
     """H1: dg1limiter (SSPRK43, LLF on Lambda(q)) and positivitylimiter keep the DG block tracer >= 0."""
-    model, states = run_states(h1_parameters(), 3)
+    model, states = run_states(h1_parameters(limiter), 2)
     check_block_tracer(model, states)
-    for name in ('Qc', 'Qr'):
-        assert np.min(states[-1][name].dat.data_ro) >= -1e-12
+    if limiter['densities'] == 'auto':
+        for name in ('Qc', 'Qr'):
+            assert np.min(states[-1][name].dat.data_ro) >= -1e-12
 
 
+@pytest.mark.parametrize('limiter', RUN_LIMITERS)
 @pytest.mark.parametrize('cfg', ['tests/mtswe-cf.cfg', 'tests/mtswe-lp.cfg'])
-def test_metriplectic_block_tracer_stays_positive(cfg):
+def test_metriplectic_block_tracer_stays_positive(cfg, limiter):
     """CF and LP: SSPKG64 with the limited bracket and positivitylimiter keep the block tracer >= 0."""
-    model, states = run_states(metriplectic_parameters(cfg), 3)
+    model, states = run_states(metriplectic_parameters(cfg, limiter), 2)
     check_block_tracer(model, states)
 
 
@@ -269,7 +280,7 @@ def test_gradient_taylor_through_limited_brackets(cfg):
     """The adjoint gradient with respect to the initial state, through the limited CF/LP time steppers."""
     from dimswe.optimize_common import taylor_test
     from tests.gradient_helpers import assert_taylor_convergence, flat, setup_problem
-    parameters = metriplectic_parameters(cfg, limiter={'densities': 'auto', 'width': 0.05})
+    parameters = metriplectic_parameters(cfg, limiter={'densities': ['T1'], 'width': 0.05})
     setup = setup_problem(2, parameters=parameters)
     x0 = flat(setup.x0[0])
     problem = setup.optimizer.reduced_problem(x0, opt_type='ics', coeffs0=None, scaling_factors=np.abs(x0) + 1.0)

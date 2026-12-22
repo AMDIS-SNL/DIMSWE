@@ -131,7 +131,7 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). A dimensiona
 | `thermo_variable` | string | `buoyancy` | `tswe`, `mtswe`: the prognostic thermodynamic density, `buoyancy` ($S = h\theta$) or `entropy` ($\eta$-density `Eta` $= h\eta(\theta, q_v)$; `metriplectic` only, analytic Hamiltonians only). The other density is a diagnostic. In entropy form $Q_v$ is an active density of the Poisson bracket. Initial conditions may supply either density; the prognostic one is computed when missing. |
 | `metric_bracket` | string | `none` | `mtswe` only (`metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form): `threewaymetric` adds the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics` or `neuralthreewayphysics`). It is selected by its name in `timestepping.termlist` (it is not part of `model`). |
 | `entropy` | string | `dimswe` | `tswe`, `mtswe`: the entropy $\eta(\theta, q_v)$, `dimswe` (reproduces DIMSWE's saturation curve, {ref}`cfg-thermodynamics`) or `idealgas`. |
-| `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers; H1 formulation). Each needs its block below. |
+| `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers, with the positivity limiter where it is on; H1 formulation), `positivitylimiter` (the positivity limiter applied to the state, {ref}`cfg-positivity-limiter`). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
 | `dg_tracer_names` | list of strings | *required* (time-dependent) | Names of additional DG tracers (H1 formulation; use `[]` otherwise), with entries in `initial-conditions.dg_tracer_init_conds`. |
 | `tracer_degrees` | mapping | `{}` | CF/LP only. Form degree `k` (0 to the dimension) of tracers in `tracer_names`; tracers not listed are densities (degree = dimension, DG). Other degrees live in the conforming space of `k`-forms: CG for 0-forms, H(div) or H(curl) for 2D 1-forms, H(curl)/H(div) for 3D 1-/2-forms. 0-forms are transported by centred Galerkin advection (no upwinding). Non-density tracers get an `l2norm_<name>` statistic instead of `total_<name>` and positivity. Rejected by `advdens-cf-h1`. |
@@ -222,13 +222,31 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 A differentiable positivity-preserving limiter for DG densities: a smoothed Zhang–Shu scaling
 $\Lambda(q) = \bar q + \theta_K (q - \bar q)$ per cell, with $\theta_K$ from a smooth bound of the
 density's negative part. It conserves each cell's mass, and with an SSP integrator (under the
-positivity CFL condition) it keeps the cell means non-negative. Today it applies to the advection
-model's densities; the H1 and CF/LP densities follow.
+positivity CFL condition) it keeps the cell means non-negative.
 
-**On by default.** Without this block every density of the advection model is limited, and the
-integrator that advances them must be SSP: `RK4` and the Kinnmark–Gray methods are rejected with a
-message that names an SSP replacement (`SSPKG64` for `RK4`) and `densities: []`. The shipped
-advection cfgs use `LieSplit` with `[SSPRK33, Euler]` over `[[model], [positivitylimiter]]`.
+**On by default.** Without this block every eligible density is limited, and the integrator that
+advances them must be SSP: `RK4` and the Kinnmark–Gray methods are rejected with a message that names
+an SSP replacement (`SSPKG64` for `RK4`) and `densities: []`. The eligible densities are:
+
+- advection: every density; the shipped advection cfgs use `LieSplit` with `[SSPRK33, Euler]` over
+  `[[model], [positivitylimiter]]`;
+- H1 (`advdens-cf-h1`): the DG tracers (`Qv`, `Qc`, `Qr`, `model.dg_tracer_names`), transported by
+  `dg1limiter` (which must then be SSP, as the default `SSPRK43` is);
+- CF and LP: every density except `Eta`. The active densities (`h`, `S`) are limited together, with
+  one width, so the lake at rest stays balanced. Inactive densities get the smooth local
+  Lax–Friedrichs flux; active ones keep a trace-form flux in both their transport and their diamond
+  term, so the energy still cancels exactly (`active_flux`). The model integrator must be SSP, for
+  example `SSPKG64`.
+
+**Shallow-water models: nondimensional path only.** The settings are pure numbers in model units, so
+with `tswe` / `mtswe` the limiter only runs with `nondimensional: true`. On the dimensional path
+`densities: auto` limits nothing, and an explicit list raises. `workflows/nondimensionalize_cfg.py`
+writes `densities: []`, so a converted cfg stays equivalent to its dimensional run.
+
+`positivitylimiter` (model.forcing_terms) applies the limiter to the state in its own `LieSplit`
+entry (`Euler`, one substep): to the limited densities of the advection model, the limited DG tracers
+of H1, and the limited inactive densities of CF/LP (never to active ones, which would change the
+energy).
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -239,7 +257,7 @@ advection cfgs use `LieSplit` with `[SSPRK33, Euler]` over `[[model], [positivit
 | `bound_slack` | float | `0.1` | The overestimate allowed for the smooth maximum (`exponent: auto`). |
 | `kind` | string | `smooth` | `smooth`, or `exact` (classical Zhang–Shu scaling, not differentiable; `bernstein` only). |
 | `flux` | string | `llf` | The facet flux of limited densities: `llf` (smooth local Lax–Friedrichs, monotone and differentiable) or `sign` (exact upwinding). |
-| `active_flux` | string | `smooth` | CF/LP active densities (not implemented yet). |
+| `active_flux` | string | `smooth` | CF/LP active densities: `smooth` (the switch of `upwind_switch`, differentiable, positivity up to a small defect where the normal velocity is below `upwind_width`) or `sign` (exact upwinding, exactly positive, not differentiable where the normal velocity vanishes). |
 | `extra_points` | list | `[]` | `zhang-shu` only: `[volume]` adds the cell quadrature points to the bound. |
 | `initial_condition` | bool | `true` | Limit the projected initial state once, so it is non-negative where the bound applies already at step 0. The IC-parameter optimization (`ic-params`) maps its parameters through the same limiter, with exact first and second derivatives. The `ics` / `ic-field` targets optimize the initial state itself and are not limited. |
 
