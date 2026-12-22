@@ -129,7 +129,7 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). A dimensiona
 | `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). `tswe-nn` and `mtswe-nn` (Firedrake main): the same with a learned potential or internal energy, configured by {ref}`cfg-neural-hamiltonian`; on `advdens-cf-h1` the learned parts of $B_h$, $B_S$ are projected into CG ({ref}`h1-learned-hamiltonians`). |
 | `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
 | `thermo_variable` | string | `buoyancy` | `tswe`, `mtswe`: the prognostic thermodynamic density, `buoyancy` ($S = h\theta$) or `entropy` ($\eta$-density `Eta` $= h\eta(\theta, q_v)$; `metriplectic` only, analytic Hamiltonians only). The other density is a diagnostic. In entropy form $Q_v$ is an active density of the Poisson bracket. Initial conditions may supply either density; the prognostic one is computed when missing. |
-| `metric_bracket` | string | `none` | `mtswe` only (`metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form): `threewaymetric` adds the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics` or `neuralthreewayphysics`). It is selected by its name in `timestepping.termlist` (it is not part of `model`). |
+| `metric_bracket` | string or list | `none` | The metric brackets, one name or a list: `threewaymetric` (`mtswe`; `metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form), the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics` or `neuralthreewayphysics`); `thermoviscousmetric` (`tswe` and `mtswe` on `metriplectic` CF/LP, nondimensional runs), viscosity, conduction and diffusion ({ref}`cfg-thermoviscousmetric`). Each is selected by its name in `timestepping.termlist` (they are not part of `model`). |
 | `entropy` | string | `dimswe` | `tswe`, `mtswe`: the entropy $\eta(\theta, q_v)$, `dimswe` (reproduces DIMSWE's saturation curve, {ref}`cfg-thermodynamics`) or `idealgas`. |
 | `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers, with the positivity limiter where it is on; H1 formulation), `positivitylimiter` (the positivity limiter applied to the state, {ref}`cfg-positivity-limiter`). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
@@ -534,6 +534,39 @@ quadrature points, which become its measure. Needs Firedrake main with JAX ({doc
 | `seed` | int | `0` | Seed of the weight initialization. |
 | `weights_file` | string | none | `.npz` weights saved by the bracket's `save_weights` (or `save_params`); must match the network configuration. |
 
+(cfg-thermoviscousmetric)=
+## `thermoviscousmetric`
+
+The metric bracket of `model.metric_bracket: thermoviscousmetric`: viscosity, heat conduction and vapour diffusion of the
+CF and LP models in buoyancy or entropy form, for `tswe` (viscosity and conduction) and `mtswe`, plus a neutral
+diffusion of cloud and rain (see {ref}`metri-thermoviscousmetric`). Before time discretization it conserves energy, total
+water and, on LP, momentum to round-off, and never decreases the entropy, for any coefficients $\ge 0$. It needs
+`nondimensional: true`, `family: Q` and `order` $\ge 2$. All coefficients have the unit $cL$ of a diffusivity.
+
+List it in its own `LieSplit` stage, before `positivitylimiter` where that is used:
+`termlist: [[model], [thermoviscousmetric], [positivitylimiter], [threewaymetric]]` (an example is
+`tests/mtswe-lp-thermoviscous.cfg`). The stage is explicit, so its step is limited by
+$\Delta t_\mathrm{sub}\,\lambda_\max \le \beta_R$ with $\beta_R$ the real-axis limit of the method (2.51 for `SSPRK33`) and
+$\lambda_\max = \max(c_\nu \nu + c_\lambda \lambda,\; c_D \max(\kappa, D_v, D_c, D_r))/\Delta x^2$. At order 2,
+$(c_\nu, c_\lambda, c_D)$ is $(180, 72, 120)$ on LP and $(274, 120, 120)$ on CF; at order 3, $(655, 288, 437)$ and
+$(875, 341, 437)$. The setup log reports the ratio, and a step beyond the limit warns with the substeps needed.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `nu` or `Re` | float | `0` | Shear viscosity $\nu$, or the Reynolds number $\mathrm{Re} = \mathrm{Fr}\,\ell_*/\nu$ (for initial conditions with a velocity scale). |
+| `lam` | float | $2\nu$ | Bulk viscosity $\lambda$. By default it follows $\nu$, also while $\nu$ is optimized (an isotropic three-dimensional parent). |
+| `kappa` or `Pr` | float | `0` | Diffusivity $\kappa$ of buoyancy, or $\mathrm{Pr} = \nu/\kappa$. Conduction acts on the temperature $\varpi/\eta_\theta$, which contains the depth, so it moves a lake at rest over topography. |
+| `D_v` or `Sc` | float | `0` | Diffusivity of vapour, or $\mathrm{Sc} = \nu/D_v$ (`mtswe`). |
+| `D_c`, `D_r` | float | `0` | Neutral diffusion of cloud and rain (`mtswe`). |
+| `penalty` | float | `1` | Interior-penalty factor $C \ge 1$. Larger values only reduce the stable time step. |
+| `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients, bounds $[0, \infty)$. |
+| `coeffs` | list | the nonzero ones | The optimizable subset of `nu`, `lam`, `kappa`, `D_v`, `D_c`, `D_r`; it may contain coefficients that are 0. |
+
+The keys `slopes`, `odd_slopes`, `bulk_coupling` and `coupling_scale` (cross effects between the processes) and `networks`
+are read and checked, but the models do not implement them yet and raise an error. The statistic `entropy_production` is the total over all metric
+brackets; with more than one process, `entropy_production_shear`, `_bulk`, `_heat`, `_water` and `_phase_change` record
+the parts, each $\ge 0$.
+
 (cfg-threewayphysics)=
 ## `threewayphysics`
 
@@ -710,5 +743,5 @@ problems, including ones not tied to a cfg key, is in {doc}`../known_bugs`.
   `VaccumExpansionLeft`, `VaccumExpansionRight`) are compressible-Euler states and need the `ce`
   Hamiltonian.
 - **Ignored keys.** `mesh.scale_center_meshfile_coords` has no effect yet. Some example cfgs contain keys
-  that no code reads: `model.metric_bracket`, `model.thermo`, `model.class`, `timestepping.avf_solver`,
+  that no code reads: `model.thermo`, `model.class`, `timestepping.avf_solver`,
   `timestepping.num_avf_quad`, `timestepping.kgrk2_name`.

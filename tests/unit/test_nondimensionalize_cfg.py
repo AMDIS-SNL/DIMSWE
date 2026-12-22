@@ -18,7 +18,9 @@ from workflows.common import load_yaml
 from workflows.nondimensionalize_cfg import CASES, case_units, convert_parameters, flow_numbers, physical_case
 
 ROOT = Path(__file__).resolve().parents[2]
-SHALLOW_WATER_CFGS = sorted(ROOT.glob('*tswe*.cfg')) + sorted((ROOT / 'tests').glob('*tswe*.cfg'))
+# the dimensional ones: a cfg that is nondimensional already has nothing to convert
+SHALLOW_WATER_CFGS = [path for path in sorted(ROOT.glob('*tswe*.cfg')) + sorted((ROOT / 'tests').glob('*tswe*.cfg'))
+                      if not load_yaml(path).get('nondimensional')]
 
 
 def parameters_for(name, **ics):
