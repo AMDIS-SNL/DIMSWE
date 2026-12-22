@@ -52,6 +52,11 @@ def problem_maker(bound, stepper):
     return make_problem, x0.size
 
 
+# The HVP perturbations start 4x below the helper's default 1e-2: at 1e-2 the limiter's smooth
+# max is still pre-asymptotic (first rates 1.64 or 2.24, converging monotonically to 2).
+HESSP_EPS = list(2.5e-3 * 0.5 ** np.arange(0, 6))
+
+
 @pytest.mark.parametrize('stepper', ['liesplit', 'sspkg53'])
 @pytest.mark.parametrize('bound', ['bernstein', 'zhang-shu'])
 def test_gradient_taylor_with_limiter(bound, stepper):
@@ -69,6 +74,6 @@ def test_hessp_taylor_with_limiter(bound, stepper):
     """The Hessian-vector product through the limiter passes the Hessian Taylor test."""
     make_problem, size = problem_maker(bound, stepper)
     direction = np.random.default_rng(51).standard_normal(size)
-    _, remainders, rates, change = assert_repeatable(lambda: reduced_hessian_taylor_test(make_problem, direction))
+    _, remainders, rates, change = assert_repeatable(lambda: reduced_hessian_taylor_test(make_problem, direction, eps_list=HESSP_EPS))
     print(bound, stepper, remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
