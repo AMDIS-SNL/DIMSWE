@@ -18,6 +18,7 @@ This module is pure Python (no Firedrake or UFL), so cfg tools and tests can use
 
 - ``Units``: the unit of every state variable, to relate a dimensional and a nondimensional run;
 - ``FlowNumbers`` and ``read_flow_numbers``: the flow numbers of an ``initial-conditions`` section;
+- ``read_transport_numbers`` and ``transport_report``: viscosity and diffusivities from ``Re``, ``Pr`` and ``Sc``;
 - ``is_nondimensional``: the transition key ``nondimensional`` (removed in Phase 6 of the plan, when
   the nondimensional models become the only ones).
 """
@@ -333,6 +334,93 @@ def setup_report(flow, dt=None):
         times.append(('turnover time', flow.flow_length / flow.Fr))
     for label, time in times:
         lines.append(label + ' = ' + show(time) + ' L/c' + ('' if dt is None else ' = ' + show(time / dt) + ' steps'))
+    return lines
+
+
+# ------------------------------------------------------------------------------ transport numbers
+#: flow number → the coefficient it determines (see read_transport_numbers)
+TRANSPORT_NUMBERS = {'Re': 'nu', 'Pr': 'kappa', 'Sc': 'D_v'}
+
+
+def read_transport_numbers(section, flow, name='thermoviscousmetric'):
+    """The viscosity and diffusivities of a cfg block, from the coefficients or from ``Re``, ``Pr`` and ``Sc``.
+
+    With the case's velocity scale ``Fr`` and flow length ``ℓ*`` (model units, diffusivities in units of ``c L``):
+
+        Re = Fr ℓ*/ν,     Pr = ν/κ,     Sc = ν/D_v.
+
+    Each coefficient is given either directly (``nu``, ``kappa``, ``D_v``) or by its number; absent ones are 0.
+
+    Args:
+        section: dict with any of ``nu``, ``kappa``, ``D_v``, ``Re``, ``Pr``, ``Sc`` (None counts as absent).
+        flow: the case's FlowNumbers.
+        name: the block's name, for the messages.
+
+    Returns:
+        ``{'nu': ν, 'kappa': κ, 'D_v': D_v}`` (floats).
+
+    Raises:
+        ValueError: a coefficient given together with its number, a value out of range, ``Re`` for a case without a
+            velocity scale, or ``Pr`` or ``Sc`` without a viscosity.
+    """
+    values = {}
+    for key in tuple(TRANSPORT_NUMBERS) + tuple(TRANSPORT_NUMBERS.values()):
+        value = section.get(key)
+        if value is None:
+            continue
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(name + '.' + key + ' must be a number, got ' + repr(value)) from None
+        if key in TRANSPORT_NUMBERS and not (value > 0 and math.isfinite(value)):
+            raise ValueError(name + '.' + key + ' must be positive and finite, got ' + repr(value))
+        if not (value >= 0 and math.isfinite(value)):
+            raise ValueError(name + '.' + key + ' must be >= 0 and finite, got ' + repr(value))
+        values[key] = value
+    for number, coefficient in TRANSPORT_NUMBERS.items():
+        if number in values and coefficient in values:
+            raise ValueError(name + ': give either ' + number + ' or ' + coefficient + ', not both')
+    if 'Re' in values:
+        if not (_is_number(flow.Fr) and flow.Fr > 0):
+            raise ValueError(name + '.Re needs a flow with a velocity scale (Fr > 0, a plain number); give nu instead')
+        values['nu'] = flow.Fr * flow.flow_length / values['Re']
+    viscosity = values.get('nu', 0.0)
+    for number in ('Pr', 'Sc'):
+        if number in values:
+            if not viscosity > 0:
+                raise ValueError(name + '.' + number + ' is relative to the viscosity: give Re or nu > 0, or '
+                                 + TRANSPORT_NUMBERS[number] + ' directly')
+            values[TRANSPORT_NUMBERS[number]] = viscosity / values[number]
+    return {coefficient: values.get(coefficient, 0.0) for coefficient in TRANSPORT_NUMBERS.values()}
+
+
+def transport_report(flow, coefficients, cell_size=None):
+    """Lines with the dimensionless numbers of the viscosity and diffusivities, for the setup log.
+
+    Args:
+        flow: FlowNumbers.
+        coefficients: ``{'nu': ..., 'kappa': ..., 'D_v': ...}`` in units of ``c L``.
+        cell_size: cell size as a fraction of the domain length, for the grid Reynolds number (optional).
+
+    Returns:
+        list of str (one line with the coefficients, one with the numbers that are defined).
+    """
+    viscosity = coefficients.get('nu', 0.0)
+    numbers_line = []
+    moving = _is_number(flow.Fr) and flow.Fr > 0
+    if viscosity > 0:
+        if moving:
+            numbers_line.append(('Re', flow.Fr * flow.flow_length / viscosity))
+        if flow.coriolis > 0:
+            numbers_line.append(('Ek', viscosity / (flow.coriolis * flow.flow_length ** 2)))
+        numbers_line += [(number, viscosity / coefficients[key]) for number, key in (('Pr', 'kappa'), ('Sc', 'D_v'))
+                         if coefficients.get(key, 0.0) > 0]
+        if moving and cell_size is not None:
+            numbers_line.append(('grid Re', flow.Fr * cell_size / viscosity))
+    lines = ['transport coefficients (c L): ' + ', '.join(key + ' = ' + format(value, '.4g')
+                                                           for key, value in coefficients.items())]
+    if numbers_line:
+        lines.append('transport numbers: ' + ', '.join(key + ' = ' + format(value, '.4g') for key, value in numbers_line))
     return lines
 
 

@@ -130,5 +130,8 @@
  "tests/unit/test_upstream_issues.py": 0.2,
  "tests/unit/test_wavespeeds.py": 3.8,
  "tests/unit/test_well_balanced.py": 219.5,
- "tests/unit/test_workflow_optimizer_tables.py": 0
+ "tests/unit/test_workflow_optimizer_tables.py": 0,
+ "tests/unit/test_dissipative_forms.py": 656.5,
+ "tests/unit/test_onsager.py": 0.3,
+ "tests/unit/test_thermoviscous_config.py": 0.3
 }

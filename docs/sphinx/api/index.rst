@@ -39,6 +39,9 @@ act on, and the models and dynamics assembled from them.
    dimswe.entropies
    dimswe.dynamics
    dimswe.dissipation
+   dimswe.onsager
+   dimswe.dissipative_forms
+   dimswe.thermoviscous
    dimswe.advection
    dimswe.advection_config
 
