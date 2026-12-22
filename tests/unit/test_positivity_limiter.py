@@ -101,3 +101,53 @@ def test_aux_expressions_shape():
     bound = BernsteinBound(spaces, 2, 'Qc', LimiterConfig(), suffix='_s')
     assert bound.aux_names == ['Qc_bern_s']
     assert bound.coefficients.ncoeff == 6 and bound.exponent == 19
+
+
+ZS_MESHES = {
+    'triangle': (lambda: UnitSquareMesh(4, 4), 'DG', 2),
+    'quadrilateral': (lambda: UnitSquareMesh(4, 4, quadrilateral=True), 'DQ', 1),
+    'bilinear-quadrilateral': (_bilinear_square, 'DQ', 1),
+    'prism': (lambda: ExtrudedMesh(UnitSquareMesh(2, 2), 2), 'DG', 1),
+}
+
+
+@pytest.mark.parametrize('name', sorted(ZS_MESHES))
+def test_zhang_shu_bound_conserves_and_is_positive_on_the_point_set(name):
+    """bound: zhang-shu: means unchanged; Lambda(q) >= 0 at every point of S_K in cells with mean >= 0."""
+    from firedrake import conditional, lt
+    from dimswe.positivity_limiter import make_bound
+    make_mesh, family, degree = ZS_MESHES[name]
+    mesh = make_mesh()
+    space = FunctionSpace(mesh, family, degree)
+    q = Function(space)
+    q.dat.data[:] = 1e-3 * (np.random.default_rng(11).random(q.dat.data.shape) - 0.25)
+    quadrature = 3 * degree + 3
+    spaces = SimpleNamespace(mesh=mesh, dx=dx(domain=mesh, degree=quadrature), quadrature_spec=('degree', quadrature))
+    bound = make_bound(spaces, ufl_attribute(space.ufl_element(), 'degree'), 'q',
+                       LimiterConfig(bound='zhang-shu', width=1e-8))
+    aux = {}
+    hats = {name_: TestFunction(V) for name_, V in zip(bound.aux_names, bound.aux_spaces)}
+    trials = {name_: TrialFunction(V) for name_, V in zip(bound.aux_names, bound.aux_spaces)}
+    equations = bound.aux_expressions(q, hats, trials)
+    for name_, V in zip(bound.aux_names, bound.aux_spaces):
+        aux[name_] = Function(V)
+        lhs, rhs = equations[name_]
+        solve(lhs == rhs, aux[name_])
+    limited = Function(space).interpolate(bound.limited(q, aux))
+
+    V0 = FunctionSpace(mesh, 'DG', 0)
+    volumes = assemble(TestFunction(V0) * spaces.dx).dat.data_ro
+    means = assemble(q * TestFunction(V0) * spaces.dx).dat.data_ro / volumes
+    limited_means = assemble(limited * TestFunction(V0) * spaces.dx).dat.data_ro / volumes
+    scale = np.abs(q.dat.data_ro).max()
+    assert np.allclose(limited_means, means, rtol=1e-10, atol=1e-13 * scale)
+
+    # sum over S_K (the bound's own unit-weight rules) of the negative part of Lambda(q), per cell
+    negative = conditional(lt(limited, 0), -limited, 0)
+    total = sum(negative * TestFunction(V0) / bound.jacobian * measure for measure in bound.npow_measures)
+    worst = assemble(total).dat.data_ro
+    before = sum(conditional(lt(q, 0), -q, 0) * TestFunction(V0) / bound.jacobian * measure
+                 for measure in bound.npow_measures)
+    assert np.any(assemble(before).dat.data_ro[means >= 0] > 0), 'the test field must need limiting'
+    assert worst[means >= 0].max() <= 1e-12 * scale
+    assert bound.point_set.cfl_fraction > 0

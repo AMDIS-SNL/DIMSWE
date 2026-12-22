@@ -214,6 +214,8 @@ class LimiterConfig:
             raise ValueError(prefix + f'extra_points must be a list of {list(EXTRA_POINTS)}, got {self.extra_points!r}')
         if self.extra_points and self.bound != 'zhang-shu':
             raise ValueError(prefix + "extra_points only applies to bound: zhang-shu")
+        if self.kind == 'exact' and self.bound != 'bernstein':
+            raise ValueError(prefix + "kind: exact needs bound: bernstein (the point-set bound is a smooth sum)")
 
     @classmethod
     def from_parameters(cls, disc):
