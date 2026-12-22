@@ -72,6 +72,9 @@ THREEWAYMETRIC = 'threewaymetric'
 #: optimizable coefficients (the block's keys), their scales for the optimizer
 THREEWAYMETRIC_COEFFS = ('k_cv', 'k_rv', 'k_r', 'q_p')
 _TWM_SCALES = {'k_cv': 1.0 / 600.0, 'k_rv': 1.0 / 3600.0, 'k_r': 2.5e-6, 'q_p': 1e-4}
+#: defaults of the block's keys that have a unit, in the units of dimswe.nondimensional (the double vortex's rates and
+#: thresholds, rounded): they replace the dimensional defaults of ThreeWayMetricConfig in a nondimensional run
+NONDIMENSIONAL_DEFAULTS = {'k_r': 0.15, 'q_p': 0.05, 'switch_scale': 5e-5}
 #: largest k dt (relaxation rate times substep) of the explicit methods: min(real-axis limit, linear
 #: positivity limit), Phase 0 results (plans/metriplectic-moist-tswe-phase0-results.md)
 STIFFNESS_LIMITS = {'Euler': 1.0, 'SSPRK33': 1.6, 'RK4': 2.78, 'SSPRK63': 7.2, 'SSPRK104': 9.38}
@@ -162,8 +165,11 @@ def parse_threewaymetric_config(parameters):
     Raises:
         ValueError: unknown keys, negative rates, a bad switch, unknown coefficients, a bad mobility network.
     """
+    from .nondimensional import is_nondimensional
     from .thermodynamics import SWITCHES
     block = dict(parameters.get(THREEWAYMETRIC) or {})
+    if is_nondimensional(parameters):
+        block = dict(NONDIMENSIONAL_DEFAULTS, **block)
     unknown = sorted(set(block) - set(_TWM_KEYS))
     if unknown:
         raise ValueError("unknown " + THREEWAYMETRIC + " keys " + str(unknown) + "; allowed: " + str(list(_TWM_KEYS)))

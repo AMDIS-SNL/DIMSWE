@@ -220,8 +220,9 @@ def read_flow_numbers(section, flow_length, defaults, name='initial condition'):
             that does not determine the flow.
     """
     if not (_is_number(flow_length) and flow_length > 0):
-        raise ValueError(name + ': the flow length sets the Coriolis parameter, which is fixed when the model is built, '
-                         'so it must be a positive number, got ' + repr(flow_length))
+        raise ValueError(name + ': the flow length (radius, jet_width, width or k0) sets the Coriolis parameter, which is '
+                         'fixed when the model is built, so it must be a positive number (it cannot be optimized), got '
+                         + repr(flow_length))
     given = {key: _flow_number(key, section[key], name) for key in FLOW_NUMBER_KEYS if section.get(key) is not None}
     allowed = FLOW_NUMBER_KEYS if 'Ro' in defaults else tuple(defaults)
     unsupported = [key for key in given if key not in allowed]
@@ -251,6 +252,55 @@ def read_flow_numbers(section, flow_length, defaults, name='initial condition'):
         return FlowNumbers(Bu, given['Fr'] * math.sqrt(Bu), given['Fr'], flow_length)
     Ro = given.get('Ro', float(defaults['Ro']))
     return FlowNumbers(Bu, Ro, Ro / math.sqrt(Bu), flow_length)
+
+
+#: dimensional ``initial-conditions`` keys that have no meaning in model units, and what replaces them
+REMOVED_KEYS = {
+    'q0': 'humidities are in units of q0; a different q0 is a different thermodynamics.L = L_v q0/(g H0)',
+    'H0': 'depths are in units of H0',
+    'Lx': 'lengths are in units of Lx',
+    'f0': 'give the Burger number Bu instead (.inf: no rotation)',
+    'u0': 'give the Rossby number Ro or the Froude number Fr instead',
+    'U_rms': 'give the Rossby number Ro or the Froude number Fr instead',
+}
+
+
+def check_removed_keys(section, name='initial condition'):
+    """Raise for a dimensional ``initial-conditions`` key in a nondimensional cfg, naming its replacement.
+
+    Args:
+        section: the ``initial-conditions`` dict (a value of None counts as absent).
+        name: the case's name, for the message.
+
+    Raises:
+        ValueError: one of ``REMOVED_KEYS`` is set.
+    """
+    for key, replacement in REMOVED_KEYS.items():
+        if section.get(key) is not None:
+            raise ValueError(name + ': initial-conditions.' + key + ' does not exist in a nondimensional run: ' + replacement)
+
+
+def check_positive_depth(flow, minimum_depth, name='initial condition'):
+    """Raise when the balanced flow would empty the layer.
+
+    Args:
+        flow: FlowNumbers.
+        minimum_depth: the smallest depth of the initial state in units of ``H0``, or a symbolic value (not checked).
+        name: the case's name, for the message.
+
+    Raises:
+        ValueError: ``minimum_depth`` is a number and not positive.
+    """
+    if _is_number(minimum_depth) and not minimum_depth > 0:
+        raise ValueError(name + ': the depth is not positive everywhere (minimum ' + format(minimum_depth, '.3g')
+                         + ' H0). Depth anomalies scale as Ro/Bu = ' + format(flow.depth_anomaly, '.3g')
+                         + '; use a smaller Ro (or Fr) or a larger Bu')
+
+
+def require_rotation(flow, name='initial condition'):
+    """Raise for a case whose flow is geostrophic, so it does not exist without rotation (``Bu`` infinite)."""
+    if flow.coriolis == 0:
+        raise ValueError(name + ' is in geostrophic balance, so it needs rotation: initial-conditions.Bu must be finite')
 
 
 def setup_report(flow, dt=None):

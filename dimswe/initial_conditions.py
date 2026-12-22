@@ -34,8 +34,9 @@ class of the newer 2D TSWE cases, which also read these keys.
 from firedrake import as_vector, Constant, SpatialCoordinate, exp, pi, sin, cos, sqrt
 import ufl
 from .differential_forms import constant_form_proxy
-from .nondimensional import is_nondimensional
+from .nondimensional import check_positive_depth, is_nondimensional, read_flow_numbers, require_rotation
 from .tswe_ic_helpers import MOISTURE_PARAMETER_BOUNDS, moist_fields, read_moisture_parameters
+import math
 import scipy as sp
 
 #WE SHOULD REALLY SPLIT THIS INTO INITIAL CONDITION ROUTINES FOR VARIOUS "MODELS"
@@ -93,7 +94,7 @@ def get_advdens_initcond(parameters):
     if is_nondimensional(parameters) and not getattr(initcond, 'NONDIMENSIONAL', False):
         # never run a dimensional state under dimensionless settings (time step, rates, widths)
         raise NotImplementedError("initial condition " + repr(parameters['initial-conditions']['name'])
-                                  + " has no nondimensional form yet (plans/nondimensional-tswe-plan.md, phase 2)")
+                                  + " has no nondimensional form (only the thermal shallow-water cases do)")
     return initcond
 
 def get_maxwell_initcond(parameters):
@@ -372,9 +373,13 @@ class Gaussian(IC1D):
     saturation (``initial-conditions.subsaturation``, ``initial-conditions.q0``; see
     ``tswe_ic_helpers.read_moisture_parameters``).
 
+    In a nondimensional run (``dimswe.nondimensional``) the same pulse has ``H0 = g = 1`` and height 0.1. It
+    starts from rest without rotation, so it takes none of ``Bu``, ``Ro`` and ``Fr``.
+
     Args:
         parameters: the full cfg dict.
     """
+    NONDIMENSIONAL = True
     #: Default bounds of the IC parameters for the ``ic-params`` optimization target.
     PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
 
@@ -398,6 +403,10 @@ class Gaussian(IC1D):
         self.D = 0.5 * self.Lx
         self.t0 = 0.
         self.subsaturation, self.q0 = read_moisture_parameters(parameters, 0.002)
+        if is_nondimensional(parameters):
+            self.flow = read_flow_numbers(parameters['initial-conditions'], 1.0, {}, 'gaussian')
+            self.dh = self.dh / self.H0
+            self.g, self.H0 = 1.0, 1.0
 
     def get_value(self, mesh, t):
         """Return the initial Gaussian IC fields on the mesh.
@@ -850,9 +859,15 @@ class DensityWave(IC2D):
     at the configured saturation (``initial-conditions.subsaturation``, ``initial-conditions.q0``;
     reference depth ``H0 = 1``).
 
+    In a nondimensional run (``dimswe.nondimensional``) the velocity amplitude is ``Fr`` and the flow length of
+    ``Bu`` and ``Ro`` is the box (defaults ``Bu = Ro = 0.2``, the same state).
+
     Args:
         params: the full cfg dict.
     """
+    NONDIMENSIONAL = True
+    #: default flow numbers: c² = g H0 = 5, f = 5, unit box and velocity
+    FLOW_DEFAULTS = {'Bu': 0.2, 'Ro': 0.2}
     #: Default bounds of the IC parameters for the ``ic-params`` optimization target.
     PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
 
@@ -868,8 +883,13 @@ class DensityWave(IC2D):
         self.coriolis = 5.0
         self.g = 5.0
         self.H0 = 1.0
+        self.v0 = 1.0
         self.bottom_topography = 0.0
         self.subsaturation, self.q0 = read_moisture_parameters(params, 0.002)
+        if is_nondimensional(params):
+            self.flow = read_flow_numbers(params['initial-conditions'], 1.0, self.FLOW_DEFAULTS, 'densitywave')
+            self.g, self.coriolis, self.v0 = 1.0, self.flow.coriolis, self.flow.Fr
+            check_positive_depth(self.flow, 1. - self.coriolis * self.v0 / (4. * math.pi), 'densitywave')
 
         self.Lx = 1.0
         self.Ly = 1.0
@@ -897,9 +917,10 @@ class DensityWave(IC2D):
         xs = SpatialCoordinate(mesh)
 
         initcond = {}
-        initcond['h'] = 1. + 1/(4.*pi) * self.coriolis / self.g * sin(4. * pi * xs[1])
+        # (H0 = 1 and a unit box in either form)
+        initcond['h'] = 1. + 1/(4.*pi) * self.coriolis * self.v0 / self.g * sin(4. * pi * xs[1])
         u = 0.0
-        v = sin(2. * pi* xs[0])
+        v = self.v0 * sin(2. * pi* xs[0])
         initcond['v'] = as_vector([u,v])
         initcond['m'] = initcond['h'] * initcond['v']
         initcond['S'] = initcond['h'] * self.g
@@ -918,9 +939,15 @@ class DoubleVortex(IC2D):
     vapour is ``Qv = (1 - subsaturation) h qsat`` (``initial-conditions.subsaturation``, default 0 =
     saturated; ``initial-conditions.q0``, default 0.002).
 
+    In a nondimensional run (``dimswe.nondimensional``) the box is the unit square. The flow length of ``Bu`` and
+    ``Ro`` is the Gaussian width ``σ = 3/40`` and the velocity scale is the peak speed of one vortex, so the depth
+    of a vortex is ``e^{1/2} Ro/Bu``. The defaults are the dimensional case's, rounded.
+
     Args:
         params: the full cfg dict; reads ``initial-conditions.ox`` and ``initial-conditions.oy``.
     """
+    NONDIMENSIONAL = True
+    FLOW_DEFAULTS = {'Bu': 13.8, 'Ro': 0.84}
     #: Default bounds of the IC parameters for the ``ic-params`` optimization target.
     PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
 
@@ -938,6 +965,31 @@ class DoubleVortex(IC2D):
         self.xc2 = (0.5+self.ox) * self.Lx
         self.yc2 = (0.5+self.oy) * self.Ly
         self.subsaturation, self.q0 = read_moisture_parameters(params, 0.002)
+        if is_nondimensional(params):
+            self.set_flow(params)
+
+    def set_flow(self, params):
+        """Set the Coriolis parameter and the vortex depth of a nondimensional run from ``Bu``, ``Ro``, ``Fr``.
+
+        One vortex has the geostrophic speed ``(g dh/(f σ)) (r/σ) e^{-r²/(2σ²)}``, whose peak ``g dh/(f σ) e^{-1/2}``
+        is ``Fr``.
+
+        Args:
+            params: the full cfg dict.
+
+        Raises:
+            ValueError: no rotation, or vortices deep enough to empty the layer.
+        """
+        sigma = self.sigmax / self.Lx
+        self.flow = read_flow_numbers(params['initial-conditions'], sigma, self.FLOW_DEFAULTS, 'doublevortex')
+        require_rotation(self.flow, 'doublevortex')
+        self.f0 = self.flow.coriolis
+        self.dh = math.exp(0.5) * self.flow.Fr * self.f0 * sigma
+        if isinstance(self.ox, (int, float)) and isinstance(self.oy, (int, float)):
+            # the depth at a vortex centre, with the other vortex's contribution
+            other = math.exp(-0.5 * (math.sin(2. * math.pi * self.ox) ** 2 + math.sin(2. * math.pi * self.oy) ** 2)
+                             / (math.pi * sigma) ** 2)
+            check_positive_depth(self.flow, 1. - self.dh * (1. + other - 4. * math.pi * sigma ** 2), 'doublevortex')
 
     def __init__(self, params):
         """Set double-vortex parameters, domain size, and constant background state.
@@ -956,6 +1008,8 @@ class DoubleVortex(IC2D):
         self.g = 9.80616
         self.H0 =  750.0
         self.f0 = 0.00006147
+        if is_nondimensional(params):
+            self.Lx, self.Ly, self.xc, self.yc, self.g, self.H0 = 1.0, 1.0, 0.5, 0.5, 1.0, 1.0
         self.ox = params['initial-conditions']['ox'] #0.1 #0.1
         self.oy = params['initial-conditions']['oy'] #0.1 #0.1
         self.sigmax = 3./40.*self.Lx #3.
@@ -972,6 +1026,8 @@ class DoubleVortex(IC2D):
 
         # initial saturation: subsaturation 0 is saturated; 1e-3 to 2e-2 is slightly subsaturated
         self.subsaturation, self.q0 = read_moisture_parameters(params, 0.002)
+        if is_nondimensional(params):
+            self.set_flow(params)
 
         self.const_state = {}
         self.const_state['h'] = self.H0
@@ -1031,9 +1087,16 @@ class TC2(IC2D):
     ``Qv = (1 - subsaturation) h qsat`` (``initial-conditions.subsaturation``, default 0 =
     saturated; ``initial-conditions.q0``, default 0.007).
 
+    In a nondimensional run (``dimswe.nondimensional``) the box is the unit square, ``a = 1/(2 pi)`` is the flow
+    length of ``Bu`` and ``Ro`` and the velocity scale is ``u0``, so the depth varies by ``Ro/Bu``. The default flow
+    numbers are the ones of the constants above.
+
     Args:
         params: the full cfg dict.
     """
+    NONDIMENSIONAL = True
+    #: Bu = g H0/(f a)² and Ro = u0/(f a) of the dimensional constants
+    FLOW_DEFAULTS = {'Bu': 9.80616 * 5960. / (0.00006147 * 6371120.0) ** 2, 'Ro': 20. / (0.00006147 * 6371120.0)}
     #: Default bounds of the IC parameters for the ``ic-params`` optimization target.
     PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
 
@@ -1058,6 +1121,13 @@ class TC2(IC2D):
         self.f = 0.00006147
         # initial saturation: subsaturation 0 is saturated; 1e-3 to 2e-2 is slightly subsaturated
         self.subsaturation, self.q0 = read_moisture_parameters(params, 0.007)
+        if is_nondimensional(params):
+            name = str(params['initial-conditions'].get('name', 'TC2'))
+            self.a = 1. / (2. * math.pi)
+            self.Lx, self.Ly, self.xc, self.yc, self.g, self.H0 = 1.0, 1.0, 0.5, 0.5, 1.0, 1.0
+            self.flow = read_flow_numbers(params['initial-conditions'], self.a, self.FLOW_DEFAULTS, name)
+            self.f, self.u0 = self.flow.coriolis, self.flow.Fr
+            check_positive_depth(self.flow, 1. - self.a * self.f * self.u0, name)
 
         self.t0 = 0.
 
@@ -1111,7 +1181,7 @@ class TC5(TC2):
             params: the full cfg dict.
         """
         TC2.__init__(self, params)
-        self.h0 = 2000.
+        self.h0 = 2000. / 5960. if is_nondimensional(params) else 2000.
         self.R = pi/9. * self.a
         self.xm = self.Lx / 3. #3.*pi/2. * self.a
         self.ym = self.Ly * 2. /3. #pi/6. * self.a

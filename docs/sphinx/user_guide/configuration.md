@@ -51,6 +51,43 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 | {ref}`cfg-elliptic` | no | no | yes |
 | {ref}`cfg-elliptic-problem` | no | no | yes (optional) |
 
+(cfg-nondimensional)=
+## `nondimensional`
+
+A top-level key (default `false`) for the shallow-water models. It is in development: the nondimensional form
+will replace the dimensional one. With `nondimensional: true` every value of the cfg is in gravity-wave units:
+lengths in units of the domain length $L$, velocities of $c=\sqrt{gH_0}$, times of $L/c$, depths of $H_0$, buoyancies
+of $g$ and humidities of $q_0$. The flow is specified in `initial-conditions` by two of
+
+$$
+\mathrm{Bu} = \Big(\frac{c}{f\ell}\Big)^2, \qquad \mathrm{Ro} = \frac{V}{f\ell}, \qquad \mathrm{Fr} = \frac{V}{c},
+\qquad \mathrm{Ro} = \mathrm{Fr}\sqrt{\mathrm{Bu}},
+$$
+
+with $\ell$ and $V$ the flow length and velocity scale of the case. `Ro` or `Fr` alone uses the default `Bu`; giving all
+three is an error. `Bu: .inf` is a flow without rotation, which needs `Fr`.
+
+| Case | Flow length $\ell/L$ | Velocity scale $V$ | Default `Bu`, `Ro` |
+| --- | --- | --- | --- |
+| `doublevortex` | Gaussian width, 0.075 | peak speed of one vortex | 13.8, 0.84 |
+| `isolatedvortices`, `vortexovertopography` | `radius` | peak speed | 7.79, 0.3 and 31.1, 0.3 |
+| `galewsky` | `jet_width` | jet maximum | 21.4, 1.18 |
+| `geostrophicturbulence` | $1/(2\pi k_0)$ | RMS geostrophic speed | 27.7, 0.307 |
+| `TC2`, `TC5` | $1/(2\pi)$ | jet maximum | 0.381, 0.0511 |
+| `densitywave` | 1 | velocity amplitude | 0.2, 0.2 |
+| `gravitywave` | `width`, or $1/\lvert k\rvert$ of the plane wave | none (`Bu` only) | 31.1 or 3.07 |
+| `gaussian` | none | none | no rotation |
+
+- The dimensional keys `q0`, `H0`, `f0`, `u0`, `U_rms` and `Lx` raise an error that names the replacement.
+- For `galewsky`, `Ly`, `jet_width` and the bump widths are fractions of $L$, and `perturbation_height` is a fraction of $H_0$.
+- `beta` is in units of $c/L^2$, and `thermodynamics.L` is $L_v q_0/(gH_0)$.
+- The defaults of `upwind_width` ($10^{-4}$) and of the `threewaymetric` keys `k_r` (0.15), `q_p` (0.05) and `switch_scale`
+  ($5\cdot10^{-5}$) are those of this form.
+- As `ic-params`, `Ro` or `Fr` can be optimized at a fixed `Bu`. `Bu`, the pair (`Ro`, `Fr`) and the flow length set the Coriolis
+  parameter, which is fixed when the model is built, so they raise.
+
+`workflows/nondimensionalize_cfg.py` converts a dimensional cfg.
+
 (cfg-model)=
 ## `model`
 

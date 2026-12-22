@@ -29,6 +29,8 @@ import warnings
 import ufl
 from ufl.domain import extract_domains
 
+from .nondimensional import check_removed_keys, is_nondimensional
+
 #: ζ above this is no longer "slightly" subsaturated; it is accepted with a warning.
 SUBSATURATION_WARN_ABOVE = 0.1
 
@@ -131,6 +133,7 @@ def read_moisture_parameters(parameters, q0_default):
     - ``subsaturation`` (ζ, default 0): the initial vapour is ``(1 - ζ)`` times saturation, so the
       initial relative humidity is ``1 - ζ`` everywhere;
     - ``q0`` (default ``q0_default``): the reference saturation humidity of ``physics.qsat`` (the DIMSWE entropy's curve).
+      It is the unit of humidity of a nondimensional run (``dimswe.nondimensional``), where it is 1 and not a key.
 
     Args:
         parameters: the full cfg dict.
@@ -140,8 +143,13 @@ def read_moisture_parameters(parameters, q0_default):
         (subsaturation, q0).
 
     Raises:
-        ValueError: ζ is a number outside [0, 1), or ``q0`` is a number that is not positive.
+        ValueError: ζ is a number outside [0, 1), ``q0`` is a number that is not positive, or a nondimensional cfg
+            has a dimensional key (``nondimensional.REMOVED_KEYS``).
     """
+    if is_nondimensional(parameters):
+        section = ic_section(parameters)
+        check_removed_keys(section, str(section.get('name', 'initial condition')))
+        q0_default = 1.0
     values = read_ic_parameters(parameters, {'subsaturation': 0.0, 'q0': q0_default})
     check_subsaturation(values['subsaturation'])
     if is_number(values['q0']) and not values['q0'] > 0.0:

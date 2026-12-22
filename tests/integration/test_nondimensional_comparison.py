@@ -13,7 +13,7 @@ import pytest
 from dimswe.logger import EmptyLogger
 from dimswe.models import get_model
 from dimswe.parameters import get_parameters
-from tests.nondimensional_helpers import relative_differences, run_steps, scaled_double_vortex
+from tests.nondimensional_helpers import relative_differences, run_steps
 from workflows.common import dump_yaml, get_by_dotted_path, load_yaml, set_by_dotted_path
 from workflows.nondimensionalize_cfg import convert_parameters
 from workflows.nondimensionalize_cfg import main as convert_main
@@ -44,25 +44,10 @@ def case_parameters(case):
     return parameters, moist_state
 
 
-@pytest.fixture
-def nondimensional_double_vortex(monkeypatch):
-    """Give the nondimensional models a hand-scaled double vortex until the class has its own (phase 2)."""
-    import dimswe.models
-    original = dimswe.models.get_advdens_initcond
-
-    def install(units):
-        """Use the units for the conversion of the next models."""
-        monkeypatch.setattr(dimswe.models, 'get_advdens_initcond',
-                            lambda parameters: scaled_double_vortex(parameters, units)
-                            if parameters.get('nondimensional') else original(parameters))
-    return install
-
-
 @pytest.mark.parametrize('case', CASES)
-def test_nondimensional_run_equals_the_dimensional_one(case, nondimensional_double_vortex):
+def test_nondimensional_run_equals_the_dimensional_one(case):
     parameters, moist_state = case_parameters(case)
     converted, units = convert_parameters(parameters)
-    nondimensional_double_vortex(units)
     for old, new in zip(run_steps(parameters, NUM_STEPS, moist_state), run_steps(converted, NUM_STEPS, moist_state)):
         differences = relative_differences(old, new, units)
         assert max(differences.values()) < TOLERANCE, differences
@@ -78,12 +63,13 @@ def test_nondimensional_run_equals_the_dimensional_one(case, nondimensional_doub
     ('cf-threewaymetric', 'threewaymetric.q_p', 2.0),
     ('cf-threewaymetric', 'threewaymetric.switch_scale', 100.0),
     ('h1-hyperviscosity', 'hyperviscosity.c0', 2.0),
+    ('h1-hyperviscosity', 'initial-conditions.Bu', 1.001),
+    ('h1-hyperviscosity', 'initial-conditions.Ro', 1.001),
 ])
-def test_comparison_notices_a_wrong_value(case, path, factor, nondimensional_double_vortex):
+def test_comparison_notices_a_wrong_value(case, path, factor):
     """A wrong unit of any converted value must exceed the tolerance clearly."""
     parameters, moist_state = case_parameters(case)
     converted, units = convert_parameters(parameters)
-    nondimensional_double_vortex(units)
     set_by_dotted_path(converted, path, factor * get_by_dotted_path(converted, path))
     differences = relative_differences(run_steps(parameters, NUM_STEPS, moist_state)[1],
                                        run_steps(converted, NUM_STEPS, moist_state)[1], units)
@@ -98,7 +84,8 @@ def test_transition_key_is_checked():
         get_model(parameters, EmptyLogger())
     parameters = get_parameters('tests/mtswe-cf.cfg')
     parameters['nondimensional'] = True
-    with pytest.raises(NotImplementedError, match='doublevortex'):
+    parameters['initial-conditions']['name'] = 'RP1'
+    with pytest.raises(NotImplementedError, match='RP1'):
         get_model(parameters, EmptyLogger())
 
 

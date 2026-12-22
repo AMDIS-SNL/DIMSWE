@@ -8,28 +8,9 @@ import math
 
 import numpy as np
 
-from dimswe.initial_conditions import DoubleVortex
+from dimswe.initial_conditions import get_advdens_initcond
+from dimswe.meshes import get_mesh_and_spaces
 from tests.gradient_helpers import build_model
-
-
-def scaled_double_vortex(parameters, units):
-    """The double vortex with every physical constant divided by its unit.
-
-    Stands in for the nondimensional ``doublevortex`` until the class has one (phase 2). The formulas do
-    not depend on the units, so rescaling the constants is all it takes.
-
-    Args:
-        parameters: the cfg dict (either form: only ``ox``, ``oy``, the saturation and the tracers are read).
-        units: Units of the dimensional case.
-    """
-    ic = DoubleVortex(parameters)
-    unit_of = {units.length: ('Lx', 'Ly', 'xc', 'yc', 'xc1', 'yc1', 'xc2', 'yc2', 'sigmax', 'sigmay', 'D'),
-               units.depth: ('H0', 'dh'), units.gravity: ('g',), units.humidity: ('q0',), units.coriolis: ('f0',)}
-    for unit, names in unit_of.items():
-        for name in names:
-            setattr(ic, name, getattr(ic, name) / unit)
-    ic.const_state = {'h': ic.H0, 'S': ic.g * ic.H0, 'u': 0., 'm': 0.}
-    return ic
 
 
 def fill_moist_state(model, sub):
@@ -93,18 +74,47 @@ def run_steps(parameters, num_steps, moist_state=False):
     return start, sample_state(setup)
 
 
+def initial_fields(parameters, t=0.0):
+    """Point values of every field of a cfg's initial condition, without building the model.
+
+    Args:
+        parameters: the cfg dict (its mesh and discretization give the sample points).
+        t: time, in the cfg's units.
+
+    Returns:
+        dict of arrays, as ``sample_state``: the state variables, ``'coriolis'`` and ``'bottom_topography'`` at the
+        nodes of a DG2 space, and ``'mesh'``.
+    """
+    import ufl
+    from firedrake import Function, FunctionSpace, VectorFunctionSpace
+    from ufl.domain import extract_domains
+    ic = get_advdens_initcond(parameters)
+    mesh, _ = get_mesh_and_spaces(parameters, ic)
+    samples = {'mesh': mesh.coordinates.dat.data_ro.copy()}
+    for name, value in ic.get_value(mesh, t).items():
+        value = ufl.as_ufl(value)
+        field = Function((VectorFunctionSpace if len(value.ufl_shape) == 1 else FunctionSpace)(mesh, 'DG', 2))
+        if extract_domains(value):
+            field.interpolate(value)
+        elif not isinstance(value, ufl.constantvalue.Zero):
+            field.assign(float(value))  # a constant without a mesh cannot be interpolated
+        samples[name] = field.dat.data_ro.copy()
+    return samples
+
+
 def relative_differences(dimensional, nondimensional, units):
     """Per variable, max |dimensional / unit - nondimensional| / max |nondimensional| (inf if not finite).
 
     Args:
-        dimensional, nondimensional: ``sample_state`` of the two runs at the same step.
+        dimensional, nondimensional: ``sample_state`` (or ``initial_fields``) of the two runs at the same step.
         units: Units of the dimensional run.
 
     Returns:
-        dict of floats, by variable (with ``'energy'`` and ``'mesh'``).
+        dict of floats, by variable (with ``'mesh'`` and, for runs, ``'energy'``).
     """
     assert set(dimensional) == set(nondimensional)
-    unit_of = {'mesh': units.length, 'energy': units.depth * units.velocity ** 2 * units.length ** 2}
+    unit_of = {'mesh': units.length, 'energy': units.depth * units.velocity ** 2 * units.length ** 2,
+               'coriolis': units.coriolis, 'bottom_topography': units.depth}
 
     def difference(a, b):
         """Relative maximum difference; a run that blew up differs."""

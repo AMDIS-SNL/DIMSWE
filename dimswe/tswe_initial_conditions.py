@@ -19,6 +19,12 @@ Every case also reads ``beta``: with ``beta`` nonzero the Coriolis parameter is 
 ``f = f0 + beta (y - y_mid)``, with ``y_mid`` the middle of the domain in ``y``. A β-plane is not
 periodic in ``y``, so it needs a mesh with walls there (``mesh.periodic_directions: [x]``); plan §9.
 
+Every case has two forms with the same formulas. The dimensional one uses the SI constants and defaults
+of the class. The nondimensional one (``nondimensional: true``; ``dimswe.nondimensional``) is in
+gravity-wave units: ``g = H0 = q0 = Lx = 1``, and the Coriolis parameter and the velocity scale come from
+two of ``Bu``, ``Ro`` and ``Fr``, built on the case's flow length. A case declares it with
+``FLOW_DEFAULTS``, ``flow_length`` and, where its other keys have units, ``MODEL_UNIT_DEFAULTS``.
+
 The cases (plan §3):
 
 - ``IsolatedVortices`` (``isolatedvortices``): one or two well-separated vortices in gradient-wind
@@ -41,8 +47,9 @@ import ufl
 from firedrake import SpatialCoordinate
 
 from .initial_conditions import IC2D
+from .nondimensional import check_positive_depth, is_nondimensional, read_flow_numbers, require_rotation
 from .tswe_ic_helpers import (MOISTURE_PARAMETER_BOUNDS, balanced_sum, check_vortex_positive,
-                              gaussian_mean, is_number, lambda_split, log_cosh, log_cosh_integral, moist_fields,
+                              gaussian_mean, ic_section, is_number, lambda_split, log_cosh, log_cosh_integral, moist_fields,
                               periodic_distance2, periodic_offset, periodic_offset2, read_ic_parameters,
                               read_moisture_parameters, thermogeostrophic_velocity, vortex_phi,
                               vortex_phi_mean, vortex_velocity, warn_rank0)
@@ -73,6 +80,9 @@ class ThermalShallowWaterIC(IC2D):
       vortex by default), unless ``DEFAULTS`` makes them configurable.
     - ``LX``, ``LY``: domain size (the 5000 km box of the double vortex by default), unless
       ``DEFAULTS`` has ``Lx``/``Ly``.
+    - For the nondimensional form: ``FLOW_DEFAULTS``, the default ``Bu`` and ``Ro`` (``Bu`` alone for a case that
+      starts from rest); the method ``flow_length``; and ``MODEL_UNIT_DEFAULTS``, the case's keys and defaults in
+      model units, when they differ from ``DEFAULTS``. ``self.flow`` then holds the ``FlowNumbers``.
 
     Shared cfg keys, read for every case:
 
@@ -97,6 +107,10 @@ class ThermalShallowWaterIC(IC2D):
     SHARED_DEFAULTS = {'beta': 0.0, 'thermo_input': 'buoyancy'}
     Q0_DEFAULT = 0.002
     PARAMETER_BOUNDS = dict(MOISTURE_PARAMETER_BOUNDS)
+    #: the class has a nondimensional form (``initial_conditions.get_advdens_initcond`` checks it)
+    NONDIMENSIONAL = True
+    MODEL_UNIT_DEFAULTS = None
+    FLOW_DEFAULTS = {}
     g = 9.80616
     H0 = 750.0
     f0 = 6.147e-5
@@ -123,12 +137,47 @@ class ThermalShallowWaterIC(IC2D):
             params: the full cfg dict.
         """
         self.parameters = params
-        for key, value in read_ic_parameters(params, dict(self.SHARED_DEFAULTS, **self.DEFAULTS)).items():
+        self.nondimensional = is_nondimensional(params)
+        if self.nondimensional:
+            self.g, self.H0, self.LX, self.LY = 1.0, 1.0, 1.0, 1.0
+        for key, value in read_ic_parameters(params, dict(self.SHARED_DEFAULTS, **self.case_defaults())).items():
             setattr(self, key, value)
         self.subsaturation, self.q0 = read_moisture_parameters(params, self.Q0_DEFAULT)
         _check_choice('thermo_input', self.thermo_input, THERMO_INPUTS)
         self.set_domain()
+        if self.nondimensional:
+            self.set_flow(params)
         self.validate()
+
+    def case_defaults(self):
+        """The case's cfg keys and defaults, in SI units or in model units (``MODEL_UNIT_DEFAULTS``)."""
+        if self.nondimensional and self.MODEL_UNIT_DEFAULTS is not None:
+            return self.MODEL_UNIT_DEFAULTS
+        return self.DEFAULTS
+
+    def flow_length(self):
+        """The flow length of ``Bu`` and ``Ro`` as a fraction of ``Lx`` (nondimensional form).
+
+        It sets the Coriolis parameter, so it must be a plain number.
+        """
+        raise NotImplementedError(type(self).__name__ + ' declares no flow length')
+
+    def set_flow(self, params):
+        """Read ``Bu``, ``Ro`` and ``Fr`` and set the Coriolis parameter ``f0`` (nondimensional form).
+
+        Cases with a velocity scale of their own also set it here from ``self.flow.Fr``.
+
+        Args:
+            params: the full cfg dict.
+        """
+        section = ic_section(params)
+        self.flow = read_flow_numbers(section, self.flow_length(), self.FLOW_DEFAULTS, self.case_name())
+        self.f0 = self.flow.coriolis
+        self.Bu, self.Ro, self.Fr = self.flow.Bu, self.flow.Ro, self.flow.Fr
+
+    def case_name(self):
+        """The case's cfg name, for messages."""
+        return str(ic_section(self.parameters).get('name', type(self).__name__))
 
     def set_params(self, params):
         """Re-read every parameter from a new cfg (``Model.initialize`` with new IC parameters).
@@ -148,9 +197,10 @@ class ThermalShallowWaterIC(IC2D):
         Raises:
             ValueError: ``Lx`` or ``Ly`` is not a positive number.
         """
-        if 'Lx' not in self.DEFAULTS:
+        defaults = self.case_defaults()
+        if 'Lx' not in defaults:
             self.Lx = self.LX
-        if 'Ly' not in self.DEFAULTS:
+        if 'Ly' not in defaults:
             self.Ly = self.LY
         for name in ('Lx', 'Ly'):
             value = getattr(self, name)
@@ -240,6 +290,13 @@ class ThermalShallowWaterIC(IC2D):
         if not self.has_beta():
             return self.f0
         return self.f0 + self.beta * (fy - 0.5) * self.Ly
+
+    def vortex_speed(self, R):
+        """The peak speed ``V0`` of a vortex of radius ``R``: ``Ro f0 R``, or ``Fr`` in the nondimensional form.
+
+        The two are the same number in model units, but ``Fr`` also exists without rotation.
+        """
+        return self.flow.Fr if self.nondimensional else self.Ro * self.f0 * R
 
     # ----------------------------------------------------------------- walls
     #: e-folding width of the wall taper, as a fraction of the domain length normal to the wall
@@ -436,11 +493,19 @@ class IsolatedVortices(ThermalShallowWaterIC):
     (``V0`` stays ``sign Ro f0 R``): the standard start of β-drift experiments, not an exact balance,
     since ``f`` varies across the vortex. A cyclone then drifts north-west.
 
+    Nondimensional form: the flow length of ``Bu`` and ``Ro`` is ``radius`` and the velocity scale the peak speed
+    ``V0``. The keys are the same, plus ``Bu`` (default 7.79) and ``Fr``.
+
     Args:
         params: the full cfg dict.
     """
     DEFAULTS = {'n_vortices': 2, 'ox': 0.25, 'oy': 0.0, 'signs': [1, -1], 'Ro': 0.3, 'radius': 0.1,
                 'lambda': 0.9, 'mode_n': 3, 'mode_amplitude': 0.0}
+    FLOW_DEFAULTS = {'Bu': 7.79, 'Ro': 0.3}
+
+    def flow_length(self):
+        """The vortex radius."""
+        return self.radius
 
     def validate(self):
         """Check the vortex count, signs, sizes, and that each vortex has positive depth and buoyancy."""
@@ -459,7 +524,7 @@ class IsolatedVortices(ThermalShallowWaterIC):
                              % (self.mode_n,))
         for k, (sg, (fx, fy)) in enumerate(zip(signs[:self.n_vortices], self.centre_fractions())):
             R = self.radius * self.Lx
-            check_vortex_positive(R, sg * self.Ro * self.f0 * R, self.local_coriolis(fy), getattr(self, 'lambda'),
+            check_vortex_positive(R, sg * self.vortex_speed(R), self.local_coriolis(fy), getattr(self, 'lambda'),
                                   self.H0, self.g, name='isolatedvortices vortex %d' % (k + 1))
 
     def centre_fractions(self):
@@ -505,7 +570,7 @@ class IsolatedVortices(ThermalShallowWaterIC):
         f = self.coriolis(xs, fr)
         for sg, (fx, fy) in zip(list(self.signs)[:self.n_vortices], self.centre_fractions()):
             c = self.point(fr, fx, fy)
-            V0 = sg * self.Ro * self.f0 * R
+            V0 = sg * self.vortex_speed(R)
             # gradient-wind balance with the f at the centre (f0 without beta)
             f_c = self.local_coriolis(fy)
             d = (periodic_offset(xs[0], c[0], self.Lx, fr.periodic[0]),
@@ -576,6 +641,11 @@ class Galewsky(ThermalShallowWaterIC):
     α = 1/3, β = 1/15. The gravity-wave speed is about 313 m/s, so the time step must be about four
     times shorter than the double vortex's at the same cell size.
 
+    Nondimensional form: the flow length of ``Bu`` and ``Ro`` is ``jet_width`` and the velocity scale is ``u0``, so a
+    jet's depth drop is ``2 Ro/Bu``. ``Bu``, ``Ro`` and ``Fr`` replace ``H0``, ``f0`` and ``u0``; ``Ly``, ``jet_width`` and the
+    bump widths are fractions of ``Lx``, and ``perturbation_height`` is a fraction of ``H0``. The defaults are
+    Galewsky's values.
+
     Keys (``initial-conditions``; lengths in metres):
 
     =========================  ===============  ===========================================
@@ -598,6 +668,25 @@ class Galewsky(ThermalShallowWaterIC):
                 'f0': 2. * _OMEGA * math.sin(math.pi / 4.), 'u0': 80., 'jet_width': 657.0e3, 'c': 0.05,
                 'perturbation_height': 120., 'perturbation_buoyancy': 0.0, 'perturbation_x': 0.5,
                 'perturbation_width_x': 1502.0e3, 'perturbation_width_y': 425.0e3}
+
+    MODEL_UNIT_DEFAULTS = {'Ly': 0.5, 'jet_width': DEFAULTS['jet_width'] / DEFAULTS['Lx'], 'c': 0.05,
+                           'perturbation_height': DEFAULTS['perturbation_height'] / DEFAULTS['H0'],
+                           'perturbation_buoyancy': 0.0, 'perturbation_x': 0.5,
+                           'perturbation_width_x': DEFAULTS['perturbation_width_x'] / DEFAULTS['Lx'],
+                           'perturbation_width_y': DEFAULTS['perturbation_width_y'] / DEFAULTS['Lx']}
+    #: Bu = g H0/(f0 Lj)² and Ro = u0/(f0 Lj) of the dimensional defaults
+    FLOW_DEFAULTS = {'Bu': ThermalShallowWaterIC.g * DEFAULTS['H0'] / (DEFAULTS['f0'] * DEFAULTS['jet_width']) ** 2,
+                     'Ro': DEFAULTS['u0'] / (DEFAULTS['f0'] * DEFAULTS['jet_width'])}
+
+    def flow_length(self):
+        """The Bickley width of the jet."""
+        return self.jet_width
+
+    def set_flow(self, params):
+        """The jet maximum ``u0`` is ``Fr``; the balanced depth falls to about ``1 - Ro/Bu`` beside the jet."""
+        ThermalShallowWaterIC.set_flow(self, params)
+        self.u0 = self.flow.Fr
+        check_positive_depth(self.flow, 1. - self.f0 * self.u0 * self.jet_width, self.case_name())
 
     def set_domain(self):
         """Default ``Ly`` to ``Lx/2``, then set the domain as the base class does."""
@@ -717,24 +806,45 @@ class GravityWave(ThermalShallowWaterIC):
     equatorial adjustment problem (a pulse on the equator of a channel). The plane wave is not a
     solution on a β-plane, so ``mode: plane-wave`` rejects ``beta``.
 
+    Nondimensional form: ``Bu`` replaces ``f0`` (``.inf`` for no rotation), with the flow length ``width`` for the pulse
+    (default 31.1) and ``1/|k|`` for the plane wave (default 3.07). The case starts from rest or from a small wave, so
+    it takes no ``Ro`` or ``Fr``; its strength is the amplitude.
+
     Args:
         params: the full cfg dict.
     """
     DEFAULTS = {'mode': 'pulse', 'height_amplitude': 0.1, 'buoyancy_amplitude': 0.0, 'width': 0.05,
                 'aspect': 1.0, 'wave_numbers': [1, 0], 'amplitude': 1.0e-3, 'f0': 6.147e-5}
+    MODEL_UNIT_DEFAULTS = {key: value for key, value in DEFAULTS.items() if key != 'f0'}
+
+    @property
+    def FLOW_DEFAULTS(self):
+        """The default ``Bu``: today's ``f0`` with the default pulse width or wave numbers."""
+        return {'Bu': 3.07 if self.mode == 'plane-wave' else 31.1}
+
+    def flow_length(self):
+        """The pulse width, or ``1/|k|`` of the plane wave."""
+        self.check_mode()
+        if self.mode == 'pulse':
+            return self.width
+        return 1. / (2. * math.pi * math.hypot(self.wave_numbers[0], self.wave_numbers[1] * self.Lx / self.Ly))
+
+    def check_mode(self):
+        """Check the mode and the wave numbers."""
+        _check_choice('mode', self.mode, ('pulse', 'plane-wave'))
+        n = list(self.wave_numbers)
+        if len(n) != 2 or not all(isinstance(k, int) for k in n) or n == [0, 0]:
+            raise ValueError('initial-conditions.wave_numbers must be two integers, not both 0, got %r'
+                             % (self.wave_numbers,))
 
     def validate(self):
         """Check the mode, the pulse sizes and the wave numbers."""
-        _check_choice('mode', self.mode, ('pulse', 'plane-wave'))
+        self.check_mode()
         _check_positive(self, 'width', 'aspect')
         _check_buoyancy_amplitude('buoyancy_amplitude', self.buoyancy_amplitude)
         if self.mode == 'plane-wave' and self.has_beta():
             raise ValueError('gravitywave: mode plane-wave is an exact solution only on an f-plane; '
                              'it does not support initial-conditions.beta')
-        n = list(self.wave_numbers)
-        if len(n) != 2 or not all(isinstance(k, int) for k in n) or n == [0, 0]:
-            raise ValueError('initial-conditions.wave_numbers must be two integers, not both 0, got %r'
-                             % (self.wave_numbers,))
 
     def get_value(self, mesh, t):
         """Return the initial fields at time ``t`` (see the class docstring).
@@ -787,6 +897,9 @@ class GeostrophicTurbulence(ThermalShallowWaterIC):
     ``thermogeostrophic_velocity(h, s)``, exactly balanced. Needs a doubly periodic mesh, so it does
     not support ``beta`` (a β-plane needs walls in ``y``, and a basis that satisfies them).
 
+    Nondimensional form: the flow length of ``Bu`` and ``Ro`` is ``1/(2π k0)``, the inverse of the peak wavenumber, and
+    the velocity scale is the RMS speed, so ``Ro`` or ``Fr`` replaces ``U_rms`` (defaults ``Bu`` 27.7, ``Ro`` 0.307).
+
     Keys (``initial-conditions``):
 
     ============================  =========  ======================================
@@ -804,6 +917,20 @@ class GeostrophicTurbulence(ThermalShallowWaterIC):
     """
     DEFAULTS = {'seed': 0, 'U_rms': 5.0, 'k_min': 2, 'k0': 3, 'k_max': 6, 'max_modes': 64,
                 'buoyancy': 'balanced', 'c': 0.05, 'buoyancy_amplitude': 0.02}
+    MODEL_UNIT_DEFAULTS = {key: value for key, value in DEFAULTS.items() if key != 'U_rms'}
+    FLOW_DEFAULTS = {'Bu': 27.7, 'Ro': 0.307}
+
+    def flow_length(self):
+        """The inverse of the peak wavenumber, ``1/(2π k0)``."""
+        if not (isinstance(self.k0, int) and self.k0 > 0):
+            raise ValueError('initial-conditions.k0 must be a positive integer, got %r' % (self.k0,))
+        return 1. / (2. * math.pi * self.k0)
+
+    def set_flow(self, params):
+        """The RMS geostrophic speed ``U_rms`` is ``Fr``."""
+        ThermalShallowWaterIC.set_flow(self, params)
+        require_rotation(self.flow, self.case_name())
+        self.U_rms = self.flow.Fr
 
     def validate(self):
         """Check the integer settings, the buoyancy mode, and that the shell has modes."""
@@ -841,6 +968,20 @@ class GeostrophicTurbulence(ThermalShallowWaterIC):
             keep = np.sort(rng.choice(len(shell), size=self.max_modes, replace=False))
             shell = [shell[k] for k in keep]
         return shell, rng
+
+    def check_depth(self, amplitudes, modes, phases, n=64):
+        """Raise if the depth ``1 + Σ a_n cos(...)`` is not positive on an n x n sample of the domain (model units).
+
+        Args:
+            amplitudes: ``a_n``.
+            modes: integer wave vectors.
+            phases: phases.
+            n: sample points per direction.
+        """
+        X, Y = np.meshgrid(np.arange(n) / n, np.arange(n) / n)
+        depth = 1. + sum(a * np.cos(2. * math.pi * (nx * X + ny * Y) + p)
+                         for a, (nx, ny), p in zip(amplitudes, modes, phases))
+        check_positive_depth(self.flow, float(depth.min()), self.case_name())
 
     def field(self, xs, frame, modes, weights, phases):
         """Return ``Σ w_n cos(2π(n_x (x - x0)/Lx + n_y (y - y0)/Ly) + φ_n)``, summed pairwise.
@@ -884,6 +1025,8 @@ class GeostrophicTurbulence(ThermalShallowWaterIC):
         shape = np.exp(-0.5 * (nnorm - self.k0) ** 2) / knorm
         rms_unit = (self.g / self.f0) * math.sqrt(0.5 * float(np.sum((shape * knorm) ** 2)))
         scale = self.U_rms / rms_unit
+        if self.nondimensional and is_number(scale):
+            self.check_depth(scale * shape, modes, phases)
         h = self.H0 + scale * self.field(xs, fr, modes, [float(a) for a in shape], phases)
         if self.buoyancy == 'uniform':
             s = self.g
@@ -916,6 +1059,8 @@ class VortexOverTopography(ThermalShallowWaterIC):
     and ``balance: geostrophic`` uses the variable ``f`` (exact geostrophic balance). With essential
     walls the normal wind is tapered to zero on them (``taper_at_walls``).
 
+    Nondimensional form: as ``isolatedvortices``, with the flow length ``radius`` (default ``Bu`` 31.1).
+
     Keys (``initial-conditions``; positions, offsets and sizes as fractions of the domain):
 
     ====================================  =============  =====================================
@@ -935,6 +1080,11 @@ class VortexOverTopography(ThermalShallowWaterIC):
     DEFAULTS = {'topography': 'seamount', 'topography_height': 0.1, 'topography_width': 0.05,
                 'topography_x': 0.5, 'topography_y': 0.5, 'ox': 0.1, 'oy': 0.0, 'Ro': 0.3, 'radius': 0.05,
                 'lambda': 1.0, 'sign': 1, 'balance': 'gradient-wind'}
+    FLOW_DEFAULTS = {'Bu': 31.1, 'Ro': 0.3}
+
+    def flow_length(self):
+        """The vortex radius."""
+        return self.radius
 
     def validate(self):
         """Check the choices, sizes, the square domain of a ridge, and the vortex's positivity."""
@@ -949,7 +1099,9 @@ class VortexOverTopography(ThermalShallowWaterIC):
             raise ValueError('initial-conditions.topography_height must be in [0, 1) (B0/H0), got %r'
                              % (self.topography_height,))
         R = self.radius * self.Lx
-        check_vortex_positive(R, self.sign * self.Ro * self.f0 * R,
+        if self.nondimensional and self.balance == 'geostrophic':
+            require_rotation(self.flow, self.case_name())
+        check_vortex_positive(R, self.sign * self.vortex_speed(R),
                               self.local_coriolis(self.topography_y + self.oy), getattr(self, 'lambda'),
                               self.H0 * (1. - self.topography_height) if is_number(self.topography_height)
                               else self.H0, self.g, name='vortexovertopography')
@@ -1005,7 +1157,7 @@ class VortexOverTopography(ThermalShallowWaterIC):
         lam = getattr(self, 'lambda')
         B, B_mean = self.topography_field(xs, fr)
         R = self.radius * self.Lx
-        V0 = self.sign * self.Ro * self.f0 * R
+        V0 = self.sign * self.vortex_speed(R)
         f = self.coriolis(xs, fr)
         f_c = self.local_coriolis(self.topography_y + self.oy)  # f at the vortex centre
         vc = self.point(fr, self.topography_x + self.ox, self.topography_y + self.oy)

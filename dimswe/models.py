@@ -35,7 +35,7 @@ from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
 from .metriplectic_bcs import build_boundary_data
 from .assembly import zero_bc_rows
-from .dg_forms import UpwindSwitch
+from .dg_forms import shallow_water_upwind_switch
 
 from firedrake import Constant, inner, assemble
 
@@ -747,11 +747,11 @@ class MetriplecticModel(AdvDensModel):
         if has_dynamics_statistics:
             if parameters['model']['poisson_bracket'] == 'cf':
                 self.statistics = AdvDensStatistics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
-                                                       boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
+                                                       boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters))
                 self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             elif parameters['model']['poisson_bracket'] == 'lp':
                 self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
-                                                       boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
+                                                       boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters))
                 self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             # the entropy production of the metric brackets (plan section 3.3)
             self.statistics.set_dissipative_terms(metric_brackets)
