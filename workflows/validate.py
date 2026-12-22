@@ -39,6 +39,7 @@ from workflows.common import (
     summarize_series,
     timestamp_utc,
     to_builtin,
+    with_time_step_taken,
     write_csv,
 )
 
@@ -294,7 +295,8 @@ def run_case(job_dir: Path, result: dict[str, Any], plan: dict[str, Any], args: 
 
     comm = MPI.COMM_WORLD
     out_dir = plan["out_dir"]
-    truth_parameters = load_yaml(plan["truth_dir"] / "run.cfg")
+    # the truth's own time step, also for a cfl run: outputs are compared at equal times
+    truth_parameters = with_time_step_taken(load_yaml(plan["truth_dir"] / "run.cfg"), plan["truth_dir"] / "sim.h5")
     parameters = case_parameters(result, plan["case"], truth_parameters)
     if args.num_steps is not None:
         parameters["timestepping"]["num_steps"] = args.num_steps

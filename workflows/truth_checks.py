@@ -108,6 +108,25 @@ def check_state_variables(truth_parameters: dict[str, Any], model_parameters: di
         )
 
 
+def check_time_step(model_parameters: dict[str, Any], context: str) -> None:
+    """Raise if the trained model would compute its own time step.
+
+    The optimizer steps with ``timestepping.dt``, from one saved truth output to the next. Truth cfgs come with
+    the step their run took, as ``dt_type: direct`` (``common.with_time_step_taken``), so only model_changes or
+    overrides can ask for ``dt_type: cfl``.
+
+    Args:
+        model_parameters: the cfg of the trained model.
+        context: what is being set up, for the error message.
+
+    Raises:
+        ValueError: ``timestepping.dt_type`` is ``cfl``.
+    """
+    if (model_parameters.get("timestepping") or {}).get("dt_type") == "cfl":
+        raise ValueError(f"{context}: timestepping.dt_type: cfl cannot be set in model_changes or overrides. An "
+                         "optimization takes the truth run's time step, so that its states are at the times of the outputs")
+
+
 def flatten_parameters(parameters: dict[str, Any], prefix: str = "") -> dict[str, Any]:
     """Return a nested cfg as {dotted path: value}; an empty mapping is a value of its own."""
     flat: dict[str, Any] = {}
