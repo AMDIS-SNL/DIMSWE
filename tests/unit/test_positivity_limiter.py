@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from firedrake import (ExtrudedMesh, Function, FunctionSpace, TestFunction, TrialFunction, UnitCubedSphereMesh,
+from firedrake import (ExtrudedMesh, Function, FunctionSpace, TestFunction, TrialFunction, CubedSphereMesh,
                        UnitSquareMesh, assemble, dx, solve)
 
 from dimswe.bernstein import ufl_attribute
@@ -35,7 +35,7 @@ MESHES = {
     'triangle': (lambda: UnitSquareMesh(4, 4), 'DG', 2),
     'bilinear-quadrilateral': (_bilinear_square, 'DQ', 2),
     'prism': (lambda: ExtrudedMesh(UnitSquareMesh(2, 2), 2), 'DG', 1),
-    'cubed-sphere': (lambda: UnitCubedSphereMesh(refinement_level=1, degree=2), 'DQ', 1),
+    'cubed-sphere': (lambda: CubedSphereMesh(1.0, refinement_level=1, degree=2), 'DQ', 1),
 }
 
 

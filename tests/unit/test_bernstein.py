@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from firedrake import (ExtrudedMesh, Function, FunctionSpace, TestFunction, TrialFunction, UnitCubeMesh,
-                       UnitCubedSphereMesh, UnitIntervalMesh, UnitSquareMesh, assemble, dx, pi, sin, solve)
+                       CubedSphereMesh, UnitIntervalMesh, UnitSquareMesh, assemble, dx, pi, sin, solve)
 import ufl
 
 from dimswe.bernstein import BernsteinCoefficients, ufl_attribute
@@ -38,7 +38,7 @@ MESHES = {
     'tetrahedron': lambda: UnitCubeMesh(2, 2, 2),
     'quadrilateral': lambda: UnitSquareMesh(3, 3, quadrilateral=True),
     'bilinear-quadrilateral': _bilinear_square,
-    'cubed-sphere': lambda: UnitCubedSphereMesh(refinement_level=1, degree=2),
+    'cubed-sphere': lambda: CubedSphereMesh(1.0, refinement_level=1, degree=2),
     'hexahedron': lambda: ExtrudedMesh(UnitSquareMesh(2, 2, quadrilateral=True), 2),
     'prism': lambda: ExtrudedMesh(UnitSquareMesh(2, 2), 2),
     'extruded-2d': lambda: ExtrudedMesh(UnitIntervalMesh(3), 2),

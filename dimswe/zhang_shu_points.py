@@ -300,7 +300,8 @@ def zhang_shu_point_set(factors, degree, facet_spec, exact_degree_increase=0):
 
 def _cells_are_affine(mesh, tolerance=1e-12):
     """True if det J is constant on every cell (affine cells), checked once by assembly."""
-    from firedrake import Function, FunctionSpace, JacobianDeterminant, TestFunction, assemble, dx
+    from firedrake import Function, FunctionSpace, TestFunction, assemble, dx
+    from ufl import JacobianDeterminant
     V0 = FunctionSpace(mesh, 'DG', 0)
     J = abs(JacobianDeterminant(mesh))
     measure = dx(domain=mesh, degree=4)
