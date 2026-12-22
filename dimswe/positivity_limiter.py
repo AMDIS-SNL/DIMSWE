@@ -284,49 +284,56 @@ class LimiterConfig:
 # ---------------------------------------------------------------------------------------------
 
 class BernsteinBound:
-    """The whole-cell Bernstein bound of one density (one DG0-vector aux variable, plan section 2.1).
+    """The whole-cell Bernstein bound of one density (plan section 2.1).
+
+    The M Bernstein coefficients are M scalar DG0 aux variables <density>_bern<suffix><j>, each with a
+    diagonal equation whose right-hand side depends only on the state. (A single DG0 vector aux space of
+    dimension M is equivalent, but it fails to preallocate in the release Firedrake's mixed aux block.)
 
     Args:
         spaces: the DeRhamComplex.
-        degree: the density's polynomial degree (field_degree of its space).
+        degree: the density's polynomial degree (an int, or a tuple on extruded meshes).
         density: the density's name.
         config: the LimiterConfig.
-        suffix: appended to the aux name, so that several terms can own aux variables of one density
+        suffix: inserted into the aux names, so that several terms can own aux variables of one density
             (the transport and the positivitylimiter forcing term).
     """
-    # The stable scaling s = sum_j n_j is possible: the values are DG0 components, not integrals.
+    # The stable scaling s = sum_j n_j is possible: the values are DG0 fields, not integrals.
     scaled = True
 
     def __init__(self, spaces, degree, density, config, suffix=''):
+        from firedrake import FunctionSpace
         from .bernstein import BernsteinCoefficients
         self.density = density
         self.config = config
         self.coefficients = BernsteinCoefficients(spaces, degree)
         self.width = config.width_for(density)
         self.exponent = config.exponent_for_size(self.coefficients.ncoeff)
-        self.aux_name = density + '_bern' + suffix
+        self.names = [density + '_bern' + suffix + str(j) for j in range(self.coefficients.ncoeff)]
+        self.space = FunctionSpace(spaces.mesh, 'DG', 0)
 
     @property
     def aux_names(self):
-        """The names of the aux variables of this bound."""
-        return [self.aux_name]
+        """The names of the aux variables of this bound (one per Bernstein coefficient)."""
+        return list(self.names)
 
     @property
     def aux_spaces(self):
-        """The spaces of the aux variables, in aux_names order."""
-        return [self.coefficients.space]
+        """The spaces of the aux variables, in aux_names order (all DG0)."""
+        return [self.space] * len(self.names)
 
     def aux_expressions(self, q, hats, aux):
         """{aux name: [lhs, rhs]} of the aux equations; the right-hand sides depend only on the state q."""
-        return {self.aux_name: self.coefficients.coefficient_expressions(q, hats[self.aux_name], aux[self.aux_name])}
-
-    def mean(self, aux):
-        """The cell mean qbar (the model's discrete mean)."""
-        return self.coefficients.mean(aux[self.aux_name])
+        return {name: self.coefficients.component_expressions(q, hats[name], aux[name], j)
+                for j, name in enumerate(self.names)}
 
     def values(self, aux):
         """The bound values v_j: the Bernstein coefficients."""
-        return self.coefficients.values(aux[self.aux_name])
+        return [aux[name] for name in self.names]
+
+    def mean(self, aux):
+        """The cell mean qbar (the model's discrete mean)."""
+        return self.coefficients.mean_of(self.values(aux))
 
     def bound(self, aux):
         """N_K, the smooth upper bound of the largest negative part of the bound values."""

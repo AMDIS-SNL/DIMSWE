@@ -51,11 +51,21 @@ def _setup(name):
     spaces = SimpleNamespace(mesh=mesh, dx=dx(domain=mesh, degree=3 * degree + 2))
     elem_degree = ufl_attribute(space.ufl_element(), 'degree')
     bound = BernsteinBound(spaces, elem_degree, 'q', LimiterConfig(width=1e-8))
-    b = Function(bound.aux_spaces[0])
-    lhs, rhs = bound.aux_expressions(q, {bound.aux_name: TestFunction(b.function_space())},
-                                     {bound.aux_name: TrialFunction(b.function_space())})[bound.aux_name]
-    solve(lhs == rhs, b)
+    b = _solve_aux(bound, q)
     return mesh, space, q, bound, b, spaces
+
+
+def _solve_aux(bound, q):
+    """Solve every aux equation of a bound for the field q; returns {aux name: Function}."""
+    hats = {name: TestFunction(V) for name, V in zip(bound.aux_names, bound.aux_spaces)}
+    trials = {name: TrialFunction(V) for name, V in zip(bound.aux_names, bound.aux_spaces)}
+    equations = bound.aux_expressions(q, hats, trials)
+    aux = {}
+    for name, V in zip(bound.aux_names, bound.aux_spaces):
+        aux[name] = Function(V)
+        lhs, rhs = equations[name]
+        solve(lhs == rhs, aux[name])
+    return aux
 
 
 def _coefficients(bound, field):
@@ -70,8 +80,7 @@ def _coefficients(bound, field):
 @pytest.mark.parametrize('name', sorted(MESHES))
 def test_limiter_conserves_means_and_makes_cells_positive(name):
     """Means are unchanged; cells with a non-negative mean become non-negative on the whole cell."""
-    mesh, space, q, bound, b, spaces = _setup(name)
-    aux = {bound.aux_name: b}
+    mesh, space, q, bound, aux, spaces = _setup(name)
     limited = Function(space).interpolate(bound.limited(q, aux))
 
     V0 = FunctionSpace(mesh, 'DG', 0)
@@ -99,11 +108,11 @@ def test_limiter_conserves_means_and_makes_cells_positive(name):
 
 
 def test_aux_expressions_shape():
-    """One aux variable per density, named <density>_bern<suffix>, in a DG0 vector space of size M."""
+    """One scalar DG0 aux variable per Bernstein coefficient, named <density>_bern<suffix><j>."""
     mesh = UnitSquareMesh(2, 2)
     spaces = SimpleNamespace(mesh=mesh, dx=dx(domain=mesh))
     bound = BernsteinBound(spaces, 2, 'Qc', LimiterConfig(), suffix='_s')
-    assert bound.aux_names == ['Qc_bern_s']
+    assert bound.aux_names == ['Qc_bern_s' + str(j) for j in range(6)]
     assert bound.coefficients.ncoeff == 6 and bound.exponent == 19
 
 
@@ -129,14 +138,7 @@ def test_zhang_shu_bound_conserves_and_is_positive_on_the_point_set(name):
     spaces = SimpleNamespace(mesh=mesh, dx=dx(domain=mesh, degree=quadrature), quadrature_spec=('degree', quadrature))
     bound = make_bound(spaces, ufl_attribute(space.ufl_element(), 'degree'), 'q',
                        LimiterConfig(bound='zhang-shu', width=1e-8))
-    aux = {}
-    hats = {name_: TestFunction(V) for name_, V in zip(bound.aux_names, bound.aux_spaces)}
-    trials = {name_: TrialFunction(V) for name_, V in zip(bound.aux_names, bound.aux_spaces)}
-    equations = bound.aux_expressions(q, hats, trials)
-    for name_, V in zip(bound.aux_names, bound.aux_spaces):
-        aux[name_] = Function(V)
-        lhs, rhs = equations[name_]
-        solve(lhs == rhs, aux[name_])
+    aux = _solve_aux(bound, q)
     limited = Function(space).interpolate(bound.limited(q, aux))
 
     V0 = FunctionSpace(mesh, 'DG', 0)

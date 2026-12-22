@@ -157,6 +157,21 @@ class BernsteinCoefficients():
         rhs = inner(bhat, moments) / self.jacobian * self.dx
         return [lhs, rhs]
 
+    def component_expressions(self, a, bhat, b, j):
+        """Return [lhs, rhs] for the coefficient j alone, as a scalar DG0 unknown b (bhat its test function).
+
+        The same diagonal equation as row j of coefficient_expressions. The limiter keeps the M
+        coefficients as M scalar aux variables: a single vector-valued aux space fails to preallocate in
+        the release Firedrake's mixed aux block (PyOP2, block size > 1 in a one-block mixed space).
+        """
+        lhs = (1.0 / self.reference_volume) * inner(bhat, b) / self.jacobian * self.dx
+        rhs = inner(bhat, a * self.dual_functions[j]) / self.jacobian * self.dx
+        return [lhs, rhs]
+
+    def mean_of(self, values):
+        """Return the cell mean sum_j beta_j v_j from a list of the M coefficient values."""
+        return sum(self.mean_weights[j] * value for j, value in enumerate(values))
+
     def values(self, b):
         """Return the M coefficients of b as a list of UFL expressions."""
         return [b[k] for k in range(self.ncoeff)]

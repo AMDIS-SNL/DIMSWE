@@ -10,8 +10,8 @@ which exercises the forward, adjoint, tangent-linear and second-order adjoint st
 - the Hessian-vector product passes the Hessian Taylor test (rate 2).
 
 The model transports a slotted cylinder. The evaluation point adds noise with negative values, so
-that the limiter acts in some cells. The width is 0.05 (the field is of order 1), so the Taylor
-perturbations resolve the limiter's smoothness scale. Two time steppers: the LieSplit
+that the limiter acts in some cells. The width is 0.2 (the field is of order 1), so the Taylor
+perturbations resolve the limiter's smoothness scale and the first rates are already asymptotic. Two time steppers: the LieSplit
 [SSPRK33(model), Euler(positivitylimiter)] (both parts of the limiter), and SSPKG53 on the transport.
 """
 import numpy as np
@@ -30,7 +30,7 @@ def limited_parameters(bound, stepper):
     parameters = make_advection_parameters(2, [{'name': 'rho'}], ic='advection-translation', n=4, order=2,
                                            ics=CYLINDER)
     parameters['spatial-discretization']['positivity_limiter'] = {'densities': ['rho'], 'bound': bound,
-                                                                  'width': 0.05}
+                                                                  'width': 0.2}
     parameters['timestepping']['dt'] = 0.02
     if stepper == 'liesplit':
         parameters['model']['forcing_terms'] = ['positivitylimiter']

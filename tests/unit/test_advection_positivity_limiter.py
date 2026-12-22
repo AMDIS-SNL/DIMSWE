@@ -54,8 +54,9 @@ def test_limited_slotted_cylinder_stays_positive(bound, tmp_path):
     stats = run(limited_parameters(bound), tmp_path, 'limited')
     scale = np.max(stats['max_rho'])
     if bound == 'bernstein':
-        # Part 2 with the whole-cell bound: the state is non-negative on every cell
-        assert np.min(stats['rho_cellmin_min']) >= -1e-12 * scale
+        # Part 2 with the whole-cell bound: after every step the state is non-negative on every cell.
+        # Step 0 is the unlimited L2 projection of the discontinuous initial condition, which undershoots.
+        assert np.min(stats['rho_cellmin_min'][1:]) >= -1e-12 * scale
     assert np.min(stats['rho_cellmean_min']) >= -1e-12 * scale
     assert np.allclose(stats['total_rho'], stats['total_rho'][0], rtol=1e-11)
 
@@ -92,9 +93,11 @@ def test_positivity_limiter_entry_rules():
 def test_aux_variables_of_the_terms():
     """The transport owns the bound aux variable, the forcing term its own ('_s')."""
     model = get_model(limited_parameters(), EmptyLogger())
-    assert model.get_aux_var_list(terms=['model']) == ['rho_bern']
-    assert model.get_aux_var_list(terms=['positivitylimiter']) == ['rho_bern_s']
-    assert model.get_aux_var_list() == ['rho_bern', 'rho_bern_s']
+    transport = ['rho_bern' + str(j) for j in range(4)]       # DQ1: four Bernstein coefficients
+    state = ['rho_bern_s' + str(j) for j in range(4)]
+    assert model.get_aux_var_list(terms=['model']) == transport
+    assert model.get_aux_var_list(terms=['positivitylimiter']) == state
+    assert model.get_aux_var_list() == transport + state
     zhang_shu = get_model(limited_parameters('zhang-shu'), EmptyLogger())
     assert zhang_shu.get_aux_var_list(terms=['model']) == ['rho_mean', 'rho_npow']
 
