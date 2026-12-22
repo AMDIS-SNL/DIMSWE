@@ -28,7 +28,8 @@ from firedrake import Function, inner
 from ufl import as_ufl
 from ufl.classes import Zero
 
-from .dg_forms import BoundaryTrace, UpwindSwitch, cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace, upwind_trace
+from .dg_forms import (BoundaryTrace, cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace,
+                       shallow_water_upwind_switch, upwind_trace)
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
@@ -100,7 +101,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         # The upwind weight alpha_s s(v . n) of every upwinded trace: spatial-discretization.alpha_s
         # with the switch s of upwind_switch / upwind_width (default: a smooth tanh switch, so the
         # discrete operators are differentiable; 'sign' is the classical upwinding).
-        self.alpha_s = UpwindSwitch.from_parameters(parameters['spatial-discretization'])
+        self.alpha_s = shallow_water_upwind_switch(parameters)
         # The Coriolis parameter is a 2-form in 2D (a CG proxy, as the vorticity of CF lives in
         # CG); 1D and 3D models have no Coriolis term (TODO-diff-forms §1.5).
         self.has_coriolis = self.dim == 2

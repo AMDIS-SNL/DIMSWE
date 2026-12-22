@@ -35,6 +35,7 @@ from firedrake import dot, inner, max_value, min_value, sign, sqrt, tanh
 from ufl import as_ufl
 
 from .differential_forms import boundary_pairing, codifferential, exterior_derivative
+from .nondimensional import is_nondimensional
 
 
 def normal_component(w, n):
@@ -51,6 +52,9 @@ def normal_component(w, n):
 UPWIND_SWITCHES = ('tanh', 'algebraic', 'sign')
 DEFAULT_UPWIND_SWITCH = 'tanh'
 DEFAULT_UPWIND_WIDTH = 1e-2
+#: the default of the nondimensional shallow-water models, in units of the gravity-wave speed (dimswe.nondimensional);
+#: the double vortex's 1e-2 m/s is 1.2e-4
+NONDIMENSIONAL_UPWIND_WIDTH = 1e-4
 
 # The tanh switch's argument v . n / delta is clamped to [-TANH_CLAMP, TANH_CLAMP]. In double precision
 # tanh(x) is exactly +-1 for |x| > 19.1, so the switch is bit-identical. But UFL differentiates tanh as
@@ -89,12 +93,17 @@ class UpwindSwitch:
                 raise ValueError("spatial-discretization.upwind_width must be a positive number, got " + repr(width))
 
     @classmethod
-    def from_parameters(cls, disc):
-        """The switch of a spatial-discretization cfg section (alpha_s, upwind_switch, upwind_width)."""
+    def from_parameters(cls, disc, default_width=DEFAULT_UPWIND_WIDTH):
+        """The switch of a spatial-discretization cfg section (alpha_s, upwind_switch, upwind_width).
+
+        Args:
+            disc: the section.
+            default_width: the width when the section has none, in the model's velocity unit.
+        """
         kind = disc.get('upwind_switch', DEFAULT_UPWIND_SWITCH) or DEFAULT_UPWIND_SWITCH
-        width = disc.get('upwind_width', DEFAULT_UPWIND_WIDTH)
+        width = disc.get('upwind_width')
         if width is None:
-            width = DEFAULT_UPWIND_WIDTH
+            width = default_width
         return cls(disc['alpha_s'], kind, width)
 
     def switch(self, un):
@@ -112,6 +121,16 @@ class UpwindSwitch:
         if isinstance(self.alpha_s, (int, float)) and self.alpha_s == 0:
             return 0.0
         return self.alpha_s * self.switch(un)
+
+
+def shallow_water_upwind_switch(parameters):
+    """The UpwindSwitch of a shallow-water cfg, with the default width of its form (dimensional or not).
+
+    Args:
+        parameters: the full cfg dict.
+    """
+    default_width = NONDIMENSIONAL_UPWIND_WIDTH if is_nondimensional(parameters) else DEFAULT_UPWIND_WIDTH
+    return UpwindSwitch.from_parameters(parameters['spatial-discretization'], default_width)
 
 
 def upwind_alpha(alpha_s, un):

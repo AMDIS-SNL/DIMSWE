@@ -26,6 +26,8 @@ from .diagnostics import AdvDensDiagnostics_CF_H1, AdvDensDiagnostics_CF, AdvDen
 from .dynamics import AdvDensCF_H1_Dynamics, MetriplecticDynamics, complete_model_thermo_expressions
 from .initial_conditions import get_advdens_initcond
 from .meshes import get_mesh_and_spaces
+from .nondimensional import is_nondimensional
+from .output_units import read_physical_scales
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
 from .entropies import EmptyEntropy, MoistEntropy
 from .metric_brackets import THREEWAYMETRIC, ThreeWayMetricBracket, ThreeWayMetricPhysics
@@ -34,11 +36,13 @@ from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
 from .metriplectic_bcs import build_boundary_data
 from .assembly import zero_bc_rows
-from .dg_forms import UpwindSwitch
+from .dg_forms import shallow_water_upwind_switch
 
 from firedrake import Constant, inner, assemble
 
 LEARNED_HAMILTONIAN_SUFFIX = '-nn'
+#: model.type values of the thermal shallow-water models (the ones with a nondimensional form)
+SHALLOW_WATER_MODEL_TYPES = ('advdens-cf-h1', 'metriplectic')
 #: model.metric_bracket values
 METRIC_BRACKETS = ('none', THREEWAYMETRIC)
 #: forcing terms that carry their own phase change (the fast limit): not with threewaymetric
@@ -744,11 +748,11 @@ class MetriplecticModel(AdvDensModel):
         if has_dynamics_statistics:
             if parameters['model']['poisson_bracket'] == 'cf':
                 self.statistics = AdvDensStatistics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
-                                                       boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
+                                                       boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters))
                 self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             elif parameters['model']['poisson_bracket'] == 'lp':
                 self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
-                                                       boundary=self.boundary, alpha_s=UpwindSwitch.from_parameters(parameters['spatial-discretization']))
+                                                       boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters))
                 self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             # the entropy production of the metric brackets (plan section 3.3)
             self.statistics.set_dissipative_terms(metric_brackets)
@@ -774,7 +778,15 @@ def get_model(parameters, logger, has_dynamics_statistics=True, mesh=None):
     If mesh is given it is reused instead of building a new mesh (for example the mesh loaded from a
     truth checkpoint), which makes functions loaded from that checkpoint directly usable by the model.
     model.type 'elliptic' returns a time-invariant dimswe.elliptic.EllipticProblem (see run_model.py).
+
+    The transition key ``nondimensional: true`` (dimswe.nondimensional) is only accepted by the
+    shallow-water models (ValueError otherwise).
     """
+    # only the plots use the block, but a wrong one should not wait until the run is over
+    read_physical_scales(parameters)
+    if is_nondimensional(parameters) and parameters['model']['type'] not in SHALLOW_WATER_MODEL_TYPES:
+        raise ValueError("nondimensional: true applies to the shallow-water models (model.type "
+                         + ", ".join(SHALLOW_WATER_MODEL_TYPES) + "), not to " + repr(parameters['model']['type']))
     if parameters['model']['type'] == 'advdens-cf-h1':
         return AdvDensH1Model(parameters, logger, has_dynamics_statistics=has_dynamics_statistics, mesh=mesh)
     elif parameters['model']['type'] == 'metriplectic':

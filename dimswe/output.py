@@ -2,9 +2,14 @@
 
 This module provides the ``Output`` class, which writes simulation state to an HDF5
 checkpoint file (``.h5``, via Firedrake's ``CheckpointFile``) and to a VTK ``.pvd``
-file at each output step.  Statistics time-series are appended to the same HDF5 file.
+file at each output step.  Statistics time-series are appended to the same HDF5 file.  All values are
+in the units of the model; a nondimensional run also stores its flow numbers and time step
+(:func:`dimswe.output_units.write_run_metadata`).
 """
 from firedrake import CheckpointFile, split, VTKFile
+
+from .nondimensional import is_nondimensional
+from .output_units import write_run_metadata
 
 class Output():
     """Manages checkpoint and VTK output for a simulation run.
@@ -149,6 +154,8 @@ class Output():
             self.plotoutfile.write(*self.vtk_vars, time=t)
 
             h5file = chkpoint_file.h5pyfile
+            if output_step == 0 and is_nondimensional(self.parameters):
+                write_run_metadata(h5file, self.model.initcond.flow, self.parameters['timestepping']['dt'])
             for statistic_name in self.statistics_list:
                 if statistic_name in h5file:
                     del h5file[statistic_name]
