@@ -1,0 +1,360 @@
+"""Interior-penalty forms of metric brackets written as sums of squares (plans/thermoviscous-metric-plan.md, section 3).
+
+A metric bracket ``(F, G) = Σ_k ∫ w_k Z_k[F]·Z_k[G]`` is a list of ``Channel`` objects: a weight ``w_k >= 0`` and a
+force ``Z_k`` that is linear in the functional derivatives of its argument and contains first derivatives. On
+discontinuous spaces each force comes with a facet jump ``y_k``, and the discrete bracket is
+
+    (F, G)_h = Σ_k { ∫ w_k Z_k[F]·Z_k[G] dx
+                     − ∫ Σ_± ½ w_k^± ( y_k^±[F]·Z_k^±[G] + Z_k^±[F]·y_k^±[G] ) dS
+                     + C ∫ Σ_± w_k^±/(4 ĥ_±) y_k^±[F]·y_k^±[G] dS }.
+
+It is symmetric, consistent, and positive semidefinite for *any* weights and forces when ``C >= 1``, provided every
+facet quadrature point is also a cell quadrature point. The cell integral then contains, at each facet point, the share
+``ĥ_± |Z|² w dS`` with ``ĥ_± = w_0 |det J|/(d |det J_F|)`` (``w_0`` the end weight of the Gauss–Lobatto rule on the unit
+interval; ``d`` because a corner point serves ``d`` facets), and completing the square at that point bounds the cross
+terms. No inverse inequality is used, so the forces may be ratios and the weights exponentials or networks.
+
+``ThermoviscousForces`` gives the forces and jumps of viscosity, conduction and diffusion. All of them are projected
+against the energy: with ``R = F_th/H_th`` for the thermodynamic density, a force is (the operator on F) − R (the same
+operator on H), so ``Z_k[H] = y_k[H] = 0`` pointwise and the bracket conserves energy to round-off.
+
+The module needs UFL only; the Gauss–Lobatto measures come from ``bracket_measures`` (Firedrake).
+"""
+import dataclasses
+import typing
+
+import ufl
+from ufl.geometry import FacetJacobianDeterminant, JacobianDeterminant
+
+from .onsager import BULK_REACTIONS, CHANNELS, combine_forces
+from .thermodynamics import REACTIONS
+
+#: species letter of this module → name in dimswe.thermodynamics.REACTIONS
+_SPECIES_NAMES = {'v': 'Qv', 'c': 'Qc', 'r': 'Qr'}
+
+
+# ----------------------------------------------------------------------------------------- measures
+@dataclasses.dataclass(frozen=True)
+class BracketMeasures:
+    """The matching cell and facet measures of a dissipative form.
+
+    Attributes:
+        dx: cell measure whose rule contains every point of the rule of dS.
+        dS: interior-facet measure.
+        end_weight: ``w_0``, the weight of an end point of the one-dimensional rule on the unit interval.
+        dim: topological dimension of the cells.
+        mesh: the mesh (for the geometric factors).
+    """
+
+    dx: object
+    dS: object
+    end_weight: float
+    dim: int
+    mesh: object
+
+    def share(self, side):
+        """``ĥ_±``: the cell weight available per unit facet weight at a facet point, on one side."""
+        length = self.end_weight / self.dim * abs(JacobianDeterminant(self.mesh)(side))
+        # the facets of an interval are points, with facet Jacobian 1
+        return length if self.dim == 1 else length / abs(FacetJacobianDeterminant(self.mesh)(side))
+
+
+def bracket_measures(mesh, degree):
+    """Gauss–Lobatto measures with ``degree + 1`` points per direction, on intervals and quadrilaterals.
+
+    ``degree = order`` is the rule the spaces use with ``lump_mass``, and the smallest that keeps the convergence order
+    (plan section 4).
+
+    Args:
+        mesh: a Firedrake mesh of intervals or quadrilaterals.
+        degree: polynomial degree, at least 1.
+
+    Raises:
+        ValueError: another cell type, or degree < 1.
+    """
+    from firedrake import dS, dx
+    from .meshes import gauss_lobatto_legendre_cube_rule
+    cell = mesh.ufl_cell().cellname
+    cell = cell() if callable(cell) else cell  # a method in the Firedrake release, a property in UFL main
+    dims = {'interval': 1, 'quadrilateral': 2}
+    if cell not in dims:
+        raise ValueError('dissipative forms need interval or quadrilateral cells, got ' + str(cell))
+    degree = int(degree)
+    if degree < 1:
+        raise ValueError('the Gauss–Lobatto rule needs degree >= 1, got ' + repr(degree))
+    dim = dims[cell]
+    facet_measure = dS(degree=0) if dim == 1 else dS(scheme=gauss_lobatto_legendre_cube_rule(dim - 1, degree))
+    return BracketMeasures(dx(scheme=gauss_lobatto_legendre_cube_rule(dim, degree)), facet_measure,
+                           1.0 / (degree * (degree + 1)), dim, mesh)
+
+
+# --------------------------------------------------------------------------------- the generic form
+@dataclasses.dataclass(frozen=True)
+class Channel:
+    """One square ``w |Z|²`` of a metric bracket.
+
+    Attributes:
+        name: process the channel belongs to (statistics group the entropy production by it).
+        weight: non-negative scalar UFL expression, evaluated on each side at facets.
+        force: function of a FunctionalDerivatives, the cell force ``Z`` (None when it is identically zero).
+        jump: function of (FunctionalDerivatives, side), the facet jump ``y`` seen from a side (None: continuous).
+    """
+
+    name: str
+    weight: object
+    force: typing.Callable
+    jump: typing.Callable
+
+
+def _restrict(value, side):
+    """A cell expression on one side of a facet (plain numbers are the same on both)."""
+    return value(side) if isinstance(value, ufl.core.expr.Expr) else value
+
+
+def dissipative_form(channels, F, G, measures, penalty=1.0):
+    """The discrete bracket ``(F, G)_h`` (see the module docstring) as a UFL form.
+
+    Args:
+        channels: list of Channel.
+        F: FunctionalDerivatives of the first slot (test functions, for the equations of motion).
+        G: FunctionalDerivatives of the second slot (the entropy's).
+        measures: BracketMeasures.
+        penalty: ``C >= 1`` (smaller values lose the positivity; tests use them as controls).
+
+    Returns:
+        a UFL form, or 0 when every channel vanishes.
+    """
+    form = 0
+    for channel in channels:
+        force_F, force_G = channel.force(F), channel.force(G)
+        if force_F is not None and force_G is not None:
+            form = form + channel.weight * ufl.inner(force_F, force_G) * measures.dx
+        facet = 0
+        for side in ('+', '-'):
+            weight = _restrict(channel.weight, side)
+            jump_F, jump_G = channel.jump(F, side), channel.jump(G, side)
+            if jump_F is not None and force_G is not None:
+                facet = facet - 0.5 * weight * ufl.inner(jump_F, force_G(side))
+            if jump_G is not None and force_F is not None:
+                facet = facet - 0.5 * weight * ufl.inner(force_F(side), jump_G)
+            if jump_F is not None and jump_G is not None:
+                facet = facet + penalty * weight / (4.0 * measures.share(side)) * ufl.inner(jump_F, jump_G)
+        if not isinstance(facet, int):
+            form = form + facet * measures.dS
+    return form
+
+
+# ---------------------------------------------------------------------- viscosity, conduction, diffusion
+@dataclasses.dataclass(frozen=True)
+class FunctionalDerivatives:
+    """The functional derivatives of one slot of the bracket.
+
+    Attributes:
+        velocity: ``δF/δM`` with M the momentum density: the test function of ``m`` (LP), or that of ``v`` divided by
+            ``h`` (CF, H1). None when zero.
+        thermal: ``δF/δS`` or ``δF/δEta``. None when zero.
+        species: ``{'v': δF/δQ_v, 'c': ..., 'r': ...}``; missing entries are zero.
+        continuous: names among ``'velocity'``, ``'thermal'``, ``'v'``, ``'c'``, ``'r'`` that do not jump between cells.
+    """
+
+    velocity: object = None
+    thermal: object = None
+    species: dict = dataclasses.field(default_factory=dict)
+    continuous: frozenset = frozenset()
+
+
+def _rotate_transpose(vector):
+    """``J_⊥ᵀ (x, y) = (y, −x)``."""
+    return ufl.as_vector([vector[1], -vector[0]])
+
+
+def _symmetric_gradient(velocity):
+    """``sym ∇v`` (``∇v`` for the scalar velocity of a one-dimensional model)."""
+    return ufl.sym(ufl.grad(velocity)) if velocity.ufl_shape else ufl.grad(velocity)
+
+
+def _trace(strain):
+    """The trace of a strain (the only component in one dimension)."""
+    return ufl.tr(strain) if len(strain.ufl_shape) == 2 else strain[0]
+
+
+def _add(a, b):
+    """a + b where None is zero."""
+    return b if a is None else a if b is None else a + b
+
+
+class ThermoviscousForces:
+    """Energy-projected forces and jumps of the thermoviscous bracket (plan sections 2.1 and 3.1).
+
+    With ``R = F_th/H_th``:
+
+    - strain ``D[F] = sym∇F_M − R sym∇u``;  jump ``sym(([[F_M]] − {R}[[u]]) ⊗ n)``;
+    - heat ``X_θ[F] = H_th ∇R``;  jump ``H_th^± [[R]] n``;
+    - water ``X_α[F] = ∇F_α − R ∇H_α``;  jump ``([[F_α]] − {R}[[H_α]]) n``;
+    - reactions ``N_ρ[F] = Σ_α ν^ρ_α (F_α − R H_α)``;  no jump.
+
+    Args:
+        energy: FunctionalDerivatives of the energy (velocity ``u``, ``B_S`` or ``T``, ``L_α`` or ``μ_α``). These must
+            be the *discrete* derivatives, members of the test spaces, for energy to be exact.
+        normal: the facet normal.
+        uniform: species whose energy derivative is a constant in space (its gradient and jump are skipped).
+    """
+
+    def __init__(self, energy, normal, uniform=('c', 'r')):
+        """Store the energy derivatives."""
+        self.energy = energy
+        self.normal = normal
+        self.uniform = frozenset(uniform)
+
+    # --- cells
+    def ratio(self, F):
+        """``R = F_th/H_th`` (None when F has no thermal derivative)."""
+        return None if F.thermal is None else F.thermal / self.energy.thermal
+
+    def strain(self, F):
+        """``D[F]``."""
+        own = None if F.velocity is None else _symmetric_gradient(F.velocity)
+        ratio = self.ratio(F)
+        heating = None if ratio is None or self.energy.velocity is None else -ratio * _symmetric_gradient(self.energy.velocity)
+        return _add(own, heating)
+
+    def transport(self, F):
+        """``{channel: X_a[F]}`` for heat and the species."""
+        ratio = self.ratio(F)
+        forces = {'theta': None if ratio is None else self.energy.thermal * ufl.grad(ratio)}
+        for species in CHANNELS[1:]:
+            value = F.species.get(species)
+            force = None if value is None else ufl.grad(value)
+            if ratio is not None and species not in self.uniform and species in self.energy.species:
+                force = _add(force, -ratio * ufl.grad(self.energy.species[species]))
+            forces[species] = force
+        return forces
+
+    def reaction(self, F, reaction):
+        """``N_ρ[F]``."""
+        ratio, total = self.ratio(F), None
+        for species in BULK_REACTIONS[reaction]:
+            nu = REACTIONS[reaction][_SPECIES_NAMES[species]]
+            value = F.species.get(species)
+            if value is not None:
+                total = _add(total, nu * value)
+            if ratio is not None and species in self.energy.species:
+                total = _add(total, -nu * ratio * self.energy.species[species])
+        return total
+
+    # --- facets
+    def _projected_jump(self, value, energy_value, ratio):
+        """``[[F]] − {R}[[H]]`` (None when both parts are absent)."""
+        own = None if value is None else ufl.jump(value)
+        heating = None if ratio is None or energy_value is None else -ufl.avg(ratio) * ufl.jump(energy_value)
+        return _add(own, heating)
+
+    def strain_jump(self, F):
+        """``sym(([[F_M]] − {R}[[u]]) ⊗ n)``, the same seen from both sides."""
+        if 'velocity' in F.continuous:
+            return None
+        jump = self._projected_jump(F.velocity, self.energy.velocity, self.ratio(F))
+        if jump is None:
+            return None
+        normal = self.normal('+')
+        return ufl.sym(ufl.outer(jump, normal)) if jump.ufl_shape else jump * normal
+
+    def transport_jumps(self, F, side):
+        """``{channel: y_a^±[F]}`` for heat and the species."""
+        ratio, normal = self.ratio(F), self.normal('+')
+        heat = None
+        if ratio is not None and 'thermal' not in F.continuous:
+            heat = self.energy.thermal(side) * ufl.jump(ratio) * normal
+        jumps = {'theta': heat}
+        for species in CHANNELS[1:]:
+            energy_value = None if species in self.uniform else self.energy.species.get(species)
+            jump = None
+            if species not in F.continuous:
+                jump = self._projected_jump(F.species.get(species), energy_value, ratio)
+            jumps[species] = None if jump is None else jump * normal
+        return jumps
+
+    # --- channels
+    def viscous_channels(self, shear=None, bulk=None, coupling=None):
+        """The shear channel ``|D|²`` and the bulk channel ``(tr D + Σ_ρ a_ρ N_ρ)²``.
+
+        Args:
+            shear: weight ``2 ν h T`` (None: no shear viscosity).
+            bulk: weight ``λ h T`` (None: no bulk channel).
+            coupling: ``{reaction: a_ρ}`` (the limited couplings of dimswe.onsager; missing: 0).
+        """
+        channels = []
+        if shear is not None:
+            channels.append(Channel('shear', shear, self.strain, lambda F, side: self.strain_jump(F)))
+        if bulk is not None:
+            coupling = dict(coupling or {})
+
+            def force(F):
+                """``tr D[F] + Σ_ρ a_ρ N_ρ[F]``."""
+                strain = self.strain(F)
+                total = None if strain is None else _trace(strain)
+                for reaction, a in coupling.items():
+                    term = self.reaction(F, reaction)
+                    total = _add(total, None if term is None else a * term)
+                return total
+
+            def jump(F, side):
+                """The trace of the strain jump (the reactions have none)."""
+                strain = self.strain_jump(F)
+                return None if strain is None else _trace(strain)
+
+            channels.append(Channel('bulk', bulk, force, jump))
+        return channels
+
+    def transport_channels(self, diagonal, slopes=None, odd_slopes=None):
+        """The heat and water channels ``D_b |Σ_a (s_ab + s'_ab J_⊥ᵀ) X_a|²``.
+
+        Args:
+            diagonal: ``{channel: D_b}``, mobilities (dimswe.onsager.heat_mobility, vapour_mobility); missing or None:
+                the channel is not built.
+            slopes, odd_slopes: ``{name: value}`` as in dimswe.onsager.combine_forces.
+        """
+        slopes, odd_slopes = dict(slopes or {}), dict(odd_slopes or {})
+        channels = []
+        for channel in CHANNELS:
+            weight = diagonal.get(channel)
+            if weight is None:
+                continue
+
+            def force(F, channel=channel):
+                """The combined force of this channel."""
+                return combine_forces(self.transport(F), slopes, odd_slopes, _rotate_transpose)[channel]
+
+            def jump(F, side, channel=channel):
+                """The same combination of the jumps, with this side's slopes."""
+                return combine_forces(self.transport_jumps(F, side), {k: _restrict(v, side) for k, v in slopes.items()},
+                                      {k: _restrict(v, side) for k, v in odd_slopes.items()}, _rotate_transpose)[channel]
+
+            channels.append(Channel('heat' if channel == 'theta' else 'water', weight, force, jump))
+        return channels
+
+
+def neutral_diffusion_form(test, density, h, diffusivity, normal, measures, penalty=1.0):
+    """``−(test, ∇·(h D ∇(Q/h)))`` for a species without entropy (cloud, rain), as a symmetric interior-penalty form.
+
+    It is outside the metric bracket: with a constant latent energy and an entropy independent of the species, the flux
+    ``J = −h D ∇q`` changes neither energy nor entropy, and it conserves the species (plan section 2.4). The sign is
+    that of ``dissipative_form`` (positive for smoothing): the equation of motion is ``(test, ∂_t Q) = −form``.
+
+    Args:
+        test: test function of the density Q.
+        density: ``Q = h q``.
+        h: depth.
+        diffusivity: ``D >= 0``.
+        normal: facet normal.
+        measures: BracketMeasures.
+        penalty: as in dissipative_form.
+    """
+    ratio, weight, n = density / h, h * diffusivity, normal('+')
+    form = weight * ufl.inner(ufl.grad(ratio), ufl.grad(test)) * measures.dx
+    facet = 0
+    for side in ('+', '-'):
+        facet = facet - 0.5 * weight(side) * (ufl.jump(test) * ufl.dot(ufl.grad(ratio)(side), n)
+                                              + ufl.jump(ratio) * ufl.dot(ufl.grad(test)(side), n))
+        facet = facet + penalty * weight(side) / (4.0 * measures.share(side)) * ufl.jump(test) * ufl.jump(ratio)
+    return form + facet * measures.dS
