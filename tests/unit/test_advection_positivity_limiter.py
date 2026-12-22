@@ -21,7 +21,7 @@ from dimswe.models import get_model
 from tests.conftest import make_advection_parameters
 
 QUANTITIES = [{'name': 'rho'}]
-CYLINDER = {'width': 0.3, 'profiles': {'rho': 'slotted-cylinder'}}
+CYLINDER = {'width': 0.3, 'profiles': {'rho': 'slotted-cylinder'}, 'background': 0.0}  # densities default to background 1
 
 
 def limited_parameters(bound='bernstein', part2=True, method='SSPRK33', steps=20):
