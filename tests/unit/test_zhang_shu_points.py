@@ -13,8 +13,9 @@ The construction needs only numpy, scipy, FIAT and FInAT:
 import numpy as np
 import pytest
 
-from dimswe.bernstein_basis import ReferenceBernsteinBasis
-from dimswe.zhang_shu_points import ZhangShuPointSet, is_permutation_symmetric, simplex_rule
+from dimswe.bernstein_basis import ReferenceBernsteinBasis, factor_degrees
+from dimswe.zhang_shu_points import (SUM_RANGE, ZhangShuPointSet, is_permutation_symmetric, largest_sum_exponent,
+                                    simplex_rule)
 
 pytest.importorskip('FIAT')
 pytest.importorskip('scipy')
@@ -65,3 +66,22 @@ def test_triangle_facet_rules_are_symmetric(degree):
     """FInAT's default triangle rules (the facets of tetrahedra) are invariant under vertex permutations."""
     points, weights = simplex_rule(2, ('degree', degree))
     assert is_permutation_symmetric(points, weights)
+
+
+@pytest.mark.parametrize('width', [1e-10, 1e-8, 1e-6, 1e-3, 0.2])
+def test_the_point_sum_and_its_square_stay_in_range(width):
+    """exponent: auto keeps (n_d / s)^p between 10^-145 and 10^145 for n_d from d / 50 to 25."""
+    p, scale = largest_sum_exponent(width), np.sqrt(width / 2)
+    assert (width / 50 / scale)**p >= 10.0**(-SUM_RANGE) * (1 - 1e-9)
+    assert (25.0 / scale)**p <= 10.0**SUM_RANGE * (1 + 1e-9)
+    assert (width / 50 / scale)**(p + 1) < 10.0**(-SUM_RANGE)
+
+
+def test_factor_degrees():
+    """One degree per simplex factor: a (horizontal, vertical) degree is expanded over the horizontal factors."""
+    import ufl
+    quadrilateral, triangle, interval = (ufl.Cell(name) for name in ('quadrilateral', 'triangle', 'interval'))
+    assert factor_degrees(quadrilateral, 2) == (2, 2)
+    assert factor_degrees(ufl.TensorProductCell(quadrilateral, interval), (2, 1)) == (2, 2, 1)
+    assert factor_degrees(ufl.TensorProductCell(triangle, interval), (2, 1)) == (2, 1)
+    assert factor_degrees(triangle, 3) == (3,)

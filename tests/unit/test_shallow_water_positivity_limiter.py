@@ -299,13 +299,18 @@ def derivative_parameters(case):
     """Cases whose derivatives pass through every kind of limited density.
 
     cf, lp: the dry model, so that exactly the active densities h and S are limited (Lambda in the transport and the
-    diamond terms). h1: the DG tracer of dg1limiter and the positivitylimiter step.
+    diamond terms). h1: the DG tracer of dg1limiter and the positivitylimiter step. Every Runge-Kutta method has two
+    stages: each stage has its own derivative forms, and with six the kernels took over an hour to compile.
     """
     if case == 'h1':
-        return h1_parameters({'densities': ['T1'], 'width': 0.05})
+        parameters = h1_parameters({'densities': ['T1'], 'width': 0.05})
+        timestepping = parameters['timestepping']
+        timestepping['timestepper_list'] = ['Euler' if name == 'Euler' else 'SSPRK22'
+                                            for name in timestepping['timestepper_list']]
+        return parameters
     parameters = nondimensional('tests/mtswe-' + case + '.cfg', {'densities': 'auto', 'width': 0.2})
     parameters['model']['hamiltonian'] = 'tswe'
-    parameters['timestepping']['method'] = 'SSPKG64'
+    parameters['timestepping']['method'] = 'SSPRK22'
     return parameters
 
 

@@ -294,6 +294,11 @@ class LimiterDiagnostics:
 
     def compute(self):
         """Update the bound aux variables and the scaling factors from the current state."""
+        # start from zero: the solver adds a correction to the old values, and the point sum of bound: zhang-shu
+        # changes by many orders of magnitude, so the round-off of the old value could make the new one negative
+        for aux in self.aux.values():
+            for function in aux.values():
+                function.assign(0.0)
         for solver in self.solvers:
             solver.solve()
         for name, bound in self.bounds.items():
@@ -328,7 +333,8 @@ class LimiterDiagnostics:
             minimum = np.asarray(positivity.fields[name + '_cellmin'].dat.data_ro)
             # Lambda maps every Bernstein coefficient b to mean + theta (b - mean), so also the smallest one
             limited = mean + theta * (minimum - mean)
-            active = limited - minimum > self.config.width_for(name)
+            # written so that a NaN counts as active and shows in the statistics
+            active = ~(limited - minimum <= self.config.width_for(name))
             cells = comm.allreduce(int(theta.size), op=MPI.SUM)
             values[name + '_limited_fraction'] = comm.allreduce(int(np.count_nonzero(active)), op=MPI.SUM) / max(cells, 1)
             values[name + '_theta_min'] = comm.allreduce(float(np.min(theta[active])) if active.any() else 1.0, op=MPI.MIN)

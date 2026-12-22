@@ -73,6 +73,10 @@ facet quadrature point of the model, with weights $\omega \ge 0$ that decompose 
 - $\Lambda(q) \ge 0$ holds at the points only, but smooth solutions are not limited for $k \ge 2$. The Bernstein
   coefficients lie below the true minimum by $O(h^2)$ near a smooth zero.
 - `extra_points: [volume]` adds the model's cell quadrature points to the set.
+- The sum over the points is one auxiliary variable, with the fixed scale $s = \sqrt{\delta/2}$ instead of the scale
+  above. The adjoints need it and its square in floating-point range, so `exponent: auto` is at most
+  $145 / \log_{10}(50 s/\delta)$ (31 at the default width) and the sum has the floor $10^{-145}$. With several hundred
+  points $N_K$ then overestimates by about 20% instead of 10%, and $N_K$ is at least about $\delta/50$.
 
 (pl-cfl)=
 ## Positivity of the cell means

@@ -100,11 +100,11 @@ MESHES = {
 def spaces_for(name, degree):
     """A stand-in for the DeRhamComplex on one of MESHES, and the density space."""
     mesh = MESHES[name]()
-    # DG on simplices and extruded cells, DQ on quadrilaterals
+    # DG on simplices and extruded cells (the annulus is an extruded circle), DQ on quadrilaterals
     cellname = mesh.ufl_cell().cellname
     family = 'DQ' if (cellname() if callable(cellname) else cellname) == 'quadrilateral' else 'DG'
     q = 3 * (degree + 1)
-    extruded = name in ('prism', 'hexahedron')
+    extruded = name in ('annulus', 'prism', 'hexahedron')
     facets = dS_h(degree=q, domain=mesh) + dS_v(degree=q, domain=mesh) if extruded else dS(degree=q, domain=mesh)
     exterior = (ds_v(degree=q, domain=mesh) + ds_t(degree=q, domain=mesh) + ds_b(degree=q, domain=mesh) if extruded
                 else ds(degree=q, domain=mesh))

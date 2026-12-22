@@ -38,7 +38,7 @@ from math import ceil, factorial
 import numpy as np
 
 from .bernstein_basis import ReferenceBernsteinBasis
-from .positivity_limiter import FLOOR_FACTOR, limited_value, scaling_factor, smooth_negative_part
+from .positivity_limiter import MAX_EXPONENT, limited_value, scaling_factor, smooth_negative_part
 
 # A weight below this (relative to the largest) counts as zero in the LP solution.
 WEIGHT_TOLERANCE = 1e-12
@@ -334,6 +334,23 @@ def _finat_rule(group, cell):
     return result
 
 
+#: The power sum of ZhangShuBound stays between 10^-SUM_RANGE and 10^SUM_RANGE, so that its square is representable.
+SUM_RANGE = 145
+#: Smallest value of the smooth negative part that the sum resolves, as a fraction of the width.
+RESOLVED_FRACTION = 1.0 / 50.0
+
+
+def largest_sum_exponent(width):
+    """The largest exponent p for which (d / 50 / s)^p >= 10^-SUM_RANGE, with s = sqrt(d / 2).
+
+    31 at the default width 1e-6. Since s^2 = d / 2, the same p allows values up to 25: (25 / s)^p <= 10^SUM_RANGE.
+    """
+    scale = np.sqrt(width / 2.0)
+    ratio = np.log10(scale / (RESOLVED_FRACTION * width))
+    # a wide smoothing (d > 1250) needs no limit
+    return max(1, int(SUM_RANGE / ratio)) if ratio > 0 else MAX_EXPONENT
+
+
 class ZhangShuBound:
     """The Zhang-Shu point-set bound of one density (two DG0 aux variables, plan section 2.6).
 
@@ -341,11 +358,18 @@ class ZhangShuBound:
         <density>_mean<suffix>: the cell mean, the DG0 projection with the model's measure.
         <density>_npow<suffix>: sum over the point set of n_d(q(x))^p (unit weights, via 1/abs(det J)).
 
-    The sum is of (n_d / s)^p with the fixed scale s = sqrt(d / 2), and N_K = s (npow + (eta / s)^p)^(1/p).
-    For densities of order 1 (the nondimensional models) this keeps both ends in range: n_d(0) / s =
-    sqrt(d / 2) cannot underflow while p log10(sqrt(2 / d)) < 300 (p < 95 at the default width, checked
-    by the constructor), and values of order 1 cannot overflow. extra_points: ['volume'] adds the model's
-    cell quadrature points to the sum, so that Lambda(q) >= 0 also where volume terms evaluate q.
+    The sum is of (n_d / s)^p with the fixed scale s = sqrt(d / 2), and N_K = s (npow + 10^-SUM_RANGE)^(1/p).
+    The adjoint and second-order adjoint evaluate the derivatives of the root and of the powers separately, so
+    the sum and its square must stay in the floating-point range:
+
+    - small end: in cells with positive data of order 1 the powers underflow to 0, where the root has no
+      derivative. The floor keeps it finite. It corresponds to n_d = f = s 10^(-SUM_RANGE / p), so N_K >= f.
+    - large end: undershoots of size x give (x / s)^p.
+
+    exponent: auto is therefore at most largest_sum_exponent(d), which gives f <= d / 50 and allows undershoots up
+    to 25 model units. An explicit exponent is used as it is: a larger one raises f and lowers the allowed
+    undershoot. extra_points: ['volume'] adds the model's cell quadrature points to the sum, so that Lambda(q) >= 0
+    also where volume terms evaluate q.
     """
     # The sum is aggregated inside an integral, so the stable scaling is not available: s = 1.
     scaled = False
@@ -354,7 +378,7 @@ class ZhangShuBound:
         import warnings
         from firedrake import FunctionSpace
         import ufl
-        from .bernstein_basis import cell_simplex_factors
+        from .bernstein_basis import cell_simplex_factors, factor_degrees
 
         if config.kind != 'smooth':
             raise ValueError("spatial-discretization.positivity_limiter.kind: exact needs bound: bernstein")
@@ -373,7 +397,7 @@ class ZhangShuBound:
                           'error; bound: bernstein is rigorous on every geometry')
         tensor = any(f == 1 for f in factors) and len(factors) > 1
         increase = 0 if (not tensor or _cells_are_affine(self.mesh)) else 1
-        degree_key = tuple(degree) if isinstance(degree, (tuple, list)) else degree
+        degree_key = factor_degrees(self.mesh.ufl_cell(), degree)
         self.point_set = zhang_shu_point_set(factors, degree_key, tuple(spec), increase)
         groups = list(self.point_set.groups)
         size = self.point_set.size
@@ -383,8 +407,12 @@ class ZhangShuBound:
             groups.append(volume_group)
             size += int(np.prod([len(g) for g in volume_group]))
         self.size = size
-        self.exponent = config.exponent_for_size(size)
         self.scale = float(np.sqrt(self.width / 2.0))
+        self.exponent = config.exponent_for_size(size)
+        if config.exponent == 'auto':
+            self.exponent = min(self.exponent, largest_sum_exponent(self.width))
+        # the floor (f / s)^p of the sum, see the class doc
+        self.sum_floor = 10.0**(-SUM_RANGE)
         if self.exponent * np.log10(1.0 / self.scale) >= 300:
             raise ValueError(f'bound: zhang-shu with exponent {self.exponent} and width {self.width}: '
                              '(n_d(0) / s)^p would underflow (p log10(sqrt(2/d)) must stay below 300); use a '
@@ -426,9 +454,8 @@ class ZhangShuBound:
         return aux[self.mean_name]
 
     def bound(self, aux):
-        """N_K = s (npow + (eta / s)^p)^(1/p)."""
-        floor = FLOOR_FACTOR * self.width
-        return self.scale * (aux[self.npow_name] + (floor / self.scale)**self.exponent)**(1.0 / self.exponent)
+        """N_K = s (npow + 10^-SUM_RANGE)^(1/p)."""
+        return self.scale * (aux[self.npow_name] + self.sum_floor)**(1.0 / self.exponent)
 
     def theta(self, aux):
         """theta_K = qbar / (qbar + N_K)."""

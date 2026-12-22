@@ -94,7 +94,7 @@ def test_hexahedra_stay_nonnegative():
         positivity_limiter={'densities': ['rho']},
         ics={'width': 0.3, 'profiles': {'rho': 'cosine-bell'}, 'background': 0.0, 'period': 1.0, 'axis': [1.0, 1.0, 1.0]})
     parameters['model']['forcing_terms'] = ['positivitylimiter']
-    parameters['timestepping'].update({'method': 'LieSplit', 'timestepper_list': ['SSPRK33', 'Euler'], 'dt': 0.005,
+    parameters['timestepping'].update({'method': 'LieSplit', 'timestepper_list': ['SSPRK22', 'Euler'], 'dt': 0.005,
                                        'termlist': [['model'], ['positivitylimiter']], 'subcycle_list': [1, 1],
                                        'num_steps': 4})
     statistics = run_statistics(parameters)
