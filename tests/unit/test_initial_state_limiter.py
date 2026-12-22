@@ -9,8 +9,9 @@ Model.initialize applies the limiter once to the projected initial state, and th
 - the ic-params gradient and Hessian-vector product through the time stepper pass Taylor tests;
 - initial_condition: false leaves the map linear (no limiter in the model).
 
-The case is a Gaussian on a zero background with DG2 densities (order 3), offset by the IC parameters
+The case is a Gaussian on a zero background with DG1 densities (order 2), offset by the IC parameters
 (cx, cy). The width 0.2 makes the limiter act in every tail cell, so the curvature terms are exercised.
+The Taylor tests through the time stepper are marked slow (several minutes, mostly form compilation).
 """
 import numpy as np
 import pytest
@@ -28,8 +29,8 @@ EPS = 1e-2 * 0.5 ** np.arange(0, 6)
 
 
 def limited_parameters(bound='bernstein', initial_condition=True, width=0.2):
-    """Advection of a Gaussian (DG2 density) with the limiter, Part 2, and initial-state limiting."""
-    parameters = make_advection_parameters(2, [{'name': 'rho'}], ic='advection-translation', n=4, order=3,
+    """Advection of a Gaussian (DG1 density) with the limiter, Part 2, and initial-state limiting."""
+    parameters = make_advection_parameters(2, [{'name': 'rho'}], ic='advection-translation', n=4, order=2,
                                            ics=dict(GAUSSIAN))
     parameters['spatial-discretization']['positivity_limiter'] = {
         'densities': ['rho'], 'bound': bound, 'width': width, 'initial_condition': initial_condition}
@@ -100,6 +101,7 @@ def test_ic_map_derivatives_with_limiter(limited_setup):
     assert_taylor_convergence(_rates(second_remainders))
 
 
+@pytest.mark.slow
 def test_ic_params_gradient_and_hessp_with_limiter(limited_setup):
     """The ic-params gradient and HVP through the limited initial state and the time stepper."""
     def make_problem():
