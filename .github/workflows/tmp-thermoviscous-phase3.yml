@@ -1,0 +1,34 @@
+# TEMPORARY: runs the Phase 3 checks of the thermoviscous bracket on this branch only. Remove before the PR leaves draft.
+name: Thermoviscous phase 3 (temporary)
+on:
+  push:
+    branches: [ thermoviscous-metric-h1 ]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  PYTHONPATH: ${{ github.workspace }}
+jobs:
+  phase3:
+    name: phase 3 (${{ matrix.firedrake }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        firedrake: [release, main]
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pytest-xdist pyyaml jax
+    - name: Tests
+      env: {PYOP2_CFLAGS: "${{ matrix.firedrake == 'release' && '-march=x86-64-v3' || '' }}"}
+      run: |
+        [ -n "$PYOP2_CFLAGS" ] || unset PYOP2_CFLAGS
+        pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_threewaymetric_h1.py tests/unit/test_threewaymetric.py -k "h1 or eigenvalues or unsupported or warns" -n logical -rfEs --durations=40
+    - name: Undershoot
+      if: ${{ !cancelled() && matrix.firedrake == 'main' }}
+      run: python3 spikes/thermoviscous_metric/undershoot.py --model h1
