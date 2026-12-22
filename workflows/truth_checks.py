@@ -1,0 +1,184 @@
+"""Checks that truth runs can be used by the model being trained (pure Python, no Firedrake).
+
+Two mistakes used to go unnoticed and give wrong results without an error:
+
+- **A model with other state variables than the truth.** Truth states are copied onto the model component
+  by component, in order (``opt_helpers.copy_function_data``). A curl-form truth ``(v, h, S, ...)`` has as many
+  components as a Lie-Poisson model ``(m, h, S, ...)``, so its velocity would be interpolated into the momentum.
+  In the same way a buoyancy density ``S`` would be read as an entropy density ``Eta``.
+  ``check_state_variables`` compares the variable names.
+- **A joint optimization over truth runs of different models.** ``truth.mode: joint`` builds one model, from the
+  first truth run. ``check_joint_parameters`` compares the cfgs. The data that come from the initial condition
+  (topography, Coriolis parameter, constants) are compared once the model exists, by
+  ``opt_helpers.check_joint_initial_conditions``.
+
+The checks run when the jobs are planned, so ``optimize_params.py --dry-run`` reports them too.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from workflows.common import deep_copy_parameters, set_by_dotted_path
+from workflows.learned import (
+    HAMILTONIAN_BLOCK,
+    LEARNED_HAMILTONIAN_SUFFIX,
+    METRIC_BLOCK,
+    PHYSICS_BLOCK,
+    apply_model_changes,
+    coefficient_sections,
+)
+
+# Momentum variable of each Poisson bracket of the metriplectic model (dimswe.variables).
+MOMENTUM_VARIABLES = {"cf": "v", "lp": "m"}
+# Thermodynamic density of model.thermo_variable (mirrors dimswe.moist_thermodynamics.THERMO_VARIABLES;
+# tests/unit/test_truth_checks.py compares the resulting names with the models' own).
+THERMO_VARIABLES = {"buoyancy": "S", "entropy": "Eta"}
+# Top-level cfg sections that do not change the model. The initial conditions may differ between joint runs; what
+# the model takes from them is checked by opt_helpers.check_joint_initial_conditions.
+NON_MODEL_SECTIONS = ("output", "plot", "initial-conditions")
+# Blocks of optional components, which the model ignores unless they are active (coefficient_sections). Blocks
+# with a treat_as_coeffs flag are recognized as well, such as hyperviscosity.
+OPTIONAL_BLOCKS = (HAMILTONIAN_BLOCK, METRIC_BLOCK, PHYSICS_BLOCK, "threewayphysics")
+
+_MISSING = object()
+
+
+def effective_parameters(truth_parameters: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
+    """Return the cfg of the model a spec optimizes: the truth cfg with its model_changes and overrides."""
+    parameters = deep_copy_parameters(apply_model_changes(truth_parameters, spec.get("model_changes")))
+    for path, value in (spec.get("overrides") or {}).items():
+        set_by_dotted_path(parameters, path, value)
+    return parameters
+
+
+def state_variables(parameters: dict[str, Any]) -> list[str] | None:
+    """Return the names of a cfg's prognostic variables, in state-vector order.
+
+    This gives ``model.get_x_var_list()`` without building the model.
+
+    Args:
+        parameters: the nested cfg dict.
+
+    Returns:
+        The names for the shallow-water models (``advdens-cf-h1`` and ``metriplectic``); None for other models.
+    """
+    model = parameters.get("model") or {}
+    hamiltonian = str(model.get("hamiltonian", "")).removesuffix(LEARNED_HAMILTONIAN_SUFFIX)
+    tracers = list(model.get("tracer_names") or [])
+    moisture = ["Qv", "Qc", "Qr"] if hamiltonian == "mtswe" else []
+    if model.get("type") == "advdens-cf-h1":
+        return ["v", "h", "S"] + tracers + moisture + list(model.get("dg_tracer_names") or [])
+    if model.get("type") != "metriplectic":
+        return None
+    momentum = MOMENTUM_VARIABLES.get(model.get("poisson_bracket"))
+    thermo = THERMO_VARIABLES.get(model.get("thermo_variable", "buoyancy"))
+    if momentum is None or thermo is None:
+        return None  # an invalid cfg: the model itself reports it
+    # in entropy form the vapour is an active density, which comes before the tracers
+    active = moisture[:1] if thermo == "Eta" else []
+    return [momentum, "h", thermo] + active + tracers + moisture[len(active):]
+
+
+def check_state_variables(truth_parameters: dict[str, Any], model_parameters: dict[str, Any], context: str) -> None:
+    """Raise if the trained model's state variables are not the truth run's, in the same order.
+
+    Args:
+        truth_parameters: the truth run's cfg.
+        model_parameters: the cfg of the model that reads the truth states.
+        context: what is being set up, for the error message.
+
+    Raises:
+        ValueError: the state variables or, for models without known names, the model types differ.
+    """
+    truth_type = (truth_parameters.get("model") or {}).get("type")
+    model_type = (model_parameters.get("model") or {}).get("type")
+    truth_names, model_names = state_variables(truth_parameters), state_variables(model_parameters)
+    if truth_names is None or model_names is None:
+        if truth_type != model_type:
+            raise ValueError(f"{context}: the truth run's model.type is {truth_type!r}, but the trained model's is "
+                             f"{model_type!r}, so the truth states cannot be used as its states")
+        return
+    if truth_names != model_names:
+        raise ValueError(
+            f"{context}: the truth run's state is ({', '.join(truth_names)}), but the trained model's is "
+            f"({', '.join(model_names)}). Truth states are copied component by component, so different variables "
+            "would be mixed up. Use truth runs with the trained model's variables (model.type, "
+            "model.poisson_bracket, model.thermo_variable, model.hamiltonian and the tracers set them)"
+        )
+
+
+def flatten_parameters(parameters: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    """Return a nested cfg as {dotted path: value}; an empty mapping is a value of its own."""
+    flat: dict[str, Any] = {}
+    for key, value in parameters.items():
+        path = f"{prefix}{key}"
+        if isinstance(value, dict) and value:
+            flat.update(flatten_parameters(value, f"{path}."))
+        else:
+            flat[path] = value
+    return flat
+
+
+def ignored_sections(parameters: dict[str, Any]) -> set[str]:
+    """Return the top-level sections of a cfg that its model does not depend on.
+
+    These are the output, plot and initial-condition sections, and the blocks of components the model does not
+    use, such as a truth run's ``threewayphysics`` when ``neuralthreewayphysics`` replaces it.
+    """
+    active = coefficient_sections(parameters)
+    inactive = {name for name, section in parameters.items()
+                if name not in active and isinstance(section, dict)
+                and (name in OPTIONAL_BLOCKS or "treat_as_coeffs" in section)}
+    return set(NON_MODEL_SECTIONS) | inactive
+
+
+def set_by_spec(parameter_specs: dict[str, dict[str, Any]]) -> set[str]:
+    """Return the parameters whose value comes from the spec, not from the truth cfg.
+
+    Free parameters are optimized, and fixed ones with a value are held at it. A fixed parameter without a value
+    keeps the truth's, so the joint runs must agree on it.
+    """
+    return {path for path, entry in parameter_specs.items() if not entry["fixed"] or entry["initial"] is not None}
+
+
+def check_joint_parameters(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> None:
+    """Raise if jointly optimized truth runs would need different models.
+
+    A joint job builds one model from the first run's cfg. The cfgs, with the spec's model_changes and overrides,
+    may differ only in the initial conditions, in output and plot settings, in blocks the model does not use, and
+    in parameters the spec sets (``set_by_spec``).
+
+    Args:
+        spec: a loaded optimization spec.
+        truth_runs: the runs of one joint job, as from ``common.resolve_truth_runs``.
+
+    Raises:
+        ValueError: names the first run that differs, and every setting that does.
+    """
+    reference = effective_parameters(truth_runs[0]["parameters"], spec)
+    flat_reference = flatten_parameters(reference)
+    given = set_by_spec(spec["parameters"])
+    for run in truth_runs[1:]:
+        parameters = effective_parameters(run["parameters"], spec)
+        flat = flatten_parameters(parameters)
+        ignored = ignored_sections(reference) & ignored_sections(parameters)
+        differences = []
+        for path in sorted(set(flat) | set(flat_reference)):
+            keys = path.split(".")
+            if keys[0] in ignored or path in given or keys[-1] == "treat_as_coeffs":
+                continue
+            first, other = flat_reference.get(path, _MISSING), flat.get(path, _MISSING)
+            if first is _MISSING or other is _MISSING or first != other:
+                differences.append(f"{path} ({_show(first)} and {_show(other)})")
+        if differences:
+            raise ValueError(
+                f"Joint optimization builds one model for all truth runs, but '{truth_runs[0]['run_name']}' and "
+                f"'{run['run_name']}' differ in {', '.join(differences)}. Use runs that share these settings, "
+                "optimize or fix them in the spec's parameters, set them in model_changes, or use truth.mode: per-run"
+            )
+
+
+def _show(value: Any) -> str:
+    """Return a cfg value for an error message."""
+    return "not set" if value is _MISSING else repr(value)

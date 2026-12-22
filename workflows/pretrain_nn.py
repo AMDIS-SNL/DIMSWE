@@ -153,6 +153,7 @@ def gather_points(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> tup
     from mpi4py import MPI
 
     from workflows.opt_helpers import TRUTH_STATE_NAME, build_model, load_truth_run, truth_states_on_model
+    from workflows.truth_checks import check_state_variables
 
     local = []
     owner = None
@@ -160,6 +161,8 @@ def gather_points(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> tup
     for run in truth_runs:
         parameters = apply_model_changes(run["parameters"], spec["model_changes"])
         check_block(spec, parameters)
+        # the truth states are copied onto this model by position
+        check_state_variables(run["parameters"], parameters, f"pretraining on {run['run_name']}")
         available = parameters["timestepping"]["num_steps"] // parameters["output"]["output_freq"] + 1
         indices = spec["outputs"] if spec["outputs"] is not None else list(range(available))
         if not indices or max(indices) >= available or min(indices) < 0:

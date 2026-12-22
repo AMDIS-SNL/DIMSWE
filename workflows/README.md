@@ -547,7 +547,7 @@ Optimizer fields in `result.yaml`:
 
 `history.csv` appends cumulative `nfev`, `njev` and `nhvp` columns after the parameter columns. Results written before HVP support lack `nhvp`, `hessp_used` and `optimize_seconds`. The readers use defaults for them (0, false, NaN).
 
-In `joint` mode the job directory is named `joint__<loss-label>` (or `<truth.label>__<loss-label>`), and true values are reported only when all truth runs share them. All jointly optimized truth runs must share the mesh, discretization, time step and output frequency, and be loaded with the same MPI rank count that wrote them.
+In `joint` mode the job directory is named `joint__<loss-label>` (or `<truth.label>__<loss-label>`), and true values are reported only when all truth runs share them. All jointly optimized truth runs must share the mesh, discretization, time step and output frequency, and be loaded with the same MPI rank count that wrote them. They also share **one model**, built from the first run. So the job stops with an error if the runs differ in any other setting the model uses, unless the spec's `parameters` or `model_changes` set it. It also stops if their initial conditions give the model a different topography, Coriolis parameter or constants (`g`, `H0`, `q0`), or a different exterior state on natural faces. Different initial states, such as two vortex positions, are fine. The first check already runs with `--dry-run`.
 
 ### When the optimizer stops immediately
 
@@ -707,7 +707,7 @@ optimizer:
   weight_decay: 1.0e-4         # optional (lambda/2) ||theta - theta0||^2 on the trained weights
 ```
 
-- `model_changes` turn the truth cfg into the model being trained. The spec's `overrides` still apply to the optimization only, as before. `model_changes` are recorded in `result.yaml` and applied again by `validate.py`, since the validation runs must use the trained model.
+- `model_changes` turn the truth cfg into the model being trained. The spec's `overrides` still apply to the optimization only, as before. `model_changes` are recorded in `result.yaml` and applied again by `validate.py`, since the validation runs must use the trained model. The trained model must keep the truth's state variables, because truth states are copied component by component: a Lie-Poisson model (`m, h, S`) cannot be trained on curl-form or H1 truth runs (`v, h, S`), nor an entropy-form model (`Eta`) on buoyancy-form ones (`S`). Such a spec is rejected when the jobs are planned, also with `--dry-run`.
 - `parameters` can list the coefficients of a learned block (for example `neuralthreewayphysics.k_r`, or `neural_hamiltonian.residual_scale`) like any coefficient. With trained networks, `parameters` may be empty or all fixed.
 - Network weights are unbounded. `networks.<block>.scale` sets their optimizer scaling.
 - Initial-condition targets keep the networks fixed.
