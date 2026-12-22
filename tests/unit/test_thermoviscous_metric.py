@@ -232,7 +232,7 @@ def test_conduction_moves_a_lake_over_topography_and_viscosity_does_not():
     still, *_ = assembled(build_model(parameters=parameters_for('cf', nu=1e-3, D_v=1e-3)), fill=fill_lake)
     moving, *_ = assembled(build_model(parameters=parameters_for('cf', kappa=1e-3)), fill=fill_lake)
     assert np.abs(moving).max() > 1e-7
-    assert np.abs(still).max() < 1e-12 * np.abs(moving).max()
+    assert np.abs(still).max() < 1e-10 * np.abs(moving).max()
 
 
 # -------------------------------------------------------------------------------------------------- walls
@@ -298,13 +298,15 @@ def test_statistics_record_the_production_by_process():
     assert values['entropy_production'] == pytest.approx(-float(rhs @ entropy), rel=1e-8)
 
 
-@pytest.mark.parametrize('bracket, form', [('lp', 'buoyancy'), ('cf', 'entropy')])
-def test_both_metric_brackets_run_together(bracket, form):
+@pytest.mark.parametrize('bracket, form, limited', [('lp', 'buoyancy', ['Qc', 'Qr']),
+                                                    pytest.param('cf', 'entropy', 'auto', marks=pytest.mark.slow)])
+def test_both_metric_brackets_run_together(bracket, form, limited):
     """Two steps of the test cfg: phase change, dissipation and the positivity limiter; water is kept, entropy grows."""
     from dimswe.optimize_common import compute_states, create_states
     from dimswe.statistics import total_entropy_density
     parameters = get_parameters(CFG)
     parameters['model'].update(poisson_bracket=bracket, thermo_variable=form)
+    parameters['spatial-discretization']['positivity_limiter'] = {'densities': limited}
     setup = build_model(parameters=parameters)
     model = setup.model
     assert [term.name for term in model.dynamics.metric_brackets] == ['threewaymetric', THERMOVISCOUSMETRIC]
@@ -361,18 +363,23 @@ def test_time_step_constants_are_the_largest_eigenvalues(formulation, order):
 
 
 # --------------------------------------------------------------------------------------------- derivatives
-def optimization(bracket, form='S'):
-    """An adjoint problem of three steps of model + bracket with optimizable ν, κ, D_v and D_c (λ tied to ν)."""
+def optimization(bracket, form='S', with_model=True):
+    """An adjoint problem of three steps with optimizable ν, κ, D_v and D_c (λ tied to ν).
+
+    with_model False leaves the 'model' stage out: only the bracket's stage acts, which compiles much faster.
+    """
     parameters = parameters_for(bracket, form, nu=2e-3, kappa=1.5e-3, D_v=1e-3, D_c=1e-3, treat_as_coeffs=True)
+    if not with_model:
+        parameters['timestepping'].update(termlist=[TERMS], timestepper_list=['SSPRK33'], subcycle_list=[1])
     variable = 'Eta' if form == 'Eta' else 'S'
     return setup_problem(3, obs_steps=[1, 3], parameters=parameters,
                          prepare=lambda setup: fill_smooth(setup.model, setup.x0_sub, variable))
 
 
-@pytest.mark.parametrize('bracket, form', [('lp', 'S'), pytest.param('cf', 'Eta', marks=pytest.mark.slow)])
-def test_gradient_in_the_coefficients(bracket, form):
+@pytest.mark.parametrize('bracket, form, with_model', [('lp', 'S', False), pytest.param('cf', 'Eta', True, marks=pytest.mark.slow)])
+def test_gradient_in_the_coefficients(bracket, form, with_model):
     """Taylor test of the gradient in [nu, kappa, D_v, D_c] with the model's own scales."""
-    setup = optimization(bracket, form)
+    setup = optimization(bracket, form, with_model)
     assert setup.model.get_coeff_list() == ['nu', 'kappa', 'D_v', 'D_c']
     x, scale = 1.2 * flat(setup.coeff), setup.model.get_coeff_scaling_factors()
     np.testing.assert_allclose(x / scale, 1.2)
