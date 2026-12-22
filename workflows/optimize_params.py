@@ -876,7 +876,8 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
 
     The checks use the model cfg, which is the truth cfg with the spec's model_changes (and, for
     the active components, its overrides), so the parameters of learned blocks added by
-    model_changes are found. Learned components also get their networks resolved, and their
+    model_changes are found. That model must have the truth's state variables (see
+    workflows/truth_checks.py). Learned components also get their networks resolved, and their
     optimizer settings (weight decay needs network weights) checked.
     """
     from workflows.learned import (
@@ -885,6 +886,7 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
         coefficient_sections,
         resolve_networks,
     )
+    from workflows.truth_checks import check_state_variables
 
     model_parameters = apply_model_changes(truth_parameters, spec.get("model_changes"))
     paths = list(spec["parameters"])
@@ -898,6 +900,8 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
     effective = deep_copy_parameters(model_parameters)
     for path, value in spec["overrides"].items():
         set_by_dotted_path(effective, path, value)
+    # truth states are copied by position, so the model must have the truth's state variables
+    check_state_variables(truth_parameters, effective, f"optimization '{spec['optimization_name']}'")
     for path in paths:
         kind = classify_parameter(path, model_parameters)
         # coeffs+ic-field takes both: coefficients, and initial-condition parameters seeding the guess
@@ -920,7 +924,13 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
 
 
 def plan_jobs(spec: dict[str, Any], truth_runs: list[dict[str, Any]], output_dir: Path) -> list[dict[str, Any]]:
-    """Expand a spec into one job per (truth group, loss) with its observation schedule."""
+    """Expand a spec into one job per (truth group, loss) with its observation schedule.
+
+    Every truth run is checked against the spec, and the runs of a joint job against each other
+    (truth_checks.check_joint_parameters), since they share one model.
+    """
+    from workflows.truth_checks import check_joint_parameters
+
     window = spec["window"]
     if spec["truth"]["mode"] == "joint":
         groups = [{"name": spec["truth"].get("label", "joint"), "runs": truth_runs}]
@@ -937,6 +947,7 @@ def plan_jobs(spec: dict[str, Any], truth_runs: list[dict[str, Any]], output_dir
                     raise ValueError("Jointly optimized truth runs must share timestepping settings")
             if run["parameters"]["output"]["output_freq"] != reference["output"]["output_freq"]:
                 raise ValueError("Jointly optimized truth runs must share output.output_freq")
+        check_joint_parameters(spec, group["runs"])
         output_freq = reference["output"]["output_freq"]
         available = reference["timestepping"]["num_steps"] // output_freq + 1
         for loss in spec["losses"]:
@@ -1068,6 +1079,7 @@ class Job:
         from workflows.losses import build_data_blocks, build_objective, needed_output_indices
         from workflows.opt_helpers import (
             build_model,
+            check_joint_initial_conditions,
             enable_coefficients,
             load_truth_run,
             optimization_solver_parameters,
@@ -1082,6 +1094,7 @@ class Job:
         truth_runs = job["truth_runs"]
 
         from workflows.learned import apply_model_changes, resolve_networks
+        from workflows.truth_checks import effective_parameters
 
         # the model setup comes from the (first) truth run, so dt and discretization match the truth;
         # model_changes turn it into the model being trained (learned components)
@@ -1103,6 +1116,9 @@ class Job:
         loaded_runs = [load_truth_run(run["checkpoint"], indices) for run in truth_runs]
         self.mesh = loaded_runs[0][0]
         self.model = build_model(parameters, self.mesh)
+        # the one model of a joint job has the first run's topography, Coriolis parameter and constants
+        check_joint_initial_conditions(self.model, [run["run_name"] for run in truth_runs],
+                                       [effective_parameters(run["parameters"], spec) for run in truth_runs])
         self.truth_states = [
             truth_states_on_model(self.model, mesh, loaded["xn0"], prefix=f"truth{r}")
             for r, (mesh, loaded) in enumerate(loaded_runs)
