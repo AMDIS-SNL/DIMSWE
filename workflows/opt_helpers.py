@@ -6,6 +6,7 @@ validation, dry runs, tests) work without a Firedrake environment.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,10 @@ from workflows.common import deep_copy_parameters, get_by_dotted_path, set_by_do
 
 # x-space variable used by run_model's Output for the prognostic state in the checkpoint
 TRUTH_STATE_NAME = "xn0"
+# constants the shallow-water models read from their initial condition (gravity, reference depth and humidity)
+INITIAL_CONDITION_CONSTANTS = ("g", "H0", "q0")
+# time-independent fields the models take from their initial condition
+INITIAL_CONDITION_FIELDS = ("coriolis", "bottom_topography")
 # name of the optimized initial state stored in optimal_ic.h5 for the ic-field target
 OPTIMAL_IC_NAME = "x0_opt"
 
@@ -62,6 +67,9 @@ def copy_function_data(destination: Any, source: Any, meshes_verified: bool = Fa
     Python object from the model's space. When both components use the same element on the same
     mesh, their dofs are numbered identically and are copied directly; otherwise the component is
     interpolated, which is exact between equivalent elements on one mesh.
+
+    Components are matched by position, not by name: the caller must make sure that both Functions
+    hold the same variables (workflows/truth_checks.py checks this for truth states).
 
     meshes_verified: set when the caller has checked (with meshes_match) that a different mesh
     object has identical coordinates, so dofs of identical elements can be copied directly.
@@ -138,6 +146,90 @@ def truth_states_on_model(
         copy_function_data(state, loaded, meshes_verified=verified)
         states[index] = [state, None]
     return states
+
+
+def check_joint_initial_conditions(model: Any, names: list[str], runs_parameters: list[dict[str, Any]]) -> None:
+    """Raise if jointly optimized truth runs take different model data from their initial conditions.
+
+    A joint job has one model, initialized from the first run. Its initial states may differ from run to
+    run, but not what the model keeps from the initial condition: the topography, the Coriolis parameter
+    and the constants g, H0 and q0. These are compared as values, not as cfg keys, because several keys can
+    change them (in nondimensional runs, for example, the vortex radius changes the Coriolis parameter). On a
+    mesh with natural faces the exterior state comes from the initial condition too, so there the whole
+    initial-conditions section must agree. Collective.
+
+    Args:
+        model: the job's model, built from the first run.
+        names: the truth runs' names, for the error message.
+        runs_parameters: the cfg of the model for each run (its truth cfg with the spec's changes); the first
+            is the one the model was built from.
+
+    Raises:
+        ValueError: names the first run that differs, and what differs.
+    """
+    if len(runs_parameters) < 2:
+        return
+    has_natural_faces = getattr(getattr(model, "boundary", None), "has_natural", False)
+    constants, fields = _initial_condition_data(model, runs_parameters[0])
+    for name, parameters in zip(names[1:], runs_parameters[1:], strict=True):
+        run_constants, run_fields = _initial_condition_data(model, parameters)
+        differences = [key for key, value in constants.items() if not _same_constant(value, run_constants[key])]
+        differences += [key for key, field in fields.items() if not _same_values(model, field, run_fields[key])]
+        if has_natural_faces and parameters["initial-conditions"] != runs_parameters[0]["initial-conditions"]:
+            differences.append("exterior state on the natural faces (any initial-conditions setting)")
+        if differences:
+            raise ValueError(
+                f"Joint optimization builds one model for all truth runs, but the initial conditions of "
+                f"'{names[0]}' and '{name}' give it different {', '.join(differences)}. Use runs "
+                "that share them, or truth.mode: per-run"
+            )
+
+
+def _initial_condition_data(model: Any, parameters: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return what a model takes from a run's initial condition: ({constant: value}, {field: Function}).
+
+    The fields are sampled at the nodes of a discontinuous space of the model's order. Constants the
+    initial condition does not define are None, and fields it does not define are 0. The reference humidity
+    q0 is left out for dry models, which do not use it.
+    """
+    from firedrake import Constant, Function, FunctionSpace
+    from ufl import as_ufl
+    from ufl.domain import extract_domains
+
+    initcond = model.create_initcond(parameters)
+    # a time of its own, so that the model's is not changed
+    expressions = initcond.get_value(model.mesh, Constant(initcond.get_t0()))
+    space = FunctionSpace(model.mesh, "DG", max(1, model.spaces.order))
+    fields = {}
+    for name in INITIAL_CONDITION_FIELDS:
+        field = Function(space, name=name)
+        expression = as_ufl(expressions.get(name, 0.0))  # some initial conditions give plain numbers
+        if extract_domains(expression):
+            field.interpolate(expression)
+        else:
+            field.assign(float(expression))  # a constant has no mesh to be interpolated on
+        fields[name] = field
+    moist = str(parameters["model"].get("hamiltonian", "")).startswith("mtswe")
+    constants = {name: getattr(initcond, name, None) for name in INITIAL_CONDITION_CONSTANTS if moist or name != "q0"}
+    return constants, fields
+
+
+def _same_constant(first: Any, second: Any) -> bool:
+    """Return whether two initial-condition constants (numbers, or None if not defined) agree to round-off."""
+    if first is None or second is None:
+        return first is second
+    return math.isclose(float(first), float(second), rel_tol=1e-12)
+
+
+def _same_values(model: Any, first: Any, second: Any) -> bool:
+    """Return whether two Functions on one space agree to round-off, on every rank."""
+    import numpy as np
+    from mpi4py import MPI
+
+    a, b = first.dat.data_ro, second.dat.data_ro
+    local = np.array([np.max(np.abs(values), initial=0.0) for values in (a - b, a, b)])
+    difference, *sizes = model.mesh.comm.allreduce(local, op=MPI.MAX)
+    return bool(difference <= 1e-12 * max(sizes))
 
 
 def output_time(parameters: dict[str, Any], model: Any, output_index: int) -> float:

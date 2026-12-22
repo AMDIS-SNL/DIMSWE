@@ -208,6 +208,7 @@ together.
 
    workflows.common
    workflows.opt_helpers
+   workflows.truth_checks
    workflows.losses
    workflows.generate_cfgs
    workflows.run_batch
