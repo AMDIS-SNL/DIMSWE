@@ -298,9 +298,13 @@ DERIVATIVE_EPS = list(2.5e-3 * 0.5 ** np.arange(0, 6))
 def derivative_parameters(case):
     """Cases whose derivatives pass through every kind of limited density.
 
-    cf, lp: the dry model, so that exactly the active densities h and S are limited (Lambda in the transport and the
-    diamond terms). h1: the DG tracer of dg1limiter and the positivitylimiter step. Every Runge-Kutta method has two
-    stages: each stage has its own derivative forms, and with six the kernels took over an hour to compile.
+    cf, lp: the active densities h and S are limited (Lambda in the transport and the diamond terms). h1: the DG
+    tracer of dg1limiter and the positivitylimiter step. Every Runge-Kutta method has two stages: each stage has its
+    own derivative forms, and with six the kernels took over an hour to compile.
+
+    The Taylor test needs a smooth model besides the limiter. So the model is dry (the H1 mtswe model has a kink
+    within reach of the perturbations, also without the limiter), and the upwind width is large (the cfgs' width is 1e-4
+    in model units, far below the perturbations).
     """
     if case == 'h1':
         parameters = h1_parameters({'densities': ['T1'], 'width': 0.05})
@@ -309,9 +313,8 @@ def derivative_parameters(case):
                                             for name in timestepping['timestepper_list']]
     else:
         parameters = nondimensional('tests/mtswe-' + case + '.cfg', {'densities': 'auto', 'width': 0.2})
-        parameters['model']['hamiltonian'] = 'tswe'
         parameters['timestepping']['method'] = 'SSPRK22'
-    # the cfgs' width is 1e-4 in model units, far below the perturbations: the switches would act like kinks
+    parameters['model']['hamiltonian'] = 'tswe'
     parameters['spatial-discretization']['upwind_width'] = 0.5
     return parameters
 
