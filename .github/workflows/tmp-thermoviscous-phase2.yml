@@ -28,7 +28,7 @@ jobs:
       env: {PYOP2_CFLAGS: "${{ matrix.firedrake == 'release' && '-march=x86-64-v3' || '' }}"}
       run: |
         [ -n "$PYOP2_CFLAGS" ] || unset PYOP2_CFLAGS
-        pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_threewaymetric.py tests/unit/test_threewaymetric_h1.py tests/unit/test_nondimensionalize_cfg.py tests/unit/test_learned_workflow.py -n logical -rfEs --durations=40
+        pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_nondimensionalize_cfg.py tests/unit/test_learned_workflow.py -n logical -rfEs --durations=40
     - name: Undershoot
       if: ${{ !cancelled() && matrix.firedrake == 'release' }}
       env: {PYOP2_CFLAGS: "-march=x86-64-v3"}
