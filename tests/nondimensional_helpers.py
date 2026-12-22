@@ -22,11 +22,13 @@ def fill_moist_state(model, sub):
     from firedrake import SpatialCoordinate, cos, pi, sin
     ic, entropy = model.initcond, model.dynamics.thermodynamics.entropy
     x, y = (2. * pi * X / ic.Lx for X in SpatialCoordinate(model.mesh))
+    b = model.dynamics.hamiltonian.bottom_topography
     h = ic.H0 * (1. + 0.013 * sin(x) * cos(y))
     theta = ic.g * (1. + 0.002 * cos(y))
-    qv = entropy.qsat(theta, h / 2.) * (1. + 0.05 * sin(3. * x))
-    values = {'h': h, 'S': h * theta, 'Eta': h * entropy.eta(theta, qv), 'Qv': h * qv,
-              'Qc': 0.05 * ic.q0 * h * (1. + 0.8 * sin(3. * y)), 'Qr': 0.025 * ic.q0 * h}
+    qv = entropy.qsat(theta, h / 2. + b) * (1. + 0.05 * sin(3. * x)) if entropy.moist else None
+    values = {'h': h, 'S': h * theta, 'Eta': h * entropy.eta(theta, qv)}
+    if entropy.moist:
+        values.update(Qv=h * qv, Qc=0.05 * ic.q0 * h * (1. + 0.8 * sin(3. * y)), Qr=0.025 * ic.q0 * h)
     for name, value in values.items():
         if name in sub:
             sub[name].interpolate(value)
@@ -53,13 +55,32 @@ def sample_state(setup):
     return samples
 
 
-def run_steps(parameters, num_steps, moist_state=False):
+def randomize_weights(model, seed=5, scale=0.3):
+    """Give the weights of every learned component random values (the same ones for the same networks).
+
+    The residual networks start with a zero last layer, i.e. at the analytic model, so without this a comparison
+    would not see them.
+
+    Returns:
+        the number of weights.
+    """
+    from dimswe.ml.weights import get_weights, set_weights
+    rng, total = np.random.default_rng(seed), 0
+    for weights in model.get_network_weights():
+        size = get_weights(weights).size
+        set_weights(weights, scale * rng.standard_normal(size))
+        total += size
+    return total
+
+
+def run_steps(parameters, num_steps, moist_state=False, random_weights=False):
     """Build the model of parameters and take num_steps steps with direct solves.
 
     Args:
         parameters: the cfg dict.
         num_steps: number of time steps.
         moist_state: start from ``fill_moist_state`` instead of the initial condition's own fields.
+        random_weights: ``randomize_weights`` of the learned components.
 
     Returns:
         (start, end): ``sample_state`` before and after the steps.
@@ -67,6 +88,8 @@ def run_steps(parameters, num_steps, moist_state=False):
     setup = build_model(parameters=parameters)
     if moist_state:
         fill_moist_state(setup.model, setup.x0_sub)
+    if random_weights:
+        assert randomize_weights(setup.model) > 0
     start = sample_state(setup)
     for _ in range(num_steps):
         setup.timestepper.take_forward_step(setup.x0, setup.x0_sub, setup.x0, setup.t0, setup.dt)

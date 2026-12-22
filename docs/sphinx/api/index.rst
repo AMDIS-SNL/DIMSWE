@@ -62,6 +62,7 @@ outside the geometric-mechanics framework.
    dimswe.assembly
    dimswe.initial_conditions
    dimswe.nondimensional
+   dimswe.output_units
    dimswe.tswe_initial_conditions
    dimswe.tswe_ic_helpers
    dimswe.advection_initial_conditions

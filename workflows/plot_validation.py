@@ -154,28 +154,38 @@ def scalar_view(function: Any) -> Any:
     return magnitude
 
 
-def load_frame(checkpoint: Path, name: str, index: int) -> Any:
-    """Load a scalar view of one field at one output index from a checkpoint."""
+def job_units(result: dict[str, Any]) -> Any:
+    """Return the PlotUnits of a job: those of its truth run, whose cfg the validation runs share."""
+    from dimswe.output_units import PlotUnits
+
+    truth_dir = Path(result["truth_run_dirs"][0])
+    return PlotUnits.from_checkpoint(load_yaml(truth_dir / "run.cfg"), truth_dir / "sim.h5")
+
+
+def load_frame(checkpoint: Path, name: str, index: int, units: Any) -> Any:
+    """Load a scalar view of one field at one output index from a checkpoint, in the shown units."""
     from firedrake import CheckpointFile
 
     with CheckpointFile(str(checkpoint), "r") as checkpoint_file:
         mesh = checkpoint_file.load_mesh()
-        return scalar_view(checkpoint_file.load_function(mesh, name, idx=index))
+        return scalar_view(units.scale_function(checkpoint_file.load_function(mesh, name, idx=index), name))
 
 
 def field_panels(job_dir: Path, result: dict[str, Any], cases: dict[str, Path], name: str, index: int) -> list[dict[str, Any]]:
     """Load the panels for one field at one output: truth, cases, then optimal minus truth."""
     truth_dir = Path(result["truth_run_dirs"][0])
-    panels = [{"key": "truth", "title": SERIES_LABELS["truth"], "function": load_frame(truth_dir / "sim.h5", name, index)}]
+    units = job_units(result)
+    panels = [{"key": "truth", "title": SERIES_LABELS["truth"], "function": load_frame(truth_dir / "sim.h5", name, index, units)}]
     for case in ("optimal", "initial-guess"):
         if case in cases:
-            panels.append({"key": case, "title": SERIES_LABELS[case], "function": load_frame(cases[case] / "sim.h5", name, index)})
+            panels.append({"key": case, "title": SERIES_LABELS[case],
+                           "function": load_frame(cases[case] / "sim.h5", name, index, units)})
     if "optimal" in cases and (cases["optimal"] / "errors.h5").exists():
         from firedrake import CheckpointFile
 
         with CheckpointFile(str(cases["optimal"] / "errors.h5"), "r") as checkpoint_file:
             mesh = checkpoint_file.load_mesh()
-            difference = checkpoint_file.load_function(mesh, f"diff_{name}", idx=index)
+            difference = units.scale_function(checkpoint_file.load_function(mesh, f"diff_{name}", idx=index), name)
         if len(difference.ufl_shape) == 0:
             panels.append({"key": "difference", "title": "Optimized − truth", "function": difference})
         else:
@@ -234,11 +244,11 @@ def render_field_frame(job_dir: Path, result: dict[str, Any], cases: dict[str, P
     difference_axes = [axis for axis, panel in zip(axes[0], panels, strict=True) if panel["key"].startswith("difference")]
     if value_artist is not None:
         bar = figure.colorbar(value_artist, ax=value_axes, orientation="horizontal", fraction=0.05, pad=0.04)
-        bar.set_label(name, color=TEXT_SECONDARY)
+        bar.set_label(job_units(result).quantity_label(name), color=TEXT_SECONDARY)
         bar.outline.set_visible(False)
     if difference_artist is not None:
         bar = figure.colorbar(difference_artist, ax=difference_axes, orientation="horizontal", fraction=0.05, pad=0.04)
-        bar.set_label(f"{name} difference", color=TEXT_SECONDARY)
+        bar.set_label(f"difference of {job_units(result).quantity_label(name)}", color=TEXT_SECONDARY)
         bar.outline.set_visible(False)
     figure.savefig(outdir / f"{name}__frame-{index:03d}.png", dpi=150, bbox_inches="tight")
     plt.close(figure)
@@ -264,10 +274,14 @@ def render_field_movie(job_dir: Path, result: dict[str, Any], cases: dict[str, P
     plt.close(figure)
 
 
-def render_error_series(cases: dict[str, Path], name: str, window_time: list[float], outdir: Path) -> None:
-    """Plot relative L2 and Linf errors over time as two small multiples (one measure each)."""
+def render_error_series(cases: dict[str, Path], name: str, window_time: list[float], outdir: Path, units: Any) -> None:
+    """Plot relative L2 and Linf errors over time as two small multiples (one measure each).
+
+    window_time and the times in errors.csv are in the runs' units; units (PlotUnits) converts them.
+    """
     import matplotlib.pyplot as plt
 
+    window_time = [time * units.time_factor for time in window_time]
     figure, axes = plt.subplots(1, 2, figsize=(11, 3.8), sharex=True)
     for axis, metric, title in zip(axes, ("rel_l2", "rel_linf"), ("Relative L2 error", "Relative Linf error"), strict=True):
         shade_training_window(axis, window_time)
@@ -277,7 +291,7 @@ def render_error_series(cases: dict[str, Path], name: str, window_time: list[flo
                 continue
             rows = read_csv(cases[case] / "errors.csv")
             column = f"{name}__{metric}"
-            points = [(row["time"], row[column]) for row in rows if isinstance(row.get(column), float) and row[column] > 0]
+            points = [(row["time"] * units.time_factor, row[column]) for row in rows if isinstance(row.get(column), float) and row[column] > 0]
             if not points:
                 continue
             times, values = zip(*points)
@@ -287,7 +301,7 @@ def render_error_series(cases: dict[str, Path], name: str, window_time: list[flo
         if plotted:
             axis.set_yscale("log")
         axis.set_title(f"{title} — {name}")
-        axis.set_xlabel("time (s)")
+        axis.set_xlabel(f"time ({units.time_label})")
         axis.margins(x=0.12)
     handles, labels = axes[0].get_legend_handles_labels()
     if len(handles) >= 2:
@@ -297,14 +311,15 @@ def render_error_series(cases: dict[str, Path], name: str, window_time: list[flo
     plt.close(figure)
 
 
-def start_time(result: dict[str, Any], parameters: dict[str, Any], window_time: list[float]) -> float:
-    """Return the run's initial time, recovered from the training-window start time."""
-    window_offset = result["window"]["start_index"] * parameters["output"]["output_freq"] * parameters["timestepping"]["dt"]
+def start_time(result: dict[str, Any], parameters: dict[str, Any], window_time: list[float], dt: float) -> float:
+    """Return the run's initial time, recovered from the training-window start time (dt: the run's time step)."""
+    window_offset = result["window"]["start_index"] * parameters["output"]["output_freq"] * dt
     return window_time[0] - window_offset
 
 
-def render_statistic(result: dict[str, Any], cases: dict[str, Path], name: str, window_time: list[float], outdir: Path) -> None:
-    """Plot one statistic over time for truth, optimal and initial guess."""
+def render_statistic(result: dict[str, Any], cases: dict[str, Path], name: str, window_time: list[float], outdir: Path,
+                     units: Any) -> None:
+    """Plot one statistic over time for truth, optimal and initial guess (window_time in the runs' units)."""
     import h5py
     import matplotlib.pyplot as plt
     import numpy as np
@@ -313,16 +328,16 @@ def render_statistic(result: dict[str, Any], cases: dict[str, Path], name: str, 
     sources = {"truth": truth_dir}
     sources.update(cases)
     figure, axis = plt.subplots(figsize=(7, 3.8))
-    shade_training_window(axis, window_time)
+    shade_training_window(axis, [time * units.time_factor for time in window_time])
     plotted = 0
     for key, run_dir in sources.items():
         parameters = load_yaml(run_dir / "run.cfg")
         with h5py.File(run_dir / "sim.h5", "r") as h5file:
             if name not in h5file:
                 continue
-            series = np.array(h5file[name])
-        stat_dt = parameters["timestepping"]["dt"] * parameters["output"]["stat_freq"]
-        times = start_time(result, parameters, window_time) + np.arange(series.size) * stat_dt
+            series = np.array(h5file[name]) * units.factor(name, statistic=True)
+        times = start_time(result, parameters, window_time, units.dt) * units.time_factor
+        times = times + units.times(np.arange(series.size) * parameters["output"]["stat_freq"])
         axis.plot(times, series, color=SERIES_COLORS[key], label=SERIES_LABELS[key],
                   linestyle="--" if key == "truth" else "-", zorder=3 if key == "truth" else 2)
         label_line_end(axis, list(times), list(series), SERIES_LABELS[key], SERIES_COLORS[key])
@@ -331,7 +346,9 @@ def render_statistic(result: dict[str, Any], cases: dict[str, Path], name: str, 
         plt.close(figure)
         return
     axis.set_title(name.replace("_", " "))
-    axis.set_xlabel("time (s)")
+    axis.set_xlabel(f"time ({units.time_label})")
+    if units.nondimensional:
+        axis.set_ylabel(units.quantity_label(name, statistic=True))
     axis.margins(x=0.15)
     if plotted >= 2:
         axis.legend(loc="best")
@@ -434,8 +451,9 @@ def plot_job(job_dir: Path, args: argparse.Namespace) -> None:
         raise ValueError(f"No validation errors recorded for {missing}; available: {available}")
     frames = args.frames if args.frames is not None else default_frames(result, noutput, output_freq)
 
+    units = job_units(result)
     for name in fields:
-        render_error_series(cases, name, window_time, outdir)
+        render_error_series(cases, name, window_time, outdir, units)
         for index in frames:
             render_field_frame(job_dir, result, cases, name, index, outdir)
         if args.movie:
@@ -448,7 +466,7 @@ def plot_job(job_dir: Path, args: argparse.Namespace) -> None:
     if args.statistics is not None:
         statistics = args.statistics
     for name in statistics:
-        render_statistic(result, cases, name, window_time, outdir)
+        render_statistic(result, cases, name, window_time, outdir, units)
     print(f"Plots: {outdir}")
 
 

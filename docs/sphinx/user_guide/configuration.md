@@ -81,8 +81,12 @@ three is an error. `Bu: .inf` is a flow without rotation, which needs `Fr`.
 - The dimensional keys `q0`, `H0`, `f0`, `u0`, `U_rms` and `Lx` raise an error that names the replacement.
 - For `galewsky`, `Ly`, `jet_width` and the bump widths are fractions of $L$, and `perturbation_height` is a fraction of $H_0$.
 - `beta` is in units of $c/L^2$, and `thermodynamics.L` is $L_v q_0/(gH_0)$.
-- The defaults of `upwind_width` ($10^{-4}$) and of the `threewaymetric` keys `k_r` (0.15), `q_p` (0.05) and `switch_scale`
-  ($5\cdot10^{-5}$) are those of this form.
+- The defaults of `upwind_width` ($10^{-4}$) and of the `threewaymetric` keys `k_cv` (100), `k_r` (0.15), `q_p` (0.05) and
+  `switch_scale` ($5\cdot10^{-5}$) are those of this form. As optimization targets, `k_cv`, `k_rv`, `k_r` and `q_p` have the scales
+  100, 16, 0.15 and 0.05.
+- Weights of the learned components carry over between the forms, because their networks take features scaled by $H_0$, $g$ and
+  $q_0$. The exception is the learned entropy-form energy with `model.entropy: idealgas`: its entropy $c\ln\theta$ shifts by a
+  constant when the unit of $\theta$ changes.
 - As `ic-params`, `Ro` or `Fr` can be optimized at a fixed `Bu`. `Bu`, the pair (`Ro`, `Fr`) and the flow length set the Coriolis
   parameter, which is fixed when the model is built, so they raise.
 
@@ -91,6 +95,30 @@ three is an error. `Bu: .inf` is a flow without rotation, which needs `Fr`.
 
 `run_model.py` logs `Ro`, `Fr`, `Bu` and the gravity-wave crossing time, inertial period and turnover time, in units of
 $L/c$ and in time steps. `workflows/nondimensionalize_cfg.py` converts a dimensional cfg.
+
+All output files are in these units. The checkpoint's HDF5 group `nondimensional` has the attributes `Ro`, `Fr`, `Bu`,
+`flow_length`, `coriolis` and `dt` (the step taken, also with `dt_type: cfl`).
+
+(cfg-physical-scales)=
+### `physical_scales`
+
+An optional top-level block that says what the units are in SI. Only the plots read it: `plot_model.py`,
+`workflows/plot_validation.py` and `workflows/compare_runs.py` then show metres, kilometres, m/s, hours or days. The run and
+its files do not change, and without the block the plots are in model units.
+
+```yaml
+physical_scales: {length: 5.0e6, depth: 750., gravity: 9.80616, humidity: 0.002}
+```
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `length` | float | *required* | Domain length $L$ (m). |
+| `depth` | float | *required* | Mean depth $H_0$ (m). |
+| `gravity` | float | *required* | $g$ (m/s²). |
+| `humidity` | float | *required* (`mtswe`) | Reference saturation humidity $q_0$. |
+
+The block is written by `workflows/nondimensionalize_cfg.py`. Tracers stay in model units, and so does the constant of the
+ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). A dimensional run rejects the block.
 
 (cfg-model)=
 ## `model`
@@ -243,7 +271,7 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `outfile_name` | path | *required* | Output path without extension, relative to the working directory: writes `<outfile_name>.h5` (checkpoint, read by `plot_model.py` and the workflows) and `<outfile_name>.pvd` (VTK). |
+| `outfile_name` | path | *required* | Output path without extension, relative to the working directory: writes `<outfile_name>.h5` (checkpoint, read by `plot_model.py` and the workflows; a nondimensional run also stores its flow numbers, {ref}`cfg-nondimensional`) and `<outfile_name>.pvd` (VTK). |
 | `output_freq` | int | *required* (time-dependent) | Write fields every this many steps. |
 | `stat_freq` | int | *required* (time-dependent) | Compute statistics (energy, mass, …) every this many steps. |
 | `output_aux_vars` | bool | *required* | Also write (and plot) the auxiliary variables. |

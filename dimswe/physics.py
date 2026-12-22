@@ -27,6 +27,7 @@ import ufl
 from firedrake import FunctionSpace, exp, inner
 
 from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
+from .nondimensional import is_nondimensional
 from .operators import ForcingBase
 from .thermodynamics import saturation_adjustment
 
@@ -35,6 +36,8 @@ BLOCK_NAME = 'threewayphysics'
 COEFFS = ('k_r', 'q_p')
 _COEFF_LOWER = {'k_r': 0.0, 'q_p': 0.0}
 _COEFF_SCALE = {'k_r': 2.5e-6, 'q_p': 1e-4}
+#: the same scales in the units of dimswe.nondimensional (the double vortex's values, rounded)
+_NONDIMENSIONAL_COEFF_SCALE = {'k_r': 0.15, 'q_p': 0.05}
 #: keys of the former ThreeWayPhysics, with the replacement each error message names
 REMOVED_KEYS = {
     'L': "the latent energy moved to thermodynamics.L (energy units): L = g * L_D * H0 / 2 for the old L_D",
@@ -180,6 +183,7 @@ class ThreeWayPhysics(ForcingBase):
         self.k_r, self.q_p = self.config.k_r, self.config.q_p
         self.coeff_names = self.optimizable_coefficients()
         self.treat_as_coeffs = bool(self.coeff_names)
+        self.coeff_scale = _NONDIMENSIONAL_COEFF_SCALE if is_nondimensional(parameters) else _COEFF_SCALE
         if spaces is not None:
             self.dx = spaces.dx
             self.physics_dx = self.get_physics_measure(parameters)
@@ -245,8 +249,8 @@ class ThreeWayPhysics(ForcingBase):
                 np.full(len(self.coeff_names), np.inf))
 
     def get_coeff_scaling_factors(self):
-        """Typical sizes of k_r and q_p."""
-        return np.array([_COEFF_SCALE[name] for name in self.coeff_names])
+        """Typical sizes of k_r and q_p, in the units of the run."""
+        return np.array([self.coeff_scale[name] for name in self.coeff_names])
 
     def _coefficient(self, name, coeff):
         """A coefficient: its Function when optimizable, else the block's value."""
