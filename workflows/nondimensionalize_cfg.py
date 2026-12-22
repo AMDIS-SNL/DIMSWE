@@ -230,6 +230,9 @@ def convert_parameters(parameters: dict[str, Any]) -> tuple[dict[str, Any], Unit
     case, units = physical_case(parameters), case_units(parameters)
     new = {"nondimensional": True, **deep_copy_parameters(parameters)}
     new["initial-conditions"] = convert_initial_conditions(new["initial-conditions"], case, units)
+    # the units themselves, so that the plots of the converted run can still show physical values
+    new["physical_scales"] = {"length": units.length, "depth": units.depth, "gravity": units.gravity,
+                              "humidity": units.humidity}
 
     scale_keys(new.get("timestepping") or {}, {"dt": 1.0 / units.time})
 

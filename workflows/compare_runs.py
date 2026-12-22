@@ -5,11 +5,16 @@ panels <run> - <reference> are drawn on a symmetric diverging scale, with the re
 optional `reference` key (default: the first run) and disabled with `differences: false`.
 Differences are exact finite element differences when the runs' meshes are numbered
 identically; otherwise both fields are point-evaluated on a common grid (`samples_per_cell`).
+
+Nondimensional runs are compared in model units, or in physical units if all of them have the same
+`physical_scales` block. The comparison config can set the block for all runs, or `false` for model
+units. Dimensional and nondimensional runs cannot be compared with each other.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 from pathlib import Path
 import sys
 from typing import Any
@@ -74,6 +79,32 @@ def load_run_context(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def resolve_units(compare_cfg: dict[str, Any], run_contexts: list[dict[str, Any]]) -> None:
+    """Give every run context its PlotUnits (key `units`), after checking that the runs share their units.
+
+    The optional top-level key `physical_scales` replaces the runs' own blocks: a mapping, or false for
+    model units. All runs get the time unit of the longest one, since they share their time axes.
+    """
+    from dimswe.nondimensional import is_nondimensional
+    from dimswe.output_units import PlotUnits
+
+    if len({is_nondimensional(run["parameters"]) for run in run_contexts}) > 1:
+        raise ValueError("Dimensional and nondimensional runs cannot be compared: their values have different units")
+    for run in run_contexts:
+        parameters = run["parameters"]
+        if "physical_scales" in compare_cfg:
+            parameters = {**parameters, "physical_scales": compare_cfg["physical_scales"] or None}
+        run["units"] = PlotUnits.from_checkpoint(parameters, run["checkpoint"])
+    scales = [run["units"].outputs.scales if run["units"].outputs is not None else None for run in run_contexts]
+    if any(entry != scales[0] for entry in scales):
+        raise ValueError("The runs have different physical_scales, so their values are not comparable in physical units; "
+                         "set physical_scales in the comparison config (a mapping, or false for model units)")
+    if run_contexts[0]["units"].nondimensional:
+        longest = max(run_contexts, key=lambda run: run["units"].dt * run["parameters"]["timestepping"]["num_steps"])["units"]
+        for run in run_contexts:
+            run["units"] = dataclasses.replace(run["units"], time_factor=longest.time_factor, time_label=longest.time_label)
+
+
 def classify_quantity(quantity: str, run_context: dict[str, Any]) -> str:
     """Determine which category a quantity belongs to."""
     for category, names in run_context["categories"].items():
@@ -92,12 +123,14 @@ def load_statistic_series(run_context: dict[str, Any], quantity: str) -> Any:
 
 
 def render_statistic_plot(run_contexts: list[dict[str, Any]], quantity: str, outdir: Path, fractional: bool) -> None:
-    """Render an overlaid comparison plot for a statistic."""
+    """Render an overlaid comparison plot for a statistic (over time for nondimensional runs, else over the index)."""
     import matplotlib.pyplot as plt
+    import numpy as np
 
     plt.figure()
+    units = run_contexts[0]["units"]
     for run_context in run_contexts:
-        data = load_statistic_series(run_context, quantity)
+        data = load_statistic_series(run_context, quantity) * run_context["units"].factor(quantity, statistic=True)
         if fractional:
             if data[0] == 0:
                 series = data - data[0]
@@ -105,7 +138,14 @@ def render_statistic_plot(run_contexts: list[dict[str, Any]], quantity: str, out
                 series = (data - data[0]) / data[0] * 100.0
         else:
             series = data
-        plt.plot(series, label=run_context["label"])
+        if units.nondimensional:
+            stat_freq = run_context["parameters"]["output"]["stat_freq"]
+            plt.plot(run_context["units"].times(np.arange(len(series)) * stat_freq), series, label=run_context["label"])
+        else:
+            plt.plot(series, label=run_context["label"])
+    if units.nondimensional:
+        plt.xlabel(f"time ({units.time_label})")
+        plt.ylabel("change (%)" if fractional else units.quantity_label(quantity, statistic=True))
     plt.legend()
     plt.title(quantity if not fractional else f"{quantity} fractional change")
     suffix = "fractional-change" if fractional else "timeseries"
@@ -292,7 +332,8 @@ def load_field_panels(
     for run_context in run_contexts:
         with CheckpointFile(str(run_context["checkpoint"]), "r") as checkpoint:
             mesh = checkpoint.load_mesh()
-            fields[run_context["label"]] = checkpoint.load_function(mesh, quantity, idx=output_index)
+            field = checkpoint.load_function(mesh, quantity, idx=output_index)
+            fields[run_context["label"]] = run_context["units"].scale_function(field, quantity)
 
     panels = [
         {"kind": "value", "title": run_context["label"], "function": fields[run_context["label"]]}
@@ -407,11 +448,12 @@ def panel_norms(limits: tuple[tuple[float, float], float], signed: bool) -> tupl
 
 def draw_field_panels(
     panel_axes: list[Any], panels: list[dict[str, Any]], quantity: str, output_index: int,
-    limits: tuple[tuple[float, float], float], vector_names: set[str] | None = None,
+    limits: tuple[tuple[float, float], float], vector_names: set[str] | None = None, units: Any = None,
 ) -> list[Any]:
     """Draw the panels with a shared value colour scale and a shared difference colour scale.
 
-    Returns the drawn artists (used by the movie writer).
+    units (PlotUnits) labels the space axes of nondimensional runs. Returns the drawn artists (used by the
+    movie writer).
     """
     from firedrake.pyplot import quiver, tripcolor
 
@@ -441,27 +483,33 @@ def draw_field_panels(
             )
         axis.set_title(f"{panel['title']} — {quantity} — frame {output_index}")
         axis.set_aspect("equal")
+        if units is not None:
+            units.label_axes(axis)
         artists.extend(list(artist) if isinstance(artist, tuple) else [artist])
     return artists
 
 
 def draw_colorbars(
     figure: Any, colorbar_axis: Any, difference_colorbar_axis: Any, panels: list[dict[str, Any]], quantity: str,
-    limits: tuple[tuple[float, float], float],
+    limits: tuple[tuple[float, float], float], units: Any = None,
 ) -> None:
-    """Draw the value and difference colorbars from the shared norms (not from a single panel)."""
+    """Draw the value and difference colorbars from the shared norms (not from a single panel).
+
+    units (PlotUnits) adds the unit to their labels.
+    """
     from matplotlib.cm import ScalarMappable
 
     from workflows.plot_validation import diverging_cmap, sequential_cmap
 
     signed = all(panel.get("signed", True) for panel in panels if panel["kind"] == "difference")
     value_norm, difference_norm = panel_norms(limits, signed)
+    label = quantity if units is None else units.quantity_label(quantity)
     if colorbar_axis is not None:
-        figure.colorbar(ScalarMappable(norm=value_norm, cmap=sequential_cmap()), cax=colorbar_axis, label=quantity)
+        figure.colorbar(ScalarMappable(norm=value_norm, cmap=sequential_cmap()), cax=colorbar_axis, label=label)
     if difference_colorbar_axis is not None:
         cmap = diverging_cmap() if signed else sequential_cmap()
         figure.colorbar(
-            ScalarMappable(norm=difference_norm, cmap=cmap), cax=difference_colorbar_axis, label=f"{quantity} difference"
+            ScalarMappable(norm=difference_norm, cmap=cmap), cax=difference_colorbar_axis, label=f"difference of {label}"
         )
 
 
@@ -482,8 +530,9 @@ def render_field_frame(
     figure, panel_axes, colorbar_axis, difference_colorbar_axis = create_panel_figure(
         len(run_contexts), count_differences(panels), quantity, vector_names
     )
-    draw_field_panels(panel_axes, panels, quantity, output_index, limits, vector_names)
-    draw_colorbars(figure, colorbar_axis, difference_colorbar_axis, panels, quantity, limits)
+    units = run_contexts[0]["units"]
+    draw_field_panels(panel_axes, panels, quantity, output_index, limits, vector_names, units)
+    draw_colorbars(figure, colorbar_axis, difference_colorbar_axis, panels, quantity, limits, units)
     figure.tight_layout()
     figure.savefig(outdir / f"{quantity}__frame-{output_index:03d}.png", bbox_inches="tight")
     plt.close(figure)
@@ -503,6 +552,7 @@ def render_field_movie(run_contexts: list[dict[str, Any]], quantity: str, outdir
         raise ValueError(f"No output frames are available for quantity '{quantity}'")
 
     vector_names = run_vector_names(run_contexts)
+    units = run_contexts[0]["units"]
     limits = None
     difference_counts = set()
     for output_index in range(noutput):
@@ -519,9 +569,9 @@ def render_field_movie(run_contexts: list[dict[str, Any]], quantity: str, outdir
 
     def update(output_index: int) -> list[Any]:
         frame_panels = load_field_panels(run_contexts, quantity, output_index, options)
-        return draw_field_panels(panel_axes, frame_panels, quantity, output_index, limits, vector_names)
+        return draw_field_panels(panel_axes, frame_panels, quantity, output_index, limits, vector_names, units)
 
-    draw_colorbars(figure, colorbar_axis, difference_colorbar_axis, panels, quantity, limits)
+    draw_colorbars(figure, colorbar_axis, difference_colorbar_axis, panels, quantity, limits, units)
     update(0)
     figure.tight_layout()
     movie = animation.FuncAnimation(figure, update, frames=range(noutput), interval=100, blit=False, repeat=False)
@@ -541,6 +591,7 @@ def main() -> None:
     ]
     if not run_contexts:
         raise ValueError("Comparison config must include at least one run")
+    resolve_units(compare_cfg, run_contexts)
 
     output_cfg = compare_cfg.get("output", {})
     outdir = resolve_path(output_cfg.get("outdir", "workflows/output"), base_dir)

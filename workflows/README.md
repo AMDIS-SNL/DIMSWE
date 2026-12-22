@@ -164,6 +164,9 @@ The comparison config currently supports:
 - `reference` (optional): label of the run that differences are taken against (default: the first run)
 - `differences` (optional, default `true`): draw `<run> − <reference>` panels for every other run
 - `samples_per_cell` (optional, default `4`): sampling density for differences between differently numbered meshes
+- `physical_scales` (optional, nondimensional runs): the units to plot in, instead of the runs' own `physical_scales` blocks; `false` plots in model units
+
+Nondimensional runs are drawn in physical units if they all have the same `physical_scales` (see the configuration reference), and in model units if none has it. Different blocks are an error, as are dimensional and nondimensional runs in one comparison.
 
 All value panels of a field share one colour scale and colorbar; the difference panels share a symmetric diverging scale (vector fields show `|run − reference|`). Movies use scales fixed over all outputs. When two runs' meshes are numbered identically, the difference is computed exactly on the reference run's function space (a field on a different element, for example H1 vs CF, is interpolated onto it). Identical mesh cfgs do not guarantee this: a mesh reloaded from a checkpoint is numbered according to how it was partitioned when written. Otherwise both fields are point-evaluated on a regular grid with `samples_per_cell` (optional, default 4) points per mesh cell and direction, placed so they never lie on a cell edge, and a note is printed. Sampled differences are only implemented for 2D meshes and make movies slower.
 
@@ -685,6 +688,8 @@ With `--sweep`, under `<optimization-root>/plots/`:
 - `errors-by-loss__<field>.png`: final relative L2 error per truth run and loss.
 
 Run `plot_validation.sh` on one process; it reads whole checkpoints.
+
+The plots of a nondimensional job use the `physical_scales` block of its truth run's cfg, or model units without one. `result.yaml`, `errors.csv` and `summary.csv` are always in the runs' own units.
 
 ## Learned components
 

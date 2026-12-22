@@ -125,37 +125,6 @@ def initial_fields(parameters, t=0.0):
     return samples
 
 
-def output_unit(name, units, integral):
-    """The unit of a statistic or a diagnostic field of a 2D run (DIMSWE entropy).
-
-    Args:
-        name: a name of ``Model.get_statistics_list`` or ``Model.get_diagnostics_list``.
-        units: Units of the dimensional run.
-        integral: True for a statistic (domain integrals, and extrema of cell means), False for a field.
-
-    Raises:
-        KeyError: a name without a known unit, so that a new output has to be added here.
-    """
-    area, energy = units.length ** 2, units.depth * units.velocity ** 2
-    for measure in ('_cellmean', '_cellmin'):
-        if measure in name:
-            return units.state(name.split(measure)[0])
-    if integral:
-        if name == 'entropy_production':
-            return units.state('Eta') * area / units.time
-        if name.endswith('_energy'):
-            return energy * area
-        named = {'total_density': units.depth, 'total_water': units.depth * units.humidity,
-                 'total_entropy': units.state('Eta')}
-        return (named[name] if name in named else units.state(name.removeprefix('total_'))) * area
-    if name.endswith('_l'):  # per unit mass
-        return units.state(name[:-2]) / units.depth
-    return {'q': units.coriolis / units.depth, 'eta': units.coriolis, 'zeta': units.coriolis, 'coriolis': units.coriolis,
-            'bottom_topography': units.depth, 'entropy_density': units.state('Eta'), 'buoyancy_density': units.state('S'),
-            'temperature': units.depth, 'affinity_cv': units.gravity / units.humidity, 'rh': 1.0,
-            'qsat': units.humidity}[name]
-
-
 def relative_differences(dimensional, nondimensional, units, floor=0.0):
     """Per variable, max |dimensional / unit - nondimensional| / max |nondimensional| (inf if not finite).
 

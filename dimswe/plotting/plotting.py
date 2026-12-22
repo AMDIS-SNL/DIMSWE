@@ -48,7 +48,25 @@ def plot_mesh(mesh):
     axes.legend()
     fig.savefig('mesh.png')
 
-def plot_scalar2D(func, name, center_negative=False):
+def finish_axes(axes, colorbar, dim, quantity, units):
+    """Label a finished plot of a field with its quantity and lengths (nondimensional runs; see PlotUnits).
+
+    Args:
+        axes: the matplotlib axes.
+        colorbar: its colorbar, or None (1D plots: the quantity labels the y axis).
+        dim: spatial dimension.
+        quantity: the field's name.
+        units: dimswe.output_units.PlotUnits, or None (no labels).
+    """
+    if units is None or not units.nondimensional:
+        return
+    units.label_axes(axes, dim)
+    if colorbar is not None:
+        colorbar.set_label(units.quantity_label(quantity))
+    else:
+        axes.set_ylabel(units.quantity_label(quantity))
+
+def plot_scalar2D(func, name, center_negative=False, units=None, quantity=None):
     """Plot a scalar field; with center_negative, fields with negative values use a zero-centred scale."""
     fig, axes = plt.subplots()
     #contours = tricontour(func, axes=axes)
@@ -56,43 +74,52 @@ def plot_scalar2D(func, name, center_negative=False):
     color_kwargs = centred_color_kwargs(func.dat.data_ro) if center_negative else {"cmap": "inferno"}
     contours = tripcolor(func, axes=axes, **color_kwargs)
     axes.set_aspect("equal")
-    fig.colorbar(contours)
+    finish_axes(axes, fig.colorbar(contours), 2, quantity or name, units)
     fig.savefig(name + '.png')
     plt.close()
 
-def animate_scalar2D(chkpoint_file, mesh, varname, noutput, name, is_vector, center_negative=False):
+def animate_scalar2D(chkpoint_file, mesh, varname, noutput, name, is_vector, center_negative=False, units=None,
+                     output_freq=1):
     """Animate a field over all outputs.
 
     With center_negative, a scalar field that is negative anywhere in the run is drawn on one
     zero-centred diverging scale, fixed over all frames (used for the positivity diagnostics).
+    units (dimswe.output_units.PlotUnits) scales the values and labels the axes and the time, which
+    needs output_freq, the number of steps between outputs.
     """
+    def load(i):
+        """The field at output i, in the shown units."""
+        func = chkpoint_file.load_function(mesh, varname, idx=i)
+        return func if units is None else units.scale_function(func, varname)
+
     fig, axes = plt.subplots()
     axes.set_aspect("equal")
     color_kwargs = {"cmap": "inferno"}
     if center_negative and not is_vector:
-        values = np.concatenate([chkpoint_file.load_function(mesh, varname, idx=i).dat.data_ro for i in range(noutput)])
+        values = np.concatenate([load(i).dat.data_ro for i in range(noutput)])
         color_kwargs = centred_color_kwargs(values)
     artists = []
     for i in range(noutput):
-        func = chkpoint_file.load_function(mesh, varname, idx=i)
+        func = load(i)
         if is_vector:
             artist = quiver(func, axes=axes)
         else:
             artist = tripcolor(func, axes=axes, **color_kwargs)
-        txt = axes.text(0.02, 0.98, 't='+str(i), transform=axes.transAxes,
+        text = 't=' + str(i) if units is None else units.frame_text(i * output_freq, i)
+        txt = axes.text(0.02, 0.98, text, transform=axes.transAxes,
                       va="top", ha="left", color="w",
                       bbox=dict(facecolor="black", alpha=0.3, edgecolor="none", pad=2))
         artists.append([artist,txt])
-    cbar = fig.colorbar(artists[0][0])
+    finish_axes(axes, fig.colorbar(artists[0][0]), 2, varname, units)
     ani = animation.ArtistAnimation(fig, artists, interval=50, blit=True, repeat=False) #repeat_delay=1000
     ani.save(filename=name +'.webp', writer="pillow")
 
-def plot_vector2D_quiver(func, name):
+def plot_vector2D_quiver(func, name, units=None, quantity=None):
     """Save a quiver (arrow) plot of a 2D vector Firedrake Function to name.png."""
     fig, axes = plt.subplots()
     contours = quiver(func, axes=axes)
     axes.set_aspect("equal")
-    fig.colorbar(contours)
+    finish_axes(axes, fig.colorbar(contours), 2, quantity or name, units)
     fig.savefig(name + '.png')
     plt.close()
 
@@ -106,50 +133,80 @@ def plot_vector2D_mag(func, name):
     fig.savefig(name + '-mag.png')
     plt.close()
 
-def plot_scalar1D(func, name):
+def plot_scalar1D(func, name, units=None, quantity=None):
     """Save a line plot of a 1D scalar Firedrake Function to name.png."""
     fig, axes = plt.subplots()
     plot(func, axes=axes)
+    finish_axes(axes, None, 1, quantity or name, units)
     fig.savefig(name + '.png')
     plt.close()
 
-def plot_variable(data, name, dim, is_vector, center_negative=False):
+def plot_variable(data, name, dim, is_vector, center_negative=False, units=None, quantity=None):
     """Dispatch to the appropriate plot function for a field's dimension and type.
 
     For 1D fields, calls plot_scalar1D. For 2D vector fields, calls plot_vector2D_quiver;
     for 2D scalar fields, calls plot_scalar2D. center_negative is passed through to
-    plot_scalar2D for positivity diagnostics.
+    plot_scalar2D for positivity diagnostics. units (dimswe.output_units.PlotUnits) scales data in
+    place and labels the plot, with quantity the field's name in the checkpoint (name is the file's).
     """
+    if units is not None:
+        units.scale_function(data, quantity)
     if dim == 1:
-        plot_scalar1D(data, name)
+        plot_scalar1D(data, name, units, quantity)
     if dim == 2:
         if is_vector:
-            plot_vector2D_quiver(data, name)
+            plot_vector2D_quiver(data, name, units, quantity)
         else:
-            plot_scalar2D(data, name, center_negative=center_negative)
+            plot_scalar2D(data, name, center_negative=center_negative, units=units, quantity=quantity)
 
-def plot_statistic(data, name):
-    """Plot a statistic time series and its change: in percent of the initial value, or absolute if that is 0."""
+def statistic_times(data, units, stat_freq):
+    """(abscissae, x label) of a statistic: times for a nondimensional run, else the index without a label."""
+    if units is None or not units.nondimensional:
+        return np.arange(len(data)), None
+    return units.times(np.arange(len(data)) * stat_freq), 'time (' + units.time_label + ')'
+
+def plot_statistic(data, name, units=None, stat_freq=1):
+    """Plot a statistic time series and its change: in percent of the initial value, or absolute if that is 0.
+
+    units (dimswe.output_units.PlotUnits) scales and labels the values of a nondimensional run and shows them
+    over time, which needs stat_freq, the number of steps between statistics.
+    """
+    times, xlabel = statistic_times(data, units, stat_freq)
+    ylabel = None
+    if xlabel is not None:
+        data = data * units.factor(name, statistic=True)
+        ylabel = units.quantity_label(name, statistic=True)
+
+    def label_axes(text):
+        """Axis labels, for nondimensional runs only."""
+        if xlabel is not None:
+            plt.xlabel(xlabel)
+            plt.ylabel(text)
+
     plt.figure()
-    plt.plot(data)
+    plt.plot(times, data)
+    label_axes(ylabel)
     plt.savefig(name + '.png')
     plt.close()
 
     plt.figure()
     if data[0] != 0:
-        plt.plot((data - data[0])/data[0]*100)
+        plt.plot(times, (data - data[0])/data[0]*100)
+        label_axes(name + ': change (%)')
         plt.savefig(name + '-fractional-change.png')
     else:
         # the fractional change is undefined (for example the minimum of a field starting at 0)
-        plt.plot(data - data[0])
+        plt.plot(times, data - data[0])
+        label_axes('change of ' + str(ylabel))
         plt.savefig(name + '-change.png')
     plt.close()
 
-def plot_positivity_statistics(stats, density):
+def plot_positivity_statistics(stats, density, units=None, stat_freq=1):
     """Plot the domain min/max of the cell mean and of the whole-cell minimum of a density over time.
 
     stats maps the statistic names (for example Qc_cellmin_min) to their time series; missing ones
     (no whole-cell minimum on non-box meshes) are skipped. A zero line marks the positivity bound.
+    units and stat_freq: as plot_statistic.
     """
     fig, axes = plt.subplots()
     styles = {('cellmean', 'min'): ('C0', '-'), ('cellmean', 'max'): ('C0', '--'),
@@ -157,9 +214,14 @@ def plot_positivity_statistics(stats, density):
     for (measure, extremum), (color, linestyle) in styles.items():
         key = f'{density}_{measure}_{extremum}'
         if key in stats:
-            axes.plot(stats[key], color=color, linestyle=linestyle, label=f'{extremum} of cell {measure[4:]}')
+            times, xlabel = statistic_times(stats[key], units, stat_freq)
+            factor = 1.0 if units is None else units.factor(key, statistic=True)
+            axes.plot(times, stats[key] * factor, color=color, linestyle=linestyle, label=f'{extremum} of cell {measure[4:]}')
     axes.axhline(0.0, color='k', linewidth=0.8)
     axes.set_xlabel('statistics step')
+    if units is not None and units.nondimensional:
+        axes.set_xlabel('time (' + units.time_label + ')')
+        axes.set_ylabel(units.quantity_label(density))
     axes.set_title(f'{density}: cell means and whole-cell minima')
     axes.legend()
     fig.savefig(density + '-positivity.png')

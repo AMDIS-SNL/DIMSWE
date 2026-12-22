@@ -12,14 +12,16 @@ import math
 
 import numpy as np
 import pytest
+from firedrake import Function, FunctionSpace, VectorFunctionSpace
 
 from dimswe.logger import EmptyLogger
 from dimswe.ml.compat import learned_components_problems
 from dimswe.models import get_model
+from dimswe.output_units import OutputUnits, read_physical_scales
 from dimswe.parameters import get_parameters, overall_solver_parameters
 from run_model import run_model
 from tests.gradient_helpers import SOLVER_PARAMETERS
-from tests.nondimensional_helpers import fill_moist_state, output_unit, relative_differences, run_steps
+from tests.nondimensional_helpers import fill_moist_state, relative_differences, run_steps
 from workflows.common import dump_yaml, get_by_dotted_path, load_yaml, set_by_dotted_path
 from workflows.nondimensionalize_cfg import convert_parameters
 from workflows.nondimensionalize_cfg import main as convert_main
@@ -215,9 +217,9 @@ def test_comparison_notices_a_wrong_value(case, path, factor):
 
 @pytest.mark.parametrize('case', ['cf-threewaymetric', 'lp-threewaymetric-entropy', 'h1-threewaymetric'])
 def test_statistics_and_diagnostics_correspond(case, tmp_path, monkeypatch):
-    """Every statistic and diagnostic field of a moist run_model run, with direct solves.
+    """Every statistic, diagnostic field, state and auxiliary variable of a moist run_model run, with direct solves.
 
-    They are computed from the state with constants of their own (q_sat, the latent energy, the Coriolis parameter), so equal
+    The outputs are computed from the state with constants of their own (q_sat, the latent energy, the Coriolis parameter), so equal
     states do not imply equal outputs. Values that nearly cancel are compared with 1 % of their unit.
     """
     direct = {'ksp_type': 'preonly', 'pc_type': 'lu'}
@@ -235,20 +237,34 @@ def test_statistics_and_diagnostics_correspond(case, tmp_path, monkeypatch):
         """Start from the moist state of the run comparison."""
         fill_moist_state(model, dict(zip(model.get_x_var_list(), xn[0].subfunctions)))
 
+    def sample_last(model, xn, xn_sub, t, step, output_step):
+        """Point values of the state and of the auxiliary variables at the last output."""
+        if step == NUM_STEPS:
+            for name in model.get_x_var_list() + model.get_aux_var_list():
+                field = xn_sub[name]
+                make_space = VectorFunctionSpace if len(field.ufl_shape) == 1 else FunctionSpace
+                space = make_space(model.mesh, 'DG', model.spaces.order)
+                variables[name] = Function(space).interpolate(field).dat.data_ro.copy()
+
     outputs = []
     for name, cfg in (('dimensional', parameters), ('nondimensional', converted)):
         cfg['output']['outfile_name'] = str(tmp_path / name)
-        model = run_model(cfg, initial_state=moist_start)
+        variables = {}
+        model = run_model(cfg, initial_state=moist_start, output_callback=sample_last)
         fields = {field: function.dat.data_ro.copy() for field, function in model.get_diagnostics().items()}
         statistics = {key: np.array(values, dtype=float) for key, values in model.get_statistics().items()}
         assert {'qsat', 'rh', 'temperature'} <= set(fields) and 'entropy_production' in statistics
         assert np.min(statistics['entropy_production']) > 0.0
-        outputs.append((statistics, fields))
-    for old, new, integral in zip(*outputs, (True, False)):
+        assert 'm' in variables or 'v' in variables
+        outputs.append((statistics, fields, variables))
+    # the converted cfg carries its units, and the plots' table gives the unit of every output
+    output_units = OutputUnits(read_physical_scales(converted))
+    assert output_units.scales == units
+    for old, new, integral in zip(*outputs, (True, False, False)):
         assert set(old) == set(new)
         for name, values in new.items():
             scale = max(np.max(np.abs(values)), 0.01)
-            difference = np.max(np.abs(old[name] / output_unit(name, units, integral) - values)) / scale
+            difference = np.max(np.abs(old[name] / output_units.factor(name, integral) - values)) / scale
             assert difference < TOLERANCE, (name, difference)
 
 
