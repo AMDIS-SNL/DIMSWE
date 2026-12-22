@@ -35,6 +35,8 @@ from typing import Dict, List, Union
 import numpy as np
 import ufl
 
+from .operators import ForcingBase
+
 # Elementary operations used by the limiter, for UFL expressions and for numbers / numpy arrays.
 # select_positive(x, a, b) is a where x > 0 and b elsewhere.
 UFL_OPS = SimpleNamespace(sqrt=ufl.sqrt, min=ufl.min_value, max=ufl.max_value, abs=abs,
@@ -43,6 +45,10 @@ NUMPY_OPS = SimpleNamespace(sqrt=np.sqrt, min=np.minimum, max=np.maximum, abs=np
                             select_positive=lambda x, a, b: np.where(x > 0, a, b))
 
 # Defaults of spatial-discretization.positivity_limiter (plan section 5).
+# The plan's default is 'auto' (on by default). It is switched together with the migration of the
+# shipped cfgs to SSP integrators and the regenerated regression values (plan Phase 5); until then
+# the limiter is off unless a cfg lists densities or sets 'auto'.
+DEFAULT_DENSITIES = ()
 DEFAULT_WIDTH = 1e-6
 DEFAULT_BOUND_SLACK = 0.1
 FLOOR_FACTOR = 1e-12          # eta = FLOOR_FACTOR * width (and tau of the exact variant)
@@ -167,7 +173,7 @@ class LimiterConfig:
 
     Attributes:
         densities: 'auto' (every eligible density of the model), or an explicit list of names; an
-            empty list switches the limiter off (today's forms).
+            empty list switches the limiter off (today's forms). Default: DEFAULT_DENSITIES.
         bound: 'bernstein' (whole cell) or 'zhang-shu' (point set).
         width: the width d of the smooth negative part, a pure number in model units, or a dict of
             per-density widths (missing names get DEFAULT_WIDTH).
@@ -178,7 +184,7 @@ class LimiterConfig:
         active_flux: the flux of CF/LP active densities: 'smooth' or 'sign'.
         extra_points: zhang-shu only; ['volume'] adds the cell quadrature points to the bound.
     """
-    densities: Union[str, List[str]] = 'auto'
+    densities: Union[str, List[str]] = field(default_factory=lambda: list(DEFAULT_DENSITIES))
     bound: str = 'bernstein'
     width: Union[float, Dict[str, float]] = DEFAULT_WIDTH
     exponent: Union[str, int] = 'auto'
@@ -343,3 +349,148 @@ def make_bound(spaces, degree, density, config, suffix=''):
         return BernsteinBound(spaces, degree, density, config, suffix=suffix)
     from .zhang_shu_points import ZhangShuBound
     return ZhangShuBound(spaces, degree, density, config, suffix=suffix)
+
+
+def density_degree(space):
+    """The polynomial degree of a density's space: an int, or a (horizontal, vertical) tuple (extruded)."""
+    from .ufl_helpers import ufl_attribute
+    return ufl_attribute(space.ufl_element(), 'degree')
+
+
+def check_ssp_integrators(parameters, transport_terms, densities):
+    """Raise unless every integrator that advances a limited density is SSP (plan section 2.4).
+
+    Args:
+        parameters: the cfg dict (its timestepping section; skipped when there is none).
+        transport_terms: the term names that transport the limited densities (for example ['model']
+            for the advection model, ['dg1limiter'] for the H1 tracers).
+        densities: the limited densities (nothing is checked when it is empty).
+
+    For LieSplit, every sub-integrator whose term list contains one of transport_terms is checked.
+    The message names the SSP method with the same stability polynomial where one exists
+    (KGxx -> SSPKGxx), else SSPKG64, and how to switch the limiter off.
+    """
+    if not densities or 'timestepping' not in parameters:
+        return
+    from .rk_tableaux import EXPLICIT_TABLEAUX
+    timestepping = parameters['timestepping']
+    method = timestepping.get('method')
+    if method == 'LieSplit':
+        entries = []
+        for name, terms in zip(timestepping.get('timestepper_list', []), timestepping.get('termlist', [])):
+            terms = terms if isinstance(terms, (list, tuple)) else [terms]
+            if 'all' in terms or any(term in terms for term in transport_terms):
+                entries.append(name)
+    else:
+        entries = [method]
+    for name in entries:
+        tableau = EXPLICIT_TABLEAUX.get(name)
+        if tableau is not None and tableau.ssp_coefficient > 0:
+            continue
+        suggestion = 'SSP' + name if name and name.startswith('KG') and 'SSP' + name in EXPLICIT_TABLEAUX else 'SSPKG64'
+        raise ValueError(f'the positivity limiter needs an SSP time integrator for the limited densities {list(densities)}, '
+                         f'but {name!r} is not SSP (plans/dg-positivity-limiter-plan.md 2.4). Use for example '
+                         f'{suggestion!r}, or switch the limiter off with '
+                         'spatial-discretization.positivity_limiter.densities: []')
+
+
+class PositivityLimiter(ForcingBase):
+    """The forcing term 'positivitylimiter': applies the limiter to the state (Part 2, plan section 4.5).
+
+    rhs = -sum_dens (qhat, (Lambda(q) - q) / dt) dx, with the time steppers' convention M dx/dt = -rhs.
+    Lambda(q) - q = (theta - 1)(q - qbar) lies in the density's DG space, so one Euler step with this
+    term gives x_{n+1} = Lambda(x_n) to round-off. Its LieSplit entry must therefore be Euler with one
+    substep (checked by check_positivity_limiter_entry). The term owns its own bound aux variables
+    (suffix '_s'), so it does not share aux variables with the transport.
+
+    Args:
+        parameters: the cfg dict (spatial-discretization.positivity_limiter; timestepping.dt).
+        spaces: the DeRhamComplex.
+        densities: the densities to limit, with their spaces: a list of (name, space).
+        config: the LimiterConfig.
+    """
+    name = 'positivitylimiter'
+
+    def __init__(self, parameters, spaces, densities, config):
+        self.config = config
+        self.densities = [name for name, _ in densities]
+        self.dt = parameters.get('timestepping', {}).get('dt')
+        self.bounds = {}
+        self.dx = None
+        if spaces is not None:
+            self.dx = spaces.dx
+            for name, space in densities:
+                self.bounds[name] = make_bound(spaces, density_degree(space), name, config, suffix='_s')
+
+    # -- ForcingBase interface ------------------------------------------------------------------
+
+    def initialize(self, varexpr):
+        """Nothing to initialize."""
+
+    def set_timestep(self, dt):
+        """Use the time step that is actually taken (run_model calls this for dt_type: cfl)."""
+        self.dt = dt
+
+    def get_aux_vars_list(self):
+        """The bound aux variables of every limited density."""
+        return [name for bound in self.bounds.values() for name in bound.aux_names]
+
+    def get_spacelist(self):
+        """The spaces of the aux variables, in get_aux_vars_list order."""
+        return [space for bound in self.bounds.values() for space in bound.aux_spaces]
+
+    def compute_aux_expressions(self, xvars, t, coeff, xhats, expressions):
+        """Add the bound aux equations (their right-hand sides depend only on the state)."""
+        for name, bound in self.bounds.items():
+            expressions.update(bound.aux_expressions(xvars[name], xhats, xvars))
+
+    def has_coeff(self):
+        """No coefficients."""
+        return False
+
+    def get_coeff(self):
+        """No coefficients."""
+        return []
+
+    def get_network_weights(self):
+        """No networks."""
+        return []
+
+    def rhs(self, xvars, t, coeff, xhats):
+        """-sum_dens (qhat, (Lambda(q) - q) / dt) dx."""
+        from firedrake import inner
+        if not self.dt:
+            raise ValueError('the positivitylimiter term needs timestepping.dt')
+        expr = 0
+        for name, bound in self.bounds.items():
+            q = xvars[name]
+            increment = (bound.limited(q, xvars) - q) / float(self.dt)
+            term = -inner(xhats[name], increment) * self.dx
+            expr = term if isinstance(expr, int) else expr + term
+        return expr
+
+    def linear_rhs(self, const_state, xvars, xhats):
+        """Not implemented (as for the other forcing terms)."""
+        raise NotImplementedError('positivitylimiter has no linear_rhs')
+
+
+def check_positivity_limiter_entry(parameters):
+    """Raise unless every LieSplit entry with 'positivitylimiter' is Euler with one substep, alone.
+
+    With dt/s substeps or another method the update would not be x -> Lambda(x).
+    """
+    timestepping = parameters.get('timestepping', {})
+    if timestepping.get('method') != 'LieSplit':
+        raise ValueError("the forcing term positivitylimiter needs timestepping.method: LieSplit, with its own "
+                         "entry: Euler, one substep, termlist [positivitylimiter]")
+    subcycles = timestepping.get('subcycle_list') or [1] * len(timestepping.get('termlist', []))
+    found = False
+    for name, terms, subcycle in zip(timestepping.get('timestepper_list', []), timestepping.get('termlist', []), subcycles):
+        terms = terms if isinstance(terms, (list, tuple)) else [terms]
+        if 'positivitylimiter' in terms:
+            found = True
+            if name != 'Euler' or int(subcycle) != 1 or len(terms) != 1:
+                raise ValueError("the forcing term positivitylimiter must have its own LieSplit entry with Euler and "
+                                 f"one substep (termlist [positivitylimiter]); got {name!r}, {terms}, {subcycle} substeps")
+    if not found:
+        raise ValueError("model.forcing_terms lists positivitylimiter, but no LieSplit entry advances it")

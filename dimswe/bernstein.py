@@ -31,7 +31,7 @@ import numpy as np
 from firedrake import Function, FunctionSpace, TestFunction, VectorFunctionSpace, as_vector, assemble, dot, inner, min_value
 import ufl
 # Firedrake does not re-export these geometric quantities: take them from UFL
-from ufl import CellCoordinate, JacobianDeterminant
+from ufl.geometry import CellCoordinate, JacobianDeterminant
 
 from .bernstein_basis import (ReferenceBernsteinBasis, cell_simplex_factors, invert_exact,
                               simplex_gram_matrix)

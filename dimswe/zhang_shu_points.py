@@ -301,7 +301,7 @@ def zhang_shu_point_set(factors, degree, facet_spec, exact_degree_increase=0):
 def _cells_are_affine(mesh, tolerance=1e-12):
     """True if det J is constant on every cell (affine cells), checked once by assembly."""
     from firedrake import Function, FunctionSpace, TestFunction, assemble, dx
-    from ufl import JacobianDeterminant
+    from ufl.geometry import JacobianDeterminant
     V0 = FunctionSpace(mesh, 'DG', 0)
     J = abs(JacobianDeterminant(mesh))
     measure = dx(domain=mesh, degree=4)
@@ -393,7 +393,7 @@ class ZhangShuBound:
         self.npow_measures = [ufl.Measure('dx', domain=self.mesh, scheme=_finat_rule(group, cell)) for group in groups]
         self.reference_volume = self.point_set.reference_volume
         self.space = FunctionSpace(self.mesh, 'DG', 0)
-        self.jacobian = abs(ufl.JacobianDeterminant(self.mesh))
+        self.jacobian = abs(ufl.geometry.JacobianDeterminant(self.mesh))
         self.mean_name = density + '_mean' + suffix
         self.npow_name = density + '_npow' + suffix
 
