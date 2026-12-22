@@ -139,6 +139,34 @@ normal component ($\{u\}\cdot n$ in LP, $\{F\}/\{\rho\}\cdot n$ in CF), so that 
     $\Lambda'[d] = D\Lambda[(d, A'd)]$ and
     $\Lambda''[d_1, d_2] = D^2\Lambda[(d_1, A'd_1), (d_2, A'd_2)] + D_A\Lambda[A''[d_1, d_2]]$, where $A$ are the bound aux.
 
+(pl-diagnostics)=
+## Diagnostics
+
+Runs with limited densities write these statistics ({py:mod}`dimswe.limiter_diagnostics`):
+
+| Statistic | Meaning |
+| --- | --- |
+| `positivity_courant` | $\max_K \nu_K$ for the step of the integrator that transports the limited densities (`dt` divided by its subcycles) |
+| `<dens>_limited_fraction` | fraction of the cells where the limiter raises the whole-cell minimum by more than the width |
+| `<dens>_theta_min` | smallest $\theta_K$ over those cells (1 without any) |
+| `<dens>_limited_min` | domain minimum of the whole-cell lower bound of $\Lambda(q)$ |
+
+and the DG0 field `<dens>_theta`.
+
+- **The Courant number:** the cell means are guaranteed to stay non-negative while it is at most the SSP coefficient
+  of the method. A larger value gives one warning. The condition is sufficient, not necessary, so the means may stay
+  non-negative anyway.
+- It uses the velocity of the state at the output steps ($v$, $m/h$ or the prescribed velocity). The brackets
+  transport with the projected flux of every stage, which differs from it by the projection error.
+- `<dens>_limited_min` is non-negative with the Bernstein bound while the cell means are. With the point set,
+  positivity holds at its points only, so it may be slightly negative.
+- With natural faces, `boundary_flux_<dens>` is the flux of $\Lambda(q)$, as in the right-hand side, so it equals the rate
+  of change of `total_<dens>`.
+
+Checks at setup: the boundary data of limited densities must be non-negative at the initial time (time-dependent data
+are not checked later), and the quadrature weights positive. A density whose largest value is below $10^3$ widths
+gives a warning, since it would be limited nearly everywhere.
+
 (pl-units)=
 ## Units and scope
 

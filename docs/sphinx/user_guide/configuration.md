@@ -243,6 +243,10 @@ with `tswe` / `mtswe` the limiter only runs with `nondimensional: true`. On the 
 `densities: auto` limits nothing, and an explicit list raises. `workflows/nondimensionalize_cfg.py`
 writes `densities: []`, so a converted cfg stays equivalent to its dimensional run.
 
+**Checks and diagnostics.** With natural faces, the boundary data of limited densities must be non-negative (otherwise
+leave the density out, or use `model.boundary_data: homogeneous`). The run writes the activity of the limiter and the
+positivity Courant number, and warns when the step is too large for the guarantee ({ref}`pl-diagnostics`).
+
 `positivitylimiter` (model.forcing_terms) applies the limiter to the state in its own `LieSplit`
 entry (`Euler`, one substep): to the limited densities of the advection model, the limited DG tracers
 of H1, and the limited inactive densities of CF/LP (never to active ones, which would change the

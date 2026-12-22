@@ -77,3 +77,16 @@ def test_hessp_taylor_with_limiter(bound, stepper):
     _, remainders, rates, change = assert_repeatable(lambda: reduced_hessian_taylor_test(make_problem, direction, eps_list=HESSP_EPS))
     print(bound, stepper, remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
+
+
+@pytest.mark.parametrize('method', ['L-BFGS-B', 'Newton-CG'])
+def test_initial_state_optimization_through_the_limiter(method):
+    """Fitting the initial state through the limiter (the ic-field target) reduces the loss with either optimizer."""
+    from scipy.optimize import minimize
+    make_problem, _ = problem_maker('bernstein', 'liesplit')
+    problem = make_problem()
+    start = problem.fun(problem.z0)
+    options = {'hessp': problem.hessp} if method == 'Newton-CG' else {}
+    result = minimize(problem.fun, problem.z0, jac=problem.jac, method=method, options={'maxiter': 5}, **options)
+    print(method, 'loss', start, '->', result.fun)
+    assert np.isfinite(result.fun) and result.fun < 0.1 * start

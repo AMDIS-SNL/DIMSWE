@@ -102,6 +102,8 @@ class AdvDensDiagnostics():
         self.positivity = CellPositivity(spaces, variableset, positive_density_names(self.density_names),
                                          spaces.dx if spaces is not None else None)
         self.var_list += self.positivity.field_names()
+        # the LimiterDiagnostics of the limited densities (set_limiter), or None
+        self.limiter = None
         if self.has_coriolis:
             self.var_list.append('coriolis')
         self.var_list.append('bottom_topography')
@@ -159,6 +161,17 @@ class AdvDensDiagnostics():
                 self.testvars['qsat'] = TestFunction(self.spaces.CG)
                 self.trialvars['qsat'] = TrialFunction(self.spaces.CG)
 
+    def set_limiter(self, limiter):
+        """Add the scaling factors ``<dens>_theta`` of the positivity limiter (dimswe.limiter_diagnostics).
+
+        Args:
+            limiter: the LimiterDiagnostics, or None (no limited density).
+        """
+        self.limiter = limiter
+        if limiter is not None:
+            self.var_list += limiter.field_names()
+            self.vars.update(limiter.fields)
+
     def initialize(self, varexpr):
         """Interpolate static fields (Coriolis, bottom topography) from initial expressions.
 
@@ -192,6 +205,8 @@ class AdvDensDiagnostics():
         for solver in self.thermo_solvers:
             solver.solve()
         self.positivity.compute()
+        if self.limiter is not None:
+            self.limiter.compute()
 
     def create_diagnostics(self, xn, t, coeff):
         """Build UFL expressions and linear solvers for diagnostics.
@@ -209,6 +224,8 @@ class AdvDensDiagnostics():
         self.xn = xn
         self.t = t
         self.positivity.create(xn)
+        if self.limiter is not None:
+            self.limiter.create(xn, t)
         self.thermo_solvers = []
         if not self.thermo_fields and 'Qv' not in self.variableset.varlist:
             return

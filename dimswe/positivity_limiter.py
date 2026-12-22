@@ -28,6 +28,7 @@ The functions of this module take an `ops` argument (UFL_OPS by default, NUMPY_O
 checks), so the same code builds UFL expressions and evaluates numbers.
 """
 from dataclasses import dataclass, field
+from functools import lru_cache
 from math import ceil, log, log1p
 from types import SimpleNamespace
 from typing import Dict, List, Union
@@ -356,6 +357,7 @@ class BernsteinBound:
 
 def make_bound(spaces, degree, density, config, suffix=''):
     """The bound object of a density for the configured bound type."""
+    check_quadrature_weights(spaces)
     if config.bound == 'bernstein':
         return BernsteinBound(spaces, degree, density, config, suffix=suffix)
     from .zhang_shu_points import ZhangShuBound
@@ -403,6 +405,96 @@ def check_ssp_integrators(parameters, transport_terms, densities):
                          f'but {name!r} is not SSP (plans/dg-positivity-limiter-plan.md 2.4). Use for example '
                          f'{suggestion!r}, or switch the limiter off with '
                          'spatial-discretization.positivity_limiter.densities: []')
+
+
+@lru_cache(maxsize=None)
+def _nonpositive_rule(factors, spec):
+    """Description of a rule of the model with a weight <= 0, or None (cell factors, DeRhamComplex.quadrature_spec)."""
+    from .zhang_shu_points import simplex_rule
+    # a cell or facet rule is a product of rules on simplices of the factors' dimensions, or one less (the facets)
+    for dim in sorted({d for factor in factors for d in (factor, factor - 1) if d > 0}):
+        weights = simplex_rule(dim, spec)[1]
+        if min(weights) <= 0:
+            return f'the rule {spec} on the {dim}-simplex has the weight {min(weights)}'
+    return None
+
+
+def check_quadrature_weights(spaces):
+    """Raise unless the model's cell and facet quadrature rules have positive weights (plan section 2.4).
+
+    The CFL argument for the cell means needs them. FInAT's default rules have positive weights for the degrees in
+    use; the check guards against a future rule without them.
+    """
+    spec = getattr(spaces, 'quadrature_spec', None)
+    if spec is None:
+        return
+    from .bernstein_basis import cell_simplex_factors
+    problem = _nonpositive_rule(tuple(cell_simplex_factors(spaces.mesh.ufl_cell())), tuple(spec))
+    if problem is not None:
+        raise ValueError('the positivity limiter needs quadrature rules with positive weights, but ' + problem
+                         + '. Change spatial-discretization.quadrature_degree, or switch the limiter off with '
+                         'spatial-discretization.positivity_limiter.densities: []')
+
+
+def check_boundary_data(values, measure, tolerance=1e-12):
+    """Raise unless the boundary data of the limited densities are non-negative (plan section 2.5).
+
+    Inflow carries the data into the domain, so a negative value makes the cell means negative whatever the
+    limiter does. The data are checked at the quadrature points of the boundary faces, at the time they are given
+    for (the initial time; time-dependent data are not checked later).
+
+    Args:
+        values: {density: boundary value (a UFL expression or a number)}.
+        measure: the facet measure of the natural faces.
+        tolerance: negative values up to this fraction of the RMS value pass.
+    """
+    from firedrake import assemble, min_value
+    from ufl.constantvalue import Zero
+    from ufl.domain import extract_domains
+    for name, value in values.items():
+        value = ufl.as_ufl(value)
+        if isinstance(value, Zero):
+            continue
+        if extract_domains(value):
+            negative = float(assemble(min_value(value, 0.0)**2 * measure))
+            total = float(assemble(value**2 * measure))
+        else:
+            # a constant without a mesh cannot be integrated
+            negative, total = min(float(value), 0.0)**2, float(value)**2
+        if negative > tolerance**2 * total:
+            raise ValueError(f'the boundary data of the limited density {name!r} are negative somewhere on the natural '
+                             'faces at the initial time: inflow would make its cell means negative. Use non-negative '
+                             'data or boundary_data: homogeneous, or leave the density out of '
+                             'spatial-discretization.positivity_limiter.densities')
+
+
+def warn_small_densities(config, densities, state, factor=1e3):
+    """Warn about limited densities whose largest value is not well above the limiter's width (plan section 4.10).
+
+    The width is meant for densities of order 1. A density with 0 < max < factor * width is limited nearly
+    everywhere, which flattens it. Densities that are zero (cloud and rain at the start) are fine.
+
+    Args:
+        config: the LimiterConfig.
+        densities: the limited densities.
+        state: dict of the state Functions.
+        factor: the smallest accepted ratio of the maximum to the width.
+    """
+    import warnings
+    from mpi4py import MPI
+    for name in densities:
+        values = np.abs(np.asarray(state[name].dat.data_ro))
+        largest = state[name].comm.allreduce(float(values.max()) if values.size else 0.0, op=MPI.MAX)
+        width = config.width_for(name)
+        if 0.0 < largest < factor * width:
+            warnings.warn(f'the limited density {name!r} has a maximum of {largest:.3g}, less than {factor:g} times the '
+                          f'positivity limiter width {width:g}: it is limited nearly everywhere. Rescale it, or set '
+                          'spatial-discretization.positivity_limiter.width: {' + name + ': ...}')
+
+
+def limiter_report(config, limited):
+    """One setup line that names the limited densities, so that the default-on limiter is visible in every run."""
+    return 'positivity limiter: ' + (', '.join(limited) + ' (bound ' + config.bound + ')' if limited else 'off')
 
 
 def shallow_water_limiter(parameters, eligible):

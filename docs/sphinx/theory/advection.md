@@ -148,6 +148,8 @@ IC-parameter optimization.
 | `l2error_<a>` | with an exact solution | $\|a - a_{\mathrm{exact}}(t)\|$; NaN where the exact solution is unknown |
 | `boundary_flux_<a>` | densities, natural faces | the outward flux |
 | `<a>_cellmean_min/max`, `<a>_cellmin_min/max` | densities | positivity measures |
+| `<a>_limited_fraction`, `<a>_theta_min`, `<a>_limited_min` | limited densities | activity of the limiter ({ref}`pl-diagnostics`) |
+| `positivity_courant` | any limited density | positivity Courant number ({ref}`pl-diagnostics`) |
 
 The diagnostics are the velocity at the output time and its divergence, the exact solution and the error of
 every quantity (where known), and the positivity fields. `plot_model.py` plots the statistics per quantity
