@@ -17,7 +17,9 @@ from dimswe.dissipative_forms import (FunctionalDerivatives, ThermoviscousForces
                                       neutral_diffusion_form)
 from tests.dissipative_helpers import BracketSetup, distorted_mesh, flat
 
-CASES = [('lp', 2, False), ('lp', 2, True), ('lp', 3, False), ('cf', 2, False), ('cf', 2, True), ('h1', 2, False), ('h1', 3, False)]
+#: (formulation, order, entropy form); compiling the matrix of all channels takes most of a test's time
+CASES = [('lp', 2, True), ('cf', 2, False), ('h1', 2, False)]
+SLOW_CASES = [('lp', 2, False), ('lp', 3, False), ('cf', 2, True), ('h1', 3, False)]
 
 
 def dense(setup, penalty=1.0):
@@ -27,7 +29,7 @@ def dense(setup, penalty=1.0):
     return np.array(assemble(form, mat_type='aij').petscmat.convert('dense').getDenseArray())
 
 
-@pytest.mark.parametrize('kind, order, entropy_form', CASES)
+@pytest.mark.parametrize('kind, order, entropy_form', CASES + [pytest.param(*case, marks=pytest.mark.slow) for case in SLOW_CASES])
 def test_bracket_structure(kind, order, entropy_form):
     setup = BracketSetup(kind, order, entropy_form=entropy_form, seed=order)
     matrix = dense(setup)
@@ -47,20 +49,20 @@ def test_bracket_structure(kind, order, entropy_form):
 
 @pytest.mark.parametrize('kind', ['lp', 'cf', 'h1'])
 def test_too_small_a_penalty_breaks_the_second_law(kind):
-    eigenvalues = np.linalg.eigvalsh(dense(BracketSetup(kind, 2, seed=1), penalty=0.05))
+    eigenvalues = np.linalg.eigvalsh(dense(BracketSetup(kind, 2, seed=1, couplings=False), penalty=0.05))
     assert eigenvalues[0] < -1e-6 * eigenvalues[-1]
 
 
 def test_a_velocity_outside_the_test_space_breaks_energy_conservation():
     """On H1 the strain must be that of ``F_v/h`` with ``F_v`` in the velocity space (plan section 3.4)."""
-    setup = BracketSetup('h1', 2, seed=1, pointwise_velocity=True)
+    setup = BracketSetup('h1', 2, seed=1, couplings=False, pointwise_velocity=True)
     matrix = dense(setup)
     assert np.abs(matrix @ flat(setup.energy_function)).max() > 1e-6 * np.abs(matrix).max()
 
 
 def test_absent_derivatives_are_zero():
     """A slot with missing entries gives the same form as one with explicit zeros."""
-    setup = BracketSetup('lp', 2, seed=2)
+    setup = BracketSetup('lp', 2, seed=2, couplings=False)
     test, zero = setup.derivatives(TestFunction(setup.space)), Function(setup.space)
     zero.subfunctions[1].assign(1.7)
     explicit = assemble(dissipative_form(setup.channels, test, setup.derivatives(zero), setup.measures))

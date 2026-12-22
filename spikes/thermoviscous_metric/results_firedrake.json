@@ -1,0 +1,433 @@
+{
+ "Firedrake release": {
+  "cells": 32,
+  "networks": {
+   "lp": "skipped: UFL differentiates external operators at the form level (UFL 2026.2.x or older); UFL main is needed; Firedrake does not assemble base forms with UFL's restructure_base_form (Firedrake 2026.10.0 or older); Firedrake main is needed",
+   "cf": "skipped: UFL differentiates external operators at the form level (UFL 2026.2.x or older); UFL main is needed; Firedrake does not assemble base forms with UFL's restructure_base_form (Firedrake 2026.10.0 or older); Firedrake main is needed",
+   "h1": "skipped: UFL differentiates external operators at the form level (UFL 2026.2.x or older); UFL main is needed; Firedrake does not assemble base forms with UFL's restructure_base_form (Firedrake 2026.10.0 or older); Firedrake main is needed"
+  },
+  "form cost": {
+   "lp": {
+    "reference: (test, state)": {
+     "forward": {
+      "first [s]": 2.26,
+      "later [ms]": 0.55
+     }
+    },
+    "diagonal processes": {
+     "forward": {
+      "first [s]": 7.04,
+      "later [ms]": 2.44
+     },
+     "adjoint": {
+      "first [s]": 11.26,
+      "later [ms]": 3.64
+     },
+     "second order": {
+      "first [s]": 16.54,
+      "later [ms]": 5.32
+     }
+    },
+    "momentum only": {
+     "forward": {
+      "first [s]": 2.83,
+      "later [ms]": 1.75
+     },
+     "adjoint": {
+      "first [s]": 6.27,
+      "later [ms]": 2.22
+     },
+     "second order": {
+      "first [s]": 7.61,
+      "later [ms]": 2.84
+     }
+    },
+    "transport only": {
+     "forward": {
+      "first [s]": 11.78,
+      "later [ms]": 3.89
+     },
+     "adjoint": {
+      "first [s]": 22.78,
+      "later [ms]": 7.58
+     },
+     "second order": {
+      "first [s]": 36.54,
+      "later [ms]": 13.32
+     }
+    },
+    "everything": {
+     "forward": {
+      "first [s]": 18.49,
+      "later [ms]": 6.06
+     },
+     "adjoint": {
+      "first [s]": 30.62,
+      "later [ms]": 9.85
+     },
+     "second order": {
+      "first [s]": 49.85,
+      "later [ms]": 18.52
+     }
+    }
+   },
+   "cf": {
+    "reference: (test, state)": {
+     "forward": {
+      "first [s]": 0.75,
+      "later [ms]": 0.59
+     }
+    },
+    "diagonal processes": {
+     "forward": {
+      "first [s]": 10.53,
+      "later [ms]": 4.24
+     },
+     "adjoint": {
+      "first [s]": 16.09,
+      "later [ms]": 5.15
+     },
+     "second order": {
+      "first [s]": 25.16,
+      "later [ms]": 9.38
+     }
+    },
+    "momentum only": {
+     "forward": {
+      "first [s]": 5.21,
+      "later [ms]": 3.22
+     },
+     "adjoint": {
+      "first [s]": 11.36,
+      "later [ms]": 3.51
+     },
+     "second order": {
+      "first [s]": 18.68,
+      "later [ms]": 5.84
+     }
+    },
+    "transport only": {
+     "forward": {
+      "first [s]": 3.94,
+      "later [ms]": 3.97
+     },
+     "adjoint": {
+      "first [s]": 6.48,
+      "later [ms]": 7.3
+     },
+     "second order": {
+      "first [s]": 11.64,
+      "later [ms]": 13.95
+     }
+    },
+    "everything": {
+     "forward": {
+      "first [s]": 24.2,
+      "later [ms]": 7.6
+     },
+     "adjoint": {
+      "first [s]": 37.22,
+      "later [ms]": 11.89
+     },
+     "second order": {
+      "first [s]": 64.74,
+      "later [ms]": 23.37
+     }
+    }
+   },
+   "h1": {
+    "reference: (test, state)": {
+     "forward": {
+      "first [s]": 1.22,
+      "later [ms]": 0.54
+     }
+    },
+    "diagonal processes": {
+     "forward": {
+      "first [s]": 4.84,
+      "later [ms]": 1.83
+     },
+     "adjoint": {
+      "first [s]": 9.39,
+      "later [ms]": 3.13
+     },
+     "second order": {
+      "first [s]": 12.79,
+      "later [ms]": 4.82
+     }
+    },
+    "momentum only": {
+     "forward": {
+      "first [s]": 1.0,
+      "later [ms]": 0.97
+     },
+     "adjoint": {
+      "first [s]": 2.91,
+      "later [ms]": 1.36
+     },
+     "second order": {
+      "first [s]": 6.55,
+      "later [ms]": 2.18
+     }
+    },
+    "transport only": {
+     "forward": {
+      "first [s]": 12.76,
+      "later [ms]": 4.74
+     },
+     "adjoint": {
+      "first [s]": 23.87,
+      "later [ms]": 9.23
+     },
+     "second order": {
+      "first [s]": 41.41,
+      "later [ms]": 16.71
+     }
+    },
+    "everything": {
+     "forward": {
+      "first [s]": 11.29,
+      "later [ms]": 5.87
+     },
+     "adjoint": {
+      "first [s]": 16.93,
+      "later [ms]": 11.05
+     },
+     "second order": {
+      "first [s]": 29.86,
+      "later [ms]": 19.98
+     }
+    }
+   }
+  }
+ },
+ "Firedrake main": {
+  "cells": 32,
+  "networks": {
+   "lp": {
+    "facet values +": 0.0,
+    "facet values -": 1.2181294645212873e-16,
+    "cell values": 1.6141902291466868e-16,
+    "asymmetry": 1.5032136124549045e-16,
+    "energy": 5.871928173651971e-19,
+    "smallest / largest eigenvalue": -2.3677186146661845e-17,
+    "weight gradient (relative error)": 1.845814443998002e-11,
+    "state gradient (relative error)": 2.9210393063219663e-09
+   },
+   "cf": {
+    "facet values +": 0.0,
+    "facet values -": 1.2181294645212873e-16,
+    "cell values": 1.6141902291466868e-16,
+    "asymmetry": 1.5032136124549045e-16,
+    "energy": 5.871928173651971e-19,
+    "smallest / largest eigenvalue": -1.121879950854394e-17,
+    "weight gradient (relative error)": 1.716003819083729e-10,
+    "state gradient (relative error)": 2.070344305815561e-09
+   },
+   "h1": {
+    "facet values +": 6.294877885219289e-17,
+    "facet values -": 1.2066617802393868e-16,
+    "cell values": 1.5816681089980625e-16,
+    "asymmetry": 1.4664496888215518e-16,
+    "energy": 7.160398871198983e-19,
+    "smallest / largest eigenvalue": -1.0148840870113631e-17,
+    "weight gradient (relative error)": 4.573731649951024e-10,
+    "state gradient (relative error)": 2.4501164944121463e-09
+   }
+  },
+  "form cost": {
+   "lp": {
+    "reference: (test, state)": {
+     "forward": {
+      "first [s]": 1.86,
+      "later [ms]": 1.13
+     }
+    },
+    "diagonal processes": {
+     "forward": {
+      "first [s]": 6.61,
+      "later [ms]": 3.4
+     },
+     "adjoint": {
+      "first [s]": 9.82,
+      "later [ms]": 4.97
+     },
+     "second order": {
+      "first [s]": 13.81,
+      "later [ms]": 7.24
+     }
+    },
+    "momentum only": {
+     "forward": {
+      "first [s]": 1.72,
+      "later [ms]": 2.53
+     },
+     "adjoint": {
+      "first [s]": 4.64,
+      "later [ms]": 3.1
+     },
+     "second order": {
+      "first [s]": 5.82,
+      "later [ms]": 4.13
+     }
+    },
+    "transport only": {
+     "forward": {
+      "first [s]": 10.43,
+      "later [ms]": 5.79
+     },
+     "adjoint": {
+      "first [s]": 16.7,
+      "later [ms]": 9.59
+     },
+     "second order": {
+      "first [s]": 29.77,
+      "later [ms]": 16.5
+     }
+    },
+    "everything": {
+     "forward": {
+      "first [s]": 13.87,
+      "later [ms]": 8.0
+     },
+     "adjoint": {
+      "first [s]": 24.29,
+      "later [ms]": 12.11
+     },
+     "second order": {
+      "first [s]": 38.14,
+      "later [ms]": 23.36
+     }
+    }
+   },
+   "cf": {
+    "reference: (test, state)": {
+     "forward": {
+      "first [s]": 0.81,
+      "later [ms]": 1.16
+     }
+    },
+    "diagonal processes": {
+     "forward": {
+      "first [s]": 7.65,
+      "later [ms]": 5.2
+     },
+     "adjoint": {
+      "first [s]": 13.31,
+      "later [ms]": 6.6
+     },
+     "second order": {
+      "first [s]": 19.71,
+      "later [ms]": 13.85
+     }
+    },
+    "momentum only": {
+     "forward": {
+      "first [s]": 2.55,
+      "later [ms]": 4.38
+     },
+     "adjoint": {
+      "first [s]": 8.63,
+      "later [ms]": 4.75
+     },
+     "second order": {
+      "first [s]": 14.58,
+      "later [ms]": 7.54
+     }
+    },
+    "transport only": {
+     "forward": {
+      "first [s]": 3.01,
+      "later [ms]": 5.24
+     },
+     "adjoint": {
+      "first [s]": 5.92,
+      "later [ms]": 9.75
+     },
+     "second order": {
+      "first [s]": 9.19,
+      "later [ms]": 16.24
+     }
+    },
+    "everything": {
+     "forward": {
+      "first [s]": 20.47,
+      "later [ms]": 10.68
+     },
+     "adjoint": {
+      "first [s]": 29.76,
+      "later [ms]": 15.5
+     },
+     "second order": {
+      "first [s]": 46.01,
+      "later [ms]": 31.81
+     }
+    }
+   },
+   "h1": {
+    "reference: (test, state)": {
+     "forward": {
+      "first [s]": 1.31,
+      "later [ms]": 1.2
+     }
+    },
+    "diagonal processes": {
+     "forward": {
+      "first [s]": 4.79,
+      "later [ms]": 2.74
+     },
+     "adjoint": {
+      "first [s]": 7.98,
+      "later [ms]": 4.45
+     },
+     "second order": {
+      "first [s]": 9.5,
+      "later [ms]": 7.52
+     }
+    },
+    "momentum only": {
+     "forward": {
+      "first [s]": 0.73,
+      "later [ms]": 1.66
+     },
+     "adjoint": {
+      "first [s]": 2.66,
+      "later [ms]": 2.09
+     },
+     "second order": {
+      "first [s]": 4.01,
+      "later [ms]": 3.26
+     }
+    },
+    "transport only": {
+     "forward": {
+      "first [s]": 11.49,
+      "later [ms]": 6.83
+     },
+     "adjoint": {
+      "first [s]": 20.89,
+      "later [ms]": 12.63
+     },
+     "second order": {
+      "first [s]": 32.0,
+      "later [ms]": 21.5
+     }
+    },
+    "everything": {
+     "forward": {
+      "first [s]": 8.2,
+      "later [ms]": 8.42
+     },
+     "adjoint": {
+      "first [s]": 14.88,
+      "later [ms]": 14.16
+     },
+     "second order": {
+      "first [s]": 22.83,
+      "later [ms]": 24.82
+     }
+    }
+   }
+  }
+ }
+}

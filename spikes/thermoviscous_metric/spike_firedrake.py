@@ -15,7 +15,8 @@ Plan: `plans/thermoviscous-metric-plan.md` (project doc), sections 3, 5.2, 10 an
 The compiled-kernel caches are redirected to a new temporary directory, so the first assembly really compiles.
 
 Run from the repository root:  python spikes/thermoviscous_metric/spike_firedrake.py [--cells 32]
-Results: `results_firedrake.json` next to this script.
+Results: printed, and written to `results.json` in the working directory (`results_firedrake.json` next to this script
+holds those of the CI runners, for the Firedrake release and main).
 """
 import argparse
 import importlib.util
@@ -259,7 +260,7 @@ def main():
         print('networks', kind, json.dumps(results['networks'][kind], indent=1), flush=True)
     for kind in args.kinds:
         results['form cost'][kind] = form_cost(kind, args.cells)
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'results_firedrake.json')
+    path = 'results.json'
     with open(path, 'w') as stream:
         json.dump(results, stream, indent=1)
     print('RESULTS ' + json.dumps(results))
