@@ -886,7 +886,7 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
         coefficient_sections,
         resolve_networks,
     )
-    from workflows.truth_checks import check_state_variables
+    from workflows.truth_checks import check_state_variables, check_time_step
 
     model_parameters = apply_model_changes(truth_parameters, spec.get("model_changes"))
     paths = list(spec["parameters"])
@@ -902,6 +902,7 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
         set_by_dotted_path(effective, path, value)
     # truth states are copied by position, so the model must have the truth's state variables
     check_state_variables(truth_parameters, effective, f"optimization '{spec['optimization_name']}'")
+    check_time_step(effective, f"optimization '{spec['optimization_name']}'")
     for path in paths:
         kind = classify_parameter(path, model_parameters)
         # coeffs+ic-field takes both: coefficients, and initial-condition parameters seeding the guess
@@ -943,8 +944,11 @@ def plan_jobs(spec: dict[str, Any], truth_runs: list[dict[str, Any]], output_dir
         for run in group["runs"]:
             check_spec_against_truth(spec, run["parameters"])
             for key in ("dt", "num_steps"):
-                if run["parameters"]["timestepping"][key] != reference["timestepping"][key]:
-                    raise ValueError("Jointly optimized truth runs must share timestepping settings")
+                values = (reference["timestepping"][key], run["parameters"]["timestepping"][key])
+                if values[0] != values[1]:
+                    raise ValueError(f"Jointly optimized truth runs must share timestepping settings, but {key} is "
+                                     f"{values[0]!r} and {values[1]!r} (runs with dt_type: cfl take a step that depends on "
+                                     "their initial condition; use dt_type: direct)")
             if run["parameters"]["output"]["output_freq"] != reference["output"]["output_freq"]:
                 raise ValueError("Jointly optimized truth runs must share output.output_freq")
         check_joint_parameters(spec, group["runs"])

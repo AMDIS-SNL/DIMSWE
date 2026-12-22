@@ -11,7 +11,7 @@ import h5py
 import numpy as np
 import pytest
 
-from dimswe.output_units import read_run_metadata
+from dimswe.output_units import read_run_metadata, read_time_step
 from dimswe.parameters import get_parameters, overall_solver_parameters
 from tests.workflow_runs import make_tswe_truth_run, run_optimization, run_workflow_main
 from workflows.common import dump_yaml
@@ -47,16 +47,16 @@ def specification(name, run_dir, target, parameters, maxiter):
 
 
 def test_checkpoint_holds_the_flow_numbers(truth_runs):
-    """Ro, Fr, Bu, the flow length, f and dt; nothing in a dimensional checkpoint."""
+    """Ro, Fr, Bu, the flow length and f, which a dimensional checkpoint does not have; both have dt."""
     flow = flow_numbers(get_parameters(str(truth_runs['dimensional'] / 'run.cfg')))
     cfg = get_parameters(str(truth_runs['nondimensional'] / 'run.cfg'))
     with h5py.File(truth_runs['nondimensional'] / 'sim.h5', 'r') as h5file:
         metadata = read_run_metadata(h5file)
-    expected = {'Ro': flow.Ro, 'Fr': flow.Fr, 'Bu': flow.Bu, 'flow_length': flow.flow_length, 'coriolis': flow.coriolis,
-                'dt': cfg['timestepping']['dt']}
+        assert read_time_step(h5file) == cfg['timestepping']['dt']
+    expected = {'Ro': flow.Ro, 'Fr': flow.Fr, 'Bu': flow.Bu, 'flow_length': flow.flow_length, 'coriolis': flow.coriolis}
     assert metadata == pytest.approx(expected, rel=1e-12)
     with h5py.File(truth_runs['dimensional'] / 'sim.h5', 'r') as h5file:
-        assert read_run_metadata(h5file) == {}
+        assert read_run_metadata(h5file) == {} and read_time_step(h5file) == 200.0
 
 
 def test_coefficient_job_matches_the_dimensional_one_and_is_plotted(truth_runs, tmp_path, monkeypatch):
