@@ -109,18 +109,24 @@ LEARNED_CASES = {
     'h1-nn-energy-mobility': ('tests/mtswe-h1-threewaymetric.cfg', {
         'model.hamiltonian': 'mtswe-nn', 'neural_hamiltonian': RESIDUAL_ENERGY, 'threewaymetric.networks': MOBILITY}),
     'cf-nn-entropy-mobility': ('tests/mtswe-cf-threewaymetric.cfg', {
-        'model.hamiltonian': 'mtswe-nn', 'model.thermo_variable': 'entropy', 'neural_hamiltonian': RESIDUAL_ENERGY,
-        'threewaymetric.networks': MOBILITY}),
+        # a small correction: it also shifts the saturation curve, and a large one makes the phase change unstable
+        'model.hamiltonian': 'mtswe-nn', 'model.thermo_variable': 'entropy',
+        'neural_hamiltonian': {**RESIDUAL_ENERGY, 'residual_scale': 1.0e-3}, 'threewaymetric.networks': MOBILITY}),
     'lp-nn-potential': ('tests/mtswe-lp.cfg', {
         'model.hamiltonian': 'mtswe-nn', 'neural_hamiltonian': {**RESIDUAL_ENERGY, 'energy_part': 'potential'}}),
     'cf-nn-physics': ('tests/mtswe-cf-physics.cfg', {
         'model.forcing_terms': ['neuralthreewayphysics'], 'timestepping.termlist': [['model'], ['neuralthreewayphysics']],
         'neuralthreewayphysics': {'mode': 'residual', 'hidden': [6], 'k_r': 2.5e-6, 'q_p': 1.0e-4}}),
-    # the default rate scale is q0/dt
     'lp-nn-physics-rates': ('tests/mtswe-lp-physics.cfg', {
+        'model.forcing_terms': ['neuralthreewayphysics'], 'timestepping.termlist': [['model'], ['neuralthreewayphysics']],
+        'neuralthreewayphysics': {'mode': 'rates', 'hidden': [6], 'rate_scale': 1.0e-7}}),
+    # the default rate scale q0/dt turns all of the cloud into rain
+    'lp-nn-physics-default-rates': ('tests/mtswe-lp-physics.cfg', {
         'model.forcing_terms': ['neuralthreewayphysics'], 'timestepping.termlist': [['model'], ['neuralthreewayphysics']],
         'neuralthreewayphysics': {'mode': 'rates', 'hidden': [6]}}),
 }
+# Cases with a field that is zero up to round-off (the velocity; the cloud): differences relative to its unit.
+FLOORS = {'cf-lake-at-rest': 1.0, 'lp-nn-physics-default-rates': 1.0}
 needs_learned_components = pytest.mark.skipif(bool(learned_components_problems()),
                                               reason='the learned components need Firedrake main and JAX')
 
@@ -169,10 +175,11 @@ def test_nondimensional_run_equals_the_dimensional_one(case):
     """The start and the state after two steps agree in every variable and in the energy."""
     parameters, moist_state = case_parameters(case)
     converted, units = convert_parameters(parameters)
-    floor = 1.0 if case == 'cf-lake-at-rest' else 0.0
     runs = [run_steps(p, NUM_STEPS, moist_state, random_weights=case in LEARNED_CASES) for p in (parameters, converted)]
+    for name, run in zip(('dimensional', 'nondimensional'), runs):
+        assert all(np.all(np.isfinite(values)) for samples in run for values in samples.values()), name + ' run not finite'
     for old, new in zip(*runs):
-        differences = relative_differences(without_entropy_datum(old, parameters, units), new, units, floor)
+        differences = relative_differences(without_entropy_datum(old, parameters, units), new, units, FLOORS.get(case, 0.0))
         assert max(differences.values()) < TOLERANCE, differences
 
 
