@@ -15,6 +15,7 @@ from dimswe.logger import EmptyLogger
 from dimswe.models import get_model
 from dimswe.parameters import get_parameters
 from run_model import run_model
+from tests.gradient_helpers import SOLVER_PARAMETERS
 from tests.nondimensional_helpers import relative_differences, run_steps
 from workflows.common import dump_yaml, get_by_dotted_path, load_yaml, set_by_dotted_path
 from workflows.nondimensionalize_cfg import convert_parameters
@@ -125,12 +126,14 @@ def test_comparison_notices_a_wrong_value(case, path, factor):
     assert max(differences.values()) > 100.0 * TOLERANCE, differences
 
 
-def test_run_model_with_a_cfl_time_step(tmp_path, capsys):
+def test_run_model_with_a_cfl_time_step(tmp_path, capsys, monkeypatch):
     """run_model itself, on a β-plane channel with walls and dt_type: cfl.
 
-    The two time steps correspond, the flow numbers are logged, and the runs agree although run_model uses its
-    iterative solvers (relative tolerances, so they take the same iterations in both units).
+    The two time steps correspond, the flow numbers are logged, and the runs agree. The solves are direct: run_model's
+    own CG solves of the mixed (v, h, S) systems stop at a relative tolerance of 1e-5, and their iterates depend on
+    how the variables are weighted against each other, i.e. on the units (measured: 1e-7 after two steps).
     """
+    monkeypatch.setattr('run_model.overall_solver_parameters', SOLVER_PARAMETERS)
     parameters = dry_parameters('cf-beta-channel')
     parameters['timestepping'].update(dt_type='cfl', cfl_const=0.5, num_steps=NUM_STEPS)
     parameters['output'].update(loglevel=0, output_freq=1, stat_freq=1)
@@ -153,8 +156,9 @@ def test_run_model_with_a_cfl_time_step(tmp_path, capsys):
     old, new = states
     np.testing.assert_allclose(old['time'] / units.time, new['time'], rtol=1e-12)
     for key in ('h', 'S'):
-        np.testing.assert_allclose(old[key] / units.state(key), new[key], rtol=1e-8)
-    np.testing.assert_allclose(energies[0] / (units.depth * units.velocity ** 2 * units.length ** 2), energies[1], rtol=1e-8)
+        np.testing.assert_allclose(old[key] / units.state(key), new[key], rtol=TOLERANCE)
+    np.testing.assert_allclose(energies[0] / (units.depth * units.velocity ** 2 * units.length ** 2), energies[1],
+                               rtol=TOLERANCE)
 
 
 def test_transition_key_is_checked():
