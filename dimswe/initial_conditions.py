@@ -34,6 +34,7 @@ class of the newer 2D TSWE cases, which also read these keys.
 from firedrake import as_vector, Constant, SpatialCoordinate, exp, pi, sin, cos, sqrt
 import ufl
 from .differential_forms import constant_form_proxy
+from .nondimensional import is_nondimensional
 from .tswe_ic_helpers import MOISTURE_PARAMETER_BOUNDS, moist_fields, read_moisture_parameters
 import scipy as sp
 
@@ -86,8 +87,14 @@ def get_advdens_initcond(parameters):
 
     Raises:
         ValueError: if the name is not recognised (the message lists the known names).
+        NotImplementedError: ``nondimensional: true`` for a case without a nondimensional form.
     """
-    return _make_initcond(parameters, ADVDENS_INITCONDS)
+    initcond = _make_initcond(parameters, ADVDENS_INITCONDS)
+    if is_nondimensional(parameters) and not getattr(initcond, 'NONDIMENSIONAL', False):
+        # never run a dimensional state under dimensionless settings (time step, rates, widths)
+        raise NotImplementedError("initial condition " + repr(parameters['initial-conditions']['name'])
+                                  + " has no nondimensional form yet (plans/nondimensional-tswe-plan.md, phase 2)")
+    return initcond
 
 def get_maxwell_initcond(parameters):
     """Return the Maxwell IC object for the given configuration.
@@ -948,6 +955,7 @@ class DoubleVortex(IC2D):
         self.yc = 0.5 * self.Ly
         self.g = 9.80616
         self.H0 =  750.0
+        self.f0 = 0.00006147
         self.ox = params['initial-conditions']['ox'] #0.1 #0.1
         self.oy = params['initial-conditions']['oy'] #0.1 #0.1
         self.sigmax = 3./40.*self.Lx #3.
@@ -997,7 +1005,7 @@ class DoubleVortex(IC2D):
         yprimeprime1 = self.Ly / (2.0 * pi * self.sigmay) * sin(2 * pi / self.Ly * (xs[1] - self.yc1))
         xprimeprime2 = self.Lx / (2.0 * pi * self.sigmax) * sin(2 * pi / self.Lx * (xs[0] - self.xc2))
         yprimeprime2 = self.Ly / (2.0 * pi * self.sigmay) * sin(2 * pi / self.Ly * (xs[1] - self.yc2))
-        coriolis = 0.00006147
+        coriolis = self.f0
         initcond = {}
         initcond['h'] = self.H0 - self.dh * (exp(-0.5 * (xprime1 * xprime1 + yprime1 * yprime1)) + exp(-0.5 * (xprime2 * xprime2 + yprime2 * yprime2)) - 4. * pi * self.sigmax * self.sigmay / self.Lx / self.Ly)
         u = - self.g * self.dh / coriolis / self.sigmay * (yprimeprime1 * exp(-0.5*(xprime1 * xprime1 + yprime1 * yprime1)) + yprimeprime2 * exp(-0.5*(xprime2 * xprime2 + yprime2 * yprime2)))
