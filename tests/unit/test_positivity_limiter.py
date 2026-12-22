@@ -89,9 +89,13 @@ def test_limiter_conserves_means_and_makes_cells_positive(name):
 
     theta = Function(V0).interpolate(bound.theta(aux)).dat.data_ro
     assert np.all(theta[positive] <= 1 + 1e-14) and np.all(theta[positive] >= -1e-14)
-    # cells whose coefficients are all well above the width are unchanged
+    # cells whose coefficients are all well above the width change only by the near-identity bound
+    # (plan 2.3.4): |after - before| = (1 - theta) |b - qbar| <= (1 + eps) d^2 / (4 c qbar) |b - qbar|
     untouched = before.min(axis=1) > 1e-5
-    assert np.allclose(after[untouched], before[untouched], rtol=1e-9, atol=1e-14)
+    c = before[untouched].min(axis=1, keepdims=True)
+    qbar = means[untouched][:, None]
+    allowed = 1.1 * bound.width**2 / (4 * c * qbar) * np.abs(before[untouched] - qbar) + 1e-14 * scale
+    assert np.all(np.abs(after[untouched] - before[untouched]) <= allowed)
 
 
 def test_aux_expressions_shape():

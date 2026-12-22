@@ -138,8 +138,11 @@ class BernsteinCoefficients():
         integrals = assemble(inner(TestFunction(self.space), as_vector(self.basis_functions)) * self.cell_measure)
         V0 = FunctionSpace(self.mesh, 'DG', 0)
         volumes = assemble(TestFunction(V0) * self.cell_measure)
-        # DG0 vector and scalar spaces on one mesh share their node numbering
-        weights.dat.data[:] = integrals.dat.data_ro / np.asarray(volumes.dat.data_ro)[:, None]
+        # DG0 vector and scalar spaces on one mesh share their node numbering; with M = 1 the vector
+        # data is flat, so reshape to (cells, M) explicitly before dividing by the cell volumes
+        values = np.asarray(integrals.dat.data_ro).reshape(-1, self.ncoeff)
+        volumes = np.asarray(volumes.dat.data_ro).reshape(-1, 1)
+        weights.dat.data[:] = (values / volumes).reshape(weights.dat.data.shape)
         return weights
 
     def coefficient_expressions(self, a, bhat, b):

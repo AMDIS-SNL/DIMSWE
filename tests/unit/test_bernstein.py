@@ -123,7 +123,10 @@ def test_minimum_is_the_vertex_minimum_for_degree_one():
     q = Function(space).interpolate(sin(2 * pi * x) * sin(3 * pi * y) - 0.2)
     bernstein = BernsteinCoefficients(SimpleNamespace(mesh=mesh, dx=dx(domain=mesh)), 1)
     b = coefficients_of(bernstein, q)
-    vertex_min = q.dat.data_ro[cell_node_array(space)].min(axis=1)
+    # the dofs of the default DG variant on simplices are moments, not point values: sample the vertices
+    vertices = FunctionSpace(mesh, 'DG', 1, variant='equispaced')
+    vertex_values = Function(vertices).interpolate(q)
+    vertex_min = vertex_values.dat.data_ro[cell_node_array(vertices)].min(axis=1)
     V0 = FunctionSpace(mesh, 'DG', 0)
     minimum = Function(V0).interpolate(bernstein.minimum(b))
     assert np.allclose(minimum.dat.data_ro[cell_node_array(V0)[:, 0]], vertex_min, rtol=1e-10, atol=1e-12)

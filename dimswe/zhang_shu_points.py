@@ -390,7 +390,8 @@ class ZhangShuBound:
                              '(n_d(0) / s)^p would underflow (p log10(sqrt(2/d)) must stay below 300); use a '
                              'larger width, a smaller exponent or bound: bernstein')
         cell = self.mesh.ufl_cell()
-        self.npow_measures = [ufl.Measure('dx', domain=self.mesh, scheme=_finat_rule(group, cell)) for group in groups]
+        # a custom scheme is passed through the measure's call, as for dx(scheme=...) in dimswe.meshes
+        self.npow_measures = [ufl.Measure('dx', domain=self.mesh)(scheme=_finat_rule(group, cell)) for group in groups]
         self.reference_volume = self.point_set.reference_volume
         self.space = FunctionSpace(self.mesh, 'DG', 0)
         self.jacobian = abs(ufl.geometry.JacobianDeterminant(self.mesh))
