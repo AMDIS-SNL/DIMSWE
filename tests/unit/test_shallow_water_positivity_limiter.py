@@ -307,10 +307,12 @@ def derivative_parameters(case):
         timestepping = parameters['timestepping']
         timestepping['timestepper_list'] = ['Euler' if name == 'Euler' else 'SSPRK22'
                                             for name in timestepping['timestepper_list']]
-        return parameters
-    parameters = nondimensional('tests/mtswe-' + case + '.cfg', {'densities': 'auto', 'width': 0.2})
-    parameters['model']['hamiltonian'] = 'tswe'
-    parameters['timestepping']['method'] = 'SSPRK22'
+    else:
+        parameters = nondimensional('tests/mtswe-' + case + '.cfg', {'densities': 'auto', 'width': 0.2})
+        parameters['model']['hamiltonian'] = 'tswe'
+        parameters['timestepping']['method'] = 'SSPRK22'
+    # the cfgs' width is 1e-4 in model units, far below the perturbations: the switches would act like kinks
+    parameters['spatial-discretization']['upwind_width'] = 0.5
     return parameters
 
 
