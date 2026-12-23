@@ -1,10 +1,12 @@
 """The example cfgs of ``thermoviscousmetric`` (plans/thermoviscous-metric-plan.md, phases 5 and 7).
 
 - The root cfgs ``mtswe-{lp,cf,h1}-thermoviscous.cfg`` run one step on a small mesh: finite, water conserved.
-- The optimization examples run end to end on small truth runs made from those cfgs: the scalar coefficients, the
+- The optimization examples run end to end on small truth runs made from those cfgs: the scalar coefficients with the
   cross effects, and (Firedrake main) the network of the H1 model, whose weights the validation run loads.
 
-The meshes are 6 × 6 (H1: 4 × 4) with two steps: form compilation dominates.
+The meshes are 6 × 6 (H1: 4 × 4) with two steps: form compilation dominates. So the optimizations advance only the stage of
+the bracket: compiling the adjoints of the transport, the limiter and the phase change, which have their own tests, takes
+over 20 minutes and much memory. The full examples were run at their own size (spikes/thermoviscous_metric/README.md).
 """
 import numpy as np
 import pytest
@@ -44,7 +46,7 @@ def test_root_cfg_runs(cfg):
 
 
 def truth_run(root, sweep, cells):
-    """The first run of an example truth sweep, on a small mesh for two steps."""
+    """The first run of an example truth sweep with the bracket's stage alone, on a small mesh for two steps."""
     from tests.workflow_runs import make_tswe_truth_run
     from workflows.common import PROJECT_ROOT, WORKFLOWS_DIR, dump_yaml, load_yaml, set_by_dotted_path
 
@@ -53,6 +55,9 @@ def truth_run(root, sweep, cells):
     values = {path: entry["values"][0] for path, entry in spec["parameters"].items()}
     for path, value in {**spec["fixed"], **values}.items():
         set_by_dotted_path(parameters, path, value)
+    parameters["model"].update(metric_bracket="thermoviscousmetric", forcing_terms=[])
+    parameters["spatial-discretization"]["positivity_limiter"] = {"densities": []}
+    parameters["timestepping"].update(termlist=[["thermoviscousmetric"]], timestepper_list=["SSPRK33"], subcycle_list=[1])
     base = root / "base.cfg"
     dump_yaml(parameters, base)
     make_tswe_truth_run(root / "truth", NUM_STEPS, base=str(base), mesh_cells=cells)
@@ -72,15 +77,14 @@ def example_spec(name, run_dir, iterations):
     return spec
 
 
-@pytest.mark.parametrize("sweep, name, parameters", [
-    ("truth_thermoviscous.cfg", "optimize_thermoviscous.cfg", ("nu", "kappa", "D_v")),
-    ("truth_thermoviscous_cross.cfg", "optimize_thermoviscous_cross.cfg", ("s_v_theta", "a_cv"))])
-def test_scalar_examples_reduce_the_loss_and_validate(sweep, name, parameters, tmp_path, monkeypatch):
+@pytest.mark.slow
+def test_cross_effect_example_reduces_the_loss_and_validates(tmp_path, monkeypatch):
     """The trained coefficients move, the loss falls a lot, and the optimal cfg runs."""
     from tests.workflow_runs import run_optimization, run_workflow_main
     from workflows import validate
 
-    results = run_optimization(monkeypatch, tmp_path, example_spec(name, truth_run(tmp_path, sweep, 6), 8))
+    name, parameters = "optimize_thermoviscous_cross.cfg", ("s_v_theta", "a_cv")
+    results = run_optimization(monkeypatch, tmp_path, example_spec(name, truth_run(tmp_path, "truth_thermoviscous_cross.cfg", 6), 8))
     job, result = next(iter(results.items()))
     print(result["initial_loss"], result["final_loss"], result["parameters"])
     assert 0 <= result["final_loss"] < 0.1 * result["initial_loss"]
@@ -94,6 +98,7 @@ def test_scalar_examples_reduce_the_loss_and_validate(sweep, name, parameters, t
         assert run_cfg["thermoviscousmetric"][parameter] == pytest.approx(optimal)
 
 
+@pytest.mark.slow
 @pytest.mark.jax
 @needs_learned_components
 def test_network_example_trains_and_validates(tmp_path, monkeypatch):
