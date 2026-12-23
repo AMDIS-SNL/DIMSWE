@@ -60,7 +60,7 @@ def energy_direction(model, full_sub):
 @pytest.mark.parametrize('lump_mass', [True, False])
 def test_h1_bracket_conserves_energy_and_water_and_produces_entropy(lump_mass):
     """(H, ·) = 0 and water to round-off; (S, S) > 0 equals the entropy-production form."""
-    setup = build_model(parameters=h1_parameters(lump_mass, k_rv=1.0 / 3600.0))
+    setup = build_model(parameters=h1_parameters(lump_mass, k_rv=16.0))
     model = setup.model
     full, full_sub, full_split, xhats = state_with_aux(setup, ['threewaymetric'])
     metric = bracket_of(model)
@@ -149,8 +149,8 @@ def away_from_kinks(setup):
     entropy = model.dynamics.thermodynamics.entropy
     h, S = x['h'], x['S']
     x['Qv'].interpolate(1.2 * h * entropy.qsat(S / h, h / 2. + model.dynamics.hamiltonian.bottom_topography))
-    x['Qc'].interpolate(2.0e-3 * h)
-    x['Qr'].interpolate(5.0e-5 * h)
+    x['Qc'].interpolate(1.0 * h)
+    x['Qr'].interpolate(0.025 * h)
 
 
 def test_h1_gradient_in_thermodynamics_and_rates():
@@ -184,7 +184,7 @@ def test_h1_gradient_in_thermodynamics_and_rates():
 # ---------------------------------------------------------------------------------------------
 
 def test_h1_threewayphysics_empties_the_cloud_without_negative_values():
-    """Dry air (q_v = q_sat/2) and cloud 5e-4: one physics step evaporates all cloud; every DG1 dof stays >= 0."""
+    """Dry air (q_v = q_sat/2) and cloud 0.25: one physics step evaporates all cloud; every DG1 dof stays >= 0."""
     parameters = get_parameters('tests/mtswe.cfg')
     parameters['thermodynamics']['treat_as_coeffs'] = False
     parameters['threewayphysics']['treat_as_coeffs'] = False
@@ -194,12 +194,12 @@ def test_h1_threewayphysics_empties_the_cloud_without_negative_values():
     h0, g, q0 = model.initcond.H0, model.initcond.g, model.initcond.q0
     state_sub['h'].assign(h0)
     state_sub['S'].assign(h0 * g)
-    for name, q in (('Qv', 0.5 * q0), ('Qc', 5.0e-4), ('Qr', 1.0e-4)):
+    for name, q in (('Qv', 0.5 * q0), ('Qc', 0.25), ('Qr', 0.05)):
         state_sub[name].assign(h0 * q)
     integrator = physics_integrator(setup.timestepper, 'threewayphysics')
     x1, x1_sub, _ = model.get_full_var('x1', split_x_and_aux=True)
     integrator.take_forward_step(x1, x1_sub, [state, setup.x0[1]], setup.t0, setup.dt)
     qc = x1_sub['Qc'].dat.data_ro
-    assert np.min(qc) >= -1e-12 * h0 * 5.0e-4
-    assert np.max(np.abs(qc)) <= 1e-12 * h0 * 5.0e-4
-    assert np.allclose(x1_sub['Qr'].dat.data_ro, h0 * 1.0e-4, rtol=1e-12)
+    assert np.min(qc) >= -1e-12 * h0 * 0.25
+    assert np.max(np.abs(qc)) <= 1e-12 * h0 * 0.25
+    assert np.allclose(x1_sub['Qr'].dat.data_ro, h0 * 0.05, rtol=1e-12)

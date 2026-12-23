@@ -32,8 +32,10 @@ TSWE_2D = {'galewsky', 'isolatedvortices', 'geostrophicturbulence', 'gravitywave
 
 
 def parameters_with_name(name):
-    """The test cfg with initial-conditions.name set to name."""
+    """The test cfg with initial-conditions.name set to name, and without flow numbers (not every case takes them)."""
     parameters = get_parameters(CFG)
+    for key in ('Bu', 'Ro'):
+        del parameters['initial-conditions'][key]
     parameters['initial-conditions']['name'] = name
     return parameters
 

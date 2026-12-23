@@ -6,9 +6,9 @@ optional `reference` key (default: the first run) and disabled with `differences
 Differences are exact finite element differences when the runs' meshes are numbered
 identically; otherwise both fields are point-evaluated on a common grid (`samples_per_cell`).
 
-Nondimensional runs are compared in model units, or in physical units if all of them have the same
+Shallow-water runs are compared in model units, or in physical units if all of them have the same
 `physical_scales` block. The comparison config can set the block for all runs, or `false` for model
-units. Dimensional and nondimensional runs cannot be compared with each other.
+units. Shallow-water runs cannot be compared with runs of other models.
 """
 
 from __future__ import annotations
@@ -85,11 +85,11 @@ def resolve_units(compare_cfg: dict[str, Any], run_contexts: list[dict[str, Any]
     The optional top-level key `physical_scales` replaces the runs' own blocks: a mapping, or false for
     model units. All runs get the time unit of the longest one, since they share their time axes.
     """
-    from dimswe.nondimensional import is_nondimensional
+    from dimswe.nondimensional import is_shallow_water
     from dimswe.output_units import PlotUnits
 
-    if len({is_nondimensional(run["parameters"]) for run in run_contexts}) > 1:
-        raise ValueError("Dimensional and nondimensional runs cannot be compared: their values have different units")
+    if len({is_shallow_water(run["parameters"]) for run in run_contexts}) > 1:
+        raise ValueError("Shallow-water runs cannot be compared with runs of other models: their values have different units")
     for run in run_contexts:
         parameters = run["parameters"]
         if "physical_scales" in compare_cfg:
@@ -99,7 +99,7 @@ def resolve_units(compare_cfg: dict[str, Any], run_contexts: list[dict[str, Any]
     if any(entry != scales[0] for entry in scales):
         raise ValueError("The runs have different physical_scales, so their values are not comparable in physical units; "
                          "set physical_scales in the comparison config (a mapping, or false for model units)")
-    if run_contexts[0]["units"].nondimensional:
+    if run_contexts[0]["units"].labelled:
         longest = max(run_contexts, key=lambda run: run["units"].dt * run["parameters"]["timestepping"]["num_steps"])["units"]
         for run in run_contexts:
             run["units"] = dataclasses.replace(run["units"], time_factor=longest.time_factor, time_label=longest.time_label)
@@ -123,7 +123,7 @@ def load_statistic_series(run_context: dict[str, Any], quantity: str) -> Any:
 
 
 def render_statistic_plot(run_contexts: list[dict[str, Any]], quantity: str, outdir: Path, fractional: bool) -> None:
-    """Render an overlaid comparison plot for a statistic (over time for nondimensional runs, else over the index)."""
+    """Render an overlaid comparison plot for a statistic (over time if the units are known, else over the index)."""
     import matplotlib.pyplot as plt
     import numpy as np
 
@@ -138,12 +138,12 @@ def render_statistic_plot(run_contexts: list[dict[str, Any]], quantity: str, out
                 series = (data - data[0]) / data[0] * 100.0
         else:
             series = data
-        if units.nondimensional:
+        if units.labelled:
             stat_freq = run_context["parameters"]["output"]["stat_freq"]
             plt.plot(run_context["units"].times(np.arange(len(series)) * stat_freq), series, label=run_context["label"])
         else:
             plt.plot(series, label=run_context["label"])
-    if units.nondimensional:
+    if units.labelled:
         plt.xlabel(f"time ({units.time_label})")
         plt.ylabel("change (%)" if fractional else units.quantity_label(quantity, statistic=True))
     plt.legend()
@@ -452,7 +452,7 @@ def draw_field_panels(
 ) -> list[Any]:
     """Draw the panels with a shared value colour scale and a shared difference colour scale.
 
-    units (PlotUnits) labels the space axes of nondimensional runs. Returns the drawn artists (used by the
+    units (PlotUnits) labels the space axes. Returns the drawn artists (used by the
     movie writer).
     """
     from firedrake.pyplot import quiver, tripcolor

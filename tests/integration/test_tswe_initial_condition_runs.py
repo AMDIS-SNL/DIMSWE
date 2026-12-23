@@ -3,7 +3,7 @@
 Through ``run_model``, on small meshes:
 
 - **example cfgs:** every example cfg of the plan (repository root) runs a few steps on an 8 x 8 mesh with
-  finite statistics; the dry metriplectic ones conserve energy to RK4 accuracy, and the moist vortex
+  finite statistics; the dry metriplectic ones conserve energy to the accuracy of their integrator, and the moist vortex
   over topography (``subsaturation: 0.01``) makes no cloud (check E: none in 20 steps on 50 x 50);
 - **case x model matrix:** each new case with ``tswe`` on CF, LP and H1, and with ``mtswe`` and
   ``threewayphysics`` on CF (``subsaturation: 0.01``);
@@ -29,6 +29,7 @@ from firedrake import Constant, SpatialCoordinate, assemble, dx, inner, max_valu
 from dimswe.initial_conditions import ADVDENS_INITCONDS
 from dimswe.parameters import get_parameters
 from run_model import run_model
+from tests.gradient_helpers import SOLVER_PARAMETERS
 
 pytestmark = pytest.mark.integration
 
@@ -42,7 +43,7 @@ EXAMPLES = {'tswe-isolatedvortices.cfg': (8, 8), 'tswe-galewsky.cfg': (8, 4), 't
 KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tswe'),
          'h1': ('tests/tswe_small.cfg', None), 'cf-physics': ('tests/mtswe-cf-physics.cfg', None)}
 NEW_CASES = ['isolatedvortices', 'galewsky', 'gravitywave', 'geostrophicturbulence', 'vortexovertopography']
-#: relative energy change allowed over 3 RK4 steps. The semi-discrete energy is exact, but RK4 damps a
+#: relative energy change allowed over 3 steps of RK4, or of the SSPKG64 of the example cfgs. The semi-discrete energy is exact, but RK4 damps a
 #: mode of frequency ω by |R(iωdt)|² ≈ 1 - (ωdt)⁶/72 per step. On the 50 x 50 example meshes check E
 #: measured at most 1.3e-10 over 20 steps; on these 8 x 8 test meshes the waves are barely resolved, and
 #: at Courant 0.5 the first CI run measured 1.3e-6 to 4.4e-6 (galewsky, gravitywave). A non-conservative
@@ -136,7 +137,7 @@ def test_new_case_runs_on_each_model(case, kind, tmp_path):
 
 # ----------------------------------------------------------------- spurious condensation
 def condensation_run(tmp_path, zeta):
-    """One threewayphysics step of the moist double vortex (root mtswe-cf-physics.cfg, 50 x 50, dt 400 s)
+    """One threewayphysics step of the moist double vortex (root mtswe-cf-physics.cfg, 50 x 50)
     at subsaturation zeta; returns (total Qc, total Qv) after the step."""
     parameters = with_run_sections(get_parameters('mtswe-cf-physics.cfg'), tmp_path, 1)
     parameters['initial-conditions']['subsaturation'] = zeta
@@ -146,7 +147,7 @@ def condensation_run(tmp_path, zeta):
 
 def test_slight_subsaturation_avoids_spurious_condensation(tmp_path, record_property):
     """ζ = 0.01: no cloud after the first physics step. ζ = 0: the cloud made by projection error
-    alone (check E: 5e8 in total) is recorded (plan §2.4), not asserted."""
+    alone (check E) is recorded (plan §2.4), not asserted."""
     qc_saturated, _ = condensation_run(tmp_path / 'saturated', 0.0)
     qc, qv = condensation_run(tmp_path / 'subsaturated', 0.01)
     record_property('total_Qc_at_zeta_0', float(qc_saturated))
@@ -191,7 +192,7 @@ def lake_run(kind, tmp_path, initial_conditions, num_steps=5, well_balanced=None
 def test_flat_lake_stays_at_rest(kind, tmp_path):
     """No topography, uniform h and s, u = 0: nothing moves, up to the projection solver's tolerance."""
     flat = ic_section('vortexovertopography', Ro=0.0, topography_height=0.0)
-    assert lake_run(kind, tmp_path, flat) <= 1e-6
+    assert lake_run(kind, tmp_path, flat) <= 1e-7
 
 
 @pytest.mark.parametrize('kind', ['cf', 'lp'])
@@ -209,14 +210,14 @@ def test_lake_at_rest_over_seamount_stays_at_rest(kind, tmp_path, record_propert
     record_property('lake_at_rest_rms_speed_' + kind, float(balanced))
     record_property('lake_at_rest_rms_speed_unbalanced_' + kind, float(unbalanced))
     print(kind, 'lake at rest over the seamount: RMS speed after 5 steps', balanced,
-          'm/s balanced,', unbalanced, 'm/s unbalanced')
+          'balanced,', unbalanced, 'unbalanced')
     assert math.isfinite(unbalanced)
-    assert balanced <= 1e-6
+    assert balanced <= 1e-7
     assert balanced <= 1e-2 * unbalanced
 
 
 # ----------------------------------------------------------------- plane wave convergence
-def plane_wave_error(kind, n, tmp_path, final_time=3600.0, steps_per_cell=0.5):
+def plane_wave_error(kind, n, tmp_path, final_time=0.0617, steps_per_cell=0.5):
     """Relative L2 error of h against the exact linear plane wave after final_time, on an n x n mesh.
 
     The amplitude is 1e-6 H0, so the O(A²) nonlinear floor is far below the discretization error; the
@@ -249,16 +250,21 @@ def plane_wave_error(kind, n, tmp_path, final_time=3600.0, steps_per_cell=0.5):
 #: minimum observed convergence rate of the plane-wave depth error, per model (order-2 spaces: the
 #: depth is DQ1). CF's velocity is H(div)-conforming, so its divergence needs no facet flux and the wave
 #: converges at second order. In LP the momentum and depth are both DG, so the wave couples through facet
-#: fluxes. LP upwinds them by the flow velocity, which is about 1e-4 m/s for this small-amplitude wave,
-#: far below the switch width 1e-2 m/s, so the fluxes are effectively centred. Centred-flux DG of odd
+#: fluxes. LP upwinds them by the flow velocity, which is about 1e-6 for this small-amplitude wave,
+#: far below the switch width 1e-4, so the fluxes are effectively centred. Centred-flux DG of odd
 #: degree loses an order on wave problems, which gives first order for DQ1 (the first CI run measured 0.97).
 PLANE_WAVE_RATE = {'cf': 1.5, 'lp': 0.8}
 
 
 @pytest.mark.parametrize('kind', ['cf', 'lp'])
-def test_plane_wave_converges(kind, tmp_path):
+def test_plane_wave_converges(kind, tmp_path, monkeypatch):
     """The error against the exact plane wave falls from 10 x 10 to 20 x 20 at the model's expected rate
-    (PLANE_WAVE_RATE: second order for CF, first order for LP's centred DG fluxes)."""
+    (PLANE_WAVE_RATE: second order for CF, first order for LP's centred DG fluxes).
+
+    The solves are direct: run_model's CG solves the velocity derivative, of the size of the wave (1e-6), together with
+    those of h and S, of order 1, to a common tolerance of 1e-5, which would hide the convergence.
+    """
+    monkeypatch.setattr('run_model.overall_solver_parameters', SOLVER_PARAMETERS)
     coarse = plane_wave_error(kind, 10, tmp_path / 'coarse')
     fine = plane_wave_error(kind, 20, tmp_path / 'fine')
     rate = math.log(coarse / fine, 2.0)
@@ -267,8 +273,8 @@ def test_plane_wave_converges(kind, tmp_path):
 
 
 # ----------------------------------------------------------------- beta drift (plan §9)
-#: the drift run: the beta-channel example on 20 x 20 cells for one day
-DRIFT_MESH, DRIFT_DAYS = 20, 1.0
+#: the drift run: the beta-channel example on 20 x 20 cells for one day (86400 s on the 5000 km box with H0 = 750 m)
+DRIFT_MESH, DRIFT_TIME = 20, 1.482
 
 
 def cyclone_centroid(mesh, h, H_ref):
@@ -290,14 +296,14 @@ def cyclone_centroid(mesh, h, H_ref):
 
 
 def drift_run(tmp_path, beta):
-    """Run the beta-channel cyclone for DRIFT_DAYS; return its centroid displacement (dx, dy) in metres."""
+    """Run the beta-channel cyclone for DRIFT_TIME; return its centroid displacement (dx, dy)."""
     parameters = with_run_sections(get_parameters('tswe-isolatedvortices-betachannel.cfg'), tmp_path, 1)
     parameters['mesh']['nx'] = parameters['mesh']['ny'] = DRIFT_MESH
     parameters['initial-conditions']['beta'] = beta
-    # a fixed step close to the CFL step of this mesh (order 2, 250 km cells, c = 86 m/s): 720 s
+    # a fixed step close to the CFL step of this mesh (order 2, cells of 0.05): 0.01235
     parameters['timestepping']['dt_type'] = 'direct'
-    parameters['timestepping']['dt'] = 720.0
-    num_steps = int(round(DRIFT_DAYS * 86400.0 / 720.0))
+    parameters['timestepping']['dt'] = 0.01235
+    num_steps = int(round(DRIFT_TIME / 0.01235))
     parameters['timestepping']['num_steps'] = num_steps
     parameters['output']['output_freq'] = num_steps
     centroids = {}
@@ -317,19 +323,18 @@ def drift_run(tmp_path, beta):
 
 
 def test_cyclone_drifts_north_west_on_the_beta_plane(tmp_path, record_property):
-    """A cyclone in a CF channel on the beta-plane drifts north-west (beta drift, about beta R² = 5 m/s).
+    """A cyclone in a CF channel on the beta-plane drifts north-west (beta drift, about beta R² = 0.058).
 
     The displacement is taken relative to the same run on an f-plane (beta = 0), which removes any drift
-    from the discretization or the walls. Asserted: west and north, by at least 50 km in a day (a
-    tenth of the beta R² estimate of 430 km).
+    from the discretization or the walls. Asserted: west and north, by at least 0.01 in a day (a
+    tenth of the beta R² estimate of 0.086).
     """
-    dx_beta, dy_beta = drift_run(tmp_path / 'beta', 2.0e-11)
+    dx_beta, dy_beta = drift_run(tmp_path / 'beta', 5.83)
     dx_f, dy_f = drift_run(tmp_path / 'fplane', 0.0)
     west, north = -(dx_beta - dx_f), dy_beta - dy_f
-    record_property('beta_drift_west_km', float(west / 1e3))
-    record_property('beta_drift_north_km', float(north / 1e3))
-    print('beta drift in %.1f day: %.0f km west, %.0f km north (f-plane run moved %.0f km, %.0f km)'
-          % (DRIFT_DAYS, west / 1e3, north / 1e3, dx_f / 1e3, dy_f / 1e3))
-    assert west > 50e3
-    assert north > 50e3
+    record_property('beta_drift_west', float(west))
+    record_property('beta_drift_north', float(north))
+    print('beta drift in %.2f: %.3f west, %.3f north (f-plane run moved %.3f, %.3f)' % (DRIFT_TIME, west, north, dx_f, dy_f))
+    assert west > 0.01
+    assert north > 0.01
 

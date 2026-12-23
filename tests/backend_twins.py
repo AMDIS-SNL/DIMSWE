@@ -3,7 +3,7 @@
 Used by tests/integration/test_optimizer_backends_workflow.py (serial) and
 tests/integration/test_optimizer_backends_mpi.py (2 ranks), so both run the same problems:
 
-- the 3-step double-vortex twin (tests/tswe_small.cfg; truth ox = oy = 0.1, c0 = 0.07) for the
+- the 3-step double-vortex twin (tests/tswe_small.cfg; truth ox = oy = 0.1, c0 = 0.0178) for the
   coeffs, ic-params, ic-field and coeffs+ic-field targets;
 - the elliptic twin (kappa = 2) for the steady target;
 - the learned-Hamiltonian teacher twin for network weights (Firedrake main and JAX).
@@ -19,15 +19,15 @@ TRAJECTORY = [{"type": "trajectory", "obs_every": 1}]
 # ic-params start: off the truth ox = oy = 0.1, as in tests/integration/test_optimizer_end_to_end.py
 IC_PARAMS = {"initial-conditions.ox": {"initial": 0.11, "scale": 0.1},
              "initial-conditions.oy": {"initial": 0.095, "scale": 0.1}}
-# coeffs start: c0 = 0.05 against the truth 0.07, inside explicit bounds so every backend sees them
-COEFFS = {"hyperviscosity.c0": {"initial": 0.05, "bounds": [0.01, 0.2]}, "hyperviscosity.s": {"fixed": True}}
+# coeffs start: c0 = 0.0127 against the truth 0.0178, inside explicit bounds so every backend sees them
+COEFFS = {"hyperviscosity.c0": {"initial": 0.0127, "bounds": [0.0025, 0.05]}, "hyperviscosity.s": {"fixed": True}}
 # ic-field guess: the analytic initial condition at ox = 0.11, oy = 0.095
 IC_FIELD = {"initial-conditions.ox": {"initial": 0.11}, "initial-conditions.oy": {"initial": 0.095}}
 # the double vortex's depressions reach about h = 680 (truth and guess alike), so h >= 700 cuts
 # them off: the guess is projected, and the constrained optimum has dofs on the bound
-IC_BOUNDS = {"h": [700.0, None]}
+IC_BOUNDS = {"h": [0.93, None]}
 # coeffs+ic-field: the coefficient and the initial state together
-COMBINED = {"hyperviscosity.c0": {"initial": 0.05, "bounds": [0.01, 0.2]}, "hyperviscosity.s": {"fixed": True},
+COMBINED = {"hyperviscosity.c0": {"initial": 0.0127, "bounds": [0.0025, 0.05]}, "hyperviscosity.s": {"fixed": True},
             **IC_FIELD}
 STEADY_PARAMETERS = {"elliptic.coefficients.kappa": {"initial": 1.0, "bounds": [0.1, 10.0], "log": True}}
 STEADY_LOSSES = [{"type": "steady", "fields": ["u"]}]
@@ -69,7 +69,7 @@ def check_ic_bounds(result):
     report = result["ic_bounds"]
     assert report["projected_dofs"] > 0
     h = report["variables"]["h"]
-    assert h["min"] >= 700.0 * (1.0 - 1.0e-12), h
+    assert h["min"] >= 0.93 * (1.0 - 1.0e-12), h
     assert h["dofs_at_lower"] > 0, h
     assert "cellmin_min" in h and "cellmean_min" in h
 

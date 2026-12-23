@@ -7,7 +7,7 @@ cycle:
 
 - reading IC parameters from the cfg with defaults, keeping symbolic (UFL) values untouched, so
   ``ParametricInitialCondition`` can substitute R-space Functions for any numeric key;
-- the saturation knob: ``initial-conditions.subsaturation`` (ζ) and ``initial-conditions.q0``, and
+- the saturation knob: ``initial-conditions.subsaturation`` (ζ), and
   ``moist_fields``, which sets ``Qv = (1 - ζ) h qsat``, ``Qc = Qr = 0``;
 - periodic coordinates for localized features on periodic meshes;
 - the thermo-geostrophic velocity, exact geostrophic balance for any depth, buoyancy and
@@ -29,7 +29,7 @@ import warnings
 import ufl
 from ufl.domain import extract_domains
 
-from .nondimensional import check_removed_keys, is_nondimensional
+from .nondimensional import check_removed_keys
 
 #: ζ above this is no longer "slightly" subsaturated; it is accepted with a warning.
 SUBSATURATION_WARN_ABOVE = 0.1
@@ -125,40 +125,30 @@ def check_subsaturation(zeta):
                     '(initial relative humidity %.0f%%)' % (zeta, 100.0 * (1.0 - zeta)))
 
 
-def read_moisture_parameters(parameters, q0_default):
-    """Read and validate the saturation settings shared by every TSWE initial condition.
+def read_subsaturation(parameters):
+    """Read and validate ``initial-conditions.subsaturation``, which every TSWE initial condition shares.
 
-    Keys (all optional) in ``initial-conditions``:
-
-    - ``subsaturation`` (ζ, default 0): the initial vapour is ``(1 - ζ)`` times saturation, so the
-      initial relative humidity is ``1 - ζ`` everywhere;
-    - ``q0`` (default ``q0_default``): the reference saturation humidity of ``physics.qsat`` (the DIMSWE entropy's curve).
-      It is the unit of humidity of a nondimensional run (``dimswe.nondimensional``), where it is 1 and not a key.
+    With ζ (optional, default 0) the initial vapour is ``(1 - ζ)`` times saturation, so the initial relative humidity
+    is ``1 - ζ`` everywhere. Every case calls this, so it also rejects the keys of the former dimensional cfgs.
 
     Args:
         parameters: the full cfg dict.
-        q0_default: the case's own reference saturation humidity.
 
     Returns:
-        (subsaturation, q0).
+        ζ.
 
     Raises:
-        ValueError: ζ is a number outside [0, 1), ``q0`` is a number that is not positive, or a nondimensional cfg
-            has a dimensional key (``nondimensional.REMOVED_KEYS``).
+        ValueError: ζ is a number outside [0, 1), or the section has one of ``nondimensional.REMOVED_KEYS``.
     """
-    if is_nondimensional(parameters):
-        section = ic_section(parameters)
-        check_removed_keys(section, str(section.get('name', 'initial condition')))
-        q0_default = 1.0
-    values = read_ic_parameters(parameters, {'subsaturation': 0.0, 'q0': q0_default})
-    check_subsaturation(values['subsaturation'])
-    if is_number(values['q0']) and not values['q0'] > 0.0:
-        raise ValueError('initial-conditions.q0 must be positive, got ' + repr(values['q0']))
-    return values['subsaturation'], values['q0']
+    section = ic_section(parameters)
+    check_removed_keys(section, str(section.get('name', 'initial condition')))
+    subsaturation = read_ic_parameters(parameters, {'subsaturation': 0.0})['subsaturation']
+    check_subsaturation(subsaturation)
+    return subsaturation
 
 
 #: Default bounds of the shared IC parameters, for the ``ic-params`` target (plan §4a).
-MOISTURE_PARAMETER_BOUNDS = {'subsaturation': (0.0, 1.0), 'q0': (0.0, math.inf)}
+MOISTURE_PARAMETER_BOUNDS = {'subsaturation': (0.0, 1.0)}
 
 
 # --------------------------------------------------------------------------- moisture

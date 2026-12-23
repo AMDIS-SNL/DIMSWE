@@ -14,7 +14,7 @@ REST = FlowNumbers(Bu=31.1, Ro=None, Fr=None, flow_length=0.05)
 
 def parse(flow=FLOW, **block):
     """parse_thermoviscous_config on a block given as keywords."""
-    return parse_thermoviscous_config({'nondimensional': True, 'thermoviscousmetric': block}, flow)
+    return parse_thermoviscous_config({'thermoviscousmetric': block}, flow)
 
 
 # ------------------------------------------------------------------------------ transport numbers
@@ -85,11 +85,6 @@ def test_listed_coeffs_may_start_at_zero_and_untie_the_bulk_viscosity():
 def test_bad_blocks_are_rejected(block, message):
     with pytest.raises(ValueError, match=message):
         parse(**block)
-
-
-def test_dimensional_runs_are_rejected():
-    with pytest.raises(ValueError, match='nondimensional'):
-        parse_thermoviscous_config({'thermoviscousmetric': {'nu': 1.0}}, FLOW)
 
 
 SETUP = dict(moist=True, dim=2, rotation=True, formulation='lp', order=2)
@@ -190,4 +185,4 @@ def test_values_of_the_wrong_type_are_config_errors(block, message):
 
 def test_a_block_that_is_not_a_mapping_is_a_config_error():
     with pytest.raises(ValueError, match='must be a mapping'):
-        parse_thermoviscous_config({'nondimensional': True, 'thermoviscousmetric': ['nu']}, FLOW)
+        parse_thermoviscous_config({'thermoviscousmetric': ['nu']}, FLOW)

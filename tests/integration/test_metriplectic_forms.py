@@ -109,7 +109,7 @@ def test_h1_model_rejects_tracer_degrees():
 def parameters_1d(bracket, tmp_path, name):
     """Thermal shallow water on a periodic line with the 1D gaussian initial condition.
 
-    The gaussian IC has H0 = 750 m (gravity wave speed ~86 m/s on a unit domain), so dt is small.
+    The step is about 0.02 of the time a gravity wave takes to cross a cell.
     """
     parameters = get_parameters(CFGS[bracket])
     parameters['output']['outfile_name'] = str(tmp_path / name)
@@ -120,7 +120,7 @@ def parameters_1d(bracket, tmp_path, name):
     parameters['model']['tracer_degrees'] = {'T0': 0}
     parameters['initial-conditions'] = {'name': 'gaussian', 'tracer_init_conds': ['gaussian', 'block'],
                                         'dg_tracer_init_conds': []}
-    parameters['timestepping']['dt'] = 2e-5
+    parameters['timestepping']['dt'] = 1.7e-3
     parameters['timestepping']['num_steps'] = 3
     return parameters
 

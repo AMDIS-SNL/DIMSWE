@@ -190,12 +190,12 @@ def test_coeffs_pyrol_on_two_ranks(tswe_truth, tmp_path, monkeypatch):
 def test_coeffs_optax_on_two_ranks(tswe_truth, tmp_path, monkeypatch):
     """Projected Adam, redundant on every rank: it ends exactly on the active bound, as in serial."""
     require_backend("optax")
-    bounded = {**COEFFS, "hyperviscosity.c0": {"initial": 0.08, "bounds": [0.075, 0.2]}}
+    bounded = {**COEFFS, "hyperviscosity.c0": {"initial": 0.0204, "bounds": [0.0191, 0.05]}}
     result = optimize(monkeypatch, tmp_path, tswe_truth, "coeffs", bounded,
                       {"backend": "optax", "gtol": 1.0e-8, "ftol": 0.0, "maxiter": 40,
                        "optax": {"learning_rate": 1.0e-2}})
     check_backend_result(result, "optax", "adam", hessp=False)
-    assert result["parameters"]["hyperviscosity.c0"]["optimal"] == pytest.approx(0.075, rel=1.0e-12)
+    assert result["parameters"]["hyperviscosity.c0"]["optimal"] == pytest.approx(0.0191, rel=1.0e-12)
     assert result["final_loss"] < result["initial_loss"]
 
 

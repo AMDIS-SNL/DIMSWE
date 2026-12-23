@@ -141,10 +141,10 @@ $$
 $$
 
 a weak form of $\partial_t d + \div(d\,v) = 0$, with the upwinded facet value $\tilde d$ of
-{ref}`metri-transport` ($\alpha_s$ = `spatial-discretization.alpha_s`). On the nondimensional path the DG
+{ref}`metri-transport` ($\alpha_s$ = `spatial-discretization.alpha_s`). The DG
 tracers are limited by default: the term then transports $\Lambda(d)$ with the smooth local Lax–Friedrichs flux, and
-the `positivitylimiter` step can limit the state after it ({doc}`positivity_limiter`). Unlimited tracers (the
-dimensional path, or `positivity_limiter.densities: []`) keep the form above.
+the `positivitylimiter` step can limit the state after it ({doc}`positivity_limiter`). Unlimited tracers
+(`positivity_limiter.densities: []`) keep the form above.
 
 **Moist physics** ({py:class}`~dimswe.physics.ThreeWayPhysics`, `threewayphysics`, moist model only)
 exchanges water between $Q_v$, $Q_c$ and $Q_r$ and adds the matching source to $S$, heating by $L/B_S$ with the
@@ -178,16 +178,16 @@ the moist energy for any weights too.
 (h1-time)=
 ## Time integration
 
-`mtswe-h1.cfg` advances the dynamics, the hyperviscosity and the DG1 transport in three LieSplit stages, with
-two RK4 substeps for the dynamics, one Euler step for the hyperviscosity and two SSPRK43 substeps for the
-tracers:
+`mtswe-h1.cfg` advances the dynamics, the hyperviscosity, the DG1 transport and the positivity limiter in four LieSplit
+stages, with two RK4 substeps for the dynamics, one Euler step for the hyperviscosity, two SSPRK43 substeps for the
+tracers and one Euler step for the limiter ({ref}`pl-units`):
 
 ```yaml
 timestepping:
  method: LieSplit
- termlist: [[model,], [hyperviscosity,], [dg1limiter,]]
- timestepper_list: [RK4, Euler, SSPRK43]
- subcycle_list: [2, 1, 2]
+ termlist: [[model,], [hyperviscosity,], [dg1limiter,], [positivitylimiter,]]
+ timestepper_list: [RK4, Euler, SSPRK43, Euler]
+ subcycle_list: [2, 1, 2, 1]
 ```
 
 See {ref}`cfg-timestepping` for the options.

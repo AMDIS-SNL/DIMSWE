@@ -32,7 +32,6 @@ from dimswe.thermoviscous import STIFFNESS_CONSTANTS, THERMOVISCOUSMETRIC  # noq
 from tests.gradient_helpers import (assert_repeatable, assert_taylor_convergence, build_model, flat,  # noqa: E402
                                     hessian_taylor_test, reduced_taylor_test, setup_problem)
 from tests.moist_helpers import direction, physics_integrator, state_with_aux  # noqa: E402
-from workflows.nondimensionalize_cfg import convert_parameters  # noqa: E402
 
 CFG = 'tests/mtswe-lp-thermoviscous.cfg'
 TERMS = [THERMOVISCOUSMETRIC]
@@ -326,7 +325,7 @@ def test_conduction_moves_a_lake_over_topography_and_viscosity_does_not():
 # -------------------------------------------------------------------------------------------------- walls
 def test_walls_keep_energy_exact():
     """CF between two walls: free slip, closed to heat. The rows of the essential condition carry no energy."""
-    parameters, _ = convert_parameters(get_parameters('tests/tswe-cf-walls.cfg'))
+    parameters = get_parameters('tests/tswe-cf-walls.cfg')
     parameters['model']['metric_bracket'] = THERMOVISCOUSMETRIC
     parameters[THERMOVISCOUSMETRIC] = {'nu': 2e-3, 'kappa': 1e-3}
     parameters['timestepping'].update(method='LieSplit', termlist=[['model'], TERMS], timestepper_list=['RK4', 'SSPRK33'],
@@ -447,9 +446,9 @@ def test_both_metric_brackets_run_together(bracket, form, limited):
 
 
 def test_h1_runs_with_both_metric_brackets():
-    """Two steps of the converted H1 cfg with every stage: hyperviscosity, water transport, both brackets, the limiter."""
+    """Two steps of the H1 cfg with every stage: hyperviscosity, water transport, both brackets, the limiter."""
     from dimswe.optimize_common import compute_states, create_states
-    parameters, _ = convert_parameters(get_parameters('tests/mtswe-h1-threewaymetric.cfg'))
+    parameters = get_parameters('tests/mtswe-h1-threewaymetric.cfg')
     parameters['mesh'].update(nx=4, ny=4)
     parameters['model'].update(metric_bracket=[THERMOVISCOUSMETRIC, 'threewaymetric'],
                                forcing_terms=['hyperviscosity', 'dg1limiter', 'positivitylimiter'])

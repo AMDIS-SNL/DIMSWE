@@ -1,6 +1,6 @@
-"""Units of the outputs of a nondimensional shallow-water run, for plots in physical units.
+"""Units of the outputs of a shallow-water run, for plots in physical units.
 
-A nondimensional run (:mod:`dimswe.nondimensional`) computes and writes everything in model units. The
+A shallow-water run (:mod:`dimswe.nondimensional`) computes and writes everything in model units. The
 optional top-level cfg block
 
 .. code-block:: yaml
@@ -11,8 +11,8 @@ says what one model unit is in SI units. It never affects the run or its files: 
 
 - :func:`read_physical_scales`: the checked block, as :class:`dimswe.nondimensional.Units`;
 - :class:`OutputUnits`: factor and label of every state variable, auxiliary variable, diagnostic and statistic;
-- :class:`PlotUnits`: what a plot of one run needs (values, times, axes), for all forms: physical units with
-  the block, model units without it, and unchanged plots for dimensional runs;
+- :class:`PlotUnits`: what a plot of one run needs (values, times, axes): physical units with
+  the block, model units without it, and plots without units for the other models;
 - :func:`write_run_metadata`, :func:`read_run_metadata`: the flow numbers in a checkpoint;
 - :func:`write_time_step`, :func:`read_time_step`: the time step in a checkpoint, for every time-dependent run.
 
@@ -22,13 +22,13 @@ import dataclasses
 import math
 import os
 
-from .nondimensional import Units, is_nondimensional
+from .nondimensional import Units, is_shallow_water
 
 BLOCK_NAME = 'physical_scales'
 SCALE_KEYS = ('length', 'depth', 'gravity', 'humidity')
 MOIST_HAMILTONIANS = ('mtswe', 'mtswe-nn')
 
-#: HDF5 group of a checkpoint whose attributes hold a nondimensional run's flow numbers
+#: HDF5 group of a checkpoint whose attributes hold a shallow-water run's flow numbers
 METADATA_GROUP = 'nondimensional'
 #: HDF5 group whose attribute dt is the time step that the run took
 TIME_STEP_GROUP = 'timestepping'
@@ -45,14 +45,14 @@ def read_physical_scales(parameters):
         Units, or None without the block.
 
     Raises:
-        ValueError: the run is dimensional, an unknown or missing key (``humidity`` is only needed by moist
+        ValueError: another model, an unknown or missing key (``humidity`` is only needed by moist
             models), or a value that is not a positive number.
     """
     block = parameters.get(BLOCK_NAME)
     if block is None:
         return None
-    if not is_nondimensional(parameters):
-        raise ValueError(BLOCK_NAME + ' applies to nondimensional runs; the outputs of a dimensional run are in SI units already')
+    if not is_shallow_water(parameters):
+        raise ValueError(BLOCK_NAME + ' applies to the shallow-water models, whose units it gives')
     if not isinstance(block, dict):
         raise ValueError(BLOCK_NAME + ' must be a mapping of ' + str(list(SCALE_KEYS)) + ', got ' + repr(block))
     unknown = sorted(set(block) - set(SCALE_KEYS))
@@ -100,7 +100,7 @@ def _power(base, exponent):
 
 @dataclasses.dataclass(frozen=True)
 class OutputUnits:
-    """The physical unit of every output of a nondimensional run.
+    """The physical unit of every output of a shallow-water run.
 
     The unit of the entropy depends on the entropy function: ``g`` for ``dimswe``; none for ``idealgas``, whose
     ``c ln θ`` also shifts by a constant when the unit of θ changes, so its ``Eta`` stays relative to θ = g.
@@ -201,21 +201,21 @@ def _time_unit(seconds):
 class PlotUnits:
     """How the plots of one run show values, times and lengths.
 
-    - dimensional run: nothing changes (factors 1, no labels, no times);
-    - nondimensional run: model units, labelled ``L`` and ``L/c`` on the axes;
+    - a run of another model: nothing is known about its units (factors 1, no labels, no times);
+    - shallow-water run: model units, labelled ``L`` and ``L/c`` on the axes;
     - with ``physical_scales``: SI units (km and hours or days where that reads better).
 
     Build it with :meth:`from_parameters`.
 
     Attributes:
-        nondimensional: whether the run is nondimensional.
+        labelled: whether the units are known, so that the axes are labelled (the shallow-water models).
         outputs: OutputUnits, or None without ``physical_scales``.
         dt: the time step of the run.
         time_factor, time_label: model time to the shown time, and its unit.
         length_factor, length_label: the same for lengths.
     """
 
-    nondimensional: bool = False
+    labelled: bool = False
     outputs: object = None
     dt: float = None
     time_factor: float = 1.0
@@ -235,7 +235,7 @@ class PlotUnits:
         stepping = parameters.get('timestepping') or {}
         dt = stepping.get('dt') if dt is None else dt
         scales = read_physical_scales(parameters)
-        if not is_nondimensional(parameters):
+        if not is_shallow_water(parameters):
             return cls(dt=dt)
         if scales is None:
             return cls(True, None, dt, 1.0, 'L/c', 1.0, 'L')
@@ -262,7 +262,7 @@ class PlotUnits:
         return cls.from_parameters(parameters, dt)
 
     def factor(self, name, statistic=False):
-        """Shown value = factor * stored value; 1 in model units, for dimensional runs and for unknown units."""
+        """Shown value = factor * stored value; 1 in model units and for unknown units."""
         if self.outputs is None:
             return 1.0
         try:
@@ -299,19 +299,19 @@ class PlotUnits:
         return steps * (self.dt * self.time_factor)
 
     def frame_text(self, step, output_index):
-        """The time shown in a frame of a movie; the output index for dimensional runs, as before."""
-        if not self.nondimensional:
+        """The time shown in a frame of a movie; the output index without known units."""
+        if not self.labelled:
             return 't=' + str(output_index)
         return 't = ' + format(self.times(step), '.3g') + ' ' + self.time_label
 
     def label_axes(self, axes, dim=2):
-        """Label the space axes of a finished plot with lengths in ``length_label`` (nondimensional runs only).
+        """Label the space axes of a finished plot with lengths in ``length_label`` (only with known units).
 
         Args:
             axes: matplotlib axes drawn in model units.
             dim: 2 for a map, 1 for a line plot (only x is a length).
         """
-        if not self.nondimensional:
+        if not self.labelled:
             return
         from matplotlib.ticker import MaxNLocator
         sides = [(axes.xaxis, axes.get_xlim(), axes.set_xlabel, 'x')]
@@ -348,7 +348,7 @@ def read_time_step(h5file):
 
 
 def write_run_metadata(h5file, flow):
-    """Store a nondimensional run's flow numbers as attributes of a checkpoint.
+    """Store a shallow-water run's flow numbers as attributes of a checkpoint.
 
     The group ``nondimensional`` gets ``Ro``, ``Fr``, ``Bu`` (those the case has), ``flow_length`` and ``coriolis``.
 

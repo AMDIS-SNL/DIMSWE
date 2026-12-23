@@ -50,7 +50,7 @@ def make_parameters(dim=2, simplicial=False, order=2, alpha_s=1.0, switch='sign'
     mesh_type = {1: 'line-periodic', 2: 'rectangle-periodic', 3: 'box-periodic'}[dim]
     return {'mesh': {'type': mesh_type, 'nx': 4, 'ny': 4, 'nz': 3, 'simplicial_cells': simplicial, 'dim': dim},
             'spatial-discretization': {'family': 'P-' if simplicial else 'Q', 'order': order, 'lump_mass': False,
-                                       'alpha_s': alpha_s, 'upwind_v': True,
+                                       'alpha_s': alpha_s, 'upwind_v': True, 'positivity_limiter': {'densities': []},
                                        'upwind_switch': switch, 'upwind_width': width}}
 
 

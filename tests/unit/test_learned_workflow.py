@@ -66,7 +66,7 @@ def mobility_parameters(model_type="metriplectic"):
     """A cfg with a learned Hamiltonian, threewaymetric with a mobility network and neuralthreewayphysics listed."""
     return {"model": {"type": model_type, "hamiltonian": "mtswe-nn", "metric_bracket": "threewaymetric",
                       "forcing_terms": ["hyperviscosity"]},
-            "thermodynamics": {"L": 36773.1},
+            "thermodynamics": {"L": 0.01},
             "threewaymetric": {"k_cv": 1.0e-3, "networks": {"mobility": {"mode": "residual"}}}}
 
 
@@ -230,7 +230,7 @@ def test_true_values_skip_parameters_the_truth_does_not_have():
     """Coefficients of a block added by model_changes have no true value."""
     job = {"truth_runs": [{"parameters": physics_truth()}]}
     values = true_values(job, ["neuralthreewayphysics.k_r", "thermodynamics.L"])
-    assert values == {"thermodynamics.L": 36773.1}
+    assert values == {"thermodynamics.L": 0.01}
 
 
 # ---------------------------------------------------------------------------------------------

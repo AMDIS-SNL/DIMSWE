@@ -45,7 +45,7 @@ learned = [needs_learned_components, pytest.mark.jax]
 
 BASE_CFGS = {'cf': 'tests/mtswe-cf.cfg', 'lp': 'tests/mtswe-lp.cfg'}
 METRIC_CFG = 'tests/mtswe-cf-threewaymetric.cfg'
-SCALES = {'H0': 750.0, 'g': 9.80616}
+SCALES = {'H0': 1.3, 'g': 0.8}  # not 1, so that the tests of the scaling see them
 
 
 def block(**changes):

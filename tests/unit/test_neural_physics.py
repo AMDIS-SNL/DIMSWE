@@ -47,12 +47,13 @@ needs_learned_components = pytest.mark.skipif(
 
 BASE_CFGS = {'cf': 'tests/mtswe-cf-physics.cfg', 'lp': 'tests/mtswe-lp-physics.cfg', 'h1': 'tests/mtswe-h1.cfg'}
 NAME = 'neuralthreewayphysics'
+DT = 6.86e-3  # the physics step of the CF and LP cfgs
 
 
 def block(**changes):
     """A small neuralthreewayphysics block (hidden [8]) with the threewayphysics values, with changes."""
     values = {'mode': 'residual', 'hidden': [8], 'seed': 3, 'treat_as_coeffs': True,
-              'k_r': 2.5e-6, 'q_p': 0.0001}
+              'k_r': 0.146, 'q_p': 0.05}
     values.update(changes)
     return values
 
@@ -96,7 +97,7 @@ def randomize_weights(physics, seed=0, scale=0.3):
     return values
 
 
-def branch_switching_state(model, qprecip=1.0e-4):
+def branch_switching_state(model, qprecip=0.05):
     """A state switching every branch inside cells (as test_physics_water_conservation).
 
     Vapour oscillates around saturation (condensation and evaporation) and cloud water around
@@ -108,8 +109,8 @@ def branch_switching_state(model, qprecip=1.0e-4):
     L = model.initcond.Lx
     h0, g, q0 = model.initcond.H0, model.initcond.g, model.initcond.q0
     wave = sin(2 * pi * X / L) * cos(2 * pi * Y / L)
-    x_sub['h'].interpolate(h0 + 10.0 * wave)
-    x_sub['S'].interpolate((h0 + 10.0 * wave) * g)
+    x_sub['h'].interpolate(h0 + 0.013 * wave)
+    x_sub['S'].interpolate((h0 + 0.013 * wave) * g)
     x_sub['Qv'].interpolate(h0 * q0 * (1.0 + 0.05 * sin(6 * pi * X / L)))
     x_sub['Qc'].interpolate(h0 * qprecip * (1.0 + 0.8 * sin(6 * pi * Y / L)))
     x_sub['Qr'].interpolate(h0 * qprecip * 0.5)
@@ -311,7 +312,7 @@ def test_learned_sources_conserve_total_water(tmp_path, mode):
     cloud water of this state (qc ~ qprecip), its cap takes all of it and rain is correctly zero.
     The capped regime is covered by test_one_step_keeps_vapour_and_cloud_nonnegative.
     """
-    extra = {'rate_scale': 1.0e-3 * 0.002 / 400.0} if mode == 'rates' else {}
+    extra = {'rate_scale': 1.0e-3 / DT} if mode == 'rates' else {}
     setup = build_model(write_cfg(tmp_path, 'cf', mode=mode, treat_as_coeffs=False, **extra))
     model = setup.model
     physics = physics_term(model)
@@ -330,7 +331,7 @@ def test_learned_sources_conserve_total_water(tmp_path, mode):
 @pytest.mark.jax
 def test_one_step_keeps_vapour_and_cloud_nonnegative(tmp_path):
     """Large learned rates are capped: one Euler physics step keeps Qv, Qc >= 0 and conserves water."""
-    q0, dt = 0.002, 400.0
+    q0, dt = 1.0, DT
     setup = build_model(write_cfg(tmp_path, 'cf', mode='rates', treat_as_coeffs=False, rate_scale=100 * q0 / dt))
     model = setup.model
     physics = physics_term(model)
@@ -342,7 +343,7 @@ def test_one_step_keeps_vapour_and_cloud_nonnegative(tmp_path):
     h0, g = model.initcond.H0, model.initcond.g
     state_sub['h'].assign(h0)
     state_sub['S'].assign(h0 * g)
-    for name, q in (('Qv', 0.5 * q0), ('Qc', 5.0e-4), ('Qr', 1.0e-4)):
+    for name, q in (('Qv', 0.5 * q0), ('Qc', 0.25), ('Qr', 0.05)):
         state_sub[name].assign(h0 * q)
     x1, x1_sub, _ = model.get_full_var('x1', split_x_and_aux=True)
     integrator.take_forward_step(x1, x1_sub, [state, setup.x0[1]], setup.t0, setup.dt)
@@ -367,7 +368,7 @@ def test_parameters(tmp_path, mode, coefficients):
     assert model.get_coeff_list() == coefficients
     assert model.get_network_weight_names() == [NAME + '.weights']
     assert model.get_parameter_size() == len(coefficients) + physics_term(model).network.n_params
-    expected = {'k_r': 2.5e-6, 'q_p': 0.0001}
+    expected = {'k_r': 0.146, 'q_p': 0.05}
     if coefficients:
         assert np.allclose(flat(setup.coeff), [expected[name] for name in coefficients])
 
@@ -394,14 +395,14 @@ def away_from_kinks(setup):
     """Replace the moist initial state by one where every max/min of the physics is strict.
 
     Supersaturated vapour (qv = 1.2 q_sat: condensation on, evaporation off, below the
-    condensation cap) and cloud water qc = 2e-3, far above qprecip (rain on, below its caps).
+    condensation cap) and cloud water qc = 1, far above qprecip (rain on, below its caps).
     """
     x = setup.x0_sub
     ic = setup.model.initcond
     h, S = x['h'], x['S']
     x['Qv'].interpolate(1.2 * h * qsat(h, S / h, 0.0, ic.q0, ic.H0, ic.g))
-    x['Qc'].interpolate(2.0e-3 * h)
-    x['Qr'].interpolate(5.0e-5 * h)
+    x['Qc'].interpolate(1.0 * h)
+    x['Qr'].interpolate(0.025 * h)
 
 
 @needs_learned_components
@@ -412,9 +413,9 @@ def away_from_kinks(setup):
 def test_gradient_in_coefficients_and_weights(tmp_path, bracket, mode, which):
     """Taylor test of the gradient in [coefficients, weights] (or the weights alone).
 
-    In rates mode the rates are scaled to 1e-4/dt, so they stay below their caps.
+    In rates mode the rates are scaled to 0.05/dt, so they stay below their caps.
     """
-    extra = {'rate_scale': 1.0e-4 / 400.0} if mode == 'rates' else {}
+    extra = {'rate_scale': 0.05 / DT} if mode == 'rates' else {}
     setup = setup_problem(3, obs_steps=[1, 3], cfg=write_cfg(tmp_path, bracket, mode=mode, **extra),
                           prepare=away_from_kinks)
     model = setup.model
@@ -445,7 +446,7 @@ def test_gradient_in_coefficients_and_weights(tmp_path, bracket, mode, which):
 @pytest.mark.parametrize("bracket, mode", [("cf", "residual"), ("lp", "rates")])
 def test_hessp_in_coefficients_and_weights(tmp_path, bracket, mode):
     """Taylor test of the HVP against gradient differences, with symmetry, away from the kinks."""
-    extra = {'rate_scale': 1.0e-4 / 400.0} if mode == 'rates' else {}
+    extra = {'rate_scale': 0.05 / DT} if mode == 'rates' else {}
     setup = setup_problem(3, obs_steps=[1, 3], cfg=write_cfg(tmp_path, bracket, mode=mode, **extra),
                           prepare=away_from_kinks)
     model = setup.model

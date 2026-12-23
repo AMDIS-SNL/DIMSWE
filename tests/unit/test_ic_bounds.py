@@ -58,13 +58,13 @@ def test_component_slices_follow_the_mixed_state(setup):
 def test_bounds_arrays_repeat_for_every_block(setup):
     slices = ic_component_slices(setup.model)
     size = max(piece.stop for piece in slices.values())
-    job = bounded_job(setup, {"h": [700.0, math.inf], "S": [-math.inf, 1.0e5]})
+    job = bounded_job(setup, {"h": [0.93, math.inf], "S": [-math.inf, 10.0]})
     lb, ub = job.ic_field_bounds(2 * size)
     for start in (0, size):
         h = slice(start + slices["h"].start, start + slices["h"].stop)
         S = slice(start + slices["S"].start, start + slices["S"].stop)
-        assert np.all(lb[h] == 700.0) and np.all(np.isinf(ub[h]))
-        assert np.all(np.isinf(lb[S])) and np.all(ub[S] == 1.0e5)
+        assert np.all(lb[h] == 0.93) and np.all(np.isinf(ub[h]))
+        assert np.all(np.isinf(lb[S])) and np.all(ub[S] == 10.0)
     # every other dof is unbounded
     bounded = np.zeros(2 * size, dtype=bool)
     for start in (0, size):
@@ -88,14 +88,14 @@ def test_an_infeasible_guess_is_projected_and_counted(setup, capsys):
     # setup.x0 is [state, auxiliary variables] (get_full_var with split_x_and_aux)
     guess = create_flattened_numpy_arr_from_mixed_function(setup.x0[0]).copy()
     slices = ic_component_slices(setup.model)
-    job = bounded_job(setup, {"h": [700.0, math.inf]})
+    job = bounded_job(setup, {"h": [0.93, math.inf]})
     lb, ub = job.ic_field_bounds(guess.size)
     projected = job.project_onto_ic_bounds(guess, (lb, ub))
-    below = int(np.count_nonzero(guess[slices["h"]] < 700.0))
+    below = int(np.count_nonzero(guess[slices["h"]] < 0.93))
     # the double vortex's depressions reach about h = 680, so some dofs start below 700
     assert job.ic_bounds_projected_dofs == setup.model.mesh.comm.allreduce(below, op=MPI.SUM) > 0
-    assert np.all(projected >= lb) and np.all(projected[slices["h"]][guess[slices["h"]] >= 700.0]
-                                                == guess[slices["h"]][guess[slices["h"]] >= 700.0])
+    assert np.all(projected >= lb) and np.all(projected[slices["h"]][guess[slices["h"]] >= 0.93]
+                                                == guess[slices["h"]][guess[slices["h"]] >= 0.93])
     assert "projected onto the bounds" in capsys.readouterr().out or setup.model.mesh.comm.rank != 0
 
 
@@ -107,18 +107,18 @@ def test_report_on_the_optimal_state(setup):
         x_sub[name].assign(setup.x0_sub[name])
     flat = create_flattened_numpy_arr_from_mixed_function(x).copy()
     slices = ic_component_slices(setup.model)
-    job = bounded_job(setup, {"h": [700.0, math.inf]})
+    job = bounded_job(setup, {"h": [0.93, math.inf]})
     job.ic_field_bounds(flat.size)
-    flat[slices["h"]] = np.maximum(flat[slices["h"]], 700.0)
+    flat[slices["h"]] = np.maximum(flat[slices["h"]], 0.93)
     from dimswe.numpy_helpers import set_mixed_function_from_flattened_array
 
     set_mixed_function_from_flattened_array(x, flat)
     report = job.ic_bounds_report((x, x_sub, None), flat)
     comm = setup.model.mesh.comm
     h = report["h"]
-    assert h["bounds"] == [700.0, math.inf]
-    assert h["min"] == 700.0 and h["max"] == comm.allreduce(float(flat[slices["h"]].max()), op=MPI.MAX)
-    assert h["dofs_at_lower"] == comm.allreduce(int(np.count_nonzero(flat[slices["h"]] == 700.0)), op=MPI.SUM) > 0
+    assert h["bounds"] == [0.93, math.inf]
+    assert h["min"] == 0.93 and h["max"] == comm.allreduce(float(flat[slices["h"]].max()), op=MPI.MAX)
+    assert h["dofs_at_lower"] == comm.allreduce(int(np.count_nonzero(flat[slices["h"]] == 0.93)), op=MPI.SUM) > 0
     assert h["dofs_at_upper"] == 0
     # h is a density: its cell means and (box cells) whole-cell lower bounds are reported; the
     # degree-3 field can dip below its smallest dof between nodes, which cellmin shows, so only

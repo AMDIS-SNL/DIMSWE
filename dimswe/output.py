@@ -4,12 +4,12 @@ This module provides the ``Output`` class, which writes simulation state to an H
 checkpoint file (``.h5``, via Firedrake's ``CheckpointFile``) and to a VTK ``.pvd``
 file at each output step.  Statistics time-series are appended to the same HDF5 file.  All values are
 in the units of the model.  The file also has the time step that the run took
-(:func:`dimswe.output_units.write_time_step`) and, for a nondimensional run, its flow numbers
+(:func:`dimswe.output_units.write_time_step`) and, for a shallow-water run, its flow numbers
 (:func:`dimswe.output_units.write_run_metadata`).
 """
 from firedrake import CheckpointFile, split, VTKFile
 
-from .nondimensional import is_nondimensional
+from .nondimensional import is_shallow_water
 from .output_units import write_run_metadata, write_time_step
 
 class Output():
@@ -158,7 +158,7 @@ class Output():
             if output_step == 0 and not getattr(self.model, 'is_time_invariant', False):
                 # run_model has replaced the cfg's dt by the computed one for dt_type: cfl
                 write_time_step(h5file, self.parameters['timestepping']['dt'])
-                if is_nondimensional(self.parameters):
+                if is_shallow_water(self.parameters):
                     write_run_metadata(h5file, self.model.initcond.flow)
             for statistic_name in self.statistics_list:
                 if statistic_name in h5file:

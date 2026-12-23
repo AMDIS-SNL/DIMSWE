@@ -20,8 +20,8 @@ tested with F, the density blocks tested with B_a), which Firedrake assembles se
 forms must use one quadrature rule. With lumped mass that is the GLL rule. Without it, the
 measures used to be plain dx and dS, with a degree estimated per block. That broke the
 cancellation: relative dH/dt of 1e-2 (CF) and 2e-8 (LP), against 1e-11 lumped. It also gave an
-energy drift that did not shrink with dt (1.05e-8, 5.30e-9, 5.56e-9 over 4800 s at dt 800, 400,
-200). The spaces now use one fixed degree, spatial-discretization.quadrature_degree, default
+energy drift that did not shrink with dt (1.05e-8, 5.30e-9, 5.56e-9 over a fixed time at dt, dt/2
+and dt/4). The spaces now use one fixed degree, spatial-discretization.quadrature_degree, default
 3 * order (dimswe.meshes.quadrature_degree).
 """
 

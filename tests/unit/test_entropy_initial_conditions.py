@@ -30,7 +30,7 @@ from dimswe.thermodynamics import DimsweEntropy, IdealGasEntropy, MoistEntropy  
 from dimswe.wavespeeds import max_thermal_shallow_water_wavespeed  # noqa: E402
 from tests.gradient_helpers import build_model, flat  # noqa: E402
 
-L = 36773.1
+L = 0.01
 CASES = {'vortexovertopography': {}, 'isolatedvortices': {'n_vortices': 1, 'lambda': 0.5},
          'gravitywave': {'buoyancy_amplitude': 0.02}}
 _MESHES = {}
@@ -62,10 +62,10 @@ def norm(expr, mesh, degree=12):
 @pytest.mark.parametrize('humidity', [1.0, 0.9])
 def test_vapour_at_humidity_inverts_the_saturation_condition(humidity):
     """q_v(η) of a state built from (θ, q_v = r q_sat(θ, ϖ)) is that q_v: DIMSWE closed form, base Newton, ideal gas."""
-    entropies = [DimsweEntropy(g=9.80616, q0=0.002, H0=750., L=L),
-                 IdealGasEntropy(c=1.0, R_v=10.0, q_star=0.002 / math.e, L=L)]
+    entropies = [DimsweEntropy(g=1.0, q0=1.0, H0=1.0, L=L),
+                 IdealGasEntropy(c=1.0, R_v=0.02, q_star=1.0 / math.e, L=L)]
     for entropy in entropies:
-        for theta, varpi in ((9.80616, 375.), (9.9, 400.), (9.6, 360.)):
+        for theta, varpi in ((1.0, 0.5), (1.01, 0.533), (0.98, 0.48)):
             qv = humidity * entropy.qsat(theta, varpi)
             eta = entropy.eta(theta, qv)
             assert entropy.vapour_at_humidity(eta, varpi, humidity) == pytest.approx(qv, rel=1e-12)

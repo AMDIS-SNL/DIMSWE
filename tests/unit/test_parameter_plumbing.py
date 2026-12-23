@@ -96,10 +96,10 @@ def test_hamiltonian_coefficients_come_first(tmp_path, monkeypatch):
     model = setup.model
     # Hyperviscosity lists s before c0
     assert model.get_coeff_list() == ['potential_scale', 's', 'c0']
-    assert np.allclose(flat(setup.coeff), [1.2, 3.2, 0.07])
+    assert np.allclose(flat(setup.coeff), [1.2, 3.2, 0.0178])
     lb, ub = model.get_coeff_bounds()
-    assert np.allclose(lb, [0.5, 2.0, 0.01]) and np.allclose(ub, [2.0, 4.0, 2.0])
-    assert np.allclose(model.get_coeff_scaling_factors(), [1.0, 3.2, 0.07])
+    assert np.allclose(lb, [0.5, 2.0, 0.0025]) and np.allclose(ub, [2.0, 4.0, 0.5])
+    assert np.allclose(model.get_coeff_scaling_factors(), [1.0, 3.2, 0.018])
     assert coefficient_paths(model) == ['scaledpotential.potential_scale', 'hyperviscosity.s', 'hyperviscosity.c0']
     # without network weights the parameter vector is the coefficient vector
     assert not model.has_network_weights() and model.has_parameters()

@@ -22,9 +22,9 @@ from firedrake import FunctionSpace, inner
 from dimswe.hamiltonians import ThermalShallowWater_Hamiltonian_CF
 from dimswe.operators import ForcingBase
 
-# double vortex reference values (dimswe.initial_conditions.DoubleVortex)
-H0 = 750.0
-G = 9.80616
+# the units of the shallow-water models (dimswe.nondimensional)
+H0 = 1.0
+G = 1.0
 
 
 class ScaledPotentialHamiltonianCF(ThermalShallowWater_Hamiltonian_CF):

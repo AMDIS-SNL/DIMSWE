@@ -1,16 +1,14 @@
-"""Convert a dimensional shallow-water cfg to the equivalent nondimensional one.
+"""Convert a shallow-water cfg in SI units, from before the models were nondimensional, to model units.
 
     python workflows/nondimensionalize_cfg.py mtswe-cf-physics.cfg mtswe-cf-physics-nd.cfg
 
 The converted cfg describes the same run in the gravity-wave units of ``dimswe.nondimensional``: the
 flow numbers ``Bu`` and ``Ro`` replace the physical constants of the initial condition, and the time
-step, rates, thresholds and widths are divided by their units. Values are written at full precision, so
-the two runs agree to round-off. The tests compare them while both forms exist, and the repository's
-cfgs are migrated with it (``plans/nondimensional-tswe-plan.md``).
+step, rates, thresholds and widths are divided by their units. Values are written at full precision. The
+positivity limiter, which the dimensional models did not have, is switched off explicitly.
 
-The physical constants of every initial condition are listed here (``CASES``) rather than read from the
-classes, because the classes lose them when the dimensional form is removed; a test checks the two
-against each other until then. Comments of the input file are not kept.
+The physical constants that the initial conditions had are listed here (``CASES``). Comments of the input
+file are not kept.
 """
 
 from __future__ import annotations
@@ -25,7 +23,7 @@ from typing import Any, Callable
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from dimswe.nondimensional import FLOW_NUMBER_KEYS, Units, is_nondimensional, read_flow_numbers, setup_report
+from dimswe.nondimensional import FLOW_NUMBER_KEYS, SHALLOW_WATER_MODEL_TYPES, Units, read_flow_numbers, setup_report
 from workflows.common import deep_copy_parameters, dump_yaml, load_yaml, metric_bracket_names
 
 G = 9.80616
@@ -33,10 +31,9 @@ F0 = 6.147e-5
 EARTH_RADIUS_TC = 6371120.0  # TC2, TC5
 EARTH_RADIUS_GALEWSKY = 6.37122e6
 OMEGA = 7.292e-5
-SHALLOW_WATER_MODELS = ("metriplectic", "advdens-cf-h1")
-# default of the dimensional models (dimswe.dg_forms.DEFAULT_UPWIND_WIDTH), m/s
+# defaults of the dimensional models: the upwind width in m/s,
 DEFAULT_UPWIND_WIDTH = 1e-2
-# dimensional defaults of the threewaymetric block that have a unit
+# and the entries of the threewaymetric block that have a unit
 THREEWAYMETRIC_DEFAULTS = {"k_cv": 1.0 / 600.0, "k_r": 2.5e-6, "q_p": 1e-4, "switch_scale": 1e-7}
 
 
@@ -217,21 +214,21 @@ def convert_parameters(parameters: dict[str, Any]) -> tuple[dict[str, Any], Unit
         (the nondimensional cfg dict, the Units that relate the two runs).
 
     Raises:
-        ValueError: the cfg is nondimensional already, or is not one of a thermal shallow-water model.
+        ValueError: the cfg is in model units already, or is not one of a thermal shallow-water model.
     """
-    if is_nondimensional(parameters):
-        raise ValueError("the cfg is nondimensional already")
-    if parameters["model"]["type"] not in SHALLOW_WATER_MODELS:
-        raise ValueError(f"only the shallow-water models ({', '.join(SHALLOW_WATER_MODELS)}) have a nondimensional "
-                         f"form, not model.type {parameters['model']['type']!r}")
+    if parameters.get("nondimensional") or parameters.get("physical_scales") is not None:
+        raise ValueError("the cfg is in model units already")
+    if parameters["model"]["type"] not in SHALLOW_WATER_MODEL_TYPES:
+        raise ValueError(f"only the shallow-water models ({', '.join(SHALLOW_WATER_MODEL_TYPES)}) are nondimensional, "
+                         f"not model.type {parameters['model']['type']!r}")
     present = [key for key in FLOW_NUMBER_KEYS if key != "Ro" and parameters["initial-conditions"].get(key) is not None]
     if present:
         raise ValueError(f"a dimensional cfg does not take initial-conditions.{', '.join(present)}")
     if "thermoviscousmetric" in metric_bracket_names(parameters):
-        raise ValueError("thermoviscousmetric runs only in nondimensional models, so a dimensional cfg cannot use it: "
-                         "add it to the converted cfg")
+        raise ValueError("the dimensional models had no thermoviscousmetric, so the cfg is not in SI units")
     case, units = physical_case(parameters), case_units(parameters)
-    new = {"nondimensional": True, **deep_copy_parameters(parameters)}
+    new = deep_copy_parameters(parameters)
+    new.pop("nondimensional", None)
     new["initial-conditions"] = convert_initial_conditions(new["initial-conditions"], case, units)
     # the units themselves, so that the plots of the converted run can still show physical values
     new["physical_scales"] = {"length": units.length, "depth": units.depth, "gravity": units.gravity,
@@ -244,8 +241,8 @@ def convert_parameters(parameters: dict[str, Any]) -> tuple[dict[str, Any], Unit
     width = DEFAULT_UPWIND_WIDTH if disc.get("upwind_width") is None else float(disc["upwind_width"])
     disc["upwind_width"] = width / units.velocity
 
-    # the dimensional path has no positivity limiter (it resolves densities: auto to []); the limiter is on
-    # by default on the nondimensional path, so the equivalent cfg switches it off explicitly
+    # the dimensional models had no positivity limiter; it is on by default now, so the equivalent cfg
+    # switches it off explicitly
     limiter = dict(disc.get("positivity_limiter") or {})
     if limiter.get("densities", "auto") == "auto":
         limiter["densities"] = []
@@ -280,7 +277,7 @@ def convert_parameters(parameters: dict[str, Any]) -> tuple[dict[str, Any], Unit
 
 
 def flow_numbers(parameters: dict[str, Any]):
-    """Return the FlowNumbers of a dimensional cfg, as the nondimensional model will read them."""
+    """Return the FlowNumbers of a dimensional cfg, as the model will read them."""
     case, units = physical_case(parameters), case_units(parameters)
     keys = flow_number_keys(case, units)
     defaults = {} if case.coriolis is None else {"Bu": 1.0} if case.velocity is None else {"Bu": 1.0, "Ro": 1.0}
@@ -290,8 +287,8 @@ def flow_numbers(parameters: dict[str, Any]):
 def parse_args() -> argparse.Namespace:
     """Parse the command line."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("cfg", help="dimensional shallow-water cfg")
-    parser.add_argument("output", help="path of the nondimensional cfg to write")
+    parser.add_argument("cfg", help="shallow-water cfg in SI units")
+    parser.add_argument("output", help="path of the cfg to write")
     return parser.parse_args()
 
 

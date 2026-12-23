@@ -15,7 +15,8 @@ configuration keys of every case are listed in {ref}`cfg-tswe-ics`; the implemen
 ## The pressure force and thermo-geostrophic balance
 
 The state is the depth $h$, the velocity $u$ and the buoyancy density $S = h s$, where $s$ is the
-buoyancy (reduced gravity). With bottom topography $B$ the Hamiltonian is
+buoyancy (reduced gravity). The formulas keep $g$, $H_0$ and $q_0$; in the units of the models
+({doc}`shallow_water_scaling`) all three are 1. With bottom topography $B$ the Hamiltonian is
 
 ```{math}
 :label: tswe-hamiltonian
@@ -121,20 +122,21 @@ smooth periodic coordinates ({py:mod}`dimswe.tswe_ic_helpers`):
 The vortex velocity is $(V/r)\, k \times d$, with the smooth factor $V/r = (V_0/R)\, e^{(1 - \rho^2)/2}$.
 $\nabla \tilde r^2 = 2 d$ holds exactly, but the mapping distorts the curvature term $(u \cdot \nabla) u$,
 which leaves an imbalance of order $\mathrm{Ro}\, (2\pi R / L)^2$: about 2% of the force for the default
-`isolatedvortices` pair ($R$ = 500 km on the 5000 km box), 0.4% for the default vortex of
-`vortexovertopography` ($R$ = 250 km). That is still much closer to balance than `doublevortex`, which has
+`isolatedvortices` pair ($R = 0.1\,L$), 0.4% for the default vortex of
+`vortexovertopography` ($R = 0.05\,L$). That is still much closer to balance than `doublevortex`, which has
 no curvature term at all.
 
 (tswe-cases)=
 ## The cases
 
-All cases use the 5000 km × 5000 km doubly periodic box, $g = 9.80616$, $H_0 = 750$ m and
-$f = 6.147 \times 10^{-5}$ s⁻¹ (as `doublevortex`), unless stated otherwise. Their keys and defaults are
-in {ref}`cfg-tswe-ics`.
+All cases use the doubly periodic unit square, unless stated otherwise. Two of the Burger, Rossby and Froude numbers set the
+Coriolis parameter and the strength of the flow ({ref}`scaling-numbers`, {ref}`cfg-flow-numbers`). The default Burger numbers are
+those of `doublevortex`: a 5000 km box with $H_0 = 750$ m at about 25°N ($f = 6.147 \times 10^{-5}$ s⁻¹), where $f = 3.58$ in model
+units. The other keys and defaults are in {ref}`cfg-tswe-ics`.
 
 `isolatedvortices`
-: One or two gradient-wind vortices ({ref}`tswe-vortex`), a cyclone and an anticyclone 2500 km apart by
-  default, with $\mathrm{Ro} = 0.3$, $R$ = 500 km and $\lambda = 0.9$. The two anomalies are added through
+: One or two gradient-wind vortices ({ref}`tswe-vortex`), a cyclone and an anticyclone half a domain length apart by
+  default, with $\mathrm{Ro} = 0.3$, $R = 0.1\,L$ and $\lambda = 0.9$. The two anomalies are added through
   their $\Phi$, which is exact up to the overlap of the Gaussian tails (about 1% of the force within $2R$).
   An optional azimuthal mode $\Phi\, (r/R)^n \cos n\theta$ on the depth seeds the instability; it is
   written as $\Phi\, \mathrm{Re}((d_x + i d_y)^n) / R^n$, which is smooth at the centre.
@@ -146,13 +148,13 @@ in {ref}`cfg-tswe-ics`.
   makes the mean exactly $H_0$, and the buoyancy of {eq}`tswe-tc2-trick`. A doubly periodic box has two
   opposite jets (at $L_y/4$ and $3L_y/4$); a channel (`mesh.periodic_directions: [x]`) has one. Galewsky's
   Gaussian bump perturbs the depth, and optionally the buoyancy (the thermal variant of Ricardo, Duru and
-  Lee, 2024). The defaults follow Galewsky's values at 45°: $L_x$ is the 45° latitude circle, $H_0$ = 10 km,
-  $u_0$ = 80 m/s, so the gravity-wave speed is about 313 m/s.
+  Lee, 2024). The defaults follow Galewsky's values at 45°: $L_x$ is the 45° latitude circle (28 306 km), $H_0$ = 10 km and
+  $u_0$ = 80 m/s, so $\mathrm{Fr} = 0.255$ and, with the jet width as flow length, $\mathrm{Ro} = 1.18$.
 
 `gravitywave`
 : `mode: pulse`: a depth and/or buoyancy pulse released from rest, $h = H_0 (1 + A_h G)$,
   $s = g (1 + A_b G)$, which radiates inertia-gravity waves (geostrophic adjustment; pure gravity waves
-  with `f0: 0`). `mode: plane-wave`: with uniform $s = g$, $\theta = k \cdot x - \omega t$,
+  with `Bu: .inf`). `mode: plane-wave`: with uniform $s = g$, $\theta = k \cdot x - \omega t$,
   $\omega^2 = f^2 + g H_0 |k|^2$,
 
   ```{math}
@@ -169,13 +171,13 @@ in {ref}`cfg-tswe-ics`.
 `geostrophicturbulence`
 : A seeded random field $h = H_0 + \sum_n a_n \cos(2\pi (n_x x / L_x + n_y y / L_y) + \phi_n)$ over a shell of
   integer wave vectors (at most `max_modes`), with a spectrum peaked at `k0` and scaled to an RMS
-  geostrophic speed `U_rms`; the velocity is {eq}`tswe-thermogeostrophic`, exactly balanced for uniform,
+  geostrophic speed $\mathrm{Fr}$; the velocity is {eq}`tswe-thermogeostrophic`, exactly balanced for uniform,
   `balanced` ({eq}`tswe-tc2-trick`) or independent `random` buoyancy. The phases are drawn in Python
   from the seed, so the field is the same on every MPI rank.
 
 `vortexovertopography`
 : A lake at rest, $h = H_\infty - B$ with uniform $s$, over a Gaussian seamount (or a diagonal ridge, on a
-  square domain), with a $\lambda = 1$ gradient-wind vortex next to it (500 km away by default). It is
+  square domain), with a $\lambda = 1$ gradient-wind vortex next to it ($0.1\,L$ away by default). It is
   exactly balanced at any offset in the plane ({ref}`tswe-vortex`); `balance: geostrophic` gives exact
   thermo-geostrophic balance for any $\lambda$ instead. On the $f$-plane the vortex then drifts under the
   topographic $\beta$ of the flank, which exceeds the planetary $\beta$ at 45° for the default seamount
@@ -220,8 +222,8 @@ its normal component is multiplied by $1 - e^{-d/\ell}$ ($d$ the distance to the
 $\ell = 0.02\,L$), which is zero on the wall and within $2\times10^{-10}$ of 1 at mid-channel.
 
 The existing cases (`doublevortex`, `TC2`, `TC5`, `densitywave`) do not read `beta`. The example
-`tswe-isolatedvortices-betachannel.cfg` runs one cyclone in a CF channel with $\beta = 2\times10^{-11}$
-m⁻¹ s⁻¹ (the latitude of the double vortex's $f_0$, about 25°N).
+`tswe-isolatedvortices-betachannel.cfg` runs one cyclone in a CF channel with $\beta = 5.83$ in units of
+$c/L^2$, that is $2\times10^{-11}$ m⁻¹ s⁻¹ on the 5000 km box (the latitude of the double vortex's $f_0$, about 25°N).
 
 (tswe-saturation)=
 ## Initial saturation
@@ -258,10 +260,10 @@ $q_{sat}$ depends exponentially on $s$: a 5% buoyancy anomaly changes it by a fa
 about 7. The cases keep $|s/g - 1|$ to a few percent at their defaults, and warn when a buoyancy
 amplitude exceeds 5%.
 
-**Optimizing the saturation.** $\zeta$ and $q_0$ are ordinary numeric keys, so they can be swept
+**Optimizing the saturation.** $\zeta$ is an ordinary numeric key, so it can be swept
 (`generate_cfgs`) and optimized with the `ic-params` target, whose gradient differentiates
-{eq}`tswe-vapour`. Every thermal shallow-water case declares default bounds for them (`PARAMETER_BOUNDS`:
-$\zeta \in [0, 1]$, $q_0 \in [0, \infty)$), which the `ic-params` target applies; see
+{eq}`tswe-vapour`. Every thermal shallow-water case declares default bounds for it (`PARAMETER_BOUNDS`:
+$\zeta \in [0, 1]$), which the `ic-params` target applies; see
 `workflows/examples/truth_subsaturation_sweep.cfg` and `optimize_ic_params_subsaturation.cfg`.
 
 (tswe-entropy-input)=
@@ -281,7 +283,7 @@ which for the DIMSWE entropy is a quadratic in $q_v$ (closed form, `vapour_at_hu
 entropy is solved by Newton steps. The model then completes `S` $= h\vartheta(\mathrm{Eta}/h, q_v)$ with its entropy
 (`complete_thermo_expressions`), in either `model.thermo_variable` and on H1. Since $\eta_m < 0$, a moist state is
 slightly warmer than $s$ at the same entropy; a dry model gets exactly the buoyancy-input state. The CFL wave
-speed and the `ic-params` target use the completed state, and $\zeta$, $q_0$ and the case keys stay differentiable.
+speed and the `ic-params` target use the completed state, and $\zeta$ and the case keys stay differentiable.
 
 (tswe-discrete)=
 ## Discrete balance

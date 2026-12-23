@@ -58,7 +58,7 @@ needs_learned_components = pytest.mark.skipif(
     + (incompatibility_message(_PROBLEMS) if _PROBLEMS else ""))
 
 BASE_CFGS = {'cf': 'tests/mtswe-cf.cfg', 'lp': 'tests/mtswe-lp.cfg'}
-H0, G = 750.0, 9.80616  # DoubleVortex
+H0, G = 1.3, 0.8  # not 1, so that the tests of the scaling see them
 
 
 def write_cfg(tmp_path, bracket='cf', hamiltonian='tswe-nn', block=None, num_steps=3, name=None, dt=None,
@@ -464,7 +464,7 @@ def test_jax_analytic_energy_reproduces_analytic_hamiltonian(tmp_path, monkeypat
     analytic = ANALYTIC_HAMILTONIANS[bracket](setup.model.dynamics.vars, setup.model.spaces)
     X, Y = SpatialCoordinate(setup.model.mesh)
     L = setup.model.initcond.Lx
-    topography = 30.0 * sin(2 * pi * X / L) * cos(2 * pi * Y / L)
+    topography = 0.04 * sin(2 * pi * X / L) * cos(2 * pi * Y / L)
     for hamiltonian in (learned, analytic):
         hamiltonian.bottom_topography.interpolate(topography)
 
@@ -556,13 +556,13 @@ def test_learned_energy_drift_shrinks_with_dt(tmp_path, bracket):
 
     This test found a bug in the analytic discretization: without lumped mass, each block of the
     mixed form had its own estimated quadrature degree, which broke the brackets' energy
-    cancellation. The analytic drift over 4800 s did not shrink with dt (1.05e-8, 5.30e-9,
-    5.56e-9 at dt 800, 400, 200), and the teacher's was 2.6e-7 at every dt. Fixed by one degree
+    cancellation. The analytic drift over these six steps did not shrink with dt (1.05e-8, 5.30e-9,
+    5.56e-9 at dt, dt/2 and dt/4), and the teacher's was 2.6e-7 at every dt. Fixed by one degree
     for all forms (spatial-discretization.quadrature_degree);
     tests/unit/test_energy_conservation.py checks the semi-discrete rate. The learned energy is a
     residual network with a random last layer (a "teacher"); the analytic run checks the setup.
     """
-    steps, dt = 6, 800.0
+    steps, dt = 6, 1.37e-2
     learned_block = block(residual_scale=1.0e-3, treat_as_coeffs=False, hidden=[8])
     drifts = {}
     for label, hamiltonian, extra, teacher in (('analytic', 'tswe', None, None),
@@ -598,7 +598,7 @@ def test_icnn_energy_is_convex_in_h_and_S(with_topography):
     for _ in range(20):
         h = H0 * (1 + 0.2 * rng.standard_normal())
         S = G * h * (1 + 0.2 * rng.standard_normal())
-        z = np.array([h, S, 30.0 * rng.standard_normal()][:network.n_inputs])
+        z = np.array([h, S, 0.04 * rng.standard_normal()][:network.n_inputs])
         hessian = np.asarray(jax.hessian(lambda hs: density(jax.numpy.concatenate([hs, z[2:]]), theta))(z[:2]))
         # nondimensionalize, so the eigenvalues are comparable
         units = np.array([H0, G * H0])

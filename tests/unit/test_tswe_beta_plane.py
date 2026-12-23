@@ -26,8 +26,8 @@ from scipy.integrate import quad
 from dimswe.initial_conditions import ADVDENS_INITCONDS
 from dimswe.tswe_ic_helpers import log_cosh_integral, thermal_pressure_force
 
-#: β at the latitude of the double vortex's f0 (about 25°N): f stays positive across a 5000 km channel
-BETA = 2.0e-11
+#: 2e-11 /m/s on a 5000 km box, the latitude of the double vortex's f0 (about 25°N): f stays positive across the channel
+BETA = 5.83
 
 
 def cfg(name, **ic):
@@ -120,7 +120,7 @@ def test_isolated_vortex_uses_the_local_coriolis_parameter():
     print('gradient-wind residual', ratio, 'beta R / f0', scale)
     assert ratio < 2.0 * scale
     shifted = make_ic('isolatedvortices', n_vortices=1, ox=0.0, oy=0.2, signs=[1], beta=BETA)
-    assert shifted.local_coriolis(0.7) == pytest.approx(ic.f0 + BETA * 0.2 * ic.Ly, rel=1e-14)
+    assert shifted.local_coriolis(0.7) == pytest.approx(shifted.f0 + BETA * 0.2 * ic.Ly, rel=1e-14)
 
 
 @pytest.mark.parametrize('name', ['isolatedvortices', 'galewsky', 'vortexovertopography', 'gravitywave'])
@@ -144,11 +144,11 @@ def test_geostrophic_turbulence_rejects_beta():
 
 
 def test_equatorial_pulse_has_f_zero_at_mid_channel():
-    """f0 = 0 with beta: the KLZ equatorial adjustment problem; f = beta (y - y_mid)."""
-    ic = make_ic('gravitywave', f0=0.0, beta=BETA)
+    """No rotation at y_mid (Bu infinite) with beta: the KLZ equatorial adjustment problem; f = beta (y - y_mid)."""
+    ic = make_ic('gravitywave', Bu=math.inf, beta=BETA)
     mesh = channel_mesh(ic)
     f = Function(FunctionSpace(mesh, 'CG', 1)).interpolate(ic.get_value(mesh, 0.0)['coriolis'])
-    assert abs(f.at((0.3 * ic.Lx, 0.5 * ic.Ly))) < 1e-20
+    assert abs(f.at((0.3 * ic.Lx, 0.5 * ic.Ly))) < 1e-14
     assert f.at((0.3 * ic.Lx, 0.75 * ic.Ly)) == pytest.approx(BETA * 0.25 * ic.Ly, rel=1e-12)
 
 
@@ -181,14 +181,14 @@ def test_wind_is_tangential_on_essential_walls(name, keys):
     tapered = assemble(ufl.dot(u, n) ** 2 * walls)
     untapered = assemble(ufl.dot(plain, n) ** 2 * walls)
     print(name, 'wall integral of (u.n)^2: tapered', tapered, ' untapered', untapered)
-    # the taper is 0 on the walls up to the rounding of the facet coordinates (1e-9 m against l = 100 km)
+    # the taper is 0 on the walls up to the rounding of the facet coordinates (1e-16 against l = 0.02)
     assert tapered <= 1e-30 + 1e-20 * untapered
     # without walls in the cfg the wind is not tapered; 0.45 Ly from the nearer wall the taper differs
-    # from 1 by e^{-22.5} = 1.7e-10 (check_phase7.py measured 1.3e-9 m/s of the vortex wind there)
+    # from 1 by e^{-22.5} = 1.7e-10 (check_phase7.py measured 1.5e-11 of the vortex wind there)
     V = VectorFunctionSpace(mesh, 'CG', 2)
     tapered, untapered = Function(V).interpolate(u), Function(V).interpolate(plain)
     centre = (0.5 * ic.Lx, 0.55 * ic.Ly)
-    assert tapered.at(centre) == pytest.approx(untapered.at(centre), rel=1e-8, abs=1e-8)
+    assert tapered.at(centre) == pytest.approx(untapered.at(centre), rel=1e-8, abs=1e-10)
 
 
 def test_wall_faces_match_the_boundary_face_table():

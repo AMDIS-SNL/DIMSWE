@@ -246,25 +246,19 @@ class LimiterConfig:
             values['densities'] = list(values['densities'])
         return cls(**values)
 
-    def resolve_densities(self, eligible, dimensional=False):
+    def resolve_densities(self, eligible):
         """The limited densities, given the model's eligible densities (plan section 5).
 
         Args:
             eligible: the densities the model can limit, in model order.
-            dimensional: True on the dimensional tswe / mtswe path, where 'auto' resolves to [] and an
-                explicit list is an error (the limiter settings are nondimensional).
 
         Raises:
-            ValueError: for names that are not eligible, or an explicit list on the dimensional path.
+            ValueError: for names that are not eligible.
         """
         eligible = list(eligible)
         if self.densities == 'auto':
-            return [] if dimensional else eligible
+            return eligible
         names = list(self.densities)
-        if names and dimensional:
-            raise ValueError('the positivity limiter needs the nondimensional model path: its settings are pure '
-                             'numbers in model units (plans/nondimensional-tswe-plan.md); set '
-                             'spatial-discretization.positivity_limiter.densities: [] or use the nondimensional path')
         unknown = [name for name in names if name not in eligible]
         if unknown:
             raise ValueError('spatial-discretization.positivity_limiter.densities: ' + str(unknown)
@@ -500,9 +494,8 @@ def limiter_report(config, limited):
 def shallow_water_limiter(parameters, eligible):
     """The LimiterConfig and the limited densities of a thermal shallow-water model (H1, CF, LP).
 
-    The limiter settings are pure numbers in model units, so the limiter only runs on the
-    nondimensional path (plans/nondimensional-tswe-plan.md section 8): there 'auto' limits every
-    eligible density; on the dimensional path 'auto' resolves to [] and an explicit list raises.
+    The limiter settings are pure numbers in model units (dimswe.nondimensional), so one default width serves
+    every density.
 
     Args:
         parameters: the cfg dict.
@@ -511,9 +504,8 @@ def shallow_water_limiter(parameters, eligible):
     Returns:
         (LimiterConfig, list of limited density names).
     """
-    from .nondimensional import is_nondimensional
     config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
-    return config, config.resolve_densities(eligible, dimensional=not is_nondimensional(parameters))
+    return config, config.resolve_densities(eligible)
 
 
 def limited_flux_switch(config, width):

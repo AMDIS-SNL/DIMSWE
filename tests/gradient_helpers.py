@@ -157,7 +157,7 @@ def perturbed_coeffs(setup, coeff_changes):
     """Return the global coefficient vector for the cfg's coefficients with changed values.
 
     coeff_changes maps forcing-term sections to {name: value}, for example
-    {'hyperviscosity': {'c0': 0.05}}.
+    {'hyperviscosity': {'c0': 0.0127}}.
     """
     parameters = deepcopy(setup.parameters)
     for section, changes in coeff_changes.items():

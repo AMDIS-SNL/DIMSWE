@@ -1,6 +1,6 @@
 """Unit tests of the shared thermal shallow-water IC pieces (TODO-thermal-sw-initial-conditions.md, Phase 1).
 
-- the saturation knob: ``initial-conditions.subsaturation`` and ``initial-conditions.q0`` on every
+- the saturation knob: ``initial-conditions.subsaturation`` on every
   existing TSWE initial condition (default unchanged, ``Qv`` scaled by ``1 - ζ``, validation);
 - ``ThermalShallowWaterIC``: parameter reading, ``frame``, ``finish``, ``set_params``;
 - the helpers of ``dimswe.tswe_ic_helpers``: thermo-geostrophic balance, the gradient-wind vortex,
@@ -20,7 +20,8 @@ from dimswe.tswe_ic_helpers import (balanced_sum, check_subsaturation, check_vor
                                     thermogeostrophic_velocity)
 from dimswe.tswe_initial_conditions import Frame, ThermalShallowWaterIC
 
-L = 5.0e6
+L = 1.0  # the unit box
+F = 3.58  # a Coriolis parameter in model units (the double vortex's)
 MOIST_CLASSES_2D = [DoubleVortex, TC2, TC5, DensityWave]
 
 
@@ -33,8 +34,8 @@ def cfg(**ic):
 
 @pytest.fixture(scope='module')
 def mesh():
-    """The double vortex box, coarse."""
-    return PeriodicRectangleMesh(8, 8, L, L, quadrilateral=True)
+    """The unit box of the cases, coarse."""
+    return PeriodicRectangleMesh(8, 8, 1.0, 1.0, quadrilateral=True)
 
 
 def norm(expr, mesh, degree=10):
@@ -70,13 +71,6 @@ def test_gaussian_1d_gets_moisture():
     assert norm(fields['Qv'] - 0.98 * saturated['Qv'], mesh1) <= 1e-12 * norm(saturated['Qv'], mesh1)
 
 
-def test_q0_override(mesh):
-    """initial-conditions.q0 replaces the case's reference humidity (TC2: 0.007)."""
-    default = TC2(cfg()).get_value(mesh, 0.0)['Qv']
-    override = TC2(cfg(q0=0.01)).get_value(mesh, 0.0)['Qv']
-    assert norm(override - (0.01 / 0.007) * default, mesh) <= 1e-12 * norm(override, mesh)
-
-
 @pytest.mark.parametrize('bad', [-0.01, 1.0, 2.0])
 def test_subsaturation_out_of_range_raises(bad):
     """ζ must lie in [0, 1)."""
@@ -93,23 +87,18 @@ def test_subsaturation_warning_above_slight():
         check_subsaturation(0.05)
 
 
-def test_q0_must_be_positive():
-    """q0 <= 0 raises."""
-    with pytest.raises(ValueError, match='q0'):
-        TC2(cfg(q0=0.0))
-
-
 def test_null_keys_mean_defaults():
-    """YAML null for subsaturation and q0 gives the defaults."""
-    ic = TC2(cfg(subsaturation=None, q0=None))
-    assert ic.subsaturation == 0.0 and ic.q0 == 0.007
+    """YAML null for subsaturation and the flow numbers gives the defaults; a null key in SI units is no key."""
+    ic = TC2(cfg(subsaturation=None, Bu=None, Ro=None, q0=None))
+    assert ic.subsaturation == 0.0 and ic.q0 == 1.0
+    assert (ic.flow.Bu, ic.flow.Ro) == (TC2.FLOW_DEFAULTS['Bu'], TC2.FLOW_DEFAULTS['Ro'])
 
 
 def test_set_params_rereads_saturation(mesh):
     """DoubleVortex.set_params (Model.initialize with new parameters) updates the saturation too."""
     ic = DoubleVortex(cfg())
-    ic.set_params(cfg(subsaturation=0.01, q0=0.003))
-    assert ic.subsaturation == 0.01 and ic.q0 == 0.003
+    ic.set_params(cfg(subsaturation=0.01))
+    assert ic.subsaturation == 0.01
 
 
 def test_symbolic_subsaturation_is_differentiable(mesh):
@@ -128,14 +117,17 @@ def test_symbolic_subsaturation_is_differentiable(mesh):
 def test_parameter_bounds_declared(cls):
     """Every TSWE case declares the ic-params default bounds of the shared keys."""
     assert cls.PARAMETER_BOUNDS['subsaturation'] == (0.0, 1.0)
-    assert cls.PARAMETER_BOUNDS['q0'] == (0.0, math.inf)
 
 
 # ----------------------------------------------------------------- ThermalShallowWaterIC
 class Bump(ThermalShallowWaterIC):
     """A geostrophically balanced Gaussian depth bump: a minimal concrete case."""
-    DEFAULTS = {'amplitude': 10.0, 'width': 0.1}
-    Q0_DEFAULT = 0.003
+    DEFAULTS = {'amplitude': 0.1, 'width': 0.1}
+    FLOW_DEFAULTS = {'Bu': 7.79, 'Ro': 0.3}
+
+    def flow_length(self):
+        """The width of the bump."""
+        return 0.1
 
     def validate(self):
         """width must be positive."""
@@ -154,8 +146,9 @@ class Bump(ThermalShallowWaterIC):
 def test_base_reads_defaults_and_overrides():
     """DEFAULTS become attributes; cfg values override; null means default; shared keys are read."""
     ic = Bump(cfg(amplitude=None, width=0.2, subsaturation=0.01))
-    assert (ic.amplitude, ic.width, ic.subsaturation, ic.q0) == (10.0, 0.2, 0.01, 0.003)
-    assert (ic.Lx, ic.Ly, ic.xc, ic.yc, ic.t0) == (L, L, L / 2, L / 2, 0.0)
+    assert (ic.amplitude, ic.width, ic.subsaturation) == (0.1, 0.2, 0.01)
+    assert (ic.Lx, ic.Ly, ic.xc, ic.yc, ic.t0) == (1.0, 1.0, 0.5, 0.5, 0.0)
+    assert ic.f0 == ic.flow.coriolis == 1.0 / (0.1 * math.sqrt(7.79))
     assert ic.const_state['h'] == ic.H0
 
 
@@ -208,22 +201,22 @@ def test_thermogeostrophic_velocity_reproduces_tc2(mesh):
 def test_thermogeostrophic_lake_at_rest(mesh):
     """Uniform s and h + B constant give u = 0, with any topography."""
     xs = SpatialCoordinate(mesh)
-    B = 75.0 * ufl.exp(-periodic_distance2(xs, (L / 2, L / 2), (L, L)) / (2 * 2.5e5 ** 2))
-    u = thermogeostrophic_velocity(750.0 - B, 9.80616, B, 6.147e-5)
-    # u is the round-off of grad(750 - B + B); compare with the size of one of the cancelling terms
-    assert norm(u, mesh) <= 1e-12 * norm(9.80616 * ufl.grad(B) / 6.147e-5, mesh)
+    B = 0.1 * ufl.exp(-periodic_distance2(xs, (L / 2, L / 2), (L, L)) / (2 * 0.05 ** 2))
+    u = thermogeostrophic_velocity(1.0 - B, 1.0, B, F)
+    # u is the round-off of grad(1 - B + B); compare with the size of one of the cancelling terms
+    assert norm(u, mesh) <= 1e-12 * norm(ufl.grad(B) / F, mesh)
 
 
 def vortex_residual_ratio(mesh, lam, sign, periodic, R):
     """|(u·∇)u + f k×u + G| / |f u| (L2 over the disc r < 2R) for the closed-form vortex."""
     xs = SpatialCoordinate(mesh)
     c = (L / 2, L / 2)
-    f = 6.147e-5
+    f = F
     V0 = sign * 0.3 * f * R
     per = (periodic, periodic)
     offsets = (periodic_offset(xs[0], c[0], L, periodic), periodic_offset(xs[1], c[1], L, periodic))
     r2 = periodic_distance2(xs, c, (L, L), per)
-    v = gradient_wind_vortex(offsets, r2, R, V0, f, lam, 750.0, 9.80616)
+    v = gradient_wind_vortex(offsets, r2, R, V0, f, lam, 1.0, 1.0)
     residual = (ufl.dot(v['u'], ufl.nabla_grad(v['u'])) + f * ufl.perp(v['u'])
                 + thermal_pressure_force(v['h'], v['s']))
     disc = ufl.conditional(ufl.lt(r2, 4 * R * R), 1.0, 0.0)
@@ -233,21 +226,21 @@ def vortex_residual_ratio(mesh, lam, sign, periodic, R):
 @pytest.mark.parametrize('lam,sign', [(1.0, 1), (0.9, 1), (0.9, -1), (0.0, 1)])
 def test_gradient_wind_vortex_is_exact_in_the_plane(mesh, lam, sign):
     """With plain (non-periodic) offsets, (u·∇)u + f k×u + G = 0 to round-off, for any λ."""
-    assert vortex_residual_ratio(mesh, lam, sign, periodic=False, R=5.0e5) <= 1e-9
+    assert vortex_residual_ratio(mesh, lam, sign, periodic=False, R=0.1) <= 1e-9
 
 
-@pytest.mark.parametrize('R,bound', [(5.0e5, 0.05), (2.5e5, 0.015)])
+@pytest.mark.parametrize('R,bound', [(0.1, 0.05), (0.05, 0.015)])
 def test_gradient_wind_vortex_periodic_mapping_error(mesh, R, bound):
     """On the periodic box the sine-mapped coordinates distort the curvature term, an O(Ro (2πr/L)²)
-    imbalance (Phase 1 finding): about 3.5% of f|u| within 2R at R = 500 km, 0.9% at 250 km."""
+    imbalance (Phase 1 finding): about 3.5% of f|u| within 2R at R = 0.1 L, 0.9% at 0.05 L."""
     assert vortex_residual_ratio(mesh, 0.9, 1, periodic=True, R=R) <= bound
 
 
 def test_check_vortex_positive():
     """A too-strong anticyclone with λ = 0 has negative centre buoyancy; a moderate one is fine."""
     with pytest.raises(ValueError, match='not positive'):
-        check_vortex_positive(2e5, -100.0, 1e-4, 0.0, 750.0, 9.8)
-    check_vortex_positive(2e5, 5.0, 1e-4, 0.9, 750.0, 9.8)
+        check_vortex_positive(0.04, -1.17, 5.83, 0.0, 1.0, 1.0)
+    check_vortex_positive(0.04, 0.058, 5.83, 0.9, 1.0, 1.0)
 
 
 def test_periodic_offset_is_periodic_and_signed(mesh):
@@ -256,8 +249,8 @@ def test_periodic_offset_is_periodic_and_signed(mesh):
     d = periodic_offset(xs[0], 0.3 * L, L)
     V = FunctionSpace(mesh, 'CG', 2)
     fd = Function(V).interpolate(d)
-    assert abs(fd.at((0.0, 1.0)) - fd.at((L * (1 - 1e-12), 1.0))) < 1e-6 * L
-    assert fd.at((0.31 * L, 1.0)) > 0 > fd.at((0.29 * L, 1.0))
+    assert abs(fd.at((0.0, 0.5)) - fd.at((L * (1 - 1e-12), 0.5))) < 1e-6 * L
+    assert fd.at((0.31 * L, 0.5)) > 0 > fd.at((0.29 * L, 0.5))
 
 
 def test_balanced_sum_handles_many_terms(mesh):

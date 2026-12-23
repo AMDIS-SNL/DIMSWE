@@ -15,7 +15,6 @@ from workflows.common import deep_copy_parameters, get_by_dotted_path, set_by_do
 # x-space variable used by run_model's Output for the prognostic state in the checkpoint
 TRUTH_STATE_NAME = "xn0"
 # constants the shallow-water models read from their initial condition (gravity, reference depth and humidity)
-INITIAL_CONDITION_CONSTANTS = ("g", "H0", "q0")
 # time-independent fields the models take from their initial condition
 INITIAL_CONDITION_FIELDS = ("coriolis", "bottom_topography")
 # name of the optimized initial state stored in optimal_ic.h5 for the ic-field target
@@ -153,9 +152,8 @@ def check_joint_initial_conditions(model: Any, names: list[str], runs_parameters
 
     A joint job has one model, initialized from the first run. Its initial states may differ from run to
     run, but not what the model keeps from the initial condition: the topography, the Coriolis parameter
-    the constants g, H0 and q0, and coefficients given relative to the flow (the viscosity of thermoviscousmetric with
-    ``Re``). These are compared as values, not as cfg keys, because several keys can
-    change them (in nondimensional runs, for example, the vortex radius changes the Coriolis parameter). On a
+    and coefficients given relative to the flow (the viscosity of thermoviscousmetric with ``Re``). These are compared as values, not as cfg keys, because several keys can
+    change them (for example, the vortex radius changes the Coriolis parameter). On a
     mesh with natural faces the exterior state comes from the initial condition too, so there the whole
     initial-conditions section must agree. Collective.
 
@@ -174,7 +172,7 @@ def check_joint_initial_conditions(model: Any, names: list[str], runs_parameters
     constants, fields = _initial_condition_data(model, runs_parameters[0])
     for name, parameters in zip(names[1:], runs_parameters[1:], strict=True):
         run_constants, run_fields = _initial_condition_data(model, parameters)
-        differences = [key for key, value in constants.items() if not _same_constant(value, run_constants[key])]
+        differences = [key for key, value in constants.items() if not math.isclose(value, run_constants[key], rel_tol=1e-12)]
         differences += [key for key, field in fields.items() if not _same_values(model, field, run_fields[key])]
         if has_natural_faces and parameters["initial-conditions"] != runs_parameters[0]["initial-conditions"]:
             differences.append("exterior state on the natural faces (any initial-conditions setting)")
@@ -189,9 +187,8 @@ def check_joint_initial_conditions(model: Any, names: list[str], runs_parameters
 def _initial_condition_data(model: Any, parameters: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return what a model takes from a run's initial condition: ({constant: value}, {field: Function}).
 
-    The fields are sampled at the nodes of a discontinuous space of the model's order. Constants the
-    initial condition does not define are None, and fields it does not define are 0. The reference humidity
-    q0 is left out for dry models, which do not use it.
+    The fields are sampled at the nodes of a discontinuous space of the model's order; those the initial condition
+    does not define are 0. The constants are the model's ``flow_constants``.
     """
     from firedrake import Constant, Function, FunctionSpace
     from ufl import as_ufl
@@ -210,18 +207,7 @@ def _initial_condition_data(model: Any, parameters: dict[str, Any]) -> tuple[dic
         else:
             field.assign(float(expression))  # a constant has no mesh to be interpolated on
         fields[name] = field
-    moist = str(parameters["model"].get("hamiltonian", "")).startswith("mtswe")
-    constants = {name: getattr(initcond, name, None) for name in INITIAL_CONDITION_CONSTANTS if moist or name != "q0"}
-    if hasattr(model, "flow_constants"):
-        constants.update(model.flow_constants(initcond))
-    return constants, fields
-
-
-def _same_constant(first: Any, second: Any) -> bool:
-    """Return whether two initial-condition constants (numbers, or None if not defined) agree to round-off."""
-    if first is None or second is None:
-        return first is second
-    return math.isclose(float(first), float(second), rel_tol=1e-12)
+    return model.flow_constants(initcond) if hasattr(model, "flow_constants") else {}, fields
 
 
 def _same_values(model: Any, first: Any, second: Any) -> bool:
@@ -292,7 +278,7 @@ def parameters_with_values(parameters: dict[str, Any], values: dict[str, float])
 def variable_weights(model: Any, states: list[list[Any]]) -> dict[str, float]:
     """Return per-variable weights 1/max_k ||d_k,var||^2 over the given truth states.
 
-    Normalizing by the truth magnitude stops large-magnitude variables (such as h ~ 750 m) from
+    Normalizing by the truth magnitude stops large-magnitude variables (such as h, next to the moisture) from
     dominating the loss. Variables that are zero in every state get weight 1.
     """
     from firedrake import assemble, inner
@@ -392,7 +378,7 @@ def per_variable_scaling(model: Any, state: Any) -> Any:
     """Return a flattened array that scales every dof by the max magnitude of its variable.
 
     Used as a diagonal preconditioner for full-field initial-condition optimization, so variables
-    of very different size (h ~ 750 m, v ~ 10 m/s) are equally well resolved by the optimizer.
+    of very different size (the depth is about 1, the flow speed about Fr) are equally well resolved by the optimizer.
     Collective: the maxima are reduced over MPI ranks.
     """
     import numpy as np
