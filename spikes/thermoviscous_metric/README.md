@@ -8,8 +8,36 @@ The structure of the Firedrake forms is checked by `tests/unit/test_dissipative_
 |---|---|---|---|
 | `spike_firedrake.py` | Firedrake (part 2: Firedrake main) | first (compile) and later assembly times of the bracket's forward, adjoint and second-order forms on LP, CF and H1; networks evaluated at the facet points: values, structure, weight and state gradients | `results_firedrake.json` |
 | `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phases 2 and 3; `--model h1`) | `results_undershoot.json`, `results_undershoot_h1.json` |
+| `identifiability.py` | Firedrake | which coefficients and cross effects a short LP trajectory determines (phase 5) | `results_identifiability.json` |
 
 Run from the repository root: `python spikes/thermoviscous_metric/spike_firedrake.py`.
+
+## What a trajectory determines (phase 5, 2026-12-23)
+
+The double vortex on 25 × 25 LP cells, 20 steps, states compared every other step (the setup of
+`workflows/examples/optimize_thermoviscous_cross.cfg`), with every cross effect on. `loss without` is the normalized loss when the
+coefficient is 0 (the first four: halved); the errors are those that independent noise of 1 % of each variable's size would cause.
+
+| coefficient | loss without | error alone | error when all are fitted |
+|---|---|---|---|
+| `nu` | 9.0e-2 | 0.01 % | 0.01 % |
+| `kappa` | 4.6e-4 | 0.2 % | 0.4 % |
+| `D_v` | 6.3e-4 | 0.1 % | 0.7 % |
+| `D_c` | 2.3e-4 | 0.2 % | 0.4 % |
+| `s_v_theta` | 6.3e-3 | 0.07 % | 0.3 % |
+| `s_c_theta` | 5.6e-4 | 0.3 % | 1.1 % |
+| `s_c_v` | 1.0e-4 | 0.6 % | 3 % |
+| `o_v_theta` | 4.0e-4 | 0.2 % | 0.6 % |
+| `a_cv` | 3.6e-5 | 1.1 % | 1.2 % |
+| `D_r`, `a_cr` | 0 | – | – |
+
+- **All of them can be recovered, except those of rain**, of which there is none in this window. Noise in real data is correlated, and
+  model error is worse than noise, so these errors are lower bounds.
+- `D_v`, `s_v_theta` and `o_v_theta` are hard to tell apart (correlations 0.85 to 0.93): the air is saturated, so vapour follows
+  the buoyancy and their fluxes look alike. The same holds for `s_c_theta` and `s_c_v` (−0.92). Fix one of a pair, or use subsaturated air.
+- `a_cv` has the smallest effect, but one unlike the others (correlations below 0.3).
+- The example learns `s_v_theta`, the strongest coupling, and `a_cv`, the most independent one. From a start at 0 it recovers both to 2e-7
+  in 14 iterations; `optimize_thermoviscous.cfg` recovers `nu`, `kappa` and `D_v` to 1e-8 in at most 23.
 
 ## Undershoots at a sharp cloud edge (phase 2, 2026-12-22)
 
