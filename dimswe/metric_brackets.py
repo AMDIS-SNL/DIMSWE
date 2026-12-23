@@ -259,6 +259,11 @@ class ThreeWayMetricBracket(BracketBase):
     independent of ``q_c``, ``q_r``) and is carried as a neutral source ``h k_r (q_c − q_p)_+`` (smoothed by the
     switch's smoothstep).
 
+    The switch m compares vapour and saturation through the same discrete affinity (``Λ̄ A`` is ``q_sat − q_v`` for the
+    DIMSWE entropy, up to the projections). So a point evaporates only in proportion to its condensate, and
+    without condensate not at all. This keeps the cell means of cloud and rain non-negative, up to undershoots inside a
+    cell between the Runge-Kutta stages (none or below 1e-7 in the example runs).
+
     All terms are one integrand on one measure (``quadrature_degree``, or the GLL rule with ``lump_mass``).
 
     Args:
@@ -477,10 +482,15 @@ class ThreeWayMetricBracket(BracketBase):
         entropy_test = self.entropy_test(xvars)
         fluxes = []
         for reaction, condensate, rate in self.reactions(xvars, coeff):
-            switch = mobility_switch(qv, qsat, condensates[condensate], self.config.switch_scale,
+            affinity = self.coupled_force(xvars, coeff, reaction, condensate, entropy_test)
+            # The switch reads the supersaturation of the discrete affinity, −Λ̄ A, not the pointwise q_v − q_sat: A is
+            # built from projected derivatives, so the two can differ in sign near saturation, and the mobility of
+            # condensation (m = 1, whatever the cloud) would then evaporate cloud that is not there. With slopes A is the coupled
+            # force: the reaction evaporates exactly where that is positive.
+            supersaturation = -scale * affinity
+            switch = mobility_switch(supersaturation, 0.0, condensates[condensate], self.config.switch_scale,
                                      self.config.switch, self.config.switch_relative)
             mobility = scale * rate * h * switch * self.mobility_factor(reaction, xvars, theta, qsat)
-            affinity = self.coupled_force(xvars, coeff, reaction, condensate, entropy_test)
             fluxes.append((mobility * affinity, reaction, condensate))
         k_r, q_p = self._coefficient('k_r', coeff), self._coefficient('q_p', coeff)
         autoconversion = h * k_r * (qc - q_p) * condensing_weight(qc, q_p, self.config.switch_scale)
