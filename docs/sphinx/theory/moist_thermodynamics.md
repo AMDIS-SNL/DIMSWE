@@ -216,7 +216,7 @@ $$
 \Lambda_{cv} = \bar\Lambda\,k_{cv}\,h\,m \quad\Longrightarrow\quad j_{cv} = k_{cv}\,h\,m\,(q_\mathrm{sat} - q_v),
 $$
 
-with the rate $k_{cv}$ (1/s) and a switch $m \in [0, 1]$: $m = 1$ when condensing, $m \to 0$ with the cloud when
+with the rate $k_{cv}$ and a switch $m \in [0, 1]$: $m = 1$ when condensing, $m \to 0$ with the cloud when
 evaporating. DIMSWE's switch is $m = w + (1 - w)\,m_c(q_c/s)$, with $w$ a smooth step that is 1 above saturation and
 0 below, $m_c(x) = x/(1 + x)$ (`rational`) or $\tanh x$, and the condensate scale $s = \kappa(q_\mathrm{sat} - q_v)_+ + q_\varepsilon$
 ({ref}`cfg-threewaymetric`). The relative scale $\kappa$ bounds the stiffness of evaporation (below). Rain evaporation
@@ -372,8 +372,8 @@ a vanishing affinity unless $\varpi$ is constant. The current scheme makes both 
 | energy | $H - L\int Q_v$ conserved per step | changes by $\beta^2\int h(\varpi - \varpi_0)(E - C)$ |
 | conserved by the physics | $\eta$ in the limit, water | $\theta - \beta^2 q_v$, water |
 
-The old parameters convert as $L = gL_D H_0/2$ (36773.1 for $L_D = 10$, $H_0 = 750$ m, i.e. $\varpi_0 = H_0/2$) and
-$k_r = \gamma_r/\Delta t$ (2.5e-6 1/s for 0.001 per 400 s step); the old keys raise errors that give these conversions.
+The old parameters convert as $L = gL_D H_0/2$ (0.01 in model units, {doc}`shallow_water_scaling`, for $L_D = 10$ and
+$q_0 = 0.002$, i.e. $\varpi_0 = H_0/2$) and $k_r = \gamma_r/\Delta t$ (0.146 for 0.001 per step of 6.86e-3); the old keys raise errors that give these conversions.
 
 (moist-discrete)=
 ## Discrete structure, stiffness and learned components

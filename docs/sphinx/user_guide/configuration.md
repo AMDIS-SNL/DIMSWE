@@ -28,8 +28,8 @@ In the tables below:
 
 - **Default** is the value used when the key is absent. *required* means the code reads the key without a
   default whenever that code path runs, so leaving it out raises a `KeyError`.
-- Lengths and times are in the units of the chosen initial condition or problem (for example metres and
-  seconds for the 5000 km double vortex).
+- The shallow-water models are nondimensional: lengths are in units of the domain length, times of the time a gravity wave takes
+  to cross it, and so on ({ref}`cfg-units`). The other models use the units of the chosen initial condition or problem.
 
 Workflow specs (parameter sweeps, batch runs, comparisons, optimization jobs) are separate YAML files with
 their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); they are documented in
@@ -51,21 +51,29 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 | {ref}`cfg-elliptic` | no | no | yes |
 | {ref}`cfg-elliptic-problem` | no | no | yes (optional) |
 
-(cfg-nondimensional)=
-## `nondimensional`
+(cfg-units)=
+## Units of the shallow-water models
 
-A top-level key (default `false`) for the shallow-water models. It is in development: the nondimensional form
-will replace the dimensional one. With `nondimensional: true` every value of the cfg is in gravity-wave units:
+Every value of a cfg with `model.type` `advdens-cf-h1` or `metriplectic`, and of its output files, is in gravity-wave units:
 lengths in units of the domain length $L$, velocities of $c=\sqrt{gH_0}$, times of $L/c$, depths of $H_0$, buoyancies
-of $g$ and humidities of $q_0$. The flow is specified in `initial-conditions` by two of
+of $g$ and humidities of $q_0$. The theory page {doc}`../theory/shallow_water_scaling` has the table of units and typical values.
+
+A cfg in SI units is refused when its `timestepping.dt` is 1 or more or its `thermodynamics.L` is above 100, and its keys `q0`,
+`H0`, `f0`, `u0`, `U_rms` and `Lx` of `initial-conditions` raise an error that names the replacement.
+`workflows/nondimensionalize_cfg.py` converts such a cfg.
+
+(cfg-flow-numbers)=
+### Flow numbers
+
+The flow is specified in `initial-conditions` by two of
 
 $$
 \mathrm{Bu} = \Big(\frac{c}{f\ell}\Big)^2, \qquad \mathrm{Ro} = \frac{V}{f\ell}, \qquad \mathrm{Fr} = \frac{V}{c},
 \qquad \mathrm{Ro} = \mathrm{Fr}\sqrt{\mathrm{Bu}},
 $$
 
-with $\ell$ and $V$ the flow length and velocity scale of the case. `Ro` or `Fr` alone uses the default `Bu`; giving all
-three is an error. `Bu: .inf` is a flow without rotation, which needs `Fr`.
+with $\ell$ and $V$ the flow length and velocity scale of the case. They set the Coriolis parameter
+$f = 1/(\sqrt{\mathrm{Bu}}\,\ell/L)$ and the speed of the flow, which is $\mathrm{Fr}$ in model units.
 
 | Case | Flow length $\ell/L$ | Velocity scale $V$ | Default `Bu`, `Ro` |
 | --- | --- | --- | --- |
@@ -78,28 +86,16 @@ three is an error. `Bu: .inf` is a flow without rotation, which needs `Fr`.
 | `gravitywave` | `width`, or $1/\lvert k\rvert$ of the plane wave | none (`Bu` only) | 31.1 or 3.07 |
 | `gaussian` | none | none | no rotation |
 
-- The dimensional keys `q0`, `H0`, `f0`, `u0`, `U_rms` and `Lx` raise an error that names the replacement.
-- For `galewsky`, `Ly`, `jet_width` and the bump widths are fractions of $L$, and `perturbation_height` is a fraction of $H_0$.
-- `beta` is in units of $c/L^2$, and `thermodynamics.L` is $L_v q_0/(gH_0)$.
-- The defaults of `upwind_width` ($10^{-4}$) and of the `threewaymetric` keys `k_cv` (100), `k_r` (0.15), `q_p` (0.05) and
-  `switch_scale` ($5\cdot10^{-5}$) are those of this form. As optimization targets, `k_cv`, `k_rv`, `k_r` and `q_p` have the scales
-  100, 16, 0.15 and 0.05.
-- Weights of the learned components carry over between the forms, because their networks take features scaled by $H_0$, $g$ and
-  $q_0$. The exception is the learned entropy-form energy with `model.entropy: idealgas`: its entropy $c\ln\theta$ shifts by a
-  constant when the unit of $\theta$ changes.
+- `Ro` or `Fr` alone uses the default `Bu`, and `Bu` alone the default `Ro`. Giving all three is an error.
+- `Bu: .inf` is a flow without rotation, which needs `Fr`.
 - As `ic-params`, `Ro` or `Fr` can be optimized at a fixed `Bu`. `Bu`, the pair (`Ro`, `Fr`) and the flow length set the Coriolis
   parameter, which is fixed when the model is built, so they raise. `Ro` and `Fr` raise too when `thermoviscousmetric.Re` gives the
   viscosity, which would change with them: give `nu` instead. For the same reason, truth runs with different `Fr` and one `Re`
   cannot be optimized jointly.
 
-- `hyperviscosity.c0` is in units of $L^{4-s}c/L$: 0.07 at $s=3.2$ on the 5000 km box becomes 0.018. As an optimization
-  target its scale is 0.018 and its default bounds are 0.0025 and 0.5 (0.07, and 0.01 and 2, in the dimensional form).
-
 `run_model.py` logs `Ro`, `Fr`, `Bu` and the gravity-wave crossing time, inertial period and turnover time, in units of
-$L/c$ and in time steps. `workflows/nondimensionalize_cfg.py` converts a dimensional cfg.
-
-All output files are in these units. The checkpoint's HDF5 group `nondimensional` has the attributes `Ro`, `Fr`, `Bu`,
-`flow_length` and `coriolis`.
+$L/c$ and in time steps. The checkpoint's HDF5 group `nondimensional` has the attributes `Ro`, `Fr`, `Bu`, `flow_length` and
+`coriolis`.
 
 (cfg-physical-scales)=
 ### `physical_scales`
@@ -119,8 +115,8 @@ physical_scales: {length: 5.0e6, depth: 750., gravity: 9.80616, humidity: 0.002}
 | `gravity` | float | *required* | $g$ (m/s²). |
 | `humidity` | float | *required* (`mtswe`) | Reference saturation humidity $q_0$. |
 
-The block is written by `workflows/nondimensionalize_cfg.py`. Tracers stay in model units, and so does the constant of the
-ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). A dimensional run rejects the block.
+The example cfgs have it as a comment. Tracers stay in model units, and so does the constant of the
+ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other models reject the block.
 
 (cfg-model)=
 ## `model`
@@ -211,7 +207,7 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | `quadrature_degree` | int | $3r$ | Without `lump_mass`: the one quadrature degree of every cell and facet integral of the model (brackets, functional-derivative projections, mass matrices, energy). A single rule for all forms keeps the brackets' energy conservation exact; the default is exact for the cubic polynomial terms. Ignored with `lump_mass: true` (the GLL rule is used). |
 | `alpha_s` | float | *required* (CF, LP, `dg1limiter`) | Upwinding weight of the facet terms in the transport operators: `1` is full upwinding, `0` central fluxes. |
 | `upwind_switch` | string | `tanh` | CF/LP: the switch $s$ of the upwind weight $\alpha_s\, s(v\cdot n)$: `tanh` ($\tanh(x/\delta)$), `algebraic` ($x/\sqrt{x^2+\delta^2}$), or `sign` (classical, non-differentiable upwinding). The smooth switches make the adjoints and Hessian-vector products exact also where $v\cdot n$ vanishes. See {ref}`metri-upwind-switch`. (`dg1limiter` always uses `sign`.) |
-| `upwind_width` | float | `0.01` | The fixed velocity scale $\delta > 0$ of the smooth switches, in the model's velocity units. Ignored for `sign`. |
+| `upwind_width` | float | `1e-4`; advection `0.01` | The fixed velocity scale $\delta > 0$ of the smooth switches, in the model's velocity units (the gravity-wave speed for the shallow-water models). Ignored for `sign`. |
 | `upwind_v` | bool | *required* (CF) | `true`: the vorticity term uses the upwinded velocity on facets. `false`: the potential vorticity `q` is an auxiliary variable (2D and 3D), with a state-dependent left-hand side whose solves are reassembled every time (slower). |
 | `boundary_quadrature_degree` | int | `2 * order + 2` | CF/LP with `model.boundary_conditions`: quadrature degree of the natural-face integrals. It is fixed (not estimated) so that every boundary term, inside the bracket or in the `boundary_flux_<dens>` statistics, uses the same rule; the statistics then equal the bracket's mass rate to round-off. |
 | `well_balanced_init` | bool | `true` (CF, LP) | CF/LP with `tswe` or `mtswe`: initialize $h$ from the analytic free surface minus the discrete (CG-interpolated) topography, $h + B - b$, and rescale $S$, `Qv`, `Qc` and `Qr` with the new depth, so a lake at rest is discretely steady to round-off (to the solver tolerance with iterative auxiliary solves). It changes $h$ by $P(B - b)$ and nothing without topography. `false` projects the analytic fields as before. Rejected for `advdens-cf-h1`. See {ref}`tswe-well-balanced`. |
@@ -240,10 +236,8 @@ an SSP replacement (`SSPKG64` for `RK4`) and `densities: []`. The eligible densi
   term, so the energy still cancels exactly (`active_flux`). The model integrator must be SSP, for
   example `SSPKG64`.
 
-**Shallow-water models: nondimensional path only.** The settings are pure numbers in model units, so
-with `tswe` / `mtswe` the limiter only runs with `nondimensional: true`. On the dimensional path
-`densities: auto` limits nothing, and an explicit list raises. `workflows/nondimensionalize_cfg.py`
-writes `densities: []`, so a converted cfg stays equivalent to its dimensional run.
+The settings are pure numbers in model units, so one default width serves every density. The example cfgs of the CF and LP models
+use `SSPKG64` for this reason, and a `positivitylimiter` step after the model step when the model is moist.
 
 **Checks and diagnostics.** With natural faces, the boundary data of limited densities must be non-negative (otherwise
 leave the density out, or use `model.boundary_data: homogeneous`). The run writes the activity of the limiter and the
@@ -313,9 +307,9 @@ For the shallow-water models, $S = hs$ is the depth-weighted buoyancy, so $\sqrt
 gravity-wave speed (see {py:mod}`dimswe.wavespeeds`). The speeds are sampled at the equispaced nodes (including the vertices) of
 a DG space of the model's order and reduced over all MPI ranks. The computed `dt` also replaces `dt` in
 `threewayphysics`. The checkpoint stores it (attribute `dt` of the HDF5 group `timestepping`, for every time-dependent run), and
-the optimization workflow takes it from there. For example, the double vortex of `mtswe-h1.cfg` (50 × 50 cells of
-100 km, order 3, $\max\lvert v\rvert \approx 19$ m/s, $\max\sqrt{S} \approx 87$ m/s, together
-$\approx 103$ m/s) with `cfl_const: 0.5` gets `dt` ≈ 160 s. (Its `dt: 400` with two RK4 substeps for the
+the optimization workflow takes it from there. For example, the double vortex of `mtswe-h1.cfg` (50 × 50 cells, order 3,
+$\max\lvert v\rvert \approx 0.22$, $\max\sqrt{S} \approx 1.01$, together
+$\approx 1.2$) with `cfl_const: 0.5` gets `dt` ≈ 0.0028. (Its `dt: 6.86e-3` with two RK4 substeps for the
 dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the step of the whole
 `LieSplit` composition, so with `subcycle_list` the substeps are smaller than `dt`.
 
@@ -324,7 +318,7 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `outfile_name` | path | *required* | Output path without extension, relative to the working directory: writes `<outfile_name>.h5` (checkpoint, read by `plot_model.py` and the workflows; a nondimensional run also stores its flow numbers, {ref}`cfg-nondimensional`) and `<outfile_name>.pvd` (VTK). |
+| `outfile_name` | path | *required* | Output path without extension, relative to the working directory: writes `<outfile_name>.h5` (checkpoint, read by `plot_model.py` and the workflows; a shallow-water run also stores its flow numbers, {ref}`cfg-flow-numbers`) and `<outfile_name>.pvd` (VTK). |
 | `output_freq` | int | *required* (time-dependent) | Write fields every this many steps. |
 | `stat_freq` | int | *required* (time-dependent) | Compute statistics (energy, mass, …) every this many steps. |
 | `output_aux_vars` | bool | *required* | Also write (and plot) the auxiliary variables. |
@@ -345,8 +339,8 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 | `name` | string | *required* | The initial condition, which also fixes the domain size (table below). |
 | `ox`, `oy` | float | *required* (`doublevortex`) | Vortex offsets of the double vortex (also read, with defaults, by `isolatedvortices` and `vortexovertopography`). |
 | `subsaturation` | float | `0.0` | Thermal shallow-water cases: initial vapour `Qv = (1 - subsaturation) h qsat`, so the initial relative humidity is `1 - subsaturation`. Must be in [0, 1); above 0.1 a warning says it is no longer slightly subsaturated. Use at least 0.001 for a cloud-free start: at 0 the projected vapour slightly exceeds saturation and the first physics step condenses ({ref}`tswe-saturation`). Default bounds [0, 1] for the `ic-params` target. |
-| `q0` | float | per case | Thermal shallow-water cases: reference saturation humidity of `qsat` (0.002 for most cases, 0.007 for `TC2`/`TC5`). Default bounds [0, inf) for the `ic-params` target. |
-| `beta` | float | `0.0` | The five cases of {py:mod}`dimswe.tswe_initial_conditions`: β-plane Coriolis parameter `f = f0 + beta (y - y_mid)` (m⁻¹ s⁻¹), with `y_mid` the middle of the domain. Needs walls in `y` (`mesh.periodic_directions: [x]`); `geostrophicturbulence` and the `gravitywave` plane wave refuse it. See {ref}`tswe-beta-plane`. |
+| `Bu`, `Ro`, `Fr` | float | per case | Thermal shallow-water cases: two of the Burger, Rossby and Froude numbers ({ref}`cfg-flow-numbers`). |
+| `beta` | float | `0.0` | The five cases of {py:mod}`dimswe.tswe_initial_conditions`: β-plane Coriolis parameter `f = f0 + beta (y - y_mid)`, in units of $c/L^2$, with `y_mid` the middle of the domain. Needs walls in `y` (`mesh.periodic_directions: [x]`); `geostrophicturbulence` and the `gravitywave` plane wave refuse it. See {ref}`tswe-beta-plane`. |
 | `thermo_input` | string | `buoyancy` | The five cases of {py:mod}`dimswe.tswe_initial_conditions`: `entropy` reads the case's buoyancy profile $s$ as a dry entropy profile $\eta = \eta_d(s)$ and supplies the entropy density `Eta` instead of `S`; the vapour is the one at relative humidity `1 - subsaturation` at that entropy, and the model computes `S` with its entropy. Works with both `model.thermo_variable` values and on H1. See {ref}`tswe-entropy-input`. |
 | other keys | | | `isolatedvortices`, `galewsky`, `gravitywave`, `geostrophicturbulence` and `vortexovertopography` take their own keys ({ref}`cfg-tswe-ics`). |
 | `tracer_init_conds` | list of strings | *required* (with tracers) | One entry per `model.tracer_names`: `block` or `gaussian`. |
@@ -355,18 +349,17 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 
 | `name` | Dim | Domain |
 | --- | --- | --- |
-| `doublevortex`, `isolatedvortices`, `geostrophicturbulence`, `gravitywave`, `vortexovertopography` | 2 | 5000 km × 5000 km |
-| `TC2`, `TC5` | 2 | $2\pi a$ × $2\pi a$ (planar analogues of the Williamson test cases, $a$ = Earth radius) |
-| `densitywave` | 2 | unit square |
-| `galewsky` | 2 | `Lx` × `Ly` from `initial-conditions` (default: the 45° latitude circle, 28 306 km, × half of it) |
+| `doublevortex`, `isolatedvortices`, `geostrophicturbulence`, `gravitywave`, `vortexovertopography`, `densitywave` | 2 | unit square |
+| `TC2`, `TC5` | 2 | unit square (planar analogues of the Williamson test cases, whose domain is $2\pi$ Earth radii long) |
+| `galewsky` | 2 | 1 × `Ly` from `initial-conditions` (default 0.5) |
 | `gaussian`, `RP1`, `RP2`, `RP3` | 1 | unit interval |
 
 (cfg-tswe-ics)=
 ### Thermal shallow-water initial conditions
 
 The five cases of {py:mod}`dimswe.tswe_initial_conditions` read the keys below from `initial-conditions`,
-besides `subsaturation`, `q0` and `beta`. Every key is optional; `null` means the default. Positions, offsets and
-sizes are fractions of the domain unless a unit is given, so a case works on the periodic box and on a
+besides `Bu`, `Ro`, `Fr`, `subsaturation` and `beta`. Every key is optional; `null` means the default. Positions, offsets and
+sizes are fractions of the domain, so a case works on the periodic box and on a
 channel (`mesh.periodic_directions: [x]`). Every numeric key can be swept and optimized with the
 `ic-params` target, except the integer and list settings marked *(not optimizable)*. The formulas and the
 balance they satisfy are on the theory page, {ref}`tswe-cases`.
@@ -376,10 +369,10 @@ balance they satisfy are on the theory page, {ref}`tswe-cases`.
 | Key | Default | Description |
 | --- | --- | --- |
 | `n_vortices` | `2` | 1 (at the centre plus the offset) or 2 (at the centre minus and plus the offset) *(not optimizable)*. |
-| `ox`, `oy` | `0.25`, `0.0` | Offsets, as for `doublevortex` (the default pair is 2500 km apart). |
+| `ox`, `oy` | `0.25`, `0.0` | Offsets, as for `doublevortex` (the default pair is half a domain length apart). |
 | `signs` | `[1, -1]` | `+1` cyclone, `-1` anticyclone, per vortex *(not optimizable)*. |
-| `Ro` | `0.3` | Rossby number $V_0/(f R)$ (9.2 m/s at the defaults). |
-| `radius` | `0.1` | $R / L_x$ (500 km). |
+| `Bu`, `Ro` | `7.79`, `0.3` | Flow numbers with the peak speed $V_0$ and the radius $R$. |
+| `radius` | `0.1` | $R / L_x$ *(not optimizable: it sets $f$)*. |
 | `lambda` | `0.9` | Depth/buoyancy split: 1 = depth anomaly only, 0 = buoyancy anomaly only. |
 | `mode_n`, `mode_amplitude` | `3`, `0.0` | Azimuthal mode $\Phi\,(r/R)^n \cos n\theta$ added to each depth anomaly, relative amplitude, to seed the instability (`mode_n` not optimizable). |
 
@@ -388,15 +381,14 @@ channel.
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `Lx`, `Ly` | 28 306 km, `Lx/2` | Domain (`Lx` = the 45° latitude circle; must be numbers). |
-| `H0`, `f0` | `1.0e4`, `1.0312e-4` | Mean depth (m) and Coriolis parameter ($f$ at 45°). |
-| `u0` | `80` | Jet maximum (m/s). |
-| `jet_width` | `657e3` | Bickley width $L_j$ (m); a warning appears below $L_y/L_j = 10$, where the two jets are no longer periodic. |
+| `Ly` | `0.5` | Domain length in $y$ *(not optimizable)*. |
+| `Bu`, `Ro` | `21.4`, `1.18` | Flow numbers with the jet maximum and the jet width; Galewsky's 80 m/s at 45°, with $H_0$ = 10 km. |
+| `jet_width` | `0.0232` | Bickley width $L_j / L_x$ (657 km on the 45° latitude circle) *(not optimizable: it sets $f$)*; a warning appears below $L_y/L_j = 10$, where the two jets are no longer periodic. |
 | `c` | `0.05` | Buoyancy amplitude of the `TC2` construction; 0 gives a uniform buoyancy. |
-| `perturbation_height` | `120` | Depth bump (m), unbalanced, as in Galewsky. |
+| `perturbation_height` | `0.012` | Depth bump relative to $H_0$ (120 m), unbalanced, as in Galewsky. |
 | `perturbation_buoyancy` | `0.0` | Relative buoyancy bump (warning above 0.05). |
 | `perturbation_x` | `0.5` | Bump centre on the first jet, as a fraction of `Lx`. |
-| `perturbation_width_x`, `perturbation_width_y` | `1502e3`, `425e3` | Bump half-widths (m). |
+| `perturbation_width_x`, `perturbation_width_y` | `0.0531`, `0.0150` | Bump half-widths, as fractions of `Lx`. |
 
 **`gravitywave`**: a pulse released from rest, or an exact linear plane wave.
 
@@ -408,14 +400,14 @@ channel.
 | `width`, `aspect` | `0.05`, `1.0` | Pulse: Gaussian width $\sigma / L_x$ and x/y aspect ratio. |
 | `wave_numbers` | `[1, 0]` | Plane wave: integer wave numbers $(n_x, n_y)$, not both 0 *(not optimizable)*. |
 | `amplitude` | `1e-3` | Plane wave: $A / H_0$. Keep it small for convergence studies (the error has an $O(A^2)$ nonlinear floor). |
-| `f0` | `6.147e-5` | Coriolis parameter (0 allowed). |
+| `Bu` | `31.1`, plane wave `3.07` | Burger number with the width $\sigma$, or with $1/\lvert k\rvert$; `.inf`: no rotation. No `Ro` or `Fr`. |
 
 **`geostrophicturbulence`**: a seeded, balanced random field. Needs a doubly periodic mesh.
 
 | Key | Default | Description |
 | --- | --- | --- |
 | `seed` | `0` | Random seed *(not optimizable)*. |
-| `U_rms` | `5.0` | RMS geostrophic speed of the depth field (m/s). |
+| `Bu`, `Ro` | `27.7`, `0.307` | Flow numbers with the RMS geostrophic speed of the depth field and the length $1/(2\pi k_0)$. |
 | `k_min`, `k0`, `k_max` | `2`, `3`, `6` | Shell of integer wave vectors and the spectral peak (52 modes) *(not optimizable)*. |
 | `max_modes` | `64` | Cap on the number of modes; above it the shell is thinned at random (seeded) *(not optimizable)*. |
 | `buoyancy` | `balanced` | `uniform` ($s = g$), `balanced` (the `TC2` construction) or `random` (an independent field) *(not optimizable)*. |
@@ -428,10 +420,11 @@ channel.
 | --- | --- | --- |
 | `topography` | `seamount` | `seamount` or `ridge` (a diagonal ridge; needs `Lx = Ly`) *(not optimizable)*. |
 | `topography_height` | `0.1` | $B_0 / H_0$, in [0, 1). |
-| `topography_width` | `0.05` | Gaussian width $\sigma / L_x$ (250 km). |
+| `topography_width` | `0.05` | Gaussian width $\sigma / L_x$. |
 | `topography_x`, `topography_y` | `0.5`, `0.5` | Topography centre. |
-| `ox`, `oy` | `0.1`, `0.0` | Vortex offset from the topography centre (500 km). |
-| `Ro`, `radius` | `0.3`, `0.05` | Vortex Rossby number and $R / L_x$ (250 km); `Ro: 0` gives a lake at rest. |
+| `ox`, `oy` | `0.1`, `0.0` | Vortex offset from the topography centre. |
+| `Bu`, `Ro` | `31.1`, `0.3` | Flow numbers with the peak speed and the radius $R$; `Ro: 0` gives a lake at rest. |
+| `radius` | `0.05` | $R / L_x$ *(not optimizable: it sets $f$)*. |
 | `lambda`, `sign` | `1.0`, `1` | Depth/buoyancy split (1 is balanced at any offset); `+1` cyclone, `-1` anticyclone (`sign` not optimizable). |
 | `balance` | `gradient-wind` | `gradient-wind`, or `geostrophic` (exact thermo-geostrophic balance for any `lambda`, without the curvature term) *(not optimizable)*. |
 
@@ -468,7 +461,8 @@ for box meshes (centred at the origin for the disk, annulus and ball).
 
 Needed when `model.forcing_terms` contains `hyperviscosity` (required for stability of the H1 formulation).
 It is a biharmonic (fourth-order) term with coefficient $c_0\,h^{s}$, where
-$h = \max(\Delta x, \Delta y)/r$.
+$h = \max(\Delta x, \Delta y)/r$ in units of the domain length. As an optimization target, `c0` has the scale 0.018 and the default
+bounds 0.0025 and 0.5, and `s` the bounds 2 and 4.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -488,7 +482,7 @@ without topography). Unknown keys are rejected.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `L` | float | *required* (`mtswe`) | Latent energy (m²/s²). The former `threewayphysics.L` ($L_D$, heating $\beta^2 = g L_D$) converts as $L = g L_D H_0/2$: 36773.1 for $L_D = 10$, $H_0 = 750$ m. |
+| `L` | float | *required* (`mtswe`) | Latent energy $L_v q_0/(g H_0)$. The former `threewayphysics.L` ($L_D$, heating $\beta^2 = g L_D$) converts as $q_0 L_D/2$: 0.01 for $L_D = 10$ and $q_0 = 0.002$. |
 | `alpha` | float | `20` | Saturation exponent of the `dimswe` entropy. |
 | `entropy_scale` | float | `1` | Overall factor of $\eta$ (changes only the unit of the temperature $T = \varpi/\eta_\theta$). |
 | `c`, `R_v`, `q_star` | float | `1`, —, — | Constants of the `idealgas` entropy $c\ln\theta - R_v q_v(\ln(q_v/q_*) - 1)$; `R_v` and `q_star` are required for `mtswe`. |
@@ -514,15 +508,15 @@ projected derivatives as the dynamics, next to `total_entropy`. Unknown keys are
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `k_cv` | float | $1/600$ | Condensation/evaporation rate (1/s). |
-| `k_rv` | float | `0` | Rain-evaporation rate (1/s); 0 switches it off. |
-| `k_r` | float | `2.5e-6` | Autoconversion rate (1/s). |
-| `q_p` | float | `1e-4` | Autoconversion threshold. |
+| `k_cv` | float | `100` | Condensation/evaporation rate, in $c/L$ (1/(600 s) for the double vortex is 97). |
+| `k_rv` | float | `0` | Rain-evaporation rate ($c/L$); 0 switches it off. |
+| `k_r` | float | `0.15` | Autoconversion rate ($c/L$). |
+| `q_p` | float | `0.05` | Autoconversion threshold ($q_0$). |
 | `switch` | string | `rational` | Condensate factor of the mobility switch: `rational` ($q_x/(q_x + s)$) or `tanh` ($\tanh(q_x/s)$). Both vanish without condensate, so evaporation stops with the cloud. |
-| `switch_scale` | float | `1e-7` | $q_\varepsilon$: width of the condensing weight and floor of the condensate scale $s$. |
+| `switch_scale` | float | `5e-5` | $q_\varepsilon$ ($q_0$): width of the condensing weight and floor of the condensate scale $s$. |
 | `switch_relative` | float | `1` | $\kappa \ge 0$: condensate scale $s = \kappa (q_\mathrm{sat} - q_v)_+ + q_\varepsilon$. A cloud thinner than $\kappa\Delta$ evaporates with e-folding time $\kappa/k_{cv}$; this bounds the stiffness. $\kappa = 0$ is a fixed scale, whose stiffness $k\Delta/q_\varepsilon$ needs very small steps. |
 | `quadrature_degree` | int | $2r+2$ | Degree of the single quadrature rule of all terms (ignored with `lump_mass: true`). |
-| `treat_as_coeffs` | bool | `false` | `k_cv`, `k_rv`, `k_r` and `q_p` (or the subset `coeffs`) are model coefficients, bounds $[0, \infty)$. |
+| `treat_as_coeffs` | bool | `false` | `k_cv`, `k_rv`, `k_r` and `q_p` (or the subset `coeffs`) are model coefficients, with bounds $[0, \infty)$ and optimizer scales 100, 16, 0.15 and 0.05. |
 | `coeffs` | list | all | The optimizable subset. |
 | `networks` | mapping | none | `{mobility: {...}}`: a learned mobility factor (below); without it the mobilities are analytic. |
 
@@ -548,7 +542,7 @@ The metric bracket of `model.metric_bracket: thermoviscousmetric`: viscosity, he
 CF and LP models in buoyancy or entropy form and of the H1 model (buoyancy form), for `tswe` (viscosity and conduction) and `mtswe`, plus a neutral
 diffusion of cloud and rain (see {ref}`metri-thermoviscousmetric`). Before time discretization it conserves energy, total
 water and, on LP, momentum to round-off, and never decreases the entropy, for any coefficients $\ge 0$. It needs
-`nondimensional: true`, `family: Q` and, on CF and LP, `order` $\ge 2$. All coefficients have the unit $cL$ of a diffusivity.
+`family: Q` and, on CF and LP, `order` $\ge 2$. All coefficients have the unit $cL$ of a diffusivity.
 
 List it in its own `LieSplit` stage, before `positivitylimiter` where that is used:
 `termlist: [[model], [thermoviscousmetric], [positivitylimiter], [threewaymetric]]` (an example is
@@ -601,8 +595,8 @@ keys are rejected; the former keys `L`, `gamma_r` and `qprecip` stop with their 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `newton_iterations` | int | `1` | Newton steps per physics step (any integer ≥ 1). 1 has the structure of the former physics; 3 reaches the exact projection to about 1e-14 $q_\mathrm{sat}$ for supersaturations up to 10 %. |
-| `k_r` | float | *required* | Autoconversion rate (1/s). The former `gamma_r` per step converts as $k_r$ = `gamma_r`/`dt` (2.5e-6 for 0.001 at 400 s). |
-| `q_p` | float | *required* | Cloud-water threshold of autoconversion (the former `qprecip`). |
+| `k_r` | float | *required* | Autoconversion rate ($c/L$). The former `gamma_r` per step converts as $k_r$ = `gamma_r`/`dt` (0.146 for 0.001 at `dt` = 6.86e-3). |
+| `q_p` | float | *required* | Cloud-water threshold of autoconversion, in $q_0$ (the former `qprecip`). |
 | `treat_as_coeffs` | bool | `false` | `true` makes `k_r` and `q_p` model coefficients (bounds $[0, \infty)$); the values above are then their initial values. |
 | `coeffs` | list | all | The subset of `k_r`, `q_p` to optimize. |
 | `quadrature_degree` | int | $2r+2$ | Quadrature degree shared by all physics source terms, so water and the moist energy are conserved. Ignored with `lump_mass: true`. |

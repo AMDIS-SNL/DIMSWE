@@ -174,9 +174,8 @@ gives a warning, since it would be limited nearly everywhere.
 (pl-units)=
 ## Units and scope
 
-- **Pure numbers:** the width and the smoothing are pure numbers, relative to densities of order 1. So in the
-  thermal shallow-water models the limiter runs only on the nondimensional path ({ref}`cfg-nondimensional`). On the
-  dimensional path `densities: auto` limits nothing, and an explicit list raises.
+- **Pure numbers:** the width and the smoothing are pure numbers, relative to densities of order 1. The densities of the
+  thermal shallow-water models are of that order in their units ({doc}`shallow_water_scaling`).
 - **Lake at rest:** the same width for $h$ and $S$ keeps the lake at rest exactly balanced, since $\Lambda$ is
   homogeneous and the rest-state buoyancy is 1 in model units.
 - **`Eta`:** never limited, because an entropy's datum is arbitrary. Bounds on the specific entropy are planned

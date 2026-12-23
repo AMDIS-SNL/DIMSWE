@@ -49,6 +49,7 @@ theory/moist_thermodynamics
 theory/advection
 theory/advdens_h1
 theory/positivity_limiter
+theory/shallow_water_scaling
 theory/tswe_test_cases
 theory/time_stepping
 theory/optimization

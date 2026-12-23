@@ -849,8 +849,8 @@ class GeostrophicTurbulence(ThermalShallowWaterIC):
 
     ============================  =========  ======================================
     ``seed``                      0          RNG seed
-    ``Bu``, ``Ro``                27.7,      flow numbers with the RMS speed (or ``Fr``)
-                                  0.307
+    ``Bu``                        27.7       Burger number
+    ``Ro``                        0.307      Rossby number with the RMS speed (or give ``Fr``)
     ``k_min``, ``k0``, ``k_max``  2, 3, 6    shell and peak, in domain wavenumbers
     ``max_modes``                 64         cap on the number of modes
     ``buoyancy``                  balanced   ``uniform``, ``balanced`` or ``random``

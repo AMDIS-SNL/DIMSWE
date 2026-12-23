@@ -340,8 +340,8 @@ The switch $s$ is chosen by `spatial-discretization.upwind_switch`
 | `algebraic` | $x/\sqrt{x^2+\delta^2}$ |
 | `sign` | $\operatorname{sign}(x)$ (the classical upwinding) |
 
-with the fixed velocity scale $\delta$ = `spatial-discretization.upwind_width` (default $10^{-2}$, in the
-velocity units of the model). The sign switch is not differentiable where $v\cdot n$ vanishes or changes sign
+with the fixed velocity scale $\delta$ = `spatial-discretization.upwind_width` (default $10^{-4}$ of the
+gravity-wave speed). The sign switch is not differentiable where $v\cdot n$ vanishes or changes sign
 along a facet, so the discrete adjoints and Hessian-vector products are only exact away from such facets (UFL
 differentiates $\operatorname{sign}$ as zero). The smooth switches make the whole discrete operator
 differentiable. They change neither conservation property: mass and energy are conserved for any $\alpha$, since
@@ -368,7 +368,7 @@ terms, with arguments exchanged. The momentum operator $\mathcal{T}_m(u, m, \hat
 LP is the analogous upwinded form for the `CV` $n$-form $m$: facet terms with the upwinded $\tilde m$ and the volume terms
 $-\int (m\otimes u):\nabla\hat m + \int (m\otimes\hat m):\nabla u$.
 
-**Positivity limiter.** On the nondimensional path every density except `Eta` is limited by default
+**Positivity limiter.** Every density except `Eta` is limited by default
 ({doc}`positivity_limiter`). The limited value $\Lambda(a)$ replaces $a$ in $\mathcal{T}$; for an active density
 it does so in both the transport and the diamond term, with the same trace, so the energy still cancels exactly.
 Inactive limited densities use the smooth local Lax–Friedrichs flux instead of the trace form. Limited densities
