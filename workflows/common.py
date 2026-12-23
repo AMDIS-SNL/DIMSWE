@@ -26,6 +26,17 @@ FIXED_FIELDS = ("coriolis", "bottom_topography", "velocity", "div_velocity")
 REFERENCE_FIELD_SUFFIXES = ("_exact", "_error")
 
 
+def metric_bracket_names(parameters: dict[str, Any]) -> list[str]:
+    """The names in ``model.metric_bracket``, which is one name, a list of names, or ``none`` (unchecked).
+
+    The checked version, which needs Firedrake, is dimswe.models.metric_bracket_names.
+    """
+    value = (parameters.get("model") or {}).get("metric_bracket") or "none"
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [] if value == "none" else [value]
+
+
 def load_yaml(path: str | Path) -> dict[str, Any]:
     """Load a YAML file and return a mapping."""
     with Path(path).open("r", encoding="utf-8") as handle:

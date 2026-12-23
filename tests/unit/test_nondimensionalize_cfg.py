@@ -18,7 +18,9 @@ from workflows.common import load_yaml
 from workflows.nondimensionalize_cfg import CASES, case_units, convert_parameters, flow_numbers, physical_case
 
 ROOT = Path(__file__).resolve().parents[2]
-SHALLOW_WATER_CFGS = sorted(ROOT.glob('*tswe*.cfg')) + sorted((ROOT / 'tests').glob('*tswe*.cfg'))
+# the dimensional ones: a cfg that is nondimensional already has nothing to convert
+SHALLOW_WATER_CFGS = [path for path in sorted(ROOT.glob('*tswe*.cfg')) + sorted((ROOT / 'tests').glob('*tswe*.cfg'))
+                      if not load_yaml(path).get('nondimensional')]
 
 
 def parameters_for(name, **ics):
@@ -74,6 +76,11 @@ def test_unit_defaults_are_written_out():
     assert convert_parameters(parameters)[0]['threewaymetric']['k_cv'] == pytest.approx(97.17, rel=1e-3)
     assert 'upwind_width' in converted['spatial-discretization']
     assert 'k_rv' not in converted['threewaymetric']
+    parameters['model']['metric_bracket'] = ['threewaymetric']
+    assert convert_parameters(parameters)[0]['threewaymetric']['k_cv'] == pytest.approx(97.17, rel=1e-3)
+    parameters['model']['metric_bracket'] = ['threewaymetric', 'thermoviscousmetric']
+    with pytest.raises(ValueError, match='only in nondimensional'):
+        convert_parameters(parameters)
     # the dimensional path has no positivity limiter; on the nondimensional one it is on by default
     assert converted['spatial-discretization']['positivity_limiter'] == {'densities': []}
 

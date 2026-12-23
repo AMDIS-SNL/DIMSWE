@@ -1,0 +1,92 @@
+{
+ "Qc, buoyancy form, dt = 0.05 of the limit": {
+  "cell mean": -0.01348499374538565,
+  "corner value": -0.11124888782425901,
+  "steps": 3821
+ },
+ "Qc, buoyancy form, dt = 0.2 of the limit": {
+  "cell mean": -0.013480512015347234,
+  "corner value": -0.11122543079082312,
+  "steps": 956
+ },
+ "Qc, buoyancy form, dt = 0.8 of the limit": {
+  "cell mean": -0.01336670895844151,
+  "corner value": -0.11959037019895209,
+  "steps": 239
+ },
+ "Qc, buoyancy form, dt = 0.05 of the limit, positivitylimiter": {
+  "cell mean": -3.81860172790759e-05,
+  "corner value": -7.283033588172301e-05,
+  "steps": 3821
+ },
+ "Qc, buoyancy form, dt = 0.2 of the limit, positivitylimiter": {
+  "cell mean": -0.00044639265324391983,
+  "corner value": -0.0008602765573737019,
+  "steps": 956
+ },
+ "Qc, buoyancy form, dt = 0.8 of the limit, positivitylimiter": {
+  "cell mean": -0.0027925295824953143,
+  "corner value": -0.005388172393740944,
+  "steps": 239
+ },
+ "Qv, buoyancy form, dt = 0.05 of the limit": {
+  "cell mean": -0.013484993745385667,
+  "corner value": -0.11124888782425893,
+  "steps": 3821
+ },
+ "Qv, buoyancy form, dt = 0.2 of the limit": {
+  "cell mean": -0.01348051201534725,
+  "corner value": -0.11122543079082306,
+  "steps": 956
+ },
+ "Qv, buoyancy form, dt = 0.8 of the limit": {
+  "cell mean": -0.013366708958441524,
+  "corner value": -0.11959037019895206,
+  "steps": 239
+ },
+ "Qv, buoyancy form, dt = 0.05 of the limit, positivitylimiter": {
+  "cell mean": -3.818574711772151e-05,
+  "corner value": -7.46539962520322e-05,
+  "steps": 3821
+ },
+ "Qv, buoyancy form, dt = 0.2 of the limit, positivitylimiter": {
+  "cell mean": -0.0004463733683289142,
+  "corner value": -0.0008602958744882396,
+  "steps": 956
+ },
+ "Qv, buoyancy form, dt = 0.8 of the limit, positivitylimiter": {
+  "cell mean": -0.002792529582495315,
+  "corner value": -0.005388174161630015,
+  "steps": 239
+ },
+ "Qv, entropy form, dt = 0.05 of the limit": {
+  "cell mean": -0.013463949814656016,
+  "corner value": -0.11117572922860781,
+  "steps": 3821
+ },
+ "Qv, entropy form, dt = 0.2 of the limit": {
+  "cell mean": -0.013458744505999388,
+  "corner value": -0.11114803096681354,
+  "steps": 956
+ },
+ "Qv, entropy form, dt = 0.8 of the limit": {
+  "cell mean": -0.013355974458677507,
+  "corner value": -0.11956552883604375,
+  "steps": 239
+ },
+ "Qv, entropy form, dt = 0.05 of the limit, positivitylimiter": {
+  "cell mean": -0.013463949814656016,
+  "corner value": -0.11117572922860781,
+  "steps": 3821
+ },
+ "Qv, entropy form, dt = 0.2 of the limit, positivitylimiter": {
+  "cell mean": -0.013458744505999388,
+  "corner value": -0.11114803096681354,
+  "steps": 956
+ },
+ "Qv, entropy form, dt = 0.8 of the limit, positivitylimiter": {
+  "cell mean": -0.013355974458677507,
+  "corner value": -0.11956552883604375,
+  "steps": 239
+ }
+}

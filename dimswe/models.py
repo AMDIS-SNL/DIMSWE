@@ -11,6 +11,8 @@ base class, and two concrete subclasses:
 ``get_forcing_terms`` assembles the list of ``ForcingBase`` objects requested in
 ``model.forcing_terms``.
 """
+import math
+
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
 from .hamiltonians import ThermalShallowWaterEntropy_Hamiltonian_CF, ThermalShallowWaterEntropy_Hamiltonian_LP
 from .moist_thermodynamics import ModelThermodynamics, thermo_variable_name
@@ -30,7 +32,8 @@ from .nondimensional import is_nondimensional
 from .output_units import read_physical_scales
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
 from .entropies import EmptyEntropy, MoistEntropy
-from .metric_brackets import THREEWAYMETRIC, ThreeWayMetricBracket, ThreeWayMetricPhysics
+from .metric_brackets import (THERMOVISCOUSMETRIC, THREEWAYMETRIC, ThermoViscousMetricBracket, ThreeWayMetricBracket,
+                              ThreeWayMetricPhysics)
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
@@ -45,28 +48,38 @@ from firedrake import Constant, inner, assemble
 LEARNED_HAMILTONIAN_SUFFIX = '-nn'
 #: model.type values of the thermal shallow-water models (the ones with a nondimensional form)
 SHALLOW_WATER_MODEL_TYPES = ('advdens-cf-h1', 'metriplectic')
-#: model.metric_bracket values
-METRIC_BRACKETS = ('none', THREEWAYMETRIC)
+#: model.metric_bracket values (one name or a list of them)
+METRIC_BRACKETS = (THREEWAYMETRIC, THERMOVISCOUSMETRIC)
 #: forcing terms that carry their own phase change (the fast limit): not with threewaymetric
 FAST_LIMIT_PHYSICS = ('threewayphysics', 'neuralthreewayphysics')
 
 
-def metric_bracket_name(parameters):
-    """``model.metric_bracket`` (default ``'none'``), checked.
+def metric_bracket_names(parameters):
+    """The metric brackets of ``model.metric_bracket``, in cfg order, checked.
+
+    The entry is one name, a list of names, or ``none`` (the default: no metric bracket).
+
+    Returns:
+        tuple of names from METRIC_BRACKETS.
 
     Raises:
-        ValueError: an unknown value, or threewaymetric together with threewayphysics or neuralthreewayphysics
-            (the phase change would be counted twice).
+        ValueError: an unknown or repeated name, or threewaymetric together with threewayphysics or
+            neuralthreewayphysics (the phase change would be counted twice).
     """
-    name = (parameters.get('model') or {}).get('metric_bracket') or 'none'
-    if name not in METRIC_BRACKETS:
-        raise ValueError("model.metric_bracket must be one of " + str(list(METRIC_BRACKETS)) + ", got " + repr(name))
-    if name == THREEWAYMETRIC:
+    value = (parameters.get('model') or {}).get('metric_bracket') or 'none'
+    names = tuple(value) if isinstance(value, (list, tuple)) else () if value == 'none' else (value,)
+    unknown = [name for name in names if name not in METRIC_BRACKETS]
+    if unknown:
+        raise ValueError("model.metric_bracket must be none, or one or a list of " + str(list(METRIC_BRACKETS)) + ", got "
+                         + repr(value))
+    if len(set(names)) != len(names):
+        raise ValueError("model.metric_bracket lists a bracket twice: " + repr(value))
+    if THREEWAYMETRIC in names:
         both = [term for term in parameters['model'].get('forcing_terms') or [] if term in FAST_LIMIT_PHYSICS]
         if both:
             raise ValueError("model.metric_bracket threewaymetric already carries the phase change; remove "
                              + str(both) + " from model.forcing_terms")
-    return name
+    return names
 
 
 def split_hamiltonian_name(name):
@@ -195,20 +208,29 @@ class Model():
         return self.dynamics.get_max_wavespeed()
 
     def set_timestep(self, dt):
-        """Pass the time step to the forcing terms and diagnostics that depend on it (for example ThreeWayPhysics).
+        """Pass the time step to the terms and diagnostics that depend on it (ThreeWayPhysics; the check of
+        thermoviscousmetric; the positivity Courant number).
 
         run_model calls this after dt_type: cfl has computed the step, before the time stepper
-        builds any rhs form; forcing terms without a ``set_timestep`` method are left unchanged.
+        builds any rhs form; terms without a ``set_timestep`` method are left unchanged.
 
         Args:
             dt: the time step (a positive float).
         """
-        for term in getattr(self.dynamics, 'forcing_terms', []):
+        for term in self._terms():
             if hasattr(term, 'set_timestep'):
                 term.set_timestep(dt)
         # the positivity Courant number of the statistics
         if self.limiter_diagnostics is not None:
             self.limiter_diagnostics.set_timestep(dt)
+
+    def _terms(self):
+        """The metric brackets and the forcing terms of the dynamics."""
+        return list(getattr(self.dynamics, 'metric_brackets', [])) + list(getattr(self.dynamics, 'forcing_terms', []))
+
+    def term_reports(self):
+        """Lines the model's metric brackets and forcing terms give for the setup log (``setup_report``)."""
+        return [line for term in self._terms() if hasattr(term, 'setup_report') for line in term.setup_report()]
 
     @property
     def initial_state_limiter(self):
@@ -396,10 +418,35 @@ class Model():
 
         A fresh initial condition is created from parameters, so the model's own initial condition
         (and the forcing-term data it was initialized with) is left unchanged.
+
+        Raises:
+            ValueError: the initial condition would change a constant of the model (``flow_constants``), for example
+                an optimized ``Fr`` when the viscosity is given by ``Re``.
         """
         initcond = self.create_initcond(parameters)
+        for name, value in self.flow_constants(initcond).items():
+            own = self.flow_constants(self.initcond)[name]
+            if not isinstance(value, (int, float)) or not math.isclose(value, own, rel_tol=1e-12):
+                raise ValueError("this initial condition changes " + name + ", which is fixed when the model is built: a run with "
+                                 "these initial-condition parameters would be a different model. Give the coefficient directly "
+                                 "instead of the flow number")
         t.assign(initcond.get_t0())
         return initcond.get_value(self.mesh, t)
+
+    def flow_constants(self, initcond):
+        """The constants that the model's metric brackets and forcing terms take from an initial condition's flow numbers.
+
+        Args:
+            initcond: an initial condition (its ``flow``, None in dimensional runs).
+
+        Returns:
+            ``{name: value}``; a value is symbolic when a flow number is.
+        """
+        flow, constants = getattr(initcond, 'flow', None), {}
+        for term in self._terms():
+            if flow is not None and hasattr(term, 'flow_constants'):
+                constants.update(term.flow_constants(flow))
+        return constants
 
     def initial_state_expressions(self, varexpr):
         """The expressions the prognostic state is projected from, given initial-condition ones.
@@ -717,7 +764,11 @@ class AdvDensH1Model(AdvDensModel):
                                           positivity_densities=positivity_densities)
         # threewaymetric on H1: a forcing term with its own entropy aux (dSdS, dSdQv) and the pointwise B_S
         self.dissipative_terms = []
-        if metric_bracket_name(parameters) == THREEWAYMETRIC:
+        metric_names = metric_bracket_names(parameters)
+        if THERMOVISCOUSMETRIC in metric_names:
+            raise ValueError("model.metric_bracket thermoviscousmetric is not implemented for advdens-cf-h1 yet (Phase 3 of "
+                             "plans/thermoviscous-metric-plan.md); use a metriplectic model (CF or LP)")
+        if THREEWAYMETRIC in metric_names:
             if not moist:
                 raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
             metric = ThreeWayMetricPhysics(parameters, self.spaces, vars, hamiltonian, thermodynamics,
@@ -734,7 +785,7 @@ class MetriplecticModel(AdvDensModel):
     """Metriplectic advected-density model (``model.type: metriplectic``).
 
     Builds a model with a Poisson bracket (CF or LP, chosen by ``model.poisson_bracket``)
-    and an empty metric bracket via ``MetriplecticDynamics``.  Supports the ``tswe``
+    and the metric brackets of ``model.metric_bracket`` (none by default) via ``MetriplecticDynamics``.  Supports the ``tswe``
     and ``mtswe`` Hamiltonians with either ``cf`` or ``lp`` Poisson brackets, and their
     learned-energy versions ``tswe-nn`` and ``mtswe-nn`` (``neural_hamiltonian`` block).
 
@@ -798,16 +849,15 @@ class MetriplecticModel(AdvDensModel):
             complete_values=lambda values: complete_model_thermo_expressions(values, thermodynamics, vars))
         poisson_brackets = [bracket_cls(self.spaces, vars, parameters, boundary=self.boundary), ]
 
-        # the metric bracket of the phase change (plan section 6) and its entropy
-        if metric_bracket_name(parameters) == THREEWAYMETRIC:
-            if not moist:
-                raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
-            entropy = MoistEntropy(self.spaces, vars, thermodynamics)
-            metric_brackets = [ThreeWayMetricBracket(parameters, self.spaces, vars, hamiltonian, thermodynamics,
-                                                     entropy, self.initcond)]
-        else:
-            entropy = EmptyEntropy()
-            metric_brackets = []
+        # the metric brackets in cfg order: the phase change (threewaymetric), and viscosity, conduction and
+        # diffusion (thermoviscousmetric); they share one entropy, so its projected derivatives exist once
+        metric_names = metric_bracket_names(parameters)
+        if THREEWAYMETRIC in metric_names and not moist:
+            raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
+        bracket_classes = {THREEWAYMETRIC: ThreeWayMetricBracket, THERMOVISCOUSMETRIC: ThermoViscousMetricBracket}
+        entropy = MoistEntropy(self.spaces, vars, thermodynamics) if metric_names else EmptyEntropy()
+        metric_brackets = [bracket_classes[name](parameters, self.spaces, vars, hamiltonian, thermodynamics, entropy, self.initcond)
+                           for name in metric_names]
 
         self.has_dynamics_statistics=has_dynamics_statistics
         if has_dynamics_statistics:

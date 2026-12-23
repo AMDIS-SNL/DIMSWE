@@ -153,7 +153,8 @@ def check_joint_initial_conditions(model: Any, names: list[str], runs_parameters
 
     A joint job has one model, initialized from the first run. Its initial states may differ from run to
     run, but not what the model keeps from the initial condition: the topography, the Coriolis parameter
-    and the constants g, H0 and q0. These are compared as values, not as cfg keys, because several keys can
+    the constants g, H0 and q0, and coefficients given relative to the flow (the viscosity of thermoviscousmetric with
+    ``Re``). These are compared as values, not as cfg keys, because several keys can
     change them (in nondimensional runs, for example, the vortex radius changes the Coriolis parameter). On a
     mesh with natural faces the exterior state comes from the initial condition too, so there the whole
     initial-conditions section must agree. Collective.
@@ -211,6 +212,8 @@ def _initial_condition_data(model: Any, parameters: dict[str, Any]) -> tuple[dic
         fields[name] = field
     moist = str(parameters["model"].get("hamiltonian", "")).startswith("mtswe")
     constants = {name: getattr(initcond, name, None) for name in INITIAL_CONDITION_CONSTANTS if moist or name != "q0"}
+    if hasattr(model, "flow_constants"):
+        constants.update(model.flow_constants(initcond))
     return constants, fields
 
 

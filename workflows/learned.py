@@ -35,7 +35,7 @@ import copy
 from pathlib import Path
 from typing import Any
 
-from workflows.common import check_paths_exist, set_by_dotted_path
+from workflows.common import check_paths_exist, metric_bracket_names, set_by_dotted_path
 
 HAMILTONIAN_BLOCK = "neural_hamiltonian"
 PHYSICS_BLOCK = "neuralthreewayphysics"
@@ -70,7 +70,7 @@ def active_learned_blocks(parameters: dict[str, Any]) -> list[str]:
 
 def has_mobility_network(parameters: dict[str, Any]) -> bool:
     """True when the cfg uses threewaymetric with a learned mobility (threewaymetric.networks.mobility)."""
-    if (parameters.get("model", {}).get("metric_bracket") or "none") != METRIC_BLOCK:
+    if METRIC_BLOCK not in metric_bracket_names(parameters):
         return False
     return bool(((parameters.get(METRIC_BLOCK) or {}).get("networks") or {}).get("mobility"))
 
@@ -91,18 +91,14 @@ def coefficient_sections(parameters: dict[str, Any]) -> list[str]:
     """Return the cfg sections whose entries can be model coefficients in this cfg.
 
     These are the active forcing terms, the ``thermodynamics`` block of the thermal shallow-water models
-    (its latent energy ``L`` and exponent ``alpha``), the active metric bracket (``threewaymetric``) and, with a
+    (its latent energy ``L`` and exponent ``alpha``), the active metric brackets (in cfg order) and, with a
     learned Hamiltonian, its block. The order is the dynamics' coefficient order: Hamiltonian, thermodynamics,
-    metric bracket, forcing terms (on H1, advdens-cf-h1, the metric bracket is a forcing term after the listed ones).
+    metric brackets, forcing terms (on H1, advdens-cf-h1, they are forcing terms after the listed ones).
     """
     model = parameters.get("model", {})
     sections = list(model.get("forcing_terms", []) or [])
-    metric_bracket = model.get("metric_bracket") or "none"
-    if metric_bracket != "none" and metric_bracket in parameters:
-        if model.get("type") == "advdens-cf-h1":
-            sections.append(metric_bracket)
-        else:
-            sections.insert(0, metric_bracket)
+    metric_brackets = [name for name in metric_bracket_names(parameters) if name in parameters]
+    sections = sections + metric_brackets if model.get("type") == "advdens-cf-h1" else metric_brackets + sections
     hamiltonian = str(parameters.get("model", {}).get("hamiltonian", ""))
     if hamiltonian.split("-")[0] in ("tswe", "mtswe") and "thermodynamics" in parameters:
         sections.insert(0, "thermodynamics")

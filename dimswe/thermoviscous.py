@@ -12,15 +12,18 @@ module holds its configuration and the checks that need no Firedrake:
 Every diagonal coefficient may take any value ``>= 0`` and every other one any real value: the bracket is then symmetric,
 positive semidefinite and conserves energy and water (dimswe.dissipative_forms).
 
-The bracket classes themselves follow in Phase 2 of the plan; ``model.metric_bracket`` does not accept the name yet.
+The bracket itself is ``dimswe.metric_brackets.ThermoViscousMetricBracket`` (CF and LP; ``model.metric_bracket:
+thermoviscousmetric``). ``diffusive_time_step`` is the stability rule of its explicit time stepping.
 """
 import dataclasses
 import math
+import warnings
 
 import numpy as np
 
 from .nondimensional import TRANSPORT_NUMBERS, is_nondimensional, read_transport_numbers
 from .onsager import BULK_REACTIONS, SLOPES
+from .rk_tableaux import EXPLICIT_TABLEAUX
 
 THERMOVISCOUSMETRIC = 'thermoviscousmetric'
 
@@ -57,6 +60,7 @@ class ThermoviscousConfig:
         coupling_scale: ``q_s`` of the factors ``q/(q + q_s)`` that switch couplings off with the water they act on.
         penalty: ``C >= 1`` of the interior-penalty form.
         coeffs: the optimizable coefficients, in parameter order (empty: none).
+        reynolds: ``Re`` when it gives the viscosity, else None. Then ``ν = Fr ℓ*/Re`` depends on the initial condition.
     """
 
     values: dict
@@ -64,6 +68,11 @@ class ThermoviscousConfig:
     coupling_scale: float = 0.01
     penalty: float = 1.0
     coeffs: tuple = ()
+    reynolds: float | None = None
+
+    def flow_viscosity(self, flow):
+        """The viscosity that ``Re`` gives for a flow (FlowNumbers; ``Fr`` may be symbolic), or None without ``Re``."""
+        return None if self.reynolds is None else flow.Fr * flow.flow_length / self.reynolds
 
     def active(self, name):
         """True when a coefficient takes part in the forms: it is nonzero or optimizable."""
@@ -88,6 +97,8 @@ def _number(block, key, default, where=THERMOVISCOUSMETRIC):
     if value is None:
         return default
     try:
+        if isinstance(value, bool):  # float(True) is 1
+            raise TypeError
         value = float(value)
     except (TypeError, ValueError):
         raise ValueError(where + '.' + key + ' must be a number, got ' + repr(value)) from None
@@ -117,7 +128,10 @@ def _coupling_values(block, key, prefix, allowed, inert=()):
 
 def _select_coeffs(block, values, bulk_tied):
     """The optimizable coefficients: the block's ``coeffs``, or the nonzero ones when it is empty."""
-    requested = tuple(block.get('coeffs') or ())
+    requested = block.get('coeffs') or ()
+    if not isinstance(requested, (list, tuple)):
+        raise ValueError(THERMOVISCOUSMETRIC + '.coeffs must be a list of coefficient names, got ' + repr(requested))
+    requested = tuple(requested)
     treat_as_coeffs = block.get('treat_as_coeffs', False)
     if not isinstance(treat_as_coeffs, bool):
         raise ValueError(THERMOVISCOUSMETRIC + '.treat_as_coeffs must be true or false, got ' + repr(treat_as_coeffs))
@@ -145,16 +159,21 @@ def parse_thermoviscous_config(parameters, flow):
         ThermoviscousConfig.
 
     Raises:
-        ValueError: a dimensional run, unknown or inert entries, values out of range, a coefficient given twice, or a
-            coupling whose channel is switched off.
+        ValueError: a dimensional run, unknown or inert entries, values out of range, a coefficient given twice, a
+            coupling whose channel is switched off, or an optimized ``nu`` with ``Pr`` or ``Sc`` (relative to it).
     """
     if not is_nondimensional(parameters):
         raise ValueError(THERMOVISCOUSMETRIC + ' runs only in nondimensional models (nondimensional: true)')
-    block = dict(parameters.get(THERMOVISCOUSMETRIC) or {})
+    block = parameters.get(THERMOVISCOUSMETRIC) or {}
+    if not isinstance(block, dict):
+        raise ValueError(THERMOVISCOUSMETRIC + ' must be a mapping, got ' + repr(block))
     unknown = sorted(set(block) - set(_BLOCK_KEYS))
     if unknown:
         raise ValueError('unknown ' + THERMOVISCOUSMETRIC + ' keys ' + str(unknown) + '; allowed: ' + str(list(_BLOCK_KEYS)))
-    if any((block.get('networks') or {}).values()):
+    networks = block.get('networks') or {}
+    if not isinstance(networks, dict):
+        raise ValueError(THERMOVISCOUSMETRIC + '.networks must be a mapping, got ' + repr(networks))
+    if any(networks.values()):
         raise ValueError(THERMOVISCOUSMETRIC + '.networks is not implemented yet (Phase 5 of plans/thermoviscous-metric-plan.md)')
 
     values = read_transport_numbers(block, flow, THERMOVISCOUSMETRIC)
@@ -179,7 +198,15 @@ def parse_thermoviscous_config(parameters, flow):
     coeffs = _select_coeffs(block, values, bulk_tied)
     if 'lam' in coeffs:
         bulk_tied = False  # optimized on its own, starting from 2 ν unless given
-    config = ThermoviscousConfig(values, bulk_tied, coupling_scale, penalty, coeffs)
+    relative = [number for number in ('Pr', 'Sc') if block.get(number) is not None]
+    if 'nu' in coeffs and relative:
+        # κ and D_v keep their values while ν is optimized, but a cfg with the optimal ν would derive new ones from it
+        raise ValueError(THERMOVISCOUSMETRIC + ': nu is optimized, so ' + ' and '.join(relative) + ' cannot give '
+                         + ' and '.join(TRANSPORT_NUMBERS[number] for number in relative) + ' relative to it; give '
+                         + ' and '.join(TRANSPORT_NUMBERS[number] + ' = ' + format(values[TRANSPORT_NUMBERS[number]], '.6g')
+                                        for number in relative) + ' instead')
+    config = ThermoviscousConfig(values, bulk_tied, coupling_scale, penalty, coeffs,
+                                 None if block.get('Re') is None else float(block['Re']))
     for name, carrier in _CARRIER.items():
         if config.active(name) and not config.active(carrier):
             raise ValueError(THERMOVISCOUSMETRIC + ': ' + name + ' has no effect while ' + carrier + ' = 0, because it acts '
@@ -217,3 +244,104 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
     if formulation in ('cf', 'lp') and order < 2:
         raise ValueError(THERMOVISCOUSMETRIC + ' needs order >= 2 on CF and LP: at order 1 the densities are constant in each '
                          'cell, so their gradients vanish and the diffusivity would be set by the penalty')
+
+
+# --------------------------------------------------------------------------------- explicit time stepping
+#: largest eigenvalue of the discrete operators times (cell size)²/coefficient on uniform square meshes, for penalty 1:
+#: (formulation, order) → (shear viscosity ν, bulk viscosity λ, scalar diffusion). The viscous operator with both
+#: is bounded by the sum of its parts. Checked in tests/unit/test_thermoviscous_metric.py.
+STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0), ('lp', 3): (655.0, 288.0, 437.0),
+                       ('cf', 2): (274.0, 120.0, 120.0), ('cf', 3): (875.0, 341.0, 437.0)}
+
+
+def lie_split_stage(parameters, name):
+    """The time integrator that advances a term, and its number of substeps.
+
+    Args:
+        parameters: the full cfg dict.
+        name: a term name (as in ``timestepping.termlist``).
+
+    Returns:
+        (method, substeps) of the first ``LieSplit`` entry that lists the term or is ``all`` (every term), or None when no
+        entry does or the method is not ``LieSplit``.
+    """
+    stepping = parameters.get('timestepping') or {}
+    if stepping.get('method') != 'LieSplit':
+        return None
+    termlist = stepping.get('termlist') or []
+    for k, terms in enumerate(termlist):
+        if terms == 'all' or name in (terms if isinstance(terms, (list, tuple)) else [terms]):
+            return stepping['timestepper_list'][k], (stepping.get('subcycle_list') or [1] * len(termlist))[k]
+    return None
+
+
+@dataclasses.dataclass(frozen=True)
+class DiffusiveTimeStep:
+    """How close an explicit stage is to the stability limit of the diffusive terms.
+
+    Attributes:
+        method: the Runge–Kutta method of the stage.
+        substeps: its number of substeps.
+        product: ``dt_sub · λ_max``, with the estimated largest eigenvalue of the diffusive operators.
+        limit: the method's stability limit on the negative real axis.
+    """
+
+    method: str
+    substeps: int
+    product: float
+    limit: float
+
+    @property
+    def ratio(self):
+        """``product/limit``: unstable above 1."""
+        return self.product / self.limit
+
+    @property
+    def needed_substeps(self):
+        """The smallest number of substeps that is stable."""
+        return max(1, math.ceil(self.substeps * self.ratio))
+
+    def __str__(self):
+        """One line for the setup log and the warning."""
+        return ('dt_sub lambda_max = ' + format(self.product, '.3g') + ', limit ' + format(self.limit, '.3g') + ' of '
+                + self.method + ' (' + str(self.substeps) + ' substeps)')
+
+
+def diffusive_time_step(parameters, config, formulation, order, cell_size, dt):
+    """The explicit stability rule of the ``thermoviscousmetric`` stage (plan section 6).
+
+    ``dt_sub · λ_max ≤ β_R(method)`` with ``λ_max = C max(c_ν ν + c_λ λ, c_D max(κ, D_v, D_c, D_r))/Δx²``, the constants
+    of STIFFNESS_CONSTANTS and β_R the method's limit on the negative real axis. The processes act on different
+    variables at rest, so the largest one decides. The constants are those of square cells; Δx is the smallest cell.
+
+    Args:
+        parameters: the full cfg dict (its ``timestepping`` section).
+        config: ThermoviscousConfig.
+        formulation: ``'cf'`` or ``'lp'``.
+        order: spatial order.
+        cell_size: Δx in model units.
+        dt: the full time step.
+
+    Returns:
+        DiffusiveTimeStep, or None when the rule is not known: a method without tableau, an order without constants, no
+        numeric ``dt``, or no stage that advances the bracket.
+    """
+    method = (parameters.get('timestepping') or {}).get('method')
+    stage = lie_split_stage(parameters, THERMOVISCOUSMETRIC) if method == 'LieSplit' else (method, 1)
+    constants = STIFFNESS_CONSTANTS.get((formulation, order))
+    if stage is None or stage[0] not in EXPLICIT_TABLEAUX or constants is None or isinstance(dt, bool) \
+            or not isinstance(dt, (int, float)):
+        return None
+    shear, bulk, scalar = constants
+    values = config.values
+    viscous = shear * values['nu'] + bulk * values['lam']
+    diffusive = scalar * max(values[name] for name in ('kappa', 'D_v', 'D_c', 'D_r'))
+    rate = config.penalty * max(viscous, diffusive) / cell_size ** 2
+    return DiffusiveTimeStep(stage[0], stage[1], dt / stage[1] * rate, EXPLICIT_TABLEAUX[stage[0]].real_limit)
+
+
+def warn_if_unstable(step):
+    """Warn when a DiffusiveTimeStep (or None) exceeds its limit, naming the substeps needed."""
+    if step is not None and step.ratio > 1:
+        warnings.warn(THERMOVISCOUSMETRIC + ': the time step is too large for the diffusive terms: ' + str(step)
+                      + '; use at least ' + str(step.needed_substeps) + ' substeps', stacklevel=2)

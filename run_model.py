@@ -108,7 +108,7 @@ def run_model(parameters, mesh=None, initial_state=None, output_callback=None):
 
     # nondimensional runs: the flow numbers, and the time scales in steps
     if is_nondimensional(parameters):
-        for line in setup_report(model.initcond.flow, parameters['timestepping']['dt']):
+        for line in setup_report(model.initcond.flow, parameters['timestepping']['dt']) + model.term_reports():
             logger.output(line, 0)
 
     coeff, coeff_sub, coeff_split = model.get_coeff_var('coeff')

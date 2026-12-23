@@ -4,52 +4,21 @@ This module provides the metric bracket classes used in the metriplectic framewo
 where dissipation is modeled by a symmetric positive-semi-definite bracket that
 satisfies a degeneracy condition with respect to the entropy functional.
 
-The main base class is ``ThermodynamicallyCompatibleViscousRegularization_Base``,
-with LP and CF specializations.  ``DissipativeMaxwell`` is a stub for future use.
-These classes are passed as ``metric_brackets`` to ``MetriplecticDynamics``.
+- ``ThreeWayMetricBracket`` (CF, LP) and ``ThreeWayMetricPhysics`` (H1): the moist phase change ``threewaymetric``;
+- ``ThermoViscousMetricBracket`` (CF, LP): viscosity, conduction and diffusion, ``thermoviscousmetric``;
+- ``DissipativeMaxwell``: a stub for future use.
+
+These classes are passed as ``metric_brackets`` to ``MetriplecticDynamics`` (on H1 as forcing terms). Each one also
+gives its entropy production by process (``production_processes``, ``entropy_production_forms``) and the projected
+derivatives it reads (``derivative_sources``) to the statistics.
 """
 from .parameters import overall_solver_parameters
 from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
-from .nondimensional import is_nondimensional
+from .nondimensional import is_nondimensional, transport_report
 from .operators import BracketBase, ForcingBase
-
-class ThermodynamicallyCompatibleViscousRegularization_Base(BracketBase):
-    """Base class for thermodynamically compatible viscous regularization brackets.
-
-    Provides the shared initialization logic for metric brackets that are
-    compatible with the second law of thermodynamics: the bracket is symmetric
-    and degenerates on the entropy functional so that entropy is non-decreasing.
-
-    Args:
-        spaces: Firedrake spaces object (or ``None`` during symbolic tracing).
-        vars: variable-set object; reads ``vars.density_names`` and
-            ``vars.entropy_name`` to identify the relevant fields.
-        regularization_type: string controlling the regularization variant;
-            currently only ``'const'`` (constant coefficient) is used.
-    """
-
-    def __init__(self, spaces, vars, regularization_type='const'):
-        self.spaces = spaces
-        self.vars = vars
-        self.density_names = vars.density_names
-        self.entropy_name = vars.entropy_name
-        self.regularization_type = regularization_type
-
-class ThermodynamicallyCompatibleViscousRegularization_LP(ThermodynamicallyCompatibleViscousRegularization_Base):
-    """Lie-Poisson (LP) variant of the thermodynamically compatible viscous regularization.
-
-    Inherits all behavior from ``ThermodynamicallyCompatibleViscousRegularization_Base``.
-    Not yet implemented; ``rhs`` returns ``0.0`` via the base-class default.
-    """
-    pass
-
-class ThermodynamicallyCompatibleViscousRegularization_CF(ThermodynamicallyCompatibleViscousRegularization_Base):
-    """Curl-form (CF) variant of the thermodynamically compatible viscous regularization.
-
-    Inherits all behavior from ``ThermodynamicallyCompatibleViscousRegularization_Base``.
-    Not yet implemented; ``rhs`` returns ``0.0`` via the base-class default.
-    """
-    pass
+from .thermoviscous import (DIAGONAL_COEFFS, THERMOVISCOUSMETRIC, THERMOVISCOUS_COEFFS, check_thermoviscous_setup,
+                            diffusive_time_step, lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
+from .ufl_helpers import ufl_attribute
 
 class DissipativeMaxwell(BracketBase):
     """Metric bracket stub for dissipative Maxwell (electromagnetic) systems.
@@ -208,18 +177,11 @@ def stiffness_check(parameters, config, entropy, H0, g, name=THREEWAYMETRIC):
         The ratio (k dt_sub max(...))/z_max, or None when the stage or its method is not known.
     """
     from .thermodynamics import saturation_adjustment_gamma
-    stepping = parameters.get('timestepping') or {}
-    if stepping.get('method') != 'LieSplit':
+    stage = lie_split_stage(parameters, name)
+    if stage is None:
         return None
-    termlist = stepping.get('termlist') or []
-    for k, terms in enumerate(termlist):
-        terms = terms if isinstance(terms, (list, tuple)) else [terms]
-        if name in terms:
-            method = stepping['timestepper_list'][k]
-            substeps = (stepping.get('subcycle_list') or [1] * len(termlist))[k]
-            break
-    else:
-        return None
+    method, substeps = stage
+    stepping = parameters['timestepping']
     if method not in STIFFNESS_LIMITS or not isinstance(stepping.get('dt'), (int, float)):
         return None
     dt_sub = float(stepping['dt']) / substeps
@@ -484,6 +446,14 @@ class ThreeWayMetricBracket(BracketBase):
             production = production + flux * self.force(xvars, coeff, reaction, condensate, entropy_test)
         return production
 
+    def production_processes(self):
+        """The processes whose entropy production is recorded separately when a model has several."""
+        return ('phase_change',)
+
+    def entropy_production_forms(self, xvars, coeff):
+        """``{process: form}`` of the entropy production (see production_processes)."""
+        return {'phase_change': self.entropy_production(xvars, coeff) * self.physics_dx}
+
 
 class ThreeWayMetricPhysics(ThreeWayMetricBracket, ForcingBase):
     """``threewaymetric`` on the H1 model (``advdens-cf-h1``, buoyancy form), as a forcing term (plan section 6.3).
@@ -530,3 +500,287 @@ class ThreeWayMetricPhysics(ThreeWayMetricBracket, ForcingBase):
     def set_timestep(self, dt):
         """Nothing depends on dt (finite rates); kept for the forcing-term interface."""
         pass
+
+
+# ------------------------------------------------------------------------------------------------
+# thermoviscousmetric: viscosity, conduction and diffusion of the thermal shallow-water models
+# ------------------------------------------------------------------------------------------------
+
+#: size of a coefficient that starts at 0, for the optimizer (diffusivities in units of c L)
+_SMALL_DIFFUSIVITY = 1e-5
+
+
+class ThermoViscousMetricBracket(BracketBase):
+    """Viscosity, heat conduction and vapour diffusion as a metric bracket (``thermoviscousmetric``; CF and LP).
+
+    The bracket is a sum of squares with interior-penalty facet terms (dimswe.dissipative_forms),
+
+        (F, G) = 2∫ ν h T D[F]:D[G] + ∫ λ h T tr D[F] tr D[G] + ∫ D_θ X_θ[F]·X_θ[G] + ∫ D_v X_v[F]·X_v[G],
+
+    whose forces annihilate the energy, and the evolution is ``ẋ = (x, S)``. The fluxes are
+
+    - ``τ = h (2ν D(u) + λ (∇·u) I)``;
+    - ``J_θ = −h κ (∇θ − (η_θ/η_θθ) ∇ln ϖ)``: conduction acts on the temperature, which contains the depth;
+    - ``J_v = −h D_v ∇q_v``.
+
+    Before time discretization energy and total water are exact, momentum on LP too, and entropy production is
+    non-negative for any coefficients ``>= 0``. Cloud and rain can diffuse as well (``D_c``, ``D_r``): their fluxes
+    ``−h D ∇q`` change neither energy nor entropy, and are added outside the bracket.
+
+    It works for ``tswe`` (viscosity and conduction) and ``mtswe``, in buoyancy and entropy form (the same operator in
+    two sets of variables) and with a learned Hamiltonian, whose discrete derivatives it reads. Like every division by
+    a discrete energy derivative, it needs ``B_S > 0`` (``B_Eta > 0``), so ``h > 0``.
+
+    Facets on a boundary carry no term: walls are free-slip and closed to heat and water, and there is no viscous or
+    diffusive flux through natural faces.
+
+    Args:
+        parameters: the configuration (``thermoviscousmetric`` block, ``spatial-discretization``, ``timestepping``).
+        spaces: the model's spaces (None during symbolic tracing).
+        vars: the variable set (CF or LP; buoyancy or entropy form).
+        hamiltonian: the model's Hamiltonian (its velocity and thermodynamic derivatives are read).
+        thermodynamics: the model's ModelThermodynamics (dry or moist).
+        entropy_functional: the model's MoistEntropy (its aux are read in buoyancy form).
+        initcond: the initial condition (its flow numbers, for ``Re``).
+
+    Raises:
+        ValueError: an invalid block or a model it does not support (dimswe.thermoviscous), a surface mesh, cross
+            effects (Phase 4 of the plan), or a ``LieSplit`` without an entry for the bracket.
+    """
+
+    name = THERMOVISCOUSMETRIC
+
+    def __init__(self, parameters, spaces, vars, hamiltonian, thermodynamics, entropy_functional, initcond):
+        """Parse and check the block, choose the derivatives to read, set up measures and coefficient spaces."""
+        flow = getattr(initcond, 'flow', None)
+        self.config = config = parse_thermoviscous_config(parameters, flow)
+        self.spaces = spaces
+        self.vars = vars
+        self.hamiltonian = hamiltonian
+        self.thermodynamics = thermodynamics
+        self.entropy_functional = entropy_functional
+        self.flow = flow
+        self.parameters = parameters
+        self.moist = thermodynamics.moist
+        self.thermo_variable = vars.entropy_name
+        self.momentum = vars.momentum
+        # the variable sets name the velocity variable v (CF) or the momentum m (LP)
+        self.formulation = 'cf' if self.momentum.name == 'v' else 'lp'
+        disc = parameters['spatial-discretization']
+        self.order = disc['order']
+        check_thermoviscous_setup(config, self.moist, parameters['mesh']['dim'], flow.coriolis > 0, self.formulation,
+                                  self.order, disc.get('family', 'Q'))
+        cross = [name for name in THERMOVISCOUS_COEFFS if name not in DIAGONAL_COEFFS and config.active(name)]
+        if cross:
+            raise ValueError(THERMOVISCOUSMETRIC + ': the cross effects ' + ', '.join(cross) + ' are not implemented in the models '
+                             'yet (Phase 4 of plans/thermoviscous-metric-plan.md)')
+        if parameters['timestepping']['method'] == 'LieSplit' and lie_split_stage(parameters, self.name) is None:
+            raise ValueError('model.metric_bracket lists ' + self.name + ', but no entry of timestepping.termlist advances it')
+        self.coeff_names = config.coeffs
+        self.viscous = config.active('nu') or config.active('lam')
+        self.time_step = None
+        if spaces is not None:
+            from firedrake import FacetNormal, FunctionSpace
+            from .dissipative_forms import bracket_measures
+            mesh = spaces.mesh
+            if ufl_attribute(mesh, 'geometric_dimension') != ufl_attribute(mesh, 'topological_dimension'):
+                raise ValueError(THERMOVISCOUSMETRIC + ' does not support surface meshes: the strain needs a tangential projection')
+            self.measures = bracket_measures(mesh, self.order)
+            self.normal = FacetNormal(mesh)
+            self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
+            self.cell_size = smallest_cell_size(mesh)
+            if parameters['timestepping'].get('dt_type', 'direct') == 'direct':
+                self.set_timestep(parameters['timestepping'].get('dt'))
+
+    # --- the time step --------------------------------------------------------------------
+
+    def set_timestep(self, dt):
+        """Check the time step against the stability limit of the diffusive terms (a warning beyond it).
+
+        The model calls it again when ``dt_type: cfl`` has computed the step.
+        """
+        self.time_step = diffusive_time_step(self.parameters, self.config, self.formulation, self.order, self.cell_size, dt)
+        warn_if_unstable(self.time_step)
+
+    def setup_report(self):
+        """Lines for the setup log: the coefficients, their numbers and the time-step ratio."""
+        values = {name: self.config.values[name] for name in DIAGONAL_COEFFS if self.config.active(name)}
+        lines = transport_report(self.flow, values, self.cell_size)
+        if self.time_step is not None:
+            lines.append(self.name + ': ' + str(self.time_step))
+        return lines
+
+    def flow_constants(self, flow):
+        """What the bracket takes from the flow numbers of the initial condition: ``ν`` when ``Re`` gives it.
+
+        It is fixed when the model is built, so a model cannot be used with an initial condition that gives another value
+        (Model.get_initial_expressions and the joint optimization of several truth runs check this).
+
+        Args:
+            flow: FlowNumbers of an initial condition; ``Fr`` may be symbolic.
+
+        Returns:
+            ``{name: value}``, empty when ``nu`` is given directly.
+        """
+        viscosity = self.config.flow_viscosity(flow)
+        return {} if viscosity is None else {self.name + '.nu (from Re)': viscosity}
+
+    # --- aux variables it reads -----------------------------------------------------------
+
+    @property
+    def dissipative(self):
+        """True when the bracket itself acts (cloud and rain diffusion are outside it)."""
+        return self.viscous or self.config.active('kappa') or self.config.active('D_v')
+
+    def hamiltonian_aux_names(self):
+        """The energy derivatives read: ``F`` or ``u`` with viscosity, ``B_S`` (or ``B_Eta``, and ``B_Qv`` when moist)."""
+        if not self.dissipative:
+            return []
+        names = [self.momentum.dfdx_name] if self.viscous else []
+        if self.thermo_variable == 'S':
+            return names + ['B_S']
+        return names + ['B_Eta'] + (['B_Qv'] if self.config.active('D_v') else [])
+
+    def entropy_aux_names(self):
+        """The entropy derivatives read: ``dSdS`` and, with vapour diffusion, ``dSdQv`` (none in entropy form)."""
+        if self.thermo_variable != 'S' or not self.dissipative:
+            return []
+        return ['dSdS'] + (['dSdQv'] if self.config.active('D_v') else [])
+
+    def derivative_sources(self):
+        """[(functional, aux names)]: the projected derivatives the bracket reads, for the statistics."""
+        return [(self.hamiltonian, self.hamiltonian_aux_names()), (self.entropy_functional, self.entropy_aux_names())]
+
+    # --- coefficients ---------------------------------------------------------------------
+
+    def has_coeff(self):
+        """True when some coefficients are optimizable."""
+        return bool(self.coeff_names)
+
+    def get_coeff(self):
+        """[name, R space] for each optimizable coefficient."""
+        return [[name, self.coeff_spaces[name]] for name in self.coeff_names]
+
+    def set_coeffs(self, parameters, coeff):
+        """Assign the optimizable coefficients: the block's entry (a dict), or the parsed value (``Re``, a tied λ)."""
+        for name in self.coeff_names:
+            value = parameters.get(name)
+            coeff[name].assign(self.config.values[name] if value is None else float(value))
+
+    def get_coeff_bounds(self):
+        """``[0, ∞)`` for viscosities and diffusivities."""
+        return self.config.bounds()
+
+    def get_coeff_scaling_factors(self):
+        """The configured values as scales for the optimizer (a small diffusivity where one is 0)."""
+        return np.array([self.config.values[name] or _SMALL_DIFFUSIVITY for name in self.coeff_names])
+
+    def _coefficient(self, name, coeff):
+        """A coefficient: its Function when optimizable, else the block's value (a tied λ is ``2ν``)."""
+        if name == 'lam' and self.config.bulk_tied:
+            return 2.0 * self._coefficient('nu', coeff)
+        if name in self.coeff_names and coeff:
+            return coeff[name]
+        return self.config.values[name]
+
+    # --- the bracket ----------------------------------------------------------------------
+
+    def _velocity(self, member, h):
+        """``δF/δM`` (M the momentum density) from the derivative in the prognostic variable: ``v = M/h`` on CF."""
+        return member / h if self.formulation == 'cf' else member
+
+    def _slot(self, values, h):
+        """The FunctionalDerivatives of a dict of derivatives keyed by state variable (test functions or aux)."""
+        from .dissipative_forms import FunctionalDerivatives
+        velocity = values.get(self.momentum.name)
+        species = {'v': values['Qv']} if values.get('Qv') is not None else {}
+        return FunctionalDerivatives(None if velocity is None else self._velocity(velocity, h), values[self.thermo_variable], species)
+
+    def _entropy_slot(self, xvars):
+        """The entropy's derivatives: ``dSdS``, ``dSdQv`` in buoyancy form, 1 in entropy form."""
+        if self.thermo_variable == 'S':
+            return self._slot({'S': xvars['dSdS'], 'Qv': xvars.get('dSdQv') if self.config.active('D_v') else None}, xvars['h'])
+        return self._slot({'Eta': 1.0}, xvars['h'])
+
+    def channels(self, xvars, coeff):
+        """The Channel list at a state (with its aux values): only the processes that are on."""
+        from .dissipative_forms import ThermoviscousForces
+        from .onsager import heat_mobility, vapour_mobility
+        entropy = self.thermodynamics.entropy_for(coeff)
+        h, on = xvars['h'], self.config.active
+        qv = xvars['Qv'] / h if self.moist else None
+        energy = {self.momentum.name: xvars[self.momentum.dfdx_name] if self.viscous else None}
+        if self.thermo_variable == 'S':
+            # H_Qv = −L is constant in space, so it drives no flux
+            theta, conversion, uniform = xvars['S'] / h, None, ('v', 'c', 'r')
+            energy['S'] = xvars['B_S']
+            temperature = entropy.temperature(xvars['B_S'], theta)
+        else:
+            theta, uniform = entropy.vartheta(xvars['Eta'] / h, qv), ('c', 'r')
+            conversion = (entropy.eta_theta(theta), entropy.eta_q('Qv', qv) if self.moist else None)
+            energy.update(Eta=xvars['B_Eta'], Qv=xvars['B_Qv'] if on('D_v') else None)
+            temperature = xvars['B_Eta']
+        forces = ThermoviscousForces(self._slot(energy, h), self.normal, uniform, conversion)
+        channels = forces.viscous_channels(2.0 * self._coefficient('nu', coeff) * h * temperature if on('nu') else None,
+                                           self._coefficient('lam', coeff) * h * temperature if on('lam') else None)
+        diagonal = {}
+        if on('kappa'):
+            diagonal['theta'] = heat_mobility(entropy, h, theta, self._coefficient('kappa', coeff))
+        if on('D_v'):
+            diagonal['v'] = vapour_mobility(entropy, h, qv, self._coefficient('D_v', coeff))
+        return channels + forces.transport_channels(diagonal)
+
+    def rhs(self, xvars, t, coeff, xhats):
+        """``−(x̂, S)`` plus the neutral diffusion of cloud and rain (``M ẋ + rhs = 0``)."""
+        from .dissipative_forms import dissipative_form, neutral_diffusion_form
+        # with every coefficient 0 the stage needs a form that changes nothing
+        form = 0 if self.config.dissipates else _zero_form(xvars['h'], xhats['h'], self.measures.dx)
+        if self.dissipative:
+            tests = {name: xhats[name] for name in (self.momentum.name, self.thermo_variable)}
+            if self.config.active('D_v'):
+                tests['Qv'] = xhats['Qv']
+            form = form - dissipative_form(self.channels(xvars, coeff), self._slot(tests, xvars['h']), self._entropy_slot(xvars),
+                                           self.measures, self.config.penalty)
+        for name, density in (('D_c', 'Qc'), ('D_r', 'Qr')):
+            if self.config.active(name):
+                form = form + neutral_diffusion_form(xhats[density], xvars[density], xvars['h'], self._coefficient(name, coeff),
+                                                     self.normal, self.measures, self.config.penalty)
+        return form
+
+    # --- statistics -----------------------------------------------------------------------
+
+    def production_processes(self):
+        """The processes that produce entropy: among ``shear``, ``bulk``, ``heat`` and ``water``."""
+        return tuple(process for process, name in (('shear', 'nu'), ('bulk', 'lam'), ('heat', 'kappa'), ('water', 'D_v'))
+                     if self.config.active(name))
+
+    def entropy_production_forms(self, xvars, coeff):
+        """``{process: form}``: each channel's part of ``(S, S)``, facet terms included (each one >= 0).
+
+        Empty when no process produces entropy (only ``D_c`` or ``D_r``, or every coefficient 0): then the bracket reads
+        no derivatives either (``derivative_sources``).
+        """
+        if not self.dissipative:
+            return {}
+        from .dissipative_forms import dissipative_form
+        entropy = self._entropy_slot(xvars)
+        return {channel.name: dissipative_form([channel], entropy, entropy, self.measures, self.config.penalty)
+                for channel in self.channels(xvars, coeff)}
+
+
+def _zero_form(depth, test, dx):
+    """A form that assembles to zero. It contains the state, so its derivatives in the state are forms too."""
+    from firedrake import Constant
+    return Constant(0.0) * depth * test * dx
+
+
+def smallest_cell_size(mesh):
+    """The smallest cell spacing of a mesh: the uniform spacings DIMSWE sets on periodic boxes, else the smallest
+    (cell volume)^(1/dimension)."""
+    spacings = [getattr(mesh, name) for name in ('dx', 'dy', 'dz') if isinstance(getattr(mesh, name, None), (int, float))]
+    if spacings:
+        return min(spacings)
+    from firedrake import CellVolume, Function, FunctionSpace
+    volume = Function(FunctionSpace(mesh, 'DG', 0)).interpolate(CellVolume(mesh))
+    with volume.dat.vec_ro as values:
+        return values.min()[1] ** (1.0 / ufl_attribute(mesh, 'topological_dimension'))

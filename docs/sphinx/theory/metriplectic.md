@@ -1,6 +1,6 @@
 # Metriplectic models: CF and LP formulations
 
-% Written from dimswe/variables.py, dimswe/hamiltonians.py, dimswe/poisson_brackets.py,
+% Written from dimswe/variables.py, dimswe/hamiltonians.py, dimswe/poisson_brackets.py, dimswe/metric_brackets.py,
 % dimswe/transport_operators.py and dimswe/dynamics.py (MetriplecticDynamics). Keep in sync with them.
 % Labels are prefixed with "metri-" because Sphinx labels are global.
 
@@ -19,10 +19,10 @@ densities, the case the code implements ({ref}`metri-densities`), and describes 
 ({ref}`metri-discrete`).
 
 ```{note}
-One metric bracket is implemented: the moist phase change `threewaymetric`
-(`model.metric_bracket: threewaymetric`, {ref}`metri-threewaymetric`), with the moist entropy
-{py:class}`~dimswe.entropies.MoistEntropy`. Its thermodynamics is derived in {doc}`moist_thermodynamics`. Without it
-the models use {py:class}`~dimswe.entropies.EmptyEntropy` and are Hamiltonian dynamics plus forcing terms.
+Two metric brackets are implemented, selected by `model.metric_bracket` (a name or a list): the moist phase change
+`threewaymetric` ({ref}`metri-threewaymetric`), and viscosity, conduction and diffusion, `thermoviscousmetric`
+({ref}`metri-thermoviscousmetric`). Both use the entropy {py:class}`~dimswe.entropies.MoistEntropy`, whose
+thermodynamics is derived in {doc}`moist_thermodynamics`. Without them the models use {py:class}`~dimswe.entropies.EmptyEntropy` and are Hamiltonian dynamics plus forcing terms.
 ```
 
 Both formulations work in 1D, 2D and 3D: the brackets and diagnostics are written with the differential-forms
@@ -575,6 +575,63 @@ to round-off, for any weights; the switch $m_\rho$ still stops evaporation with 
 ($f = \exp N$, zero last layer) starts at the analytic bracket. This is the metriplectic counterpart of
 {ref}`metri-learned-physics`, which learns the rates of the fast limit and keeps energy and water but not the
 second law.
+
+(metri-thermoviscousmetric)=
+## The metric bracket `thermoviscousmetric`
+
+{py:class}`~dimswe.metric_brackets.ThermoViscousMetricBracket` is the dissipation that is not microphysics: viscosity, heat
+conduction and vapour diffusion. With $R = \frac{\delta\mathcal F}{\delta S}/\frac{\delta\mathcal H}{\delta S}$, the velocity
+derivative $\mathcal F_M$ in the momentum density ($\hat m$ on LP, $\hat v/h$ on CF) and the velocity $u$, the forces are
+
+$$
+D[\mathcal F] = \mathrm{sym}\nabla \mathcal F_M - R\,\mathrm{sym}\nabla u, \qquad
+X_\theta[\mathcal F] = \varpi \nabla R, \qquad
+X_v[\mathcal F] = \nabla \tfrac{\delta\mathcal F}{\delta Q_v} - R\,\nabla \tfrac{\delta\mathcal H}{\delta Q_v},
+$$
+
+which all vanish for $\mathcal F = \mathcal H$, and the bracket is the sum of squares
+
+$$
+(\mathcal F, \mathcal G) = \int 2\nu h T\, D[\mathcal F]:D[\mathcal G] + \lambda h T\, \mathrm{tr}D[\mathcal F]\,\mathrm{tr}D[\mathcal G]
++ \frac{h\kappa}{-\eta_{\theta\theta}} X_\theta[\mathcal F]\cdot X_\theta[\mathcal G]
++ \frac{h D_v}{-\eta_{q_v q_v}} X_v[\mathcal F]\cdot X_v[\mathcal G].
+$$
+
+With the entropy in the second slot this gives the stress $\tau = h(2\nu D(u) + \lambda (\nabla\cdot u) I)$, the heat flux
+$J_\theta = -h\kappa(\nabla\theta - (\eta_\theta/\eta_{\theta\theta})\nabla\ln\varpi)$ and the vapour flux $J_v = -h D_v\nabla q_v$. The
+viscous heating and the work of the heat flux against $\nabla\varpi$ follow from the projection. Conduction acts on the
+temperature $T = \varpi/\eta_\theta$, not on $\theta$, so a lake at rest with uniform $\theta$ over topography is not in
+conductive equilibrium.
+
+**Entropy form.** The same operator is used: the pointwise chain rule $X_\theta \to \eta_\theta X_\theta$,
+$X_v \to X_v + \eta_{q_v} X_\theta$ turns the forces of the entropy-form derivatives ($T = B_\mathrm{Eta}$, $\mu_v = B_{Q_v}$)
+into those above, so $\kappa$ and $D_v$ mean the same in both forms.
+
+**Discretization** ({py:mod}`~dimswe.dissipative_forms`). All variables may jump between cells, so each square
+$w|Z|^2$ gets the facet terms of a symmetric interior-penalty method, with a jump $y$ that is projected against the energy
+like its force:
+
+$$
+\int w Z[\mathcal F] Z[\mathcal G]\,dx - \int \sum_\pm \tfrac12 w^\pm (y^\pm[\mathcal F] Z^\pm[\mathcal G] + Z^\pm[\mathcal F] y^\pm[\mathcal G])\,dS
++ C \int \sum_\pm \frac{w^\pm}{4\hat h_\pm} y^\pm[\mathcal F] y^\pm[\mathcal G]\,dS .
+$$
+
+Both integrals use Gauss–Lobatto rules with `order + 1` points per direction, so every facet point is also a cell
+point, and $\hat h_\pm = w_0|\det J|/(d|\det J_F|)$ is the part of the cell integral found there ($w_0$ the end weight of the rule, $d$
+the dimension). Completing the square at each point then gives $(\mathcal F, \mathcal F) \ge 0$ for $C \ge 1$ and any weights: no
+inverse inequality is used, which would not hold for these ratios and exponentials. The discrete derivatives $F$ or $u$,
+$B_S$ (or $B_\mathrm{Eta}$, $B_{Q_v}$) and `dSdS`, `dSdQv` are the projected aux variables of {ref}`metri-threewaymetric`, so
+energy, water and the second law hold to round-off before time discretization. Interior-penalty diffusion does not
+keep densities non-negative at sharp edges: on LP at order 2 a block of cloud goes 11–12 % of its height below zero, its cell
+means 1.3 %. `positivitylimiter` after the stage reduces this to 0.007–0.5 %, less for smaller steps. In entropy form $Q_v$
+is an active density, which that term does not limit.
+
+**Cloud and rain.** The entropy does not depend on $q_c$ and $q_r$, so their gradients drive no flux in the bracket. Their
+diffusion $J = -hD\nabla q$ (`D_c`, `D_r`) is added outside it, with the same facet terms; it changes neither energy nor
+entropy.
+
+**Boundaries.** Boundary facets carry no term: walls are free-slip and closed to heat and water, and there is no viscous
+or diffusive flux through natural faces.
 
 (metri-forcing)=
 ## Forcing terms

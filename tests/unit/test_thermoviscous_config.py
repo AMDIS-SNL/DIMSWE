@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 from dimswe.nondimensional import FlowNumbers, read_transport_numbers, transport_report
-from dimswe.thermoviscous import (THERMOVISCOUS_COEFFS, check_thermoviscous_setup, parse_thermoviscous_config)
+from dimswe.thermoviscous import (STIFFNESS_CONSTANTS, THERMOVISCOUS_COEFFS, check_thermoviscous_setup, diffusive_time_step,
+                                  lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
 
 FLOW = FlowNumbers(Bu=13.8, Ro=0.84, Fr=0.226, flow_length=0.075)
 REST = FlowNumbers(Bu=31.1, Ro=None, Fr=None, flow_length=0.05)
@@ -112,3 +113,76 @@ def test_admissible_setups_pass():
                        bulk_coupling={'cv': -10.0, 'cr': 1.0})
     check_thermoviscous_setup(everything, **SETUP)
     check_thermoviscous_setup(parse(nu=1e-4, kappa=1e-4), moist=False, dim=1, rotation=False, formulation='h1', order=1)
+
+
+# --------------------------------------------------------------------------------- the time-step rule
+def stepping(method='SSPRK33', substeps=2):
+    """A LieSplit cfg whose second entry advances the bracket."""
+    return {'timestepping': {'method': 'LieSplit', 'termlist': [['model'], ['thermoviscousmetric'], 'positivitylimiter'],
+                             'timestepper_list': ['SSPKG64', method, 'Euler'], 'subcycle_list': [1, substeps, 1]}}
+
+
+def test_the_stage_that_advances_a_term_is_found():
+    assert lie_split_stage(stepping(), 'thermoviscousmetric') == ('SSPRK33', 2)
+    assert lie_split_stage(stepping(), 'positivitylimiter') == ('Euler', 1)
+    assert lie_split_stage(stepping(), 'threewaymetric') is None
+    assert lie_split_stage({'timestepping': {'method': 'RK4'}}, 'thermoviscousmetric') is None
+    every_term = {'timestepping': {'method': 'LieSplit', 'termlist': ['all'], 'timestepper_list': ['RK4']}}
+    assert lie_split_stage(every_term, 'thermoviscousmetric') == ('RK4', 1)
+
+
+def test_diffusive_time_step_takes_the_fastest_process():
+    shear, bulk, scalar = STIFFNESS_CONSTANTS['lp', 2]
+    config = parse(nu=1e-3, kappa=1e-3)
+    step = diffusive_time_step(stepping(), config, 'lp', 2, cell_size=0.1, dt=0.01)
+    assert step.product == pytest.approx(0.005 * (shear + 2 * bulk) * 1e-3 / 0.01)
+    assert step.limit == pytest.approx(2.5127, rel=1e-3) and step.needed_substeps == 1
+    conducting = diffusive_time_step(stepping(), parse(nu=1e-3, kappa=1e-2, penalty=2.0), 'lp', 2, 0.1, 0.01)
+    assert conducting.product == pytest.approx(0.005 * 2 * scalar * 1e-2 / 0.01)
+    large = diffusive_time_step(stepping(), config, 'lp', 2, cell_size=0.1, dt=0.4)
+    assert large.ratio > 1 and diffusive_time_step(stepping(substeps=large.needed_substeps), config, 'lp', 2, 0.1, 0.4).ratio <= 1
+    with pytest.warns(UserWarning, match='use at least ' + str(large.needed_substeps)):
+        warn_if_unstable(large)
+
+
+@pytest.mark.parametrize('parameters, order, dt', [(stepping('Implicit'), 2, 0.1), (stepping(), 5, 0.1), (stepping(), 2, None),
+                                                   ({'timestepping': {'method': 'LieSplit', 'termlist': []}}, 2, 0.1)])
+def test_unknown_cases_are_not_checked(parameters, order, dt):
+    assert diffusive_time_step(parameters, parse(nu=1e-3), 'cf', order, 0.1, dt) is None
+
+
+# ------------------------------------------------------------------------- numbers relative to other parameters
+@pytest.mark.parametrize('relative, message', [({'Pr': 1}, 'Pr cannot give kappa'), ({'Sc': 2}, 'Sc cannot give D_v'),
+                                               ({'Pr': 1, 'Sc': 2}, 'Pr and Sc cannot give kappa and D_v')])
+def test_an_optimized_viscosity_excludes_numbers_relative_to_it(relative, message):
+    """Training would keep kappa and D_v, but the cfg with the optimal nu would derive new ones."""
+    for coeffs in (['nu'], []):  # listed, or selected because it is nonzero
+        with pytest.raises(ValueError, match=message):
+            parse(nu=1e-4, treat_as_coeffs=True, coeffs=coeffs, **relative)
+    # without an optimized nu they are fine, and so are the values the message gives
+    assert parse(nu=1e-4, **relative).values['nu'] == 1e-4
+    values = parse(nu=1e-4, **relative).values
+    assert parse(nu=1e-4, kappa=values['kappa'], D_v=values['D_v'], treat_as_coeffs=True, coeffs=['nu']).values == values
+
+
+def test_the_viscosity_of_a_reynolds_number_follows_the_flow():
+    other = FlowNumbers(Bu=13.8, Ro=1.68, Fr=0.452, flow_length=0.075)
+    config = parse(Re=50)
+    assert config.flow_viscosity(FLOW) == config.values['nu'] and config.flow_viscosity(other) == pytest.approx(2 * config.values['nu'])
+    assert parse(nu=1e-4).flow_viscosity(other) is None
+
+
+@pytest.mark.parametrize('block, message', [
+    ({'networks': True}, 'networks must be a mapping'), ({'networks': ['transport']}, 'networks must be a mapping'),
+    ({'nu': True}, 'nu must be a number'), ({'D_c': True}, 'D_c must be a number'), ({'penalty': True}, 'penalty must be a number'),
+    ({'treat_as_coeffs': True, 'coeffs': 'nu', 'nu': 1e-4}, 'coeffs must be a list'),
+    ({'treat_as_coeffs': True, 'coeffs': True, 'nu': 1e-4}, 'coeffs must be a list'),
+])
+def test_values_of_the_wrong_type_are_config_errors(block, message):
+    with pytest.raises(ValueError, match=message):
+        parse(**block)
+
+
+def test_a_block_that_is_not_a_mapping_is_a_config_error():
+    with pytest.raises(ValueError, match='must be a mapping'):
+        parse_thermoviscous_config({'nondimensional': True, 'thermoviscousmetric': ['nu']}, FLOW)

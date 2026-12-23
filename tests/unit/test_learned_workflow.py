@@ -85,6 +85,9 @@ def test_mobility_network_block_order_and_weights_file():
     parameters["threewaymetric"].pop("networks")
     assert active_learned_blocks(parameters) == ["neural_hamiltonian"]
     parameters = mobility_parameters()
+    parameters["thermoviscousmetric"] = {"nu": 1.0e-4}
+    parameters["model"]["metric_bracket"] = ["thermoviscousmetric", "threewaymetric"]
+    assert coefficient_sections(parameters)[:4] == ["neural_hamiltonian", "thermodynamics", "thermoviscousmetric", "threewaymetric"]
     parameters["model"]["metric_bracket"] = "none"
     assert "threewaymetric" not in active_learned_blocks(parameters)
     # the weights file lives in networks.mobility
@@ -349,3 +352,18 @@ def test_wrappers_honour_dimswe_venv(name):
     """Every wrapper activates ${DIMSWE_VENV:-~/venv-firedrake}, so Firedrake main can be selected."""
     wrapper = (WORKFLOWS_DIR / f"{name}.sh").read_text(encoding="utf-8")
     assert 'source "${DIMSWE_VENV:-$HOME/venv-firedrake}/bin/activate"' in wrapper
+
+
+def test_an_unused_thermoviscousmetric_block_does_not_separate_joint_truth_runs():
+    """The block counts only when model.metric_bracket names the bracket."""
+    from workflows.truth_checks import check_joint_parameters
+
+    def run(name, nu, bracket):
+        """A truth run with this viscosity and metric bracket."""
+        return {"run_name": name, "parameters": {"model": {"type": "metriplectic", "metric_bracket": bracket, "forcing_terms": []},
+                                                 "thermoviscousmetric": {"nu": nu}}}
+
+    spec = {"parameters": {}, "overrides": {}, "model_changes": None}
+    check_joint_parameters(spec, [run("a", 1e-4, "none"), run("b", 2e-4, "none")])
+    with pytest.raises(ValueError, match="thermoviscousmetric.nu"):
+        check_joint_parameters(spec, [run("a", 1e-4, "thermoviscousmetric"), run("b", 2e-4, "thermoviscousmetric")])
