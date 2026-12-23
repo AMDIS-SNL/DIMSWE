@@ -196,19 +196,23 @@ def test_limited_lake_stays_at_rest(kind, topography):
 
 
 @pytest.mark.parametrize('kind,topography', [('cf-entropy', 'seamount'), ('lp-entropy', 'ridge')])
-def test_limited_entropy_lake_stays_at_rest_at_the_default_width(kind, topography):
-    """In entropy form h is limited and Eta is not, so the balance holds up to the squared width only.
+def test_limited_entropy_lake_stays_at_rest(kind, topography):
+    """In entropy form Eta is limited by its ratio to h, so Eta = eta0 h gives eta0 Lambda(h): exact balance for any width.
 
-    At the default width (1e-6) that is far below the speed of the unbalanced lake. Exact balance needs the ratio
-    bounds of plans/entropy-bounds-limiter-plan.md.
+    Without the ratio bounds only h is limited, and the balance holds up to the squared width.
     """
-    setup = build_model(parameters=limited_lake_parameters(kind, topography, 1e-6))
-    assert setup.model.dynamics.poisson_brackets[0].limited == ['h']
+    setup = build_model(parameters=limited_lake_parameters(kind, topography, 0.5))
+    bracket = setup.model.dynamics.poisson_brackets[0]
+    assert bracket.limited == ['h'] and bracket.ratio_limited == ['Eta']
     balanced = speed_after_one_step(setup)
-    plain = speed_after_one_step(build_model(parameters=limited_lake_parameters(kind, topography, 1e-6, well_balanced=False)))
+    plain = speed_after_one_step(build_model(parameters=limited_lake_parameters(kind, topography, 0.5, well_balanced=False)))
     print(kind, topography, 'RMS speed: balanced', balanced, ' unbalanced', plain)
     assert math.isfinite(plain) and plain > 0.0
     assert balanced <= 1e-6 * plain
+
+    parameters = limited_lake_parameters(kind, topography, 1e-6)
+    parameters['spatial-discretization']['positivity_limiter']['ratio_bounds'] = 'none'
+    assert speed_after_one_step(build_model(parameters=parameters)) <= 1e-6 * plain
 
 
 @pytest.mark.parametrize('kind', ['cf', 'lp'])

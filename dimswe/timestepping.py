@@ -13,7 +13,7 @@ from firedrake import NonlinearVariationalProblem, NonlinearVariationalSolver, L
 from .parameters import overall_solver_parameters
 import itertools
 import numpy as np
-from firedrake import Constant, inner, grad, TestFunction, derivative, norm, assemble, Function, TestFunctions, split, TrialFunction, adjoint, action, replace
+from firedrake import Constant, inner, grad, TestFunction, derivative, norm, assemble, Function, TestFunctions, split, TrialFunction, adjoint, action, replace, VectorFunctionSpace
 from .numpy_helpers import copy_function_values, global_array_from_flattened, set_mixed_function_from_global_array
 from .firedrake_compat import zero_function
 from ufl.algorithms import extract_coefficients, expand_derivatives
@@ -192,6 +192,82 @@ def extract_a_L_from_residual(residual, var, trialvar):
     a = derivative(residual, var, trialvar)
     L = action(a, var) - residual
     return a, L
+
+
+class StepFields():
+    """Cell values computed from the state at the start of a step, in levels, and frozen over its stages.
+
+    A model term may need data of the step's start state that the aux variables of a stage cannot give: aux
+    right-hand sides depend only on the state, so an aux variable cannot depend on another one. The local bounds of the
+    ratio limiter (dimswe.ratio_limiter) need several such levels (cell means, then their extrema over the neighbours,
+    then those over the neighbours' neighbours), and must not change between the stages.
+
+    Step fields are DG0 fields in levels. Level k is one vector-valued DG0 Function S_k, one component per name, with
+
+        (shat, S_k) = R_k(x_n, S_0, ..., S_{k-1}, t_n, coeff; shat),
+
+    so each level is one assembly and a pointwise division. The stage forms find the fields by name in the state dict.
+    They are part of the step map x_n -> x_{n+1}: GeneralRK differentiates them in its adjoint, tangent-linear and
+    second-order adjoint steps. For Euler with one stage they are a way to write a map with intermediate results.
+
+    The model provides them (Model.get_step_field_levels, Model.compute_step_field_expressions).
+
+    Attributes:
+        levels: list of lists of names.
+        functions, adjoints: per level, S_k and its adjoint sigma_k.
+        values: {name: component of S_k}, for the forms.
+        residuals: per level, (shat, S_k) - R_k.
+    """
+
+    @classmethod
+    def create(cls, model, terms, state, t, coeff, dx):
+        """The StepFields of the selected terms, or None if they have none."""
+        levels = getattr(model, 'get_step_field_levels', lambda terms: [])(terms)
+        return cls(model, terms, levels, state, t, coeff, dx) if levels else None
+
+    def __init__(self, model, terms, levels, state, t, coeff, dx):
+        """state: the state dict of the step's start (its aux entries must not be used); t, coeff: as in Model.rhs."""
+        self.model, self.terms, self.t, self.coeff, self.dx = model, terms, t, coeff, dx
+        self.levels = [list(level) for level in levels]
+        self.nlevels = len(self.levels)
+        self._spaces = [VectorFunctionSpace(model.spaces.mesh, 'DG', 0, dim=len(level)) for level in self.levels]
+        self.functions = self.new_functions('')
+        self.adjoints = self.new_functions('_adjoint')
+        self.values = self._components(self.functions)
+        self.state = {**state, **self.values}
+        self.residuals = []
+        for k, space in enumerate(self._spaces):
+            test = TestFunction(space)
+            hats = {name: test[c] for c, name in enumerate(self.levels[k])}
+            self.residuals.append(inner(self.functions[k], test)*self.dx - self._rhs(k, hats))
+
+    def new_functions(self, suffix):
+        """One zero Function per level, named after the level and the suffix."""
+        return [Function(space, name='step_fields' + str(k) + suffix) for k, space in enumerate(self._spaces)]
+
+    def _components(self, functions):
+        """{name: component} of per-level Functions."""
+        return {name: function[c] for level, function in zip(self.levels, functions) for c, name in enumerate(level)}
+
+    def _rhs(self, k, hats):
+        """R_k tested with hats, a dict of one scalar expression per name of level k."""
+        expressions = self.model.compute_step_field_expressions(k, self.state, self.t, self.coeff, hats, terms=self.terms)
+        missing = sorted(set(self.levels[k]) - set(expressions))
+        if missing:
+            raise ValueError('no equations for the step fields ' + str(missing))
+        rhs = None
+        for name in self.levels[k]:
+            rhs = expressions[name] if rhs is None else rhs + expressions[name]
+        return rhs
+
+    def weighted_rhs(self, k):
+        """The functional <R_k, sigma_k>."""
+        return self._rhs(k, {name: self.adjoints[k][c] for c, name in enumerate(self.levels[k])})
+
+    def mass(self, k):
+        """(trial function, mass form) of level k."""
+        trial, test = TrialFunction(self._spaces[k]), TestFunction(self._spaces[k])
+        return trial, inner(trial, test)*self.dx
 
 
 class TimeStepper():
@@ -391,6 +467,14 @@ class GeneralRK(TimeStepper):
         xhat, xhat_subs = self.model.get_full_test_vars(split_x_and_aux=self.is_explicit)
         xtrial, xtrial_subs = self.model.get_full_trial_vars(split_x_and_aux=self.is_explicit)
 
+        # step fields (StepFields): cell values of the state at the start of the step, frozen over the stages.
+        # The stage forms see them in the state dict, like the aux variables
+        self.step_fields = StepFields.create(self.model, terms, self.xk_split, self.t, self.coeff_split, self.dx)
+        if self.step_fields is not None:
+            if not self.is_explicit:
+                raise NotImplementedError('step fields are only implemented for explicit RK')
+            self.xk_split = {**self.xk_split, **self.step_fields.values}
+
 #FOR IRK, we need to build the FULL space of s copies as a giant mixed system
 #then F[i][0][0], and xhat, etc. is actually a SPLIT of the full function (or really a sum of the appropriate splits...)
 #NOT SURE THIS WORKS, BUT SOMETHING LIKE THIS!
@@ -512,6 +596,16 @@ class GeneralRK(TimeStepper):
             residuals_mu.append(residual_mu)
             residuals_muaux.append(residual_muaux)
 
+        # Adjoint of the step fields. With R_k the right-hand side of level k and sigma_k its adjoint, the Lagrangian of
+        # the step gains sum_k <R_k(x_k, S_<k), sigma_k> - <S_k, sigma_k>. So sigma_k is driven by the derivative of the
+        # stage terms (weight_terms: <rhs_Fi, mu_i> - <R_W^i, nu_i>) and of the later levels with respect to S_k, and
+        # lambda and the gradient get the derivatives of <R_k, sigma_k> with respect to x_k and the coefficients.
+        self.residuals_sigma = []
+        if self.step_fields is not None:
+            residual_xk, residual_grad, step_terms = self._step_field_adjoints(
+                weight_terms, residual_xk, residual_grad if model.has_coeff() else None, xhat[0])
+            weight_terms = weight_terms + step_terms
+
         # keep the stage and first-order adjoint residuals: the tangent-linear and second-order
         # adjoint forms are their directional derivatives, built lazily by _setup_second_order
         self.residuals_F = residuals_F
@@ -587,6 +681,7 @@ class GeneralRK(TimeStepper):
                 self.Fsolvers.append(self._affine_solver('F'+str(i), residuals_F[i], self.Fi[i][0][0], self.mass_x, xtrial[0], 'erkstage-f', 'erk-f', bcs=self.x_bcs))
                 self.musolvers.append(self._affine_solver('mu'+str(i), residuals_mu[i], self.mui[i][0][0], self.mass_x, xtrial[0], 'erkstage-mu', 'erk-mu', bcs=self.x_bcs))
             self._increment_solvers['L_delta_lambda'] = self._affine_solver(None, residual_xk, self.delta_lambda_var, self.mass_x, xtrial[0], 'erk-dlambda', 'erk-lambda', returns_rhs=True)
+            self._build_step_field_solvers()
             if model.has_coeff():
                 # delta_grad is never solved for and stays zero, so the old right-hand side
                 # action(a, delta_grad) - residual_grad is -residual_grad at delta_grad = 0;
@@ -617,6 +712,47 @@ class GeneralRK(TimeStepper):
             #self.Fauxsolver = NonlinearVariationalSolver(totalproblem, solver_parameters=overall_solver_parameters['irk'], options_prefix = 'irk')
             #self.mufullsolver = create_linear_solver_from_residual(total_mu_residual, self.mui[0], xtrial[0], solver_parameters=overall_solver_parameters['irk-mu'], options_prefix = 'irk-mu')
 
+
+    def _step_field_adjoints(self, stage_terms, residual_xk, residual_grad, x_test):
+        """Add the step fields to the first-order adjoint residuals (see the comment in __init__).
+
+        Args:
+            stage_terms: the adjoint-weighted stage functionals <rhs_Fi, mu_i> and -<R_W^i, nu_i>.
+            residual_xk, residual_grad: the residuals of the lambda and coefficient increments (residual_grad may be None).
+            x_test: the test function of the x space.
+
+        Returns:
+            (residual_xk, residual_grad, step_terms), with step_terms the functionals <R_k, sigma_k>. Sets
+            self.residuals_sigma, one residual per level.
+        """
+        fields = self.step_fields
+        step_terms = [fields.weighted_rhs(k) for k in range(fields.nlevels)]
+        for k, (value, sigma) in enumerate(zip(fields.functions, fields.adjoints)):
+            test = TestFunction(value.function_space())
+            residual = inner(sigma, test)*self.dx
+            for term in stage_terms + step_terms[k + 1:]:
+                if depends_on(term, value):
+                    residual = residual - derivative(term, value, test)
+            self.residuals_sigma.append(expand_derivatives(residual))
+        for term in step_terms:
+            if depends_on(term, self.xk[0]):
+                residual_xk = residual_xk - expand_derivatives(derivative(term, self.xk[0], x_test))
+            if residual_grad is not None and depends_on(term, self.coeff):
+                residual_grad = residual_grad - expand_derivatives(derivative(term, self.coeff, self.grad_test))
+        return residual_xk, residual_grad, step_terms
+
+    def _build_step_field_solvers(self):
+        """Build the solvers of the step fields and of their adjoints (none without step fields)."""
+        self.stepsolvers, self.sigmasolvers = [], []
+        if self.step_fields is None:
+            return
+        fields = self.step_fields
+        for k in range(fields.nlevels):
+            trial, mass = fields.mass(k)
+            self.stepsolvers.append(self._affine_solver('step'+str(k), fields.residuals[k], fields.functions[k], mass, trial,
+                                                        'erkstage-aux', 'erk-step'))
+            self.sigmasolvers.append(self._affine_solver('sigma'+str(k), self.residuals_sigma[k], fields.adjoints[k], mass, trial,
+                                                         'erkstage-muaux', 'erk-sigma'))
 
     def unowned_aux_identity(self, terms, xhat_subs):
         """Return mass terms setting the aux variables of other terms to zero in this integrator's solve.
@@ -724,6 +860,9 @@ class GeneralRK(TimeStepper):
             if self.model.has_aux():
                 self.mui[i][0][1].assign(0)
                 self.Fi[i][0][1].assign(0)
+        if self.step_fields is not None:
+            for func in self.step_fields.functions + self.step_fields.adjoints:
+                func.assign(0)
         self._reset_second_order_vars()
 
     def _create_second_order_vars(self):
@@ -747,6 +886,9 @@ class GeneralRK(TimeStepper):
             self.Fdoti.append(self.model.get_full_var('Fdot'+str(i), split_x_and_aux=self.is_explicit))
             self.mudoti.append(self.model.get_full_var('mudot'+str(i), split_x_and_aux=self.is_explicit))
         self.delta_grad_dot, _, _ = self.model.get_coeff_var('delta_grad_dot')
+        # tangents of the step fields and of their adjoints
+        self.step_dots = [] if self.step_fields is None else self.step_fields.new_functions('_dot')
+        self.sigma_dots = [] if self.step_fields is None else self.step_fields.new_functions('_adjoint_dot')
 
     def _reset_second_order_vars(self):
         """Zero the tangent and second-order adjoint internal variables (not coeff_dir)."""
@@ -759,6 +901,8 @@ class GeneralRK(TimeStepper):
             for func in list(self.Fdoti[i][0]) + list(self.mudoti[i][0]):
                 if func is not None:
                     func.assign(0)
+        for func in self.step_dots + self.sigma_dots:
+            func.assign(0)
 
     def _forward_pairs(self):
         """Return (Function, direction) pairs for all forward quantities a stage form depends on.
@@ -773,6 +917,8 @@ class GeneralRK(TimeStepper):
             pairs.append((self.Fi[i][0][0], self.Fdoti[i][0][0]))
             if self.model.has_aux():
                 pairs.append((self.Fi[i][0][1], self.Fdoti[i][0][1]))
+        if self.step_fields is not None:
+            pairs.extend(zip(self.step_fields.functions, self.step_dots))
         if self.model.has_coeff():
             pairs.append((self.coeff, self.coeff_dir))
         if self.model.has_network_weights():
@@ -790,6 +936,8 @@ class GeneralRK(TimeStepper):
             pairs.append((self.mui[i][0][0], self.mudoti[i][0][0]))
             if self.model.has_aux():
                 pairs.append((self.mui[i][0][1], self.mudoti[i][0][1]))
+        if self.step_fields is not None:
+            pairs.extend(zip(self.step_fields.adjoints, self.sigma_dots))
         if self.model.has_coeff():
             pairs.append((self.delta_grad, self.delta_grad_dot))
         return pairs
@@ -854,6 +1002,15 @@ class GeneralRK(TimeStepper):
                 residual = directional_derivative(self.residuals_muaux[i], all_pairs)
                 self.soa_muauxsolvers.append(self._affine_solver('soa_muaux'+str(i), residual, self.mudoti[i][0][1], self.mass_muaux[i], self.xtrial[1], 'erkstage-muaux', 'erk-soa-muaux', bcs=self.aux_bcs))
 
+        # tangents and second-order adjoints of the step fields, with the operators of their first-order solves
+        self.tlm_stepsolvers, self.soa_sigmasolvers = [], []
+        for k in range(len(self.step_dots)):
+            trial, mass = self.step_fields.mass(k)
+            residual = directional_derivative(self.step_fields.residuals[k], forward_pairs)
+            self.tlm_stepsolvers.append(self._affine_solver('tlm_step'+str(k), residual, self.step_dots[k], mass, trial, 'erkstage-aux', 'erk-tlm-step'))
+            residual = directional_derivative(self.residuals_sigma[k], all_pairs)
+            self.soa_sigmasolvers.append(self._affine_solver('soa_sigma'+str(k), residual, self.sigma_dots[k], mass, trial, 'erkstage-muaux', 'erk-soa-sigma'))
+
         # second-order lambda increment: M delta_lambda_dot = rdot^lam, where the returned
         # rdot^lam is the old right-hand side L_delta_lambda_dot
         residual = directional_derivative(self.residual_xk, all_pairs)
@@ -885,6 +1042,8 @@ class GeneralRK(TimeStepper):
         """
         # (t and dt are coefficients in older Firedrake versions and constants in newer ones)
         dynamic = [self.xk[0], self.coeff, self.t, self.dt]
+        if self.step_fields is not None:
+            dynamic.extend(self.step_fields.functions)
         for i in range(self.nstages):
             dynamic.extend(self.Fi[i][0])
         present = {id(coefficient) for coefficient in extract_coefficients(form)}
@@ -948,6 +1107,9 @@ class GeneralRK(TimeStepper):
         else:
             raise ValueError('unknown stage kind ' + str(kind))
         funcs = [func for i in range(self.nstages) for func in stages[i][0] if func is not None]
+        # the step fields belong to the stage values: they are solved with them, and restored with them
+        if self.step_fields is not None:
+            funcs += {'forward': self.step_fields.functions, 'tangent': self.step_dots, 'adjoint': self.step_fields.adjoints}[kind]
         if kind == 'adjoint':
             funcs += [self.lambda_var, self.delta_lambda_var]
         return funcs
@@ -1032,6 +1194,9 @@ class GeneralRK(TimeStepper):
         """Solve the forward stage (and aux) equations from the current xk, t, dt and coeff."""
         with region("forward stages"):
             if self.is_explicit:
+                # the step fields first, level by level: every stage reads them
+                for solver in self.stepsolvers:
+                    solver.solve()
                 for i in range(self.nstages):
                     self.auxsolvers[i].solve()
                     self.Fsolvers[i].solve()
@@ -1044,6 +1209,8 @@ class GeneralRK(TimeStepper):
     def _solve_tangent_stages(self):
         """Solve the tangent-linear stage equations; requires current forward stages and wk."""
         with region("tangent stages"):
+            for solver in self.tlm_stepsolvers:
+                solver.solve()
             for i in range(self.nstages):
                 self.tlm_auxsolvers[i].solve()
                 self.tlm_Fsolvers[i].solve()
@@ -1055,6 +1222,9 @@ class GeneralRK(TimeStepper):
                 for i in range(self.nstages-1,-1,-1):
                     self.musolvers[i].solve()
                     self.muauxsolvers[i].solve()
+                # then the step fields' adjoints, last level first
+                for solver in reversed(self.sigmasolvers):
+                    solver.solve()
             elif self.is_dirk:
                 for i in range(self.nstages-1,-1,-1):
                     self.mufullsolvers.solve()
@@ -1297,6 +1467,8 @@ class GeneralRK(TimeStepper):
             for i in range(self.nstages-1,-1,-1):
                 self.soa_musolvers[i].solve()
                 self.soa_muauxsolvers[i].solve()
+            for solver in reversed(self.soa_sigmasolvers):
+                solver.solve()
 
         # first-order increments, identical to take_adjoint_step (skipped with adjoint_slot)
         first_order = adjoint_slot is None

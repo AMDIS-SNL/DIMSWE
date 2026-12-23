@@ -1123,7 +1123,8 @@ class MetriplecticDynamics(Dynamics):
         # the positivity limiter applied once to the projected limited densities (initialize, ic-params map),
         # with the bounds of the Poisson bracket that limits them
         self.initial_state_limiter = None
-        bounds = {name: bound for bracket in poisson_brackets for name, bound in getattr(bracket, 'bounds', {}).items()}
+        bounds = {name: bound for bracket in poisson_brackets
+                  for name, bound in getattr(bracket, 'initial_bounds', dict)().items()}
         if bounds and spaces is not None and poisson_brackets[0].limiter.initial_condition:
             from .positivity_limiter import InitialStateLimiter
             limited_spaces = {var.name: var.space(spaces) for var in vars.variables if var.name in bounds}
@@ -1313,6 +1314,40 @@ class MetriplecticDynamics(Dynamics):
             # every aux variable of the model (an entropy whose aux no selected term reads included)
             add(self.entropy.get_aux_vars_list())
         return names
+
+    def _step_field_terms(self, terms):
+        """The selected brackets and terms that have step fields (dimswe.timestepping.StepFields)."""
+        selected = list(self.poisson_brackets) if terms == 'all' or 'model' in terms else []
+        selected += [term for term in list(self.metric_brackets) + list(self.forcing_terms)
+                     if self._selected(getattr(term, 'name', None), terms)]
+        return [term for term in selected if getattr(term, 'step_field_levels', list)()]
+
+    def get_step_field_levels(self, terms='all'):
+        """The step fields of the selected terms, level by level (a list of lists of names)."""
+        levels = []
+        for term in self._step_field_terms(terms):
+            for k, names in enumerate(term.step_field_levels()):
+                if k == len(levels):
+                    levels.append([])
+                levels[k] += names
+        return levels
+
+    def compute_step_field_expressions(self, level, x, t, coeff, hats, terms='all'):
+        """{name: right-hand side form} of one level of the selected terms' step fields.
+
+        Args:
+            level: the level's index.
+            x: the state at the start of the step, with the step fields of the lower levels.
+            t: current time.
+            coeff: dict of coefficient functions.
+            hats: {name: test function} of this level.
+            terms: 'all' or a list of term names.
+        """
+        expressions = {}
+        for term in self._step_field_terms(terms):
+            if level < len(term.step_field_levels()):
+                expressions.update(term.step_field_expressions(level, x, t, coeff, hats))
+        return expressions
 
     @staticmethod
     def _read_aux(term, method, functional):
