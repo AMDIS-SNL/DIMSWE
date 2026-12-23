@@ -4,7 +4,7 @@
 % network-weight parts of dimswe/timestepping.py and dimswe/optimize_common.py, and plans/jax-nn-plan.md.
 % Keep in sync with them. Labels are prefixed with "nn-" because Sphinx labels are global.
 
-DIMSWE can replace two parts of the thermal shallow water models by neural networks written in JAX:
+DIMSWE can replace parts of the thermal shallow water models by neural networks written in JAX:
 
 - the **internal or potential energy** of the Hamiltonian (`model.hamiltonian: tswe-nn` or `mtswe-nn`,
   the {ref}`cfg-neural-hamiltonian` block; see {ref}`metri-learned-hamiltonians`);
@@ -12,7 +12,9 @@ DIMSWE can replace two parts of the thermal shallow water models by neural netwo
   `neuralthreewayphysics` forcing term, the {ref}`cfg-neuralthreewayphysics` block; see
   {ref}`metri-learned-physics`);
 - the **mobilities** of the metriplectic phase change (`threewaymetric.networks.mobility`, the
-  {ref}`cfg-threewaymetric` block; see {ref}`metri-learned-mobility`).
+  {ref}`cfg-threewaymetric` block; see {ref}`metri-learned-mobility`);
+- the **viscosities, diffusivities and couplings** of the dissipation (`thermoviscousmetric.networks.transport`, the
+  {ref}`cfg-thermoviscousmetric` block; see {ref}`metri-learned-transport`).
 
 The network weights are model parameters with discrete-adjoint gradients and Hessian-vector products, so
 they are trained with the same optimization stack and workflow as the scalar coefficients
@@ -69,6 +71,10 @@ error. The learned terms are always integrated with their point space's measure.
 {py:func}`~dimswe.ml.point_spaces.get_point_space` uses the rule of DIMSWE's physics measure: the GLL rule of
 the CG degree with `lump_mass`, and otherwise the default rule of degree $2r + 2$ for order $r$ (or the
 block's `quadrature_degree`).
+
+A `Quadrature` element has no values on facets. Forms with facet terms evaluate their network in a
+{py:class}`~dimswe.ml.point_spaces.NodalPointSpace` instead: a discontinuous polynomial space (family Q) with its nodes at the Gauss–Lobatto
+points. The points of the matching facet rule are nodes, so there too the values are the network's, on each side of the facet.
 
 (nn-evaluation)=
 ### Evaluation
@@ -288,6 +294,20 @@ multiplies the analytic mobility of the metric bracket; positivity of the factor
 | --- | --- | --- |
 | `residual` (default) | $\exp(N_\rho)$, zero last layer | the analytic bracket |
 | `rates` | $\mathrm{softplus}(N_\rho)$ | a random positive factor (or a weights file) |
+
+(nn-transport-architectures)=
+### Learned transport coefficients
+
+{py:func}`~dimswe.ml.transport_coefficients.transport_network`: one MLP with an output $N_c$ per learned coefficient $c$ of
+`thermoviscousmetric`, of the features $(h - 1, \theta - 1, q_v, q_c, q_r, q_\text{sat} - q_v, b)$ in model units (without the water ones in
+the dry model) and, with `strain_features`, $\ln(1 + \lvert D\rvert^2)$ and $\ln(1 + (\nabla\cdot u)^2)$.
+
+| coefficient | `residual` (default) | `rates` |
+| --- | --- | --- |
+| viscosities, diffusivities | $c\,\exp(l\tanh(N_c/l))$ with $l = \ln$ `max_factor`, starts at $c$ | $c\,\mathrm{softplus}(N_c)$ |
+| slopes, couplings | $c + c_0 N_c$, starts at $c$ | $c + c_0 N_c$ |
+
+$c_0$ is $\lvert c\rvert$, or a typical size where $c = 0$.
 
 (nn-training)=
 ## Training and verification

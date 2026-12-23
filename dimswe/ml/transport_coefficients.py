@@ -3,8 +3,9 @@
 One MLP of the pointwise state has one output per learned coefficient. Any real outputs give an admissible bracket, because its
 coefficients are triangular factors (dimswe.onsager):
 
-- a viscosity or diffusivity c becomes ``c · f(N)`` with a positive factor, ``f = exp`` (mode 'residual') or ``f = softplus``
-  (mode 'rates');
+- a viscosity or diffusivity c becomes ``c · f(N)`` with a positive factor: ``f = exp(l tanh(N/l))``, ``l = ln(max_factor)``, in
+  mode 'residual' (``exp(N)`` for small N, between 1/max_factor and max_factor) or ``f = softplus(N)`` in mode 'rates'.
+  The bound keeps an explicit time step stable that is stable for ``c · max_factor``;
 - a slope or coupling c becomes ``c + c0 N``, with the fixed scale c0 of the coefficient, and may take either sign.
 
 In residual mode the last layer is zero, so training starts at the scalar coefficients.

@@ -666,7 +666,8 @@ class ThermoViscousMetricBracket(BracketBase):
         """
         self.time_step = diffusive_time_step(self.parameters, self.config, self.stiffness_key, self.order, self.cell_size, dt,
                                              self.thermodynamics.entropy)
-        warn_if_unstable(self.time_step)
+        network = self.config.network
+        warn_if_unstable(self.time_step, network.max_factor if network is not None and network.bounded else None)
 
     def setup_report(self):
         """Lines for the setup log: the coefficients, their numbers and the time-step ratio."""
@@ -787,7 +788,7 @@ class ThermoViscousMetricBracket(BracketBase):
         tied = self.config.bulk_tied
         values = {name: self._coefficient(name, coeff) for name in THERMOVISCOUS_COEFFS if not (tied and name == 'lam')}
         if self.network is not None:
-            from firedrake import exp, ln
+            from firedrake import exp, ln, tanh
             outputs = self.network_outputs(*self.network_features(xvars, coeff), self.weights)
             for i, name in enumerate(self.config.network.outputs):
                 if name not in DIAGONAL_COEFFS:
@@ -795,7 +796,9 @@ class ThermoViscousMetricBracket(BracketBase):
                 elif self.config.network.mode == 'rates':
                     values[name] = values[name] * ln(1.0 + exp(outputs[i]))
                 else:
-                    values[name] = values[name] * exp(outputs[i])
+                    # between 1/max_factor and max_factor, and exp(N) for small N
+                    limit = math.log(self.config.network.max_factor)
+                    values[name] = values[name] * exp(limit * tanh(outputs[i] / limit))
         if tied:
             values['lam'] = 2.0 * values['nu']
         return values

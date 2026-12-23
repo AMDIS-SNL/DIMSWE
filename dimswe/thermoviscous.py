@@ -63,10 +63,18 @@ class TransportNetworkConfig(PointwiseNetworkConfig):
     Attributes (besides those of PointwiseNetworkConfig):
         outputs: the coefficients the network changes, in parameter order (cfg: absent or empty: every coefficient that is on).
         strain_features: the invariants of the strain rate are features too.
+        max_factor: r > 1; in residual mode the factors stay between 1/r and r, so that a trial step of an optimizer cannot raise a
+            viscosity beyond the stability limit of the explicit time stepping.
     """
 
     outputs: tuple = ()
     strain_features: bool = False
+    max_factor: float = 10.0
+
+    @property
+    def bounded(self):
+        """True when the factors are bounded (``max_factor``)."""
+        return self.mode == 'residual'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -129,7 +137,7 @@ class ThermoviscousConfig:
         return lower, np.full(len(self.coeffs), np.inf)
 
 
-def _number(block, key, default):
+def _number(block, key, default, where=THERMOVISCOUSMETRIC):
     """A finite number of the block (default when absent)."""
     value = block.get(key)
     if value is None:
@@ -139,9 +147,9 @@ def _number(block, key, default):
             raise TypeError
         value = float(value)
     except (TypeError, ValueError):
-        raise ValueError(THERMOVISCOUSMETRIC + '.' + key + ' must be a number, got ' + repr(value)) from None
+        raise ValueError(where + '.' + key + ' must be a number, got ' + repr(value)) from None
     if not math.isfinite(value):
-        raise ValueError(THERMOVISCOUSMETRIC + '.' + key + ' must be finite, got ' + repr(value))
+        raise ValueError(where + '.' + key + ' must be finite, got ' + repr(value))
     return value
 
 
@@ -195,7 +203,10 @@ def _resolve_network(network, values, bulk_tied):
         raise ValueError(where + '.strain_features must be true or false, got ' + repr(network.strain_features))
     if network.strain_features and values['nu'] == 0 and values['lam'] == 0:
         raise ValueError(where + '.strain_features need viscosity (nu or lam), without which the bracket does not read the velocity')
-    return dataclasses.replace(network, outputs=outputs)
+    max_factor = _number({'max_factor': network.max_factor}, 'max_factor', None, where)
+    if not max_factor > 1:
+        raise ValueError(where + '.max_factor must be > 1, got ' + repr(max_factor))
+    return dataclasses.replace(network, outputs=outputs, max_factor=max_factor)
 
 
 def parse_thermoviscous_config(parameters, flow):
@@ -481,8 +492,18 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
     return DiffusiveTimeStep(stage[0], stage[1], dt / stage[1] * rate, EXPLICIT_TABLEAUX[stage[0]].real_limit)
 
 
-def warn_if_unstable(step):
-    """Warn when a DiffusiveTimeStep (or None) exceeds its limit, naming the substeps needed."""
+def warn_if_unstable(step, max_factor=None):
+    """Warn when a DiffusiveTimeStep (or None) exceeds its limit, naming the substeps needed.
+
+    Args:
+        step: the DiffusiveTimeStep of the scalar coefficients.
+        max_factor: the largest factor a network may multiply them by (None: no network, or an unbounded one).
+    """
     if step is not None and step.ratio > 1:
         warnings.warn(THERMOVISCOUSMETRIC + ': the time step is too large for the diffusive terms: ' + str(step)
                       + '; use at least ' + str(step.needed_substeps) + ' substeps', stacklevel=2)
+    elif step is not None and max_factor is not None and step.ratio * max_factor > 1:
+        warnings.warn(THERMOVISCOUSMETRIC + ': the time step is stable for the coefficients of the cfg, but not for all that the '
+                      'network can make of them: ' + str(step) + '; use networks.transport.max_factor <= '
+                      + format(math.floor(10.0 / step.ratio) / 10.0, '.3g') + ' or at least '
+                      + str(math.ceil(step.substeps * step.ratio * max_factor)) + ' substeps', stacklevel=2)

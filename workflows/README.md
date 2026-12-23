@@ -755,6 +755,14 @@ bash workflows/run_pipeline.sh 4 workflows/examples/truth_coeff_sweep.cfg workfl
 bash workflows/run_pipeline.sh 4 workflows/examples/truth_coeff_sweep.cfg workflows/examples/optimize_nn_mobility.cfg
 ```
 
+*Viscosity, conduction, diffusion and cross effects.* Three examples for `thermoviscousmetric`, each with truth runs of the same model. `examples/optimize_thermoviscous.cfg` recovers `nu`, `kappa` and `D_v` on LP. `examples/optimize_thermoviscous_cross.cfg` recovers two cross effects from a start at 0, `s_v_theta` (vapour carried by the heat flux) and `a_cv` (condensation driven by convergence). `examples/optimize_nn_transport.cfg` trains a network for the viscosity and conductivity of the H1 model as functions of the state (Firedrake main). Energy, water and the second law hold at every iterate. Couplings can be too weak to be seen in a trajectory; `spikes/thermoviscous_metric/identifiability.py` measures which coefficients the data determine.
+
+```bash
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous.cfg workflows/examples/optimize_thermoviscous.cfg
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_cross.cfg workflows/examples/optimize_thermoviscous_cross.cfg
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_h1.cfg workflows/examples/optimize_nn_transport.cfg
+```
+
 **Offline pretraining.** `pretrain_nn.py` fits a fully learned component to the analytic model it replaces, pointwise at the quadrature points of truth states. This gives a warm start before the PDE-constrained optimization:
 
 - an `mlp` or `icnn` energy against `hS/2` (or `hS/2 + S b`) and its `h`, `S` derivatives (never the kinetic energy);

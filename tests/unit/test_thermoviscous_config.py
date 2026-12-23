@@ -135,7 +135,8 @@ def test_listed_outputs_may_switch_couplings_on_and_untie_the_bulk_viscosity():
     ({'nu': 1e-4, 'networks': network(outputs=['viscosity'])}, 'may contain'), ({'nu': 1e-4, 'networks': network(mode='direct')}, 'residual or rates'),
     ({'nu': 1e-4, 'networks': network(width=8)}, 'unknown'), ({'nu': 1e-4, 'networks': network(strain_features='yes')}, 'true or false'),
     ({'kappa': 1e-4, 'networks': network(strain_features=True)}, 'need viscosity'),
-    ({'nu': 1e-4, 'networks': {'transport': True}}, 'must be a mapping'),
+    ({'nu': 1e-4, 'networks': {'transport': True}}, 'must be a mapping'), ({'nu': 1e-4, 'networks': network(max_factor=1)}, 'must be > 1'),
+    ({'nu': 1e-4, 'networks': network(max_factor='x')}, 'networks.transport.max_factor must be a number'),
 ])
 def test_bad_network_entries_are_rejected(block, message):
     with pytest.raises(ValueError, match=message):
@@ -242,6 +243,15 @@ def test_the_report_gives_the_full_matrices():
     # J_v = s J_θ − h D_v ∇q_v: the first entry of the vapour row is the slope times kappa
     assert 'v: 0.0005, ' in lines[0] and 'theta: 0.001, ' in lines[0]
     assert coupling_report(parse(nu=1e-3, kappa=1e-3), entropy) == []
+
+
+def test_a_network_that_could_exceed_the_time_step_warns():
+    step = diffusive_time_step(stepping(substeps=1), parse(nu=1e-3), 'lp', 2, 0.1, 0.02)
+    assert 0.2 < step.ratio < 0.3
+    warn_if_unstable(step)
+    warn_if_unstable(step, 3.0)
+    with pytest.warns(UserWarning, match='max_factor <= 3.8 or at least 3 substeps'):
+        warn_if_unstable(step, 10.0)
 
 
 @pytest.mark.parametrize('parameters, order, dt', [(stepping('Implicit'), 2, 0.1), (stepping(), 5, 0.1), (stepping(), 2, None),

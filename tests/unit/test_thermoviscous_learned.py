@@ -17,7 +17,7 @@ pytest.importorskip('firedrake')
 from firedrake import FunctionSpace, TestFunction, assemble, exp  # noqa: E402
 
 from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
-from dimswe.thermoviscous import THERMOVISCOUSMETRIC  # noqa: E402
+from dimswe.thermoviscous import THERMOVISCOUSMETRIC, THERMOVISCOUS_COEFFS  # noqa: E402
 from tests.gradient_helpers import (assert_taylor_convergence, build_model, flat, reduced_taylor_test,  # noqa: E402
                                     setup_problem)
 from tests.moist_helpers import direction  # noqa: E402
@@ -70,7 +70,7 @@ def test_residual_mode_starts_at_the_scalar_coefficients(bracket, form, moist):
     block = EVERYTHING if moist else {'nu': 2e-3, 'kappa': 1.5e-3}
     scalar = build_model(parameters=parameters_for(bracket, form, moist, **block))
     learned = build_model(parameters=parameters_for(bracket, form, moist, networks=transport(), **block), mesh=scalar.model.mesh)
-    assert metric_term(learned.model).config.network.outputs == tuple(name for name in metric_term(scalar.model).config.values if name in block)
+    assert metric_term(learned.model).config.network.outputs == tuple(name for name in THERMOVISCOUS_COEFFS if name in block)
     expected, actual = (assembled(setup, form)[0] for setup in (scalar, learned))
     assert np.abs(expected).max() > 0
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-11 * np.abs(expected).max())
@@ -119,6 +119,20 @@ def test_parameters_and_weights_file(tmp_path):
     nu, lam = (assemble(coefficients[name] * TestFunction(space) * metric_term(loaded.model).measures.dx).dat.data_ro for name in ('nu', 'lam'))
     np.testing.assert_allclose(lam, 2 * nu, rtol=1e-13)
     assert np.ptp(nu) > 1e-3 * np.abs(nu).max() and np.min(nu) > 0
+
+
+def test_the_factor_is_bounded():
+    """However large the weights, the viscosity stays between 1/max_factor and max_factor times its scalar value."""
+    setup = build_model(parameters=parameters_for('lp', nu=2e-3, networks=transport(max_factor=3.0)))
+    metric = metric_term(setup.model)
+    space, results = FunctionSpace(setup.model.mesh, 'DG', 0), []
+    for seed in range(4):
+        randomize(metric, seed=seed, scale=100.0)
+        _, _, _, full_split = assembled(setup)
+        averages = [assemble(value * TestFunction(space) * metric.measures.dx).dat.data_ro for value in (metric.coefficients(full_split, {})['nu'], full_split['h'] ** 0)]
+        results.append(averages[0] / averages[1])
+    assert 2e-3 / 3 * (1 - 1e-9) <= np.min(results) and np.max(results) <= 6e-3 * (1 + 1e-9)
+    assert np.max(results) > 5e-3 or np.min(results) < 1e-3
 
 
 @pytest.mark.slow
