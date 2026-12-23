@@ -38,6 +38,9 @@ coefficient is 0 (the first four: halved); the errors are those that independent
 - `a_cv` has the smallest effect, but one unlike the others (correlations below 0.3).
 - The example learns `s_v_theta`, the strongest coupling, and `a_cv`, the most independent one. From a start at 0 it recovers both to 2e-7
   in 14 iterations; `optimize_thermoviscous.cfg` recovers `nu`, `kappa` and `D_v` to 1e-8 in at most 23.
+- `optimize_nn_transport.cfg` (H1, starts at half the truth's viscosity and conductivity) lowers the loss from 4.1e-2 to 6.7e-7, most of which is
+  the weight decay. Without a bound on the factors its second line search left the stable range of the explicit step and ended in NaN;
+  hence `max_factor`.
 
 ## Undershoots at a sharp cloud edge (phase 2, 2026-12-22)
 
