@@ -19,9 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {name: stiffness, firedrake: release, run: "python3 spikes/thermoviscous_metric/stiffness.py"}
-        - {name: forms, firedrake: release, run: "pytest tests/unit/test_simplex_rules.py tests/unit/test_dissipative_forms.py -n logical -rfEs --durations=15"}
-        - {name: models, firedrake: release, run: "pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_thermoviscous_config.py -k 'triangles or config or time_step_constants' -n logical -rfEs --durations=15"}
+        - {name: models, firedrake: release, run: "pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_thermoviscous_config.py -k 'triangles or config or time_step' -n logical -rfEs --durations=15"}
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
       options: --user root

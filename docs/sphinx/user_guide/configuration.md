@@ -603,7 +603,21 @@ per unit of convergence. Cross effects raise the largest eigenvalue: the time-st
 full matrix, and with `a_*` the sum of the viscous and diffusive parts. A coupling whose viscosity or diffusivity is 0 does nothing; this
 gives a warning, and an error when the coupling is optimized.
 
-The key `networks` is read and checked, but the models do not implement it yet and raise an error. The statistic `entropy_production` is the total over all metric
+**Learned coefficients.** `networks.transport` makes coefficients functions of the state, from one network with an output per coefficient
+(see {ref}`metri-learned-transport`). It multiplies viscosities and diffusivities by a positive factor and adds to slopes and couplings,
+so energy, water and the second law hold for any weights. The weights are trained with the coefficients ({doc}`workflows`: the
+learned block is `thermoviscousmetric`). Needs family `Q`.  Needs Firedrake main with JAX
+({doc}`../install_firedrake_main`).
+
+| `networks.transport` key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `outputs` | list | every coefficient that is on | The coefficients to learn, any of those above. Viscosities and diffusivities need a positive value in the block, slopes and couplings may start at 0. Without `lam` in the list the bulk viscosity follows $\nu$ as before. |
+| `mode` | string | `residual` | `residual`: the factor is $\exp(\mathrm{NN}_\theta)$, limited by `max_factor`, and the last layer starts at zero, so the bracket starts at the scalar coefficients. `rates`: the factor is $\mathrm{softplus}(\mathrm{NN}_\theta)$. |
+| `max_factor` | float | `10` | $r > 1$: in residual mode the factors stay between $1/r$ and $r$. An optimizer's trial steps can otherwise raise a viscosity beyond the stability limit of the explicit step, and the run breaks off. The model warns when the time step is not stable for $r$ times the scalar values, and names an $r$ that is. |
+| `strain_features` | bool | `false` | The invariants $\ln(1 + \lvert D\rvert^2)$ and $\ln(1 + (\nabla\cdot u)^2)$ of the strain rate are inputs too (needs viscosity). |
+| `hidden`, `activation`, `seed`, `weights_file` | | | As for `threewaymetric.networks.mobility`. |
+
+The statistic `entropy_production` is the total over all metric
 brackets; with more than one process, `entropy_production_shear`, `_bulk`, `_heat`, `_water` and `_phase_change` record
 the parts, each $\ge 0$. With viscosity in buoyancy form `dSdS_min` is the smallest value of the projected $\eta_\theta$: if it becomes negative, the
 buoyancy is so badly under-resolved that the viscous stress has the wrong sign there.
