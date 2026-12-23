@@ -5,10 +5,11 @@ members of the model's spaces, which is all the discrete structure depends on.
 """
 import numpy as np
 from firedrake import (FacetNormal, Function, FunctionSpace, MixedFunctionSpace, PeriodicRectangleMesh, SpatialCoordinate,
-                       VectorFunctionSpace, as_vector, exp, pi, sin, split)
+                       TestFunction, TrialFunction, VectorFunctionSpace, as_vector, assemble, dx, exp, inner, pi, sin, split)
 
-from dimswe.dissipative_forms import FunctionalDerivatives, ThermoviscousForces, bracket_measures
+from dimswe.dissipative_forms import FunctionalDerivatives, ThermoviscousForces, bracket_measures, dissipative_form
 from dimswe.onsager import BULK_REACTIONS, CHANNELS, SLOPE_NAMES
+from dimswe.ufl_helpers import ufl_attribute
 
 #: latent energy of the setups (model units; larger than the models' 0.01, so its terms are visible)
 LATENT = 0.07
@@ -16,9 +17,9 @@ LATENT = 0.07
 VARIABLES = ('velocity', 'thermal', 'v', 'c', 'r')
 
 
-def distorted_mesh(n, distortion=0.03):
-    """A doubly periodic n × n mesh of the unit square with non-affine quadrilaterals (periodic displacement)."""
-    mesh = PeriodicRectangleMesh(n, n, 1.0, 1.0, quadrilateral=True)
+def distorted_mesh(n, distortion=0.03, triangles=False):
+    """A doubly periodic n × n mesh of the unit square with a periodic displacement: non-affine quadrilaterals, or triangles."""
+    mesh = PeriodicRectangleMesh(n, n, 1.0, 1.0, quadrilateral=not triangles)
     if distortion:
         x, y = SpatialCoordinate(mesh)
         shift = distortion * as_vector([sin(2 * pi * (x + y)), sin(2 * pi * (x - 2 * y) + 1.0)])
@@ -27,12 +28,17 @@ def distorted_mesh(n, distortion=0.03):
 
 
 def model_spaces(mesh, kind, order):
-    """The mixed space (velocity, S, Q_v, Q_c, Q_r) and the depth space of a formulation (family Q)."""
+    """The mixed space (velocity, S, Q_v, Q_c, Q_r) and the depth space of a formulation.
+
+    Family Q on quadrilaterals and P- on triangles; kind 'cf-bdm' is CF with the velocity of family P+.
+    """
+    quadrilaterals = ufl_attribute(mesh.ufl_cell(), 'cellname') == 'quadrilateral'
     discontinuous = FunctionSpace(mesh, 'DG', order - 1)
     if kind == 'lp':
         return MixedFunctionSpace([VectorFunctionSpace(mesh, 'DG', order - 1)] + [discontinuous] * 4), discontinuous
-    if kind == 'cf':
-        return MixedFunctionSpace([FunctionSpace(mesh, 'RTCF', order)] + [discontinuous] * 4), discontinuous
+    if kind in ('cf', 'cf-bdm'):
+        element = 'BDM' if kind == 'cf-bdm' else 'RTCF' if quadrilaterals else 'RT'
+        return MixedFunctionSpace([FunctionSpace(mesh, element, order)] + [discontinuous] * 4), discontinuous
     continuous, water = FunctionSpace(mesh, 'CG', order), FunctionSpace(mesh, 'DG', 1)
     return MixedFunctionSpace([VectorFunctionSpace(mesh, 'CG', order), continuous] + [water] * 3), continuous
 
@@ -52,7 +58,7 @@ class BracketSetup:
         channels: the Channel list.
 
     Args:
-        kind: 'lp', 'cf' or 'h1'.
+        kind: 'lp', 'cf', 'cf-bdm' or 'h1'.
         order: spatial order.
         n: cells per direction.
         entropy_form: the energy derivative of vapour is a random field μ_v instead of the constant −L.
@@ -127,6 +133,44 @@ class BracketSetup:
             else:
                 part.assign(1.0)
         return function
+
+
+def matrix(form):
+    """Dense matrix of a bilinear form."""
+    return np.array(assemble(form, mat_type='aij').petscmat.convert('dense').getDenseArray())
+
+
+def stiffness_constants(kind, order, mesh, cell_size, lumped=False):
+    """The largest eigenvalues, times ``cell_size²``, of the shear, bulk, heat and water channels with unit coefficients.
+
+    These are the constants of dimswe.thermoviscous.STIFFNESS_CONSTANTS when the mesh is uniform with that cell size.
+
+    Args:
+        kind, order: as for BracketSetup.
+        mesh: a small doubly periodic mesh.
+        cell_size: the spacing that goes with it.
+        lumped: use the bracket's own rule for the mass matrix (``lump_mass`` on H1).
+    """
+    from scipy.linalg import eigh
+    space, _ = model_spaces(mesh, kind, order)
+    space = MixedFunctionSpace([space.sub(i).collapse() for i in range(3)])  # the velocity, S and one species
+    continuous = frozenset(('velocity', 'thermal')) if kind == 'h1' else frozenset()
+    one = 1.0 + 0.0 * SpatialCoordinate(mesh)[0]
+    # at rest R = 0 for these variations, so the energy derivatives do not enter
+    forces = ThermoviscousForces(FunctionalDerivatives(thermal=one), FacetNormal(mesh))
+    measures = bracket_measures(mesh, order)
+
+    def slot(function):
+        """Velocity, the thermal derivative (without its heating of the strain: the energy has no velocity) and a species."""
+        parts = split(function)
+        return FunctionalDerivatives(parts[0], parts[1], {'v': parts[2]}, continuous)
+
+    test, trial = TestFunction(space), TrialFunction(space)
+    mass = matrix(inner(test, trial) * (measures.dx if lumped else dx))
+    processes = (forces.viscous_channels(shear=2.0 * one), forces.viscous_channels(bulk=one), forces.transport_channels({'theta': one}),
+                 forces.transport_channels({'v': one}))
+    operators = [matrix(dissipative_form(process, slot(test), slot(trial), measures)) for process in processes]
+    return [float(eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] * cell_size ** 2) for operator in operators]
 
 
 def flat(function):

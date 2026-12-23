@@ -8,8 +8,8 @@ from dimswe.nondimensional import FlowNumbers, read_transport_numbers, transport
 from dimswe.onsager import transport_matrix
 from dimswe.thermodynamics import DimsweEntropy, IdealGasEntropy
 from dimswe.thermoviscous import (STIFFNESS_CONSTANTS, THERMOVISCOUS_COEFFS, bulk_stiffness, check_thermoviscous_setup, coupling_report,
-                                  diffusive_time_step, lie_split_stage, parse_thermoviscous_config, transport_stiffness,
-                                  warn_if_unstable)
+                                  diffusive_time_step, lie_split_stage, parse_thermoviscous_config, rule_degree,
+                                  transport_stiffness, warn_if_unstable)
 
 FLOW = FlowNumbers(Bu=13.8, Ro=0.84, Fr=0.226, flow_length=0.075)
 REST = FlowNumbers(Bu=31.1, Ro=None, Fr=None, flow_length=0.05)
@@ -150,7 +150,9 @@ SETUP = dict(moist=True, dim=2, rotation=True, formulation='lp', order=2)
     ({'kappa': 1e-4, 'o_v_theta': 0.1}, {'dim': 1}, 'two-dimensional'),
     ({'kappa': 1e-4, 'o_v_theta': 0.1}, {'rotation': False}, 'Coriolis'),
     ({'nu': 1e-4}, {'order': 1}, 'order >= 2'), ({'nu': 1e-4}, {'order': 1, 'formulation': 'cf'}, 'order >= 2'),
-    ({'nu': 1e-4}, {'family': 'P-'}, 'family Q'),
+    ({'nu': 1e-4}, {'family': 'S'}, 'families Q, P- and P[+]'),
+    ({'nu': 1e-4}, {'family': 'P-', 'order': 1}, 'order >= 2'), ({'nu': 1e-4}, {'family': 'P+', 'order': 2}, 'order >= 3'),
+    ({'nu': 1e-4, 'networks': network()}, {'family': 'P-'}, 'family Q'),
 ])
 def test_setup_errors(block, change, message):
     config = parse(**block)
@@ -162,6 +164,9 @@ def test_admissible_setups_pass():
     everything = parse(nu=1e-4, kappa=1e-4, D_v=1e-4, D_c=1e-5, s_v_theta=0.1, s_r_v=-3.0, o_c_theta=1.0, a_cv=-10.0, a_cr=1.0)
     check_thermoviscous_setup(everything, **SETUP)
     check_thermoviscous_setup(parse(nu=1e-4, kappa=1e-4), moist=False, dim=1, rotation=False, formulation='h1', order=1)
+    check_thermoviscous_setup(everything, **{**SETUP, 'family': 'P-'})
+    check_thermoviscous_setup(everything, **{**SETUP, 'family': 'P+', 'order': 3})
+    assert [rule_degree(*case) for case in (('cf', 3, 'Q'), ('cf', 3, 'P-'), ('cf', 3, 'P+'), ('h1', 3, 'P+'))] == [3, 3, 2, 3]
 
 
 # --------------------------------------------------------------------------------- the time-step rule

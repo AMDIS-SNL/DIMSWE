@@ -290,11 +290,24 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
     if odd and not rotation:
         raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(odd) + ' need rotation (finite Bu): odd transport is proportional to the '
                          'Coriolis parameter')
-    if family != 'Q':
-        raise ValueError(THERMOVISCOUSMETRIC + ' supports family Q (intervals and quadrilaterals), not ' + str(family))
-    if formulation in ('cf', 'lp') and order < 2:
-        raise ValueError(THERMOVISCOUSMETRIC + ' needs order >= 2 on CF and LP: at order 1 the densities are constant in each '
-                         'cell, so their gradients vanish and the diffusivity would be set by the penalty')
+    if family not in ('Q', 'P-', 'P+'):
+        raise ValueError(THERMOVISCOUSMETRIC + ' supports the families Q, P- and P+, not ' + str(family))
+    if formulation in ('cf', 'lp') and rule_degree(formulation, order, family) < 2:
+        raise ValueError(THERMOVISCOUSMETRIC + ' needs order >= ' + ('3' if family == 'P+' else '2') + ' on CF and LP with family ' + family
+                         + ': below that the densities are constant in each cell, so their gradients vanish and the diffusivity '
+                         'would be set by the penalty')
+    if config.network is not None and family != 'Q' and dim > 1:
+        raise ValueError(THERMOVISCOUSMETRIC + '.networks needs family Q: the network is evaluated at the nodes of a space that '
+                         'exists on quadrilaterals only')
+
+
+def rule_degree(formulation, order, family):
+    """The polynomial degree the bracket's quadrature is made for.
+
+    It is the order, except for the full polynomials ``P+`` on CF and LP, whose velocities have degree ``order − 1`` and densities
+    ``order − 2``: those of family ``P-`` (or, on CF, BDM instead of RT) at one order less.
+    """
+    return order - 1 if family == 'P+' and formulation in ('cf', 'lp') else order
 
 
 # --------------------------------------------------------------------------------- explicit time stepping
