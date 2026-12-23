@@ -41,6 +41,7 @@ act on, and the models and dynamics assembled from them.
    dimswe.dissipation
    dimswe.onsager
    dimswe.dissipative_forms
+   dimswe.simplex_rules
    dimswe.thermoviscous
    dimswe.advection
    dimswe.advection_config

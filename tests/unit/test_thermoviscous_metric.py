@@ -28,6 +28,7 @@ from firedrake import (FacetNormal, Function, FunctionSpace, Identity, MixedFunc
 from dimswe.dissipative_forms import (FunctionalDerivatives, ThermoviscousForces, bracket_measures,  # noqa: E402
                                       dissipative_form)
 from dimswe.logger import EmptyLogger  # noqa: E402
+from dimswe.metric_brackets import smallest_cell_size  # noqa: E402
 from dimswe.models import get_model, metric_bracket_names  # noqa: E402
 from dimswe.parameters import get_parameters  # noqa: E402
 from dimswe.thermoviscous import STIFFNESS_CONSTANTS, THERMOVISCOUSMETRIC  # noqa: E402
@@ -660,6 +661,30 @@ def test_time_step_constants_are_the_largest_eigenvalues(formulation, order):
     for largest, expected in zip(constants, STIFFNESS_CONSTANTS[formulation, order]):
         assert largest == pytest.approx(expected, rel=5e-3)
         assert largest <= expected * (1 + 1e-9)
+
+
+@pytest.mark.parametrize('kind, order', [('lp', 2), ('cf', 2), ('cf-bdm', 2), ('h1', 2), pytest.param('cf-bdm', 3, marks=pytest.mark.slow)])
+@pytest.mark.parametrize('diagonal', ['left', 'crossed'])
+def test_time_step_constants_on_triangles(kind, order, diagonal):
+    """The constants bound the eigenvalues on squares cut along one or both diagonals, with the model's cell size, within 45 %."""
+    n = 4
+    mesh = PeriodicRectangleMesh(n, n, 1.0, 1.0, diagonal=diagonal)
+    size = smallest_cell_size(mesh)
+    assert size == pytest.approx(1.0 / n if diagonal == 'left' else 1.0 / (n * 2 ** 0.5))
+    key = kind if kind == 'cf-bdm' else kind + '-triangle'
+    for largest, bound in zip(stiffness_constants(kind, order, mesh, size), STIFFNESS_CONSTANTS[key, order]):
+        assert bound / 1.45 < largest <= bound * 1.001
+
+
+@pytest.mark.parametrize('bracket, family, key', [('lp', 'P-', 'lp-triangle'), ('lp', 'P+', 'lp-triangle'), ('cf', 'P-', 'cf-triangle'),
+                                                  ('cf', 'P+', 'cf-bdm'), ('h1', 'P-', 'h1-triangle')])
+def test_models_on_triangles_check_their_time_step(bracket, family, key):
+    """The rule uses the constants of the family, at the degree of the densities' spaces, and the size of the triangles."""
+    parameters = parameters_for(bracket, family=family, nu=1e-3, lam=0.0)
+    metric = metric_term(get_model(parameters, EmptyLogger(), has_dynamics_statistics=False))
+    assert (metric.stiffness_key, metric.degree) == (key, 2) and metric.cell_size == pytest.approx(1 / 6)
+    expected = parameters['timestepping']['dt'] * STIFFNESS_CONSTANTS[key, 2][0] * 1e-3 * 36
+    assert metric.time_step.product == pytest.approx(expected)
 
 
 # --------------------------------------------------------------------------------------------- derivatives
