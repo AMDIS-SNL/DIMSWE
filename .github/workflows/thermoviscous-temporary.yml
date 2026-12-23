@@ -19,7 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {name: models, firedrake: release, run: "pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_thermoviscous_config.py -k statistics -n logical -rfEs --durations=15"}
+        - {name: identifiability, firedrake: release, run: "python3 -W ignore spikes/thermoviscous_metric/identifiability.py"}
+        - {name: statistics, firedrake: release, run: "pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_threewaymetric_h1.py tests/unit/test_output_units.py -k 'statistic or units' -n logical -rfEs --durations=15"}
+        - {name: cfgs, firedrake: release, run: "pytest tests/integration/test_thermoviscous_examples.py -k root -n logical -rfEs --durations=15"}
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
       options: --user root
