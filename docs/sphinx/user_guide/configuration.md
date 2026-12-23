@@ -514,7 +514,7 @@ projected derivatives as the dynamics, next to `total_entropy`. Unknown keys are
 | `q_p` | float | `0.05` | Autoconversion threshold ($q_0$). |
 | `switch` | string | `rational` | Condensate factor of the mobility switch: `rational` ($q_x/(q_x + s)$) or `tanh` ($\tanh(q_x/s)$). Both vanish without condensate, so evaporation stops with the cloud. |
 | `switch_scale` | float | `5e-5` | $q_\varepsilon$ ($q_0$): width of the condensing weight and floor of the condensate scale $s$. |
-| `switch_relative` | float | `1` | $\kappa \ge 0$: condensate scale $s = \kappa (q_\mathrm{sat} - q_v)_+ + q_\varepsilon$. A cloud thinner than $\kappa\Delta$ evaporates with e-folding time $\kappa/k_{cv}$; this bounds the stiffness. $\kappa = 0$ is a fixed scale, whose stiffness $k\Delta/q_\varepsilon$ needs very small steps. |
+| `switch_relative` | float | `1` | $\kappa \ge 0$: condensate scale $s = \kappa (q_\mathrm{sat} - q_v)_+ + q_\varepsilon$, with $q_\mathrm{sat} - q_v$ from the discrete affinity. A cloud thinner than $\kappa\Delta$ evaporates with e-folding time $\kappa/k_{cv}$; this bounds the stiffness. $\kappa = 0$ is a fixed scale, whose stiffness $k\Delta/q_\varepsilon$ needs very small steps. |
 | `quadrature_degree` | int | $2r+2$ | Degree of the single quadrature rule of all terms (ignored with `lump_mass: true`). |
 | `treat_as_coeffs` | bool | `false` | `k_cv`, `k_rv`, `k_r` and `q_p` (or the subset `coeffs`) are model coefficients, with bounds $[0, \infty)$ and optimizer scales 100, 16, 0.15 and 0.05. |
 | `coeffs` | list | all | The optimizable subset. |
