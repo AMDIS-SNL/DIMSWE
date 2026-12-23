@@ -128,7 +128,7 @@ def test_ufl_derivatives_taylor(values):
 
 def test_config_defaults_and_resolution():
     """Defaults: on ('auto'), bernstein, width 1e-6, exponent from M, initial state limited; explicit
-    lists and the dimensional path."""
+    lists."""
     config = LimiterConfig.from_parameters({})
     assert DEFAULT_DENSITIES == 'auto'
     assert config.densities == 'auto' and config.bound == 'bernstein' and config.kind == 'smooth'
@@ -137,7 +137,6 @@ def test_config_defaults_and_resolution():
     assert config.exponent_for_size(4) == 15 and config.width_for('h') == DEFAULT_WIDTH
     auto = LimiterConfig.from_parameters({'positivity_limiter': {'densities': 'auto'}})
     assert auto.resolve_densities(['h', 'S', 'Qc']) == ['h', 'S', 'Qc']
-    assert auto.resolve_densities(['h', 'S'], dimensional=True) == []
 
     config = LimiterConfig.from_parameters({'positivity_limiter': {'densities': ['Qc', 'h'], 'width': {'Qc': 1e-7},
                                                                    'exponent': 20}})
@@ -145,8 +144,6 @@ def test_config_defaults_and_resolution():
     assert config.width_for('Qc') == 1e-7 and config.width_for('h') == DEFAULT_WIDTH
     assert config.exponent_for_size(4) == 20
     assert LimiterConfig.from_parameters({'positivity_limiter': {'densities': []}}).resolve_densities(['h']) == []
-    with pytest.raises(ValueError, match='nondimensional'):
-        config.resolve_densities(['h', 'Qc'], dimensional=True)
     with pytest.raises(ValueError, match='cannot be limited'):
         config.resolve_densities(['h', 'S'])
 

@@ -1,11 +1,7 @@
-"""Helpers that compare a dimensional shallow-water run with its nondimensional counterpart.
+"""Helpers for short runs of the shallow-water models that compare values of the state and of initial conditions.
 
-Used while both forms exist (plans/nondimensional-tswe-plan.md, section 6): a dimensional cfg is
-converted with workflows/nondimensionalize_cfg.py, both are run, and the fields of the dimensional
-run divided by their units must equal those of the nondimensional one to round-off.
+Used by the reference results (tests/shallow_water_references.py) and by the tests of the initial conditions.
 """
-import math
-
 import numpy as np
 
 from dimswe.initial_conditions import get_advdens_initcond
@@ -14,7 +10,7 @@ from tests.gradient_helpers import build_model
 
 
 def fill_moist_state(model, sub):
-    """Overwrite all but the momentum by a moist state defined relative to the case's g, H0 and q0.
+    """Overwrite all but the momentum by a moist state (g = H0 = q0 = 1; written out where the unit matters).
 
     Vapour within 5 % of saturation on both sides, cloud around the default autoconversion threshold
     (0.05 q0) and some rain, so every branch of the phase change is active.
@@ -123,32 +119,3 @@ def initial_fields(parameters, t=0.0):
             field.assign(float(value))  # a constant without a mesh cannot be interpolated
         samples[name] = field.dat.data_ro.copy()
     return samples
-
-
-def relative_differences(dimensional, nondimensional, units, floor=0.0):
-    """Per variable, max |dimensional / unit - nondimensional| / max |nondimensional| (inf if not finite).
-
-    Args:
-        dimensional, nondimensional: ``sample_state`` (or ``initial_fields``) of the two runs at the same step.
-        units: Units of the dimensional run.
-        floor: smallest scale to divide by, in model units. Fields that are zero up to round-off, such as the velocity of
-            a lake at rest, need one: every unit is the size of a typical value, so 1 is natural.
-
-    Returns:
-        dict of floats, by variable (with ``'mesh'`` and, for runs, ``'energy'``).
-    """
-    assert set(dimensional) == set(nondimensional)
-    dim = dimensional['mesh'].shape[1] if dimensional['mesh'].ndim == 2 else 1
-    unit_of = {'mesh': units.length, 'energy': units.depth * units.velocity ** 2 * units.length ** dim,
-               'coriolis': units.coriolis, 'bottom_topography': units.depth}
-
-    def difference(a, b):
-        """Relative maximum difference; a run that blew up differs."""
-        if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
-            return math.inf
-        scale = max(float(np.max(np.abs(b))), floor)
-        error = float(np.max(np.abs(a - b)))
-        return error / scale if scale > 0 else error
-
-    return {name: difference(values / (unit_of[name] if name in unit_of else units.state(name)), nondimensional[name])
-            for name, values in dimensional.items()}

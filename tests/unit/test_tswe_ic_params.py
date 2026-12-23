@@ -9,7 +9,7 @@ model, as ``test_optimize_gradients.py`` does for ``ox``/``oy``:
 - the same for ``Ro`` and ζ together on ``vortexovertopography``, a new case whose UFL expressions are
   differentiated through ``ParametricInitialCondition``;
 - the parametric map's initial state equals ``Model.initialize`` for the new case;
-- ``ParametricInitialCondition.default_bounds``: ζ in [0, 1], ``q0`` in [0, inf), others unbounded (§4a);
+- ``ParametricInitialCondition.default_bounds``: ζ in [0, 1], others unbounded (§4a);
 - a bounded optimization of ζ whose upper bound lies below the truth ends on the bound with the
   gradient pointing out of the box (a KKT check of the bounded ic-params target);
 - in entropy form (``model.thermo_variable: entropy``, prognostic ``Eta``) on CF and LP, with the case supplying
@@ -95,13 +95,13 @@ def test_parametric_map_matches_model_initialize_for_new_case():
 
 
 def test_default_bounds_of_the_parametric_map():
-    """subsaturation [0, 1] and q0 [0, inf) from the initial condition's PARAMETER_BOUNDS; ox unbounded."""
+    """subsaturation [0, 1] from the initial condition's PARAMETER_BOUNDS; ox unbounded."""
     setup = setup_problem(1, obs_steps=[1], parameters=moist_parameters('doublevortex', ox=0.1, oy=0.1,
-                                                                         subsaturation=0.01, q0=0.002))
-    ic_map = ParametricInitialCondition(setup.model, setup.parameters, ['subsaturation', 'q0', 'ox'])
+                                                                         subsaturation=0.01))
+    ic_map = ParametricInitialCondition(setup.model, setup.parameters, ['subsaturation', 'ox'])
     lb, ub = ic_map.default_bounds()
-    assert list(lb) == [0.0, 0.0, -np.inf]
-    assert list(ub) == [1.0, np.inf, np.inf]
+    assert list(lb) == [0.0, -np.inf]
+    assert list(ub) == [1.0, np.inf]
 
 
 def test_bounded_subsaturation_stops_on_the_bound():

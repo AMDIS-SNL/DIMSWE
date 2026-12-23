@@ -26,7 +26,7 @@ def plot_adv_dens(parameters):
     statistic with ``plot_statistic`` (and positivity statistics with
     ``plot_positivity_statistics``), animates every state and diagnostic variable with
     ``animate_scalar2D``, and, when parameters['plot']['static_plots'] is True, also saves
-    per-step PNG images with ``plot_variable``. A nondimensional run is plotted in model units, or in
+    per-step PNG images with ``plot_variable``. A shallow-water run is plotted in model units, or in
     physical units with a ``physical_scales`` block (dimswe.output_units).
     """
     #load mesh

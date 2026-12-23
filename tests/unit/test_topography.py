@@ -26,7 +26,7 @@ CFGS = {'cf': 'tests/mtswe-cf.cfg', 'lp': 'tests/mtswe-lp.cfg', 'h1': 'tests/mts
 def tc5_parameters(kind):
     """The moist test cfg of a model kind with the TC5 (mountain) initial condition."""
     parameters = get_parameters(CFGS[kind])
-    parameters['initial-conditions']['name'] = 'TC5'
+    parameters['initial-conditions'] = {'name': 'TC5', 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
     return parameters
 
 
@@ -57,7 +57,7 @@ def test_hamiltonian_topography_is_initialized(kind):
     topography = model.dynamics.hamiltonian.bottom_topography
     expected = mountain(model)
     size = l2(expected)
-    assert size > 1.0     # the mountain is 2000 m high
+    assert size > 1e-6     # the mountain is a third of the depth high, but narrow
     assert l2(topography - expected) < 1e-20 * size
     # the diagnostics' copy (written to the output) is the same field
     assert l2(model.diagnostics.bottom_topography - expected) < 1e-20 * size
@@ -79,7 +79,7 @@ def test_energy_and_bernoulli_potential_contain_topography(kind):
     assert assemble(inner(difference, difference) * dx) < 1e-20 * assemble(inner(raw['B_S'], raw['B_S']) * dx)
     # and B_S differs from the old h/2 by the mountain
     old = raw['B_S'] - 0.5 * state['h']
-    assert assemble(inner(old, old) * dx) > 1.0
+    assert assemble(inner(old, old) * dx) > 1e-6
 
 
 @pytest.mark.parametrize('kind', ['cf', 'lp', 'h1'])

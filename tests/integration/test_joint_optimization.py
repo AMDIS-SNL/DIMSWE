@@ -28,7 +28,7 @@ def test_joint_runs_must_share_the_rotation(tmp_path, monkeypatch):
     first = wave_truth(tmp_path / "first")
     larger = wave_truth(tmp_path / "larger", amplitude=2.0e-3)
     faster = wave_truth(tmp_path / "faster", f0=1.0e-4)
-    spec = {"target": "coeffs", "parameters": {"hyperviscosity.c0": {"initial": 0.05}}, "window": {"num_steps": NUM_STEPS},
+    spec = {"target": "coeffs", "parameters": {"hyperviscosity.c0": {"initial": 0.0127}}, "window": {"num_steps": NUM_STEPS},
             "losses": [{"type": "final"}], "optimizer": {"maxiter": 1}}
 
     results = run_optimization(monkeypatch, tmp_path, {

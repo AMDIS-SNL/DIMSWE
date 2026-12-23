@@ -16,11 +16,11 @@ In model units, with ``ℓ* = ℓ/L``, the velocity scale is ``Fr``, the Corioli
 
 This module is pure Python (no Firedrake or UFL), so cfg tools and tests can use it anywhere:
 
-- ``Units``: the unit of every state variable, to relate a dimensional and a nondimensional run;
+- ``Units``: the unit of every state variable, to relate model units and SI units;
 - ``FlowNumbers`` and ``read_flow_numbers``: the flow numbers of an ``initial-conditions`` section;
 - ``read_transport_numbers`` and ``transport_report``: viscosity and diffusivities from ``Re``, ``Pr`` and ``Sc``;
-- ``is_nondimensional``: the transition key ``nondimensional`` (removed in Phase 6 of the plan, when
-  the nondimensional models become the only ones).
+- ``is_shallow_water``: whether a cfg is one of these models, whose units are the ones above;
+- ``check_model_units``: refuses a cfg that is still in SI units.
 """
 import dataclasses
 import math
@@ -52,9 +52,9 @@ def _is_number(value):
 # ------------------------------------------------------------------------------------------ units
 @dataclasses.dataclass(frozen=True)
 class Units:
-    """The gravity-wave units of a dimensional thermal shallow-water setup.
+    """The gravity-wave units of a thermal shallow-water setup, in SI units.
 
-    A dimensional value divided by its unit is the value in model units.
+    A value in SI units divided by its unit is the value in model units.
 
     Attributes:
         length: domain length ``L`` (m).
@@ -267,7 +267,7 @@ REMOVED_KEYS = {
 
 
 def check_removed_keys(section, name='initial condition'):
-    """Raise for a dimensional ``initial-conditions`` key in a nondimensional cfg, naming its replacement.
+    """Raise for an ``initial-conditions`` key that belongs to SI units, naming its replacement.
 
     Args:
         section: the ``initial-conditions`` dict (a value of None counts as absent).
@@ -278,7 +278,8 @@ def check_removed_keys(section, name='initial condition'):
     """
     for key, replacement in REMOVED_KEYS.items():
         if section.get(key) is not None:
-            raise ValueError(name + ': initial-conditions.' + key + ' does not exist in a nondimensional run: ' + replacement)
+            raise ValueError(name + ': initial-conditions.' + key + ' does not exist: the shallow-water models are '
+                             'nondimensional; ' + replacement)
 
 
 def check_positive_depth(flow, minimum_depth, name='initial condition'):
@@ -323,7 +324,7 @@ def setup_report(flow, dt=None):
 
     lines = []
     named = [key + ' = ' + show(getattr(flow, key)) for key in ('Ro', 'Fr', 'Bu') if getattr(flow, key) is not None]
-    lines.append('nondimensional run: ' + ', '.join(named + ['flow length = ' + show(flow.flow_length) + ' L']))
+    lines.append('flow numbers: ' + ', '.join(named + ['flow length = ' + show(flow.flow_length) + ' L']))
     if flow.depth_anomaly is not None:
         lines.append('balanced depth anomaly Ro/Bu = ' + show(flow.depth_anomaly) + ' H0')
     times = [('gravity-wave crossing time', 1.0)]
@@ -426,17 +427,48 @@ def transport_report(flow, coefficients, cell_size=None):
     return lines
 
 
-# --------------------------------------------------------------------------------- transition key
-def is_nondimensional(parameters):
-    """The top-level transition key ``nondimensional`` (default False), checked.
+# ----------------------------------------------------------------------------------------- the models
+#: model.type values of the thermal shallow-water models, which run in these units
+SHALLOW_WATER_MODEL_TYPES = ('advdens-cf-h1', 'metriplectic')
+#: ``thermodynamics.L`` above this cannot be in model units: L_v q0/(g H0) is below 10 for any atmosphere
+_LARGEST_LATENT_ENERGY = 100.0
+
+
+def is_shallow_water(parameters):
+    """True for a cfg of a thermal shallow-water model: its values and outputs are in the units of this module.
+
+    Args:
+        parameters: the full cfg dict.
+    """
+    return (parameters.get('model') or {}).get('type') in SHALLOW_WATER_MODEL_TYPES
+
+
+def check_model_units(parameters):
+    """Refuse a shallow-water cfg that was written for the former dimensional models.
+
+    Most of its values would be accepted as they are, and give a run that means something else. The former key
+    ``nondimensional`` is refused for every model, because nothing reads it.
 
     Args:
         parameters: the full cfg dict.
 
     Raises:
-        ValueError: the value is not a bool.
+        ValueError: the cfg has the key ``nondimensional``, or its time step or latent energy is clearly in SI units.
     """
-    value = parameters.get('nondimensional', False)
-    if not isinstance(value, bool):
-        raise ValueError('nondimensional must be true or false, got ' + repr(value))
-    return value
+    if 'nondimensional' in parameters:
+        raise ValueError('the key nondimensional was removed: the shallow-water models are always nondimensional. '
+                         'Delete it (after nondimensional: false, also convert the cfg with '
+                         'workflows/nondimensionalize_cfg.py)')
+    if not is_shallow_water(parameters):
+        return
+    stepping, thermodynamics = parameters.get('timestepping') or {}, parameters.get('thermodynamics') or {}
+    dt, latent = stepping.get('dt'), thermodynamics.get('L')
+    found = []
+    if stepping.get('dt_type') != 'cfl' and _is_number(dt) and dt >= 1.0:
+        found.append('timestepping.dt = ' + format(dt, 'g') + ' is at least the time a gravity wave takes to cross the domain')
+    if _is_number(latent) and latent > _LARGEST_LATENT_ENERGY:
+        found.append('thermodynamics.L = ' + format(latent, 'g') + ' is not L_v q0/(g H0)')
+    if found:
+        raise ValueError('the cfg seems to be in SI units: ' + ', and '.join(found) + '. The shallow-water models are '
+                         'nondimensional (units Lx, sqrt(g H0), H0, g and q0); convert the cfg with '
+                         'workflows/nondimensionalize_cfg.py')

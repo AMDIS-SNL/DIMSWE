@@ -33,9 +33,9 @@ from tests.mpi_helpers import assert_same_on_every_rank, shared_tmp, write_cfg  
 
 pytestmark = pytest.mark.mpi
 
-# hyperviscosity coefficients away from the truth (c0=0.07, s=3.2 in tests/tswe_small.cfg), as in
+# hyperviscosity coefficients away from the truth (c0=0.0178, s=3.2 in tests/tswe_small.cfg), as in
 # the serial coefficient gradient tests
-PERTURBED_COEFFS = {'hyperviscosity': {'c0': 0.05, 's': 2.8}}
+PERTURBED_COEFFS = {'hyperviscosity': {'c0': 0.0127, 's': 2.8}}
 
 
 @pytest.fixture(autouse=True)
@@ -94,7 +94,7 @@ def test_coefficient_gradient_in_parallel():
     coeffs = perturbed_coeffs(setup, PERTURBED_COEFFS)
     assert coeffs.size == setup.model.get_coeff_size() == setup.model.get_parameter_size()
     assert_same_on_every_rank(coeffs, "the coefficient vector")
-    assert np.allclose(global_coeffs(setup.coeff), [3.2, 0.07]) or np.allclose(global_coeffs(setup.coeff), [0.07, 3.2])
+    assert np.allclose(global_coeffs(setup.coeff), [3.2, 0.0178]) or np.allclose(global_coeffs(setup.coeff), [0.0178, 3.2])
     problem = setup.optimizer.reduced_problem(coeffs, opt_type='coeffs')
     assert_same_on_every_rank(problem.jac(problem.z0), "the coefficient gradient")
     eps_list = list(1e-1 * 0.5 ** np.arange(0, 8))

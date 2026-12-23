@@ -347,7 +347,7 @@ def render_statistic(result: dict[str, Any], cases: dict[str, Path], name: str, 
         return
     axis.set_title(name.replace("_", " "))
     axis.set_xlabel(f"time ({units.time_label})")
-    if units.nondimensional:
+    if units.labelled:
         axis.set_ylabel(units.quantity_label(name, statistic=True))
     axis.margins(x=0.15)
     if plotted >= 2:

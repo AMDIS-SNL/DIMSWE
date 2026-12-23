@@ -1,7 +1,7 @@
-"""Units of the outputs of nondimensional runs (dimswe.output_units), without Firedrake.
+"""Units of the outputs of shallow-water runs (dimswe.output_units), without Firedrake.
 
-That every factor is right for the values a model writes is checked against dimensional runs in
-tests/integration/test_nondimensional_comparison.py.
+The factor of every output of the CF, LP and H1 models was checked against runs in SI units while the models had a
+dimensional form (plans/nondimensional-tswe-plan.md, phase 5).
 """
 import math
 
@@ -16,20 +16,20 @@ SCALES = {'length': 5.0e6, 'depth': 750.0, 'gravity': 9.80616, 'humidity': 0.002
 
 
 def parameters(**changes):
-    """A nondimensional moist cfg with physical_scales (100 steps of 400 s), with top-level changes."""
+    """A moist cfg with physical_scales (1000 steps of 400 s), with top-level changes."""
     dt = 400.0 / Units(**SCALES).time
-    return {'nondimensional': True, 'physical_scales': dict(SCALES), 'model': {'hamiltonian': 'mtswe'},
+    return {'physical_scales': dict(SCALES), 'model': {'type': 'metriplectic', 'hamiltonian': 'mtswe'},
             'mesh': {'type': 'rectangle-periodic'}, 'timestepping': {'dt': dt, 'num_steps': 1000}, **changes}
 
 
 # ------------------------------------------------------------------------------------- the block
 def test_block_is_optional_and_checked():
-    """No block: None. Dimensional runs, unknown, missing, nonnumeric and nonpositive values raise."""
+    """No block: None. Other models, unknown, missing, nonnumeric and nonpositive values raise."""
     assert read_physical_scales(parameters(physical_scales=None)) is None
     assert read_physical_scales(parameters()) == Units(**SCALES)
     without_humidity = {key: SCALES[key] for key in ('length', 'depth', 'gravity')}
-    assert read_physical_scales(parameters(physical_scales=without_humidity, model={'hamiltonian': 'tswe'})).depth == 750.0
-    for changes, message in (({'nondimensional': False}, 'nondimensional runs'),
+    assert read_physical_scales(parameters(physical_scales=without_humidity, model={'type': 'metriplectic', 'hamiltonian': 'tswe'})).depth == 750.0
+    for changes, message in (({'model': {'type': 'advection'}}, 'shallow-water models'),
                              ({'physical_scales': {**SCALES, 'time': 1.0}}, 'unknown'),
                              ({'physical_scales': without_humidity}, 'humidity'),
                              ({'physical_scales': {**SCALES, 'depth': 'deep'}}, 'numbers'),
@@ -92,9 +92,9 @@ def test_plot_units_of_the_three_kinds_of_run():
     assert model.factor('h') == 1.0 and model.quantity_label('h') == 'h' and model.time_label == 'L/c'
     assert model.times(10) == pytest.approx(10 * parameters()['timestepping']['dt'])
 
-    dimensional = PlotUnits.from_parameters({'timestepping': {'dt': 400.0}})
-    assert dimensional.factor('h') == 1.0 and dimensional.time_label == 's' and dimensional.times(2) == 800.0
-    assert dimensional.frame_text(216, 3) == 't=3'
+    other = PlotUnits.from_parameters({'model': {'type': 'advection'}, 'timestepping': {'dt': 0.5}})
+    assert not other.labelled and other.factor('h') == 1.0 and other.times(2) == 1.0
+    assert other.frame_text(216, 3) == 't=3'
 
 
 @pytest.mark.parametrize('steps, label', [(10, 's'), (100, 'h'), (1000, 'days')])
@@ -156,7 +156,7 @@ def contexts(*cfgs):
 
 
 def test_compared_runs_share_their_units():
-    """One time unit for all runs; different scales or forms raise; the comparison cfg can override the blocks."""
+    """One time unit for all runs; different scales or models raise; the comparison cfg can override the blocks."""
     from workflows.compare_runs import resolve_units
     dt = parameters()['timestepping']['dt']
     short = parameters(timestepping={'dt': dt, 'num_steps': 10})
@@ -172,4 +172,4 @@ def test_compared_runs_share_their_units():
     resolve_units({'physical_scales': SCALES}, runs)
     assert all(run['units'].factor('h') == 750.0 for run in runs)
     with pytest.raises(ValueError, match='cannot be compared'):
-        resolve_units({}, contexts(parameters(), {'timestepping': {'dt': 400.0, 'num_steps': 1}}))
+        resolve_units({}, contexts(parameters(), {'model': {'type': 'advection'}, 'timestepping': {'dt': 0.5, 'num_steps': 1}}))

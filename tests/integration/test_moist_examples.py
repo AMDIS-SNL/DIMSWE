@@ -63,18 +63,13 @@ NUM_STEPS = 2
 
 @pytest.fixture(scope="module")
 def physics_truth(tmp_path_factory):
-    """A 2-step H1 truth run with threewayphysics (tests/mtswe-h1.cfg on 4 x 4, plus the physics stage)."""
+    """A 2-step H1 truth run with threewayphysics (mtswe-h1-physics.cfg, the template of the truth sweep, on 4 x 4)."""
     from tests.workflow_runs import make_tswe_truth_run
     from workflows.common import dump_yaml
 
     root = tmp_path_factory.mktemp("moist-examples")
-    parameters = get_parameters('tests/mtswe-h1.cfg')
+    parameters = get_parameters('mtswe-h1-physics.cfg')
     parameters['mesh'].update({'nx': 4, 'ny': 4})
-    parameters['model']['forcing_terms'] = ['hyperviscosity', 'dg1limiter', 'threewayphysics']
-    stepping = parameters['timestepping']
-    stepping['termlist'] = [['model'], ['hyperviscosity'], ['dg1limiter'], ['threewayphysics']]
-    stepping['timestepper_list'] = ['RK4', 'Euler', 'SSPRK43', 'Euler']
-    stepping['subcycle_list'] = [2, 1, 2, 1]
     base = root / 'base.cfg'
     dump_yaml(parameters, base)
     run_dir = root / 'truth'

@@ -16,8 +16,7 @@ contract with (``doublevortex``, ``TC2``, ``TC5``, ``densitywave``), on small Fi
 - **determinism:** the turbulence field depends only on its seed, and the MPI test (``mpiexec -n 2
   pytest -m mpi``) checks that 2-rank projections agree with serial ones;
 - **plane wave:** the analytic fields satisfy the linearized equations to round-off, at any ``t``;
-- **saturation:** ``Qv = (1 - ζ) h qsat`` for every new case; range checks and the warning; ``q0``
-  override; the ``rh`` diagnostic of a model scales exactly with ``1 - ζ``.
+- **saturation:** ``Qv = (1 - ζ) h qsat`` for every new case; range checks and the warning; the ``rh`` diagnostic of a model scales exactly with ``1 - ζ``.
 
 The ``ic-params`` Taylor tests are in ``test_tswe_ic_params.py``.
 """
@@ -35,7 +34,7 @@ from dimswe.initial_conditions import ADVDENS_INITCONDS
 from dimswe.physics import qsat
 from dimswe.tswe_ic_helpers import thermal_pressure_force
 from dimswe.tswe_initial_conditions import (Galewsky, GeostrophicTurbulence, GravityWave, IsolatedVortices,
-                                            ThermalShallowWaterIC, VortexOverTopography)
+                                            VortexOverTopography)
 
 #: keys every 2D TSWE initial condition provides: the CF (v), LP (m) and H1 (v) variable sets of the
 #: dry and moist Hamiltonians, plus the fixed fields of the dynamics and the Hamiltonian
@@ -279,7 +278,7 @@ def test_fields_match_across_the_periodic_seams(case):
 
     The fields are evaluated on a non-periodic mesh of the same box (frame still sees a periodic
     domain), so each seam has nodes on both sides. Galewsky's two jets are periodic in u only to
-    ``2 u0 sech²(Ly/(4 Lj))`` (about 0.013 m/s at the defaults); everything else is exact.
+    ``2 u0 sech²(Ly/(4 Lj))`` (about 4e-5 at the defaults); everything else is exact.
     """
     ic = make_ic(case)
     mesh = RectangleMesh(8, 8, ic.Lx, ic.Ly, quadrilateral=True)
@@ -314,7 +313,7 @@ def turbulence_depth(seed, **overrides):
 def test_turbulence_depends_only_on_its_seed():
     """The same seed gives the same field, another seed a different one, also when the shell is thinned."""
     np.testing.assert_array_equal(turbulence_depth(0), turbulence_depth(0))
-    assert np.max(np.abs(turbulence_depth(0) - turbulence_depth(1))) > 1.0
+    assert np.max(np.abs(turbulence_depth(0) - turbulence_depth(1))) > 1e-3
     thinned = {'k_max': 10, 'max_modes': 20}
     np.testing.assert_array_equal(turbulence_depth(3, **thinned), turbulence_depth(3, **thinned))
     ic = make_ic('geostrophicturbulence', **thinned)
@@ -341,12 +340,12 @@ def test_parallel_projection_matches_serial(case):
 
 
 # ----------------------------------------------------------------- plane wave
-@pytest.mark.parametrize('overrides', [{}, {'wave_numbers': [2, 1]}, {'wave_numbers': [0, 3], 'f0': 0.0}])
+@pytest.mark.parametrize('overrides', [{}, {'wave_numbers': [2, 1]}, {'wave_numbers': [0, 3], 'Bu': math.inf}])
 def test_plane_wave_solves_the_linearized_equations(overrides):
     """∂t h + H0 ∇·u = 0 and ∂t u + f0 k×u + g ∇h = 0 to round-off, at a time t ≠ 0."""
     ic = make_ic('gravitywave-planewave', **overrides)
     mesh = periodic_mesh(ic, n=8)
-    t = Function(FunctionSpace(mesh, 'R', 0)).assign(4321.0)
+    t = Function(FunctionSpace(mesh, 'R', 0)).assign(0.074)
     fields = ic.get_value(mesh, t)
     h, u = fields['h'], fields['v']
     continuity = ufl.diff(h, t) + ic.H0 * ufl.div(u)
@@ -393,26 +392,13 @@ def test_subsaturation_range_and_warning(case):
         make_ic(case, subsaturation=0.05)
 
 
-@pytest.mark.parametrize('case', sorted(NEW_CASES))
-def test_q0_override_scales_vapour(case):
-    """initial-conditions.q0 replaces the case's Q0_DEFAULT, and Qv scales with it."""
-    ic_default, ic_override = make_ic(case), make_ic(case, q0=0.004)
-    assert ic_default.q0 == ThermalShallowWaterIC.Q0_DEFAULT and ic_override.q0 == 0.004
-    mesh = periodic_mesh(ic_default)
-    qv_default = ic_default.get_value(mesh, 0.0)['Qv']
-    qv_override = ic_override.get_value(mesh, 0.0)['Qv']
-    ratio = 0.004 / ThermalShallowWaterIC.Q0_DEFAULT
-    assert norm(qv_override - ratio * qv_default, mesh) <= 1e-12 * norm(qv_override, mesh)
-
-
 @pytest.mark.parametrize('cls,name', [(IsolatedVortices, 'isolatedvortices'), (Galewsky, 'galewsky'),
                                       (GravityWave, 'gravitywave'), (GeostrophicTurbulence, 'geostrophicturbulence'),
                                       (VortexOverTopography, 'vortexovertopography')])
 def test_new_cases_declare_moisture_bounds(cls, name):
-    """Every new case bounds subsaturation to [0, 1] and q0 to [0, inf) for the ic-params target (§4a)."""
+    """Every new case bounds subsaturation to [0, 1] for the ic-params target (§4a)."""
     assert ADVDENS_INITCONDS[name] is cls
     assert cls.PARAMETER_BOUNDS['subsaturation'] == (0.0, 1.0)
-    assert cls.PARAMETER_BOUNDS['q0'] == (0.0, math.inf)
 
 
 def relative_humidity(case, zeta):

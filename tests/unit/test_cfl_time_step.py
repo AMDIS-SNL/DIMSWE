@@ -4,8 +4,8 @@ The shallow-water models used to return the speed of light (CF/LP) or had no wav
 (H1). AdvDensModel now gives, for the H1, CF and LP models:
 
 - get_max_wavespeed: max(|v| + sqrt(S)) of the initial condition, before initialize; for the
-  double vortex the continuous maximum is about 103.4 m/s (max |v| ~ 19 m/s at the vortices,
-  max sqrt(S) ~ 86.8 m/s at the centre, a mesh vertex), so the nodal sample lies in between;
+  double vortex the continuous maximum is about 1.21 (max |v| = 0.22 at the vortices,
+  max sqrt(S) = 1.01 at the centre, a mesh vertex), so the nodal sample lies in between;
 - get_cfl_spacing: the node spacing cell spacing / order;
 - set_timestep: the computed dt reaches the moist physics (its relaxation times).
 
@@ -20,7 +20,7 @@ from dimswe.physics import ThreeWayPhysics
 
 CFGS = {'cf': 'tests/mtswe-cf.cfg', 'lp': 'tests/mtswe-lp.cfg', 'h1': 'tests/mtswe-h1.cfg'}
 # bounds of the double vortex's nodal max(|v| + sqrt(S)) (see the module docstring)
-SPEED_BOUNDS = (85.0, 104.0)
+SPEED_BOUNDS = (0.99, 1.22)
 
 
 def build(cfg):

@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from dimswe.nondimensional import FlowNumbers, Units, is_nondimensional, read_flow_numbers, setup_report
+from dimswe.nondimensional import FlowNumbers, Units, check_model_units, is_shallow_water, read_flow_numbers, setup_report
 
 DEFAULTS = {'Bu': 4.0, 'Ro': 0.3}
 
@@ -121,9 +121,27 @@ def test_setup_report_lists_numbers_and_times_in_steps():
     assert 'symbolic' in '\n'.join(setup_report(read(Ro=Symbol(), Bu=4.0)))
 
 
-def test_transition_key():
-    assert not is_nondimensional({})
-    assert is_nondimensional({'nondimensional': True})
-    for bad in (1, 'true', None):
-        with pytest.raises(ValueError, match='nondimensional'):
-            is_nondimensional({'nondimensional': bad})
+@pytest.mark.parametrize('model, expected', [('metriplectic', True), ('advdens-cf-h1', True), ('advection', False), (None, False)])
+def test_shallow_water_models_are_recognized(model, expected):
+    assert is_shallow_water({'model': {'type': model}} if model else {}) is expected
+
+
+def test_cfgs_in_si_units_are_refused():
+    """The removed key for every model; an SI time step or latent energy for the shallow-water models only."""
+    def parameters(model='metriplectic', **sections):
+        """A minimal cfg in model units, with sections replaced."""
+        return {'model': {'type': model}, 'timestepping': {'dt_type': 'direct', 'dt': 5.72e-3}, 'thermodynamics': {'L': 0.01},
+                **sections}
+
+    check_model_units(parameters())
+    check_model_units(parameters(timestepping={'dt_type': 'cfl', 'dt': 200, 'cfl_const': 0.5}))  # this dt is not used
+    check_model_units(parameters('advection', timestepping={'dt_type': 'direct', 'dt': 2.0}))
+    check_model_units({'model': {'type': 'elliptic'}})
+    for value in (True, False):
+        for model in ('metriplectic', 'advection'):
+            with pytest.raises(ValueError, match='nondimensional was removed'):
+                check_model_units(parameters(model, nondimensional=value))
+    with pytest.raises(ValueError, match='timestepping.dt = 400'):
+        check_model_units(parameters(timestepping={'dt_type': 'direct', 'dt': 400}))
+    with pytest.raises(ValueError, match='thermodynamics.L = 36773.1.*nondimensionalize_cfg'):
+        check_model_units(parameters(thermodynamics={'L': 36773.1}))

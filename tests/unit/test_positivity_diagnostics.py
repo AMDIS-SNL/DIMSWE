@@ -28,7 +28,7 @@ def model_with_diagnostics(cfg):
     # cloud water with negative regions (positive and negative cell minima)
     X, Y = SpatialCoordinate(model.mesh)
     L = model.initcond.Lx
-    xn_sub['Qc'].interpolate(1e-4 * xn_sub['h'] * (0.3 + sin(2 * pi * X / L + 0.4) * cos(4 * pi * Y / L + 0.9)))
+    xn_sub['Qc'].interpolate(0.05 * xn_sub['h'] * (0.3 + sin(2 * pi * X / L + 0.4) * cos(4 * pi * Y / L + 0.9)))
     _, coeff_sub, _ = model.get_coeff_var('coeff')
     model.create_diagnostics(xn_sub, t, coeff_sub)
     model.compute_diagnostics()

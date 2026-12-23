@@ -104,7 +104,7 @@ refinement_scaling:
   reference_overrides:
     mesh.nx: 25
     mesh.ny: 25
-    timestepping.dt: 400
+    timestepping.dt: 6.86e-3
     timestepping.num_steps: 1000
     output.output_freq: 50
 ```
@@ -262,11 +262,11 @@ Truth runs are ordinary sweeps (see [Sweep generation](#sweep-generation)), so a
 
 ```yaml
 parameters:
-  hyperviscosity.c0: [0.05, 0.07]                                  # literal values
+  hyperviscosity.c0: [0.013, 0.018]                                # literal values
   threewayphysics.k_r: {linspace: [2.0e-6, 3.0e-6, 3]}             # n evenly spaced values
   threewayphysics.q_p: {geomspace: [0.00005, 0.0002, 3]}           # n geometrically spaced values
   initial-conditions.ox: {random: {low: 0.08, high: 0.12, n: 5, seed: 7}}  # seeded uniform samples
-  thermodynamics.L: {random: {low: 18000, high: 74000, n: 4, seed: 1, log: true}} # log-uniform samples
+  thermodynamics.L: {random: {low: 0.005, high: 0.02, n: 4, seed: 1, log: true}} # log-uniform samples
 ```
 
 Random samples need a `seed`, so a sweep always regenerates the same values.
@@ -310,9 +310,9 @@ truth:
                                         # joint: one optimization over all truth runs (coeffs only)
 target: coeffs                          # coeffs | ic-params | ic-field | coeffs+ic-field
 parameters:
-  threewayphysics.k_r: {initial: 3.75e-6, bounds: [2.5e-8, 2.5e-5], scale: 2.5e-6}
-  threewayphysics.q_p: {initial: 0.00007, bounds: [1.0e-6, 0.001], scale: 0.0001}
-  thermodynamics.L: {fixed: 36773.1}
+  threewayphysics.k_r: {initial: 0.22, bounds: [1.5e-3, 1.5], scale: 0.15}
+  threewayphysics.q_p: {initial: 0.035, bounds: [5.0e-4, 0.5], scale: 0.05}
+  thermodynamics.L: {fixed: 0.01}
 window:
   start_index: 0                        # truth output index where training starts
   num_steps: 20                         # model steps in the training window
@@ -704,9 +704,9 @@ Their parameter vector is the named coefficients followed by the network weights
 
 ```yaml
 model_changes:                 # applied to the truth cfg, for optimization AND validation
-  overrides: {model.forcing_terms: [hyperviscosity, dg1limiter, neuralthreewayphysics]}
+  overrides: {model.forcing_terms: [hyperviscosity, dg1limiter, positivitylimiter, neuralthreewayphysics]}
   blocks:                      # whole cfg blocks to add (or replace), before the overrides
-    neuralthreewayphysics: {mode: residual, hidden: [16, 16], k_r: 2.5e-6, q_p: 0.0001, treat_as_coeffs: true}
+    neuralthreewayphysics: {mode: residual, hidden: [16, 16], k_r: 0.146, q_p: 0.05, treat_as_coeffs: true}
 networks:                      # optional: every active network is trained by default
   neuralthreewayphysics: {scale: 1.0}   # {fixed: true} keeps the weights
 optimizer:

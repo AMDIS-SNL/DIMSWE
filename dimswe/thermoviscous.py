@@ -21,7 +21,7 @@ import warnings
 
 import numpy as np
 
-from .nondimensional import TRANSPORT_NUMBERS, is_nondimensional, read_transport_numbers
+from .nondimensional import TRANSPORT_NUMBERS, read_transport_numbers
 from .onsager import BULK_REACTIONS, SLOPES
 from .rk_tableaux import EXPLICIT_TABLEAUX
 
@@ -159,11 +159,9 @@ def parse_thermoviscous_config(parameters, flow):
         ThermoviscousConfig.
 
     Raises:
-        ValueError: a dimensional run, unknown or inert entries, values out of range, a coefficient given twice, a
+        ValueError: unknown or inert entries, values out of range, a coefficient given twice, a
             coupling whose channel is switched off, or an optimized ``nu`` with ``Pr`` or ``Sc`` (relative to it).
     """
-    if not is_nondimensional(parameters):
-        raise ValueError(THERMOVISCOUSMETRIC + ' runs only in nondimensional models (nondimensional: true)')
     block = parameters.get(THERMOVISCOUSMETRIC) or {}
     if not isinstance(block, dict):
         raise ValueError(THERMOVISCOUSMETRIC + ' must be a mapping, got ' + repr(block))

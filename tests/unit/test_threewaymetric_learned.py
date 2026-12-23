@@ -132,8 +132,8 @@ def test_mobility_network_config_errors(networks, match):
 @pytest.mark.parametrize('bracket, form', [('cf', 'S'), ('lp', 'Eta'), ('h1', 'S')])
 def test_residual_starts_at_the_analytic_bracket(bracket, form):
     """Zero last layer: the learned bracket's rhs equals the analytic one (same mesh, same state)."""
-    analytic = build_model(parameters=learned_parameters(bracket, form, k_rv=1.0 / 3600.0))
-    learned = build_model(parameters=learned_parameters(bracket, form, mobility(), k_rv=1.0 / 3600.0),
+    analytic = build_model(parameters=learned_parameters(bracket, form, k_rv=16.0))
+    learned = build_model(parameters=learned_parameters(bracket, form, mobility(), k_rv=16.0),
                           mesh=analytic.model.mesh)
     assert bracket_of(learned.model).network is not None
     expected, _, _ = bracket_rhs(analytic, form)
@@ -149,7 +149,7 @@ def test_residual_starts_at_the_analytic_bracket(bracket, form):
                                                  ('h1', 'S', 'residual')])
 def test_random_weights_keep_the_structure(bracket, form, mode):
     """Random weights: (H, ·) = 0 and water to round-off; (S, S) > 0 equals the entropy-production form."""
-    setup = build_model(parameters=learned_parameters(bracket, form, mobility(mode=mode), k_rv=1.0 / 3600.0))
+    setup = build_model(parameters=learned_parameters(bracket, form, mobility(mode=mode), k_rv=16.0))
     model = setup.model
     metric = bracket_of(model)
     randomize_weights(metric, seed=7)
@@ -192,8 +192,8 @@ def away_from_kinks(setup):
     entropy = model.dynamics.thermodynamics.entropy
     h, S = x['h'], x['S']
     x['Qv'].interpolate(1.2 * h * entropy.qsat(S / h, h / 2. + model.dynamics.hamiltonian.bottom_topography))
-    x['Qc'].interpolate(2.0e-3 * h)
-    x['Qr'].interpolate(5.0e-5 * h)
+    x['Qc'].interpolate(1.0 * h)
+    x['Qr'].interpolate(0.025 * h)
 
 
 @needs_learned_components
@@ -202,7 +202,7 @@ def away_from_kinks(setup):
 def test_gradient_in_coefficients_and_weights(bracket, mode, which):
     """Taylor test of the gradient in [coefficients, weights] (or the weights alone) through three steps."""
     parameters = learned_parameters(bracket, 'S', mobility(mode=mode), coefficients=(which == 'all'),
-                                    k_rv=1.0 / 3600.0)
+                                    k_rv=16.0)
     setup = setup_problem(3, obs_steps=[1, 3], parameters=parameters, prepare=away_from_kinks)
     model = setup.model
     ncoeff = model.get_coeff_size()

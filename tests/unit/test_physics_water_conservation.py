@@ -30,8 +30,8 @@ def test_physics_sources_conserve_total_water(cfg):
     h0, g = model.initcond.H0, model.initcond.g
     qsat0 = model.initcond.q0  # qsat at h = H0, s = g and zero topography
     wave = sin(2 * pi * X / L) * cos(2 * pi * Y / L)
-    x_sub['h'].interpolate(h0 + 10.0 * wave)
-    x_sub['S'].interpolate((h0 + 10.0 * wave) * g)
+    x_sub['h'].interpolate(h0 + 0.013 * wave)
+    x_sub['S'].interpolate((h0 + 0.013 * wave) * g)
     x_sub['Qv'].interpolate(h0 * qsat0 * (1.0 + 0.05 * sin(6 * pi * X / L)))
     x_sub['Qc'].interpolate(h0 * physics.q_p * (1.0 + 0.8 * sin(6 * pi * Y / L)))
     x_sub['Qr'].interpolate(h0 * physics.q_p * 0.5)

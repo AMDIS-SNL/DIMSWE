@@ -274,9 +274,8 @@ def test_advection_budget_and_positivity_with_natural_faces(bound):
 
 
 def limited_bracket(kind, bound, negative=False):
-    """A nondimensional CF/LP bracket with natural faces on a rectangle, everything limited, and a random state."""
-    parameters = {'nondimensional': True,
-                  'mesh': {'type': 'rectangle', 'nx': 4, 'ny': 4, 'simplicial_cells': False, 'dim': 2},
+    """A CF/LP bracket with natural faces on a rectangle, everything limited, and a random state."""
+    parameters = {'mesh': {'type': 'rectangle', 'nx': 4, 'ny': 4, 'simplicial_cells': False, 'dim': 2},
                   'spatial-discretization': {'family': 'Q', 'order': 2, 'lump_mass': False, 'alpha_s': 1.0,
                                              'upwind_v': True, 'upwind_width': 0.05,
                                              'positivity_limiter': {'densities': 'auto', 'bound': bound, 'width': 0.05}},

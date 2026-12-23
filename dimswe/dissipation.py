@@ -13,7 +13,6 @@ updated by the optimizer.
 """
 
 from math import pow
-from .nondimensional import is_nondimensional
 from .operators import ForcingBase
 from firedrake import inner, grad, TestFunction, TrialFunction, FunctionSpace, Constant, VectorFunctionSpace, as_vector
 import numpy as np
@@ -41,9 +40,8 @@ class Hyperviscosity(ForcingBase):
 
     ``linear_rhs`` is not implemented and raises ``NotImplementedError``.
 
-    In a nondimensional run (``dimswe.nondimensional``) lengths are in units of the domain length and ``c0`` is
-    dimensionless. Its optimizer scale and bounds are then those of the dimensional ``c0`` on the double vortex's
-    5000 km box at ``s = 3.2`` (0.07 becomes 0.018).
+    Lengths are in units of the domain length (``dimswe.nondimensional``) and ``c0`` is a pure number. Its optimizer
+    scale is the value of the double-vortex cfgs.
 
     Args:
         parameters: configuration dict; reads ``hyperviscosity.treat_as_coeffs``,
@@ -66,11 +64,8 @@ class Hyperviscosity(ForcingBase):
         self.c0_space = None
         self.s_space = None
         self.treat_as_coeffs = parameters['hyperviscosity']['treat_as_coeffs']
-        # optimizer scale and (lower, upper) bounds of c0, in the units of the run
-        if is_nondimensional(parameters):
-            self.c0_scale, self.c0_bounds = 0.018, (0.0025, 0.5)
-        else:
-            self.c0_scale, self.c0_bounds = 0.07, (0.01, 2.)
+        # optimizer scale and (lower, upper) bounds of c0
+        self.c0_scale, self.c0_bounds = 0.018, (0.0025, 0.5)
         if not self.treat_as_coeffs:
             self.c0 = parameters['hyperviscosity']['c0']
             self.s = parameters['hyperviscosity']['s']
@@ -99,7 +94,7 @@ class Hyperviscosity(ForcingBase):
         """Return scaling factors for the ``s`` and ``c0`` coefficients (in this order).
 
         Returns:
-            A numpy array ``[3.2, 0.07]``, or ``[3.2, 0.018]`` in a nondimensional run.
+            A numpy array ``[3.2, 0.018]``.
         """
         return np.array([3.2, self.c0_scale])
 
@@ -135,8 +130,7 @@ class Hyperviscosity(ForcingBase):
 
         Returns:
             A tuple ``(lbs, ubs)`` of 1-D numpy arrays.  Lower bounds are
-            ``[2.0, 0.01]`` and upper bounds are ``[4.0, 2.0]`` for ``[s, c0]``; in a nondimensional
-            run the bounds of ``c0`` are 0.0025 and 0.5.
+            ``[2.0, 0.0025]`` and upper bounds are ``[4.0, 0.5]`` for ``[s, c0]``.
         """
         return np.array([2., self.c0_bounds[0]]), np.array([4., self.c0_bounds[1]])
         #return np.array([1e-6, 1e-6]), np.array([np.inf, np.inf])

@@ -59,7 +59,7 @@ def test_expand_parameter_specs_expands_every_entry():
 def test_classify_parameter_tags_ic_and_coefficients():
     parameters = {
         "initial-conditions": {"ox": 0.1},
-        "hyperviscosity": {"c0": 0.07, "treat_as_coeffs": False},
+        "hyperviscosity": {"c0": 0.0178, "treat_as_coeffs": False},
         "mesh": {"nx": 10},
     }
     assert classify_parameter("initial-conditions.ox", parameters) == "ic"
@@ -69,7 +69,7 @@ def test_classify_parameter_tags_ic_and_coefficients():
 
 
 def test_strict_paths_reject_typos():
-    template = {"hyperviscosity": {"c0": 0.07, "treat_as_coeffs": False}}
+    template = {"hyperviscosity": {"c0": 0.0178, "treat_as_coeffs": False}}
     with pytest.raises(KeyError):
         check_paths_exist(template, ["hyperviscosity.cO"], "test")
     sweep = {"sweep_name": "s", "parameters": {"hyperviscosity.cO": [1.0]}}
@@ -551,7 +551,7 @@ def second_order_result(**optimizer_changes):
     return {
         "job_name": "l-6__final", "target": "coeffs", "loss_label": "final",
         "initial_loss": 2.0, "final_loss": 1.0e-9, "optimizer": optimizer,
-        "parameters": {"hyperviscosity.c0": {"initial": 0.05, "optimal": 0.0699, "true": 0.07, "free": True}},
+        "parameters": {"hyperviscosity.c0": {"initial": 0.0127, "optimal": 0.0177, "true": 0.0178, "free": True}},
     }
 
 
@@ -586,7 +586,7 @@ def test_validation_summary_row_records_method_and_hvp_counts():
     assert columns[:10] == ["job", "case", "truth_run", "target", "loss", "initial_loss", "final_loss",
                             "optimizer_success", "nit", "nfev"]
     assert columns[10:14] == ["method", "njev", "nhvp", "hessp_used"]
-    assert row["hyperviscosity.c0__value"] == 0.0699
+    assert row["hyperviscosity.c0__value"] == 0.0177
 
 
 def test_validation_summary_row_accepts_results_written_before_hvp_support():
@@ -596,7 +596,7 @@ def test_validation_summary_row_accepts_results_written_before_hvp_support():
     result["optimizer"] = {"success": True, "status": 0, "message": "CONVERGENCE", "nit": 12, "nfev": 15}
     row = summary_row(result, {"case": "initial-guess", "truth_name": "l-6"}, {"errors": {}}, [])
     assert (row["method"], row["njev"], row["nhvp"], row["hessp_used"]) == ("", 0, 0, False)
-    assert row["hyperviscosity.c0__value"] == 0.05  # the initial-guess case reports the initial value
+    assert row["hyperviscosity.c0__value"] == 0.0127  # the initial-guess case reports the initial value
 
 
 def test_summary_csv_compares_first_and_second_order_runs(tmp_path):
@@ -705,7 +705,7 @@ IC_SPECS = {
     "free_unbounded": {"initial-conditions.ox": {"initial": 0.1, "bounds": None, "scale": None, "fixed": False}},
     "fixed_bounded": {"initial-conditions.ox": {"initial": 0.1, "bounds": None, "scale": None, "fixed": False},
                       "initial-conditions.subsaturation": {"initial": 0.01, "bounds": [0.0, 0.05], "scale": None, "fixed": True}},
-    "half_open": {"initial-conditions.q0": {"initial": 0.002, "bounds": [0.0, None], "scale": None, "fixed": False}},
+    "half_open": {"initial-conditions.width": {"initial": 0.05, "bounds": [0.0, None], "scale": None, "fixed": False}},
 }
 
 
@@ -1242,7 +1242,7 @@ def test_combined_target_takes_coefficients_and_initial_condition_seeds(tmp_path
     from workflows.optimize_params import load_spec, target_has_bounds
 
     spec = load_spec(write_combined_spec(tmp_path, {
-        "hyperviscosity.c0": {"initial": 0.05, "bounds": [0.01, 0.2]},
+        "hyperviscosity.c0": {"initial": 0.0127, "bounds": [0.0025, 0.05]},
         "initial-conditions.ox": {"initial": 0.11}},
         ic_bounds={"h": [0.0, None]}, optimizer={"backend": "tao"}))
     assert spec["target"] == "coeffs+ic-field" and spec["ic_bounds"] == {"h": [0.0, math.inf]}
@@ -1258,12 +1258,12 @@ def test_combined_target_takes_coefficients_and_initial_condition_seeds(tmp_path
     [
         ({"initial-conditions.ox": {"initial": 0.11}}, {}, "needs a free coefficient or a trained network"),
         ({"hyperviscosity.c0": {"fixed": 0.05}}, {}, "needs a free coefficient or a trained network"),
-        ({"hyperviscosity.c0": 0.05, "initial-conditions.ox": {"initial": 0.11, "bounds": [0.0, 1.0]}}, {},
+        ({"hyperviscosity.c0": 0.0127, "initial-conditions.ox": {"initial": 0.11, "bounds": [0.0, 1.0]}}, {},
          "only set the initial guess"),
-        ({"hyperviscosity.c0": 0.05}, {"window": {"start_index": 1, "num_steps": 4}}, "window.start_index 0"),
-        ({"hyperviscosity.c0": 0.05}, {"losses": [{"type": "windowed", "window_steps": 2}]}, "not supported for target"),
-        ({"hyperviscosity.c0": 0.05}, {"truth": {"manifest": "x.yaml", "mode": "joint"}}, "only supported for the coeffs"),
-        ({"hyperviscosity.c0": 0.05}, {"optimizer": {"backend": "tao", "method": "lmvm"}}, "cannot handle bounds"),
+        ({"hyperviscosity.c0": 0.0127}, {"window": {"start_index": 1, "num_steps": 4}}, "window.start_index 0"),
+        ({"hyperviscosity.c0": 0.0127}, {"losses": [{"type": "windowed", "window_steps": 2}]}, "not supported for target"),
+        ({"hyperviscosity.c0": 0.0127}, {"truth": {"manifest": "x.yaml", "mode": "joint"}}, "only supported for the coeffs"),
+        ({"hyperviscosity.c0": 0.0127}, {"optimizer": {"backend": "tao", "method": "lmvm"}}, "cannot handle bounds"),
     ],
 )
 def test_invalid_combined_specs_are_rejected(tmp_path, parameters, changes, message):
@@ -1277,16 +1277,16 @@ def test_validation_cases_of_the_combined_target(tmp_path):
     """validate.py re-applies the optimal coefficients and starts from optimal_ic.h5."""
     from workflows.validate import case_parameters, initial_state_setter
 
-    truth = {"hyperviscosity": {"c0": 0.07, "s": 3.2, "treat_as_coeffs": False},
+    truth = {"hyperviscosity": {"c0": 0.0178, "s": 3.2, "treat_as_coeffs": False},
              "initial-conditions": {"ox": 0.1, "oy": 0.1}}
     result = {"target": "coeffs+ic-field",
-              "parameters": {"hyperviscosity.c0": {"initial": 0.05, "optimal": 0.069, "free": True}},
+              "parameters": {"hyperviscosity.c0": {"initial": 0.0127, "optimal": 0.0175, "free": True}},
               "initial_guess_parameters": {"initial-conditions.ox": 0.11}}
     optimal = case_parameters(result, "optimal", truth)
-    assert optimal["hyperviscosity"]["c0"] == 0.069 and optimal["hyperviscosity"]["treat_as_coeffs"] is False
+    assert optimal["hyperviscosity"]["c0"] == 0.0175 and optimal["hyperviscosity"]["treat_as_coeffs"] is False
     assert optimal["initial-conditions"]["ox"] == 0.1
     guess = case_parameters(result, "initial-guess", truth)
-    assert guess["hyperviscosity"]["c0"] == 0.05 and guess["initial-conditions"]["ox"] == 0.11
+    assert guess["hyperviscosity"]["c0"] == 0.0127 and guess["initial-conditions"]["ox"] == 0.11
     assert initial_state_setter(result, "optimal", tmp_path) is not None
     assert initial_state_setter({"target": "coeffs"}, "optimal", tmp_path) is None
 

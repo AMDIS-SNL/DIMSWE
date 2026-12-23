@@ -442,8 +442,7 @@ class DG1LimiterTransport(ForcingBase):
     The DG tracers (``vars.dg_inactive_density_names``: Qv, Qc, Qr and ``model.dg_tracer_names``) are
     transported by the CG velocity v, which stays frozen in the term's own LieSplit substep.
 
-    - **Unlimited densities** (``positivity_limiter.densities: []``, and every run on the dimensional
-      path): the upwind DG scheme with the trace weight ``alpha_s sign(v . n)``, as before.
+    - **Unlimited densities** (``positivity_limiter.densities: []``): the upwind DG scheme with the trace weight ``alpha_s sign(v . n)``, as before.
     - **Limited densities** (plan section 4.5): the transport acts on the limited density Lambda(q) with
       the smooth local Lax-Friedrichs flux ``u_n {Lambda q} + lambda (Lambda q^+ - Lambda q^-) / 2``,
       ``u_n = v . n^+``, ``lambda = sqrt(u_n^2 + upwind_width^2)`` (``flux: llf``), or exact upwinding
@@ -469,7 +468,7 @@ class DG1LimiterTransport(ForcingBase):
         self.dg_density_names = vars.dg_inactive_density_names
         self.alpha_s = parameters['spatial-discretization']['alpha_s']
         self.name = 'dg1limiter'
-        # positivity limiter of the DG tracers (nondimensional path only)
+        # positivity limiter of the DG tracers
         self.limiter, self.limited = shallow_water_limiter(parameters, self.dg_density_names)
         check_ssp_integrators(parameters, [self.name], self.limited)
         self.limited_switch = limited_flux_switch(self.limiter, shallow_water_upwind_switch(parameters).width)

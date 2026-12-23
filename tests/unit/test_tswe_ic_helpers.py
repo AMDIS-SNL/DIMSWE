@@ -1,6 +1,6 @@
 """Unit tests of the shared thermal shallow-water IC pieces (TODO-thermal-sw-initial-conditions.md, Phase 1).
 
-- the saturation knob: ``initial-conditions.subsaturation`` and ``initial-conditions.q0`` on every
+- the saturation knob: ``initial-conditions.subsaturation`` on every
   existing TSWE initial condition (default unchanged, ``Qv`` scaled by ``1 - ζ``, validation);
 - ``ThermalShallowWaterIC``: parameter reading, ``frame``, ``finish``, ``set_params``;
 - the helpers of ``dimswe.tswe_ic_helpers``: thermo-geostrophic balance, the gradient-wind vortex,
@@ -33,8 +33,8 @@ def cfg(**ic):
 
 @pytest.fixture(scope='module')
 def mesh():
-    """The double vortex box, coarse."""
-    return PeriodicRectangleMesh(8, 8, L, L, quadrilateral=True)
+    """The unit box of the cases, coarse."""
+    return PeriodicRectangleMesh(8, 8, 1.0, 1.0, quadrilateral=True)
 
 
 def norm(expr, mesh, degree=10):
@@ -70,13 +70,6 @@ def test_gaussian_1d_gets_moisture():
     assert norm(fields['Qv'] - 0.98 * saturated['Qv'], mesh1) <= 1e-12 * norm(saturated['Qv'], mesh1)
 
 
-def test_q0_override(mesh):
-    """initial-conditions.q0 replaces the case's reference humidity (TC2: 0.007)."""
-    default = TC2(cfg()).get_value(mesh, 0.0)['Qv']
-    override = TC2(cfg(q0=0.01)).get_value(mesh, 0.0)['Qv']
-    assert norm(override - (0.01 / 0.007) * default, mesh) <= 1e-12 * norm(override, mesh)
-
-
 @pytest.mark.parametrize('bad', [-0.01, 1.0, 2.0])
 def test_subsaturation_out_of_range_raises(bad):
     """ζ must lie in [0, 1)."""
@@ -93,23 +86,18 @@ def test_subsaturation_warning_above_slight():
         check_subsaturation(0.05)
 
 
-def test_q0_must_be_positive():
-    """q0 <= 0 raises."""
-    with pytest.raises(ValueError, match='q0'):
-        TC2(cfg(q0=0.0))
-
-
 def test_null_keys_mean_defaults():
-    """YAML null for subsaturation and q0 gives the defaults."""
-    ic = TC2(cfg(subsaturation=None, q0=None))
-    assert ic.subsaturation == 0.0 and ic.q0 == 0.007
+    """YAML null for subsaturation and the flow numbers gives the defaults; a null key in SI units is no key."""
+    ic = TC2(cfg(subsaturation=None, Bu=None, Ro=None, q0=None))
+    assert ic.subsaturation == 0.0 and ic.q0 == 1.0
+    assert (ic.flow.Bu, ic.flow.Ro) == (TC2.FLOW_DEFAULTS['Bu'], TC2.FLOW_DEFAULTS['Ro'])
 
 
 def test_set_params_rereads_saturation(mesh):
     """DoubleVortex.set_params (Model.initialize with new parameters) updates the saturation too."""
     ic = DoubleVortex(cfg())
-    ic.set_params(cfg(subsaturation=0.01, q0=0.003))
-    assert ic.subsaturation == 0.01 and ic.q0 == 0.003
+    ic.set_params(cfg(subsaturation=0.01))
+    assert ic.subsaturation == 0.01
 
 
 def test_symbolic_subsaturation_is_differentiable(mesh):
@@ -128,14 +116,17 @@ def test_symbolic_subsaturation_is_differentiable(mesh):
 def test_parameter_bounds_declared(cls):
     """Every TSWE case declares the ic-params default bounds of the shared keys."""
     assert cls.PARAMETER_BOUNDS['subsaturation'] == (0.0, 1.0)
-    assert cls.PARAMETER_BOUNDS['q0'] == (0.0, math.inf)
 
 
 # ----------------------------------------------------------------- ThermalShallowWaterIC
 class Bump(ThermalShallowWaterIC):
     """A geostrophically balanced Gaussian depth bump: a minimal concrete case."""
-    DEFAULTS = {'amplitude': 10.0, 'width': 0.1}
-    Q0_DEFAULT = 0.003
+    DEFAULTS = {'amplitude': 0.1, 'width': 0.1}
+    FLOW_DEFAULTS = {'Bu': 7.79, 'Ro': 0.3}
+
+    def flow_length(self):
+        """The width of the bump."""
+        return 0.1
 
     def validate(self):
         """width must be positive."""
@@ -154,8 +145,9 @@ class Bump(ThermalShallowWaterIC):
 def test_base_reads_defaults_and_overrides():
     """DEFAULTS become attributes; cfg values override; null means default; shared keys are read."""
     ic = Bump(cfg(amplitude=None, width=0.2, subsaturation=0.01))
-    assert (ic.amplitude, ic.width, ic.subsaturation, ic.q0) == (10.0, 0.2, 0.01, 0.003)
-    assert (ic.Lx, ic.Ly, ic.xc, ic.yc, ic.t0) == (L, L, L / 2, L / 2, 0.0)
+    assert (ic.amplitude, ic.width, ic.subsaturation) == (0.1, 0.2, 0.01)
+    assert (ic.Lx, ic.Ly, ic.xc, ic.yc, ic.t0) == (1.0, 1.0, 0.5, 0.5, 0.0)
+    assert ic.f0 == ic.flow.coriolis == 1.0 / (0.1 * math.sqrt(7.79))
     assert ic.const_state['h'] == ic.H0
 
 

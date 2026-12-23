@@ -1,5 +1,5 @@
 from dimswe.models import get_model
-from dimswe.nondimensional import is_nondimensional, setup_report
+from dimswe.nondimensional import is_shallow_water, setup_report
 from dimswe.output import Output
 from dimswe.timestepping import get_timestepper
 from dimswe.parameters import get_parameters, overall_solver_parameters
@@ -106,8 +106,8 @@ def run_model(parameters, mesh=None, initial_state=None, output_callback=None):
         if hasattr(model, 'set_timestep'):
             model.set_timestep(parameters['timestepping']['dt'])
 
-    # nondimensional runs: the flow numbers, and the time scales in steps
-    if is_nondimensional(parameters):
+    # shallow-water runs: the flow numbers, and the time scales in steps
+    if is_shallow_water(parameters):
         for line in setup_report(model.initcond.flow, parameters['timestepping']['dt']) + model.term_reports():
             logger.output(line, 0)
 

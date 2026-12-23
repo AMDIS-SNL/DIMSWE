@@ -160,7 +160,7 @@ def test_building_learned_component_on_unsupported_install_raises_before_jax(tmp
             parameters = yaml.safe_load(handle)
         parameters["model"]["forcing_terms"] = ["neuralthreewayphysics"]
         parameters["timestepping"]["termlist"] = [["model"], ["neuralthreewayphysics"]]
-        parameters["neuralthreewayphysics"] = {"hidden": [4], "k_r": 2.5e-6, "q_p": 0.0001, "treat_as_coeffs": False}
+        parameters["neuralthreewayphysics"] = {"hidden": [4], "k_r": 0.146, "q_p": 0.05, "treat_as_coeffs": False}
     cfg = tmp_path / f"{component}.cfg"
     cfg.write_text(yaml.safe_dump(parameters), encoding="utf-8")
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

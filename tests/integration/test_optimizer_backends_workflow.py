@@ -4,7 +4,7 @@ Each test runs workflows/optimize_params.main on a small twin problem, so the wh
 covered: spec validation with optimizer.backend, method resolution, backend_options, the backend
 run, and result.yaml. The problems:
 
-- a 3-step double-vortex truth run (tests/tswe_small.cfg: ox = oy = 0.1, hyperviscosity c0 = 0.07)
+- a 3-step double-vortex truth run (tests/tswe_small.cfg: ox = oy = 0.1, hyperviscosity c0 = 0.0178)
   for the coeffs, ic-params and ic-field targets;
 - an elliptic truth run with kappa = 2, for the steady target;
 - a learned-Hamiltonian twin (teacher network weights) for network weights, alone and with the
@@ -156,14 +156,14 @@ def test_coeffs_pyrol_lbfgs(tswe_truth, tmp_path, monkeypatch):
 @pytest.mark.optax
 def test_coeffs_optax_adam_projected(tswe_truth, tmp_path, monkeypatch):
     pytest.importorskip("optax")
-    # the lower bound 0.075 lies above the truth 0.07, so the constrained optimum is on the bound:
-    # projected Adam must end there exactly (about 7 steps of 1e-2 in c0 / 0.08 reach it)
-    bounded = {**COEFFS, "hyperviscosity.c0": {"initial": 0.08, "bounds": [0.075, 0.2]}}
+    # the lower bound 0.0191 lies above the truth 0.0178, so the constrained optimum is on the bound:
+    # projected Adam must end there exactly (about 7 steps of 1e-2 in c0 / 0.0204 reach it)
+    bounded = {**COEFFS, "hyperviscosity.c0": {"initial": 0.0204, "bounds": [0.0191, 0.05]}}
     result = optimize(monkeypatch, tmp_path, tswe_truth, "coeffs", bounded,
                       {"backend": "optax", "gtol": 1.0e-8, "ftol": 0.0, "maxiter": 40,
                        "optax": {"learning_rate": 1.0e-2}})
     check_backend_result(result, "optax", "adam", hessp=False)
-    assert result["parameters"]["hyperviscosity.c0"]["optimal"] == pytest.approx(0.075, rel=1.0e-12)
+    assert result["parameters"]["hyperviscosity.c0"]["optimal"] == pytest.approx(0.0191, rel=1.0e-12)
     assert result["final_loss"] < result["initial_loss"]
 
 

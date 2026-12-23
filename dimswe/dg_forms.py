@@ -41,7 +41,6 @@ from firedrake import dot, inner, max_value, min_value, sign, sqrt, tanh
 from ufl import as_ufl
 
 from .differential_forms import boundary_pairing, codifferential, exterior_derivative, interior_product
-from .nondimensional import is_nondimensional
 
 
 def normal_component(w, n):
@@ -53,14 +52,13 @@ def normal_component(w, n):
 
 
 # Allowed values of spatial-discretization.upwind_switch, and the default velocity scale delta of
-# the smooth switches (spatial-discretization.upwind_width). delta is dimensional: it is compared
+# the smooth switches (spatial-discretization.upwind_width). delta is a velocity: it is compared
 # with the normal velocity v . n, in the units of the model.
 UPWIND_SWITCHES = ('tanh', 'algebraic', 'sign', 'llf')
 DEFAULT_UPWIND_SWITCH = 'tanh'
 DEFAULT_UPWIND_WIDTH = 1e-2
-#: the default of the nondimensional shallow-water models, in units of the gravity-wave speed (dimswe.nondimensional);
-#: the double vortex's 1e-2 m/s is 1.2e-4
-NONDIMENSIONAL_UPWIND_WIDTH = 1e-4
+#: the default of the shallow-water models, in units of the gravity-wave speed (dimswe.nondimensional)
+SHALLOW_WATER_UPWIND_WIDTH = 1e-4
 
 # The tanh switch's argument v . n / delta is clamped to [-TANH_CLAMP, TANH_CLAMP]. In double precision
 # tanh(x) is exactly +-1 for |x| > 19.1, so the switch is bit-identical. But UFL differentiates tanh as
@@ -145,13 +143,12 @@ class UpwindSwitch:
 
 
 def shallow_water_upwind_switch(parameters):
-    """The UpwindSwitch of a shallow-water cfg, with the default width of its form (dimensional or not).
+    """The UpwindSwitch of a shallow-water cfg, with the default width of these models.
 
     Args:
         parameters: the full cfg dict.
     """
-    default_width = NONDIMENSIONAL_UPWIND_WIDTH if is_nondimensional(parameters) else DEFAULT_UPWIND_WIDTH
-    return UpwindSwitch.from_parameters(parameters['spatial-discretization'], default_width)
+    return UpwindSwitch.from_parameters(parameters['spatial-discretization'], SHALLOW_WATER_UPWIND_WIDTH)
 
 
 def upwind_alpha(alpha_s, un):

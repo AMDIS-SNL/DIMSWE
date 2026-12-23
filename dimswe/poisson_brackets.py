@@ -89,7 +89,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             §1.6). On essential faces (CF walls, F . n = v . n = 0) the transport terms get the
             wall terms of the interior state (wall_terms), and again the diamond terms none.
 
-    Positivity limiter (plans/dg-positivity-limiter-plan.md section 3; nondimensional path only): every
+    Positivity limiter (plans/dg-positivity-limiter-plan.md section 3): every
     limited density (``spatial-discretization.positivity_limiter.densities``; ``auto`` = every density but
     ``Eta``) is transported as its limited value Lambda(a), and the bracket owns the bound aux variables
     (``<dens>_bern<j>``, or ``<dens>_mean`` and ``<dens>_npow``). Inactive densities use the smooth local

@@ -17,14 +17,15 @@ With direct solves everywhere (``tests.gradient_helpers.SOLVER_PARAMETERS``):
 - ``ParametricInitialCondition`` projects the same balanced state as ``Model.initialize`` (LP, Ro);
 - the moist densities are rescaled with the depth, so ``Qv / h`` and ``S / h`` stay uniform for a
   uniform lake;
-- with the positivity limiter on ``h`` and ``S`` (nondimensional path) the lake stays at rest for any width; in entropy
+- with the positivity limiter on ``h`` and ``S`` the lake stays at rest for any width; in entropy
   form, where ``Eta`` is not limited, up to the squared width;
 - ``advdens-cf-h1`` rejects the option, and a non-bool value is an error.
 
 In entropy form (``model.thermo_variable: entropy``, prognostic ``Eta = h η``) the same holds with ``Eta = η0 h``:
 the diamond terms combine to ``-(B_h + η0 B_Eta, L h)`` and ``B_h + η0 B_Eta = P((h + b) θ0) = θ0 (h + P(b))``
 (plan ``metriplectic-moist-tswe-plan.md`` section 3.1); the ``-entropy`` kinds check the relations and the step,
-with the DIMSWE entropy on CF (``η0 = 0``) and the ideal-gas entropy on LP (``η0 = ln g``).
+with the DIMSWE entropy on CF (``η0 = 0``) and the ideal-gas entropy on LP, for a lake of buoyancy 1.1
+(``η0 = c ln 1.1``; at the reference buoyancy 1 it would be 0 as well).
 """
 import math
 
@@ -37,10 +38,10 @@ from dimswe.optimize_common import ParametricInitialCondition
 from dimswe.parameters import get_parameters
 from dimswe.logger import EmptyLogger
 from dimswe.positivity_limiter import InitialStateLimiter
+from dimswe.tswe_initial_conditions import VortexOverTopography
 from dimswe.variables import WELL_BALANCED_PROJECTION, well_balanced_expressions
 
 from tests.gradient_helpers import build_model, flat
-from workflows.nondimensionalize_cfg import convert_parameters
 
 #: model kinds: (cfg, hamiltonian); the walled channel is CF only
 KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tswe'),
@@ -48,6 +49,14 @@ KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tsw
          'cf-entropy': ('tests/mtswe-cf.cfg', 'tswe'), 'lp-entropy': ('tests/mtswe-lp.cfg', 'tswe')}
 #: round-off bound of the balance relations, relative to the depth scale
 ROUNDOFF = 1e-11
+
+
+@pytest.fixture(autouse=True)
+def warmer_lake(request, monkeypatch):
+    """Give the ``lp-entropy`` lake the buoyancy 1.1. The limited lakes keep 1, the ratio S/h that the limiter is built for."""
+    kind = getattr(request.node, 'callspec', None) and request.node.callspec.params.get('kind')
+    if kind == 'lp-entropy' and 'limited' not in request.node.name:
+        monkeypatch.setattr(VortexOverTopography, 'g', 1.1)
 
 
 def lake_parameters(kind, well_balanced=None, hamiltonian=None, **ic):
@@ -64,7 +73,7 @@ def lake_parameters(kind, well_balanced=None, hamiltonian=None, **ic):
     parameters['model']['hamiltonian'] = hamiltonian or default_hamiltonian
     if kind.endswith('-entropy'):
         parameters['model']['thermo_variable'] = 'entropy'
-        # LP with the ideal-gas entropy, so that the lake's entropy η0 = c ln g is not zero (DIMSWE: η_d(g) = 0)
+        # LP with the ideal-gas entropy, so that the lake's entropy η0 = c ln θ0 is not zero (warmer_lake)
         parameters['model']['entropy'] = 'idealgas' if kind.startswith('lp') else 'dimswe'
     section = {'name': 'vortexovertopography', 'Ro': 0.0, 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
     section.update(ic)
@@ -152,11 +161,11 @@ def test_balanced_lake_stays_at_rest(kind, topography):
 
 
 def limited_lake_parameters(kind, topography, width, well_balanced=None):
-    """The nondimensional lake with the positivity limiter on every density it may limit, and an SSP integrator.
+    """The lake with the positivity limiter on every density it may limit, and an SSP integrator.
 
     The initial state is not limited (initial_condition: false), so that h + P(b) stays constant for any width.
     """
-    parameters, _ = convert_parameters(lake_parameters(kind, well_balanced=well_balanced, topography=topography))
+    parameters = lake_parameters(kind, well_balanced=well_balanced, topography=topography)
     parameters['spatial-discretization']['positivity_limiter'] = {'densities': 'auto', 'width': width,
                                                                   'initial_condition': False}
     parameters['timestepping']['method'] = 'SSPKG64'

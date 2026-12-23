@@ -152,7 +152,7 @@ def test_joint_runs_may_have_different_initial_conditions():
     ({"threewayphysics": {"q_p": 5.0e-5}}, "threewayphysics.q_p"),
     ({"mesh": {"nx": 7}}, "mesh.nx"),
     ({"hyperviscosity": {"c0": 0.01}}, "hyperviscosity.c0"),
-    ({"thermodynamics": {"L": 1000.0}}, "thermodynamics.L"),
+    ({"thermodynamics": {"L": 0.02}}, "thermodynamics.L"),
 ])
 def test_joint_runs_of_different_models_are_rejected(tmp_path, sections, path):
     """A setting the spec does not mention would silently be the first run's for every run."""
@@ -174,14 +174,14 @@ def test_joint_runs_may_differ_in_what_the_spec_sets(tmp_path):
 
 def test_joint_runs_may_differ_in_blocks_the_trained_model_does_not_use(tmp_path):
     """A truth's threewayphysics settings do not matter once another physics replaces it."""
-    spec = write_spec(tmp_path, parameters={"thermodynamics.L": {"initial": 30000.0}},
+    spec = write_spec(tmp_path, parameters={"thermodynamics.L": {"initial": 0.008}},
                       model_changes={"overrides": {"model.forcing_terms": []}})
     runs = truth_runs(moist_truth(), moist_truth(threewayphysics={"k_r": 1.0e-6}, plot={"static_plots": True}))
     assert plan_jobs(spec, runs, tmp_path)
 
 
 def test_joint_runs_may_have_different_plot_units(tmp_path):
-    """physical_scales only sets the units of a nondimensional run's plots."""
+    """physical_scales only sets the units of the plots."""
     runs = truth_runs(moist_truth(physical_scales={"length": 5.0e6}), moist_truth(physical_scales={"length": 1.0e6}))
     assert plan_jobs(write_spec(tmp_path), runs, tmp_path)
 
@@ -205,7 +205,6 @@ def check_initial_conditions(base, section, changes):
     first = get_parameters(base)
     if section is not None:
         first["initial-conditions"] = {"tracer_init_conds": [], "dg_tracer_init_conds": [], **section}
-        first["nondimensional"] = "Bu" in section
     second = deepcopy(first)
     second["initial-conditions"].update(changes)
     check_joint_initial_conditions(build_model(first, None), ["first", "second"], [first, second])
@@ -213,14 +212,14 @@ def check_initial_conditions(base, section, changes):
 
 SEAMOUNT = {"name": "vortexovertopography", "topography_height": 0.1, "ox": 0.1, "subsaturation": 0.01}
 WAVE = {"name": "gravitywave", "mode": "plane-wave", "amplitude": 1.0e-3}
-NONDIMENSIONAL_VORTEX = {"name": "doublevortex", "ox": 0.1, "oy": 0.1, "Bu": 13.8, "Ro": 0.84}
+VORTEX = {"name": "doublevortex", "ox": 0.1, "oy": 0.1, "Bu": 13.8, "Ro": 0.84}
 
 
 @pytest.mark.parametrize("base, section, changes", [
     ("tests/tswe_small.cfg", None, {"ox": 0.12}),
     ("tests/tswe_small.cfg", WAVE, {"amplitude": 2.0e-3}),
     ("tests/mtswe-cf.cfg", SEAMOUNT, {"ox": 0.15, "subsaturation": 0.02}),
-    ("tests/tswe_small.cfg", NONDIMENSIONAL_VORTEX, {"Ro": 0.5}),
+    ("tests/tswe_small.cfg", VORTEX, {"Ro": 0.5}),
 ])
 def test_different_initial_states_share_a_model(base, section, changes):
     """Vortex position, wave amplitude, initial humidity and Rossby number (at a fixed Bu) only change the initial state."""
@@ -229,11 +228,10 @@ def test_different_initial_states_share_a_model(base, section, changes):
 
 @pytest.mark.parametrize("base, section, changes, different", [
     ("tests/mtswe-cf.cfg", SEAMOUNT, {"topography_height": 0.05}, "bottom_topography"),
-    ("tests/tswe_small.cfg", WAVE, {"f0": 1.0e-4}, "coriolis"),
-    ("tests/mtswe-cf.cfg", None, {"q0": 0.004}, "q0"),
-    ("tests/tswe_small.cfg", NONDIMENSIONAL_VORTEX, {"Bu": 20.0}, "coriolis"),
+    ("tests/tswe_small.cfg", WAVE, {"Bu": 10.0}, "coriolis"),
+    ("tests/tswe_small.cfg", VORTEX, {"Bu": 20.0}, "coriolis"),
 ])
 def test_initial_conditions_that_change_the_model_are_rejected(base, section, changes, different):
-    """Topography, rotation and the reference humidity belong to the model, although the initial condition sets them."""
+    """Topography and rotation belong to the model, although the initial condition sets them."""
     with pytest.raises(ValueError, match=f"'first' and 'second' give it different {different}\\."):
         check_initial_conditions(base, section, changes)

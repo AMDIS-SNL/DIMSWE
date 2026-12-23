@@ -53,7 +53,7 @@ def metric_parameters(bracket='cf', thermo_variable=None, **block):
 def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form):
     """(H, ·) = 0 and water to round-off; (S, S) = Σ ∫ Λ A² > 0 equals the entropy-production form."""
     thermo = 'entropy' if form == 'Eta' else None
-    setup = build_model(parameters=metric_parameters(bracket, thermo, k_rv=1.0 / 3600.0))
+    setup = build_model(parameters=metric_parameters(bracket, thermo, k_rv=16.0))
     model = setup.model
     full, full_sub, full_split, xhats = state_with_aux(setup, ['threewaymetric'], form)
     metric = bracket_of(model)
@@ -123,9 +123,9 @@ def test_terms_and_aux_are_selected_by_name(form, expected):
 # ---------------------------------------------------------------------------------------------
 
 def test_large_rate_reaches_the_converged_fast_limit():
-    """k_cv t = 8 (40 SSPRK33 substeps of 10 s) relaxes to the saturation adjustment of threewayphysics
+    """k_cv t = 8 (40 SSPRK33 substeps of one step) relaxes to the saturation adjustment of threewayphysics
     (3 Newton steps), up to the projection error of the discrete affinity (autoconversion off in both)."""
-    metric_parameters_ = metric_parameters('cf', k_cv=1.0 / 50.0, k_r=0.0)
+    metric_parameters_ = metric_parameters('cf', k_cv=8.0 / 6.86e-3, k_r=0.0)
     metric_parameters_['timestepping']['subcycle_list'] = [2, 40]   # the substeps taken below
     metric_setup = build_model(parameters=metric_parameters_)
     physics_parameters = get_parameters(PHYSICS_CFG)
@@ -155,7 +155,7 @@ def test_large_rate_reaches_the_converged_fast_limit():
 
 def test_coefficients_follow_the_thermodynamics():
     """thermodynamics (L, alpha), then threewaymetric (k_cv, k_rv, k_r, q_p) in the parameter vector."""
-    parameters = metric_parameters('cf', treat_as_coeffs=True, k_rv=1.0 / 3600.0)
+    parameters = metric_parameters('cf', treat_as_coeffs=True, k_rv=16.0)
     parameters['thermodynamics']['treat_as_coeffs'] = True
     setup = build_model(parameters=parameters)
     assert setup.model.get_coeff_list() == ['L', 'alpha', 'k_cv', 'k_rv', 'k_r', 'q_p']
@@ -170,13 +170,13 @@ def away_from_kinks(setup):
     entropy = model.dynamics.thermodynamics.entropy
     h, S = x['h'], x['S']
     x['Qv'].interpolate(1.2 * h * entropy.qsat(S / h, h / 2. + model.dynamics.hamiltonian.bottom_topography))
-    x['Qc'].interpolate(2.0e-3 * h)
-    x['Qr'].interpolate(5.0e-5 * h)
+    x['Qc'].interpolate(1.0 * h)
+    x['Qr'].interpolate(0.025 * h)
 
 
 def test_gradient_in_rates_and_threshold():
     """Taylor test of the gradient in [k_cv, k_rv, k_r, q_p] through three steps (CF, buoyancy form)."""
-    parameters = metric_parameters('cf', treat_as_coeffs=True, k_rv=1.0 / 3600.0)
+    parameters = metric_parameters('cf', treat_as_coeffs=True, k_rv=16.0)
     setup = setup_problem(3, obs_steps=[1, 3], parameters=parameters, prepare=away_from_kinks)
     x = flat(setup.coeff) * 1.05
     scale = np.abs(x)
@@ -225,7 +225,7 @@ def test_threewaymetric_and_threewayphysics_are_exclusive():
     """The phase change must not be counted twice."""
     parameters = metric_parameters('cf')
     parameters['model']['forcing_terms'] = ['threewayphysics']
-    parameters['threewayphysics'] = {'k_r': 2.5e-6, 'q_p': 1e-4}
+    parameters['threewayphysics'] = {'k_r': 0.146, 'q_p': 0.05}
     with pytest.raises(ValueError, match='already carries the phase change'):
         build_model(parameters=parameters)
 
@@ -247,7 +247,7 @@ def test_threewaymetric_on_h1_is_a_forcing_term_with_its_entropy_aux():
     assert model.get_aux_var_list(terms=['threewaymetric']) == ['dSdS', 'dSdQv']
 
 
-@pytest.mark.parametrize('block, match', [({'tau_cv': 600.0}, 'unknown'), ({'k_cv': -1.0}, '>= 0'),
+@pytest.mark.parametrize('block, match', [({'tau_cv': 0.01}, 'unknown'), ({'k_cv': -1.0}, '>= 0'),
                                           ({'switch': 'step'}, 'switch'), ({'networks': {'mobility': {'mode': 'x'}}}, 'residual or rates'),
                                           ({'coeffs': ['L']}, 'coeffs')])
 def test_config_errors(block, match):
@@ -258,7 +258,7 @@ def test_config_errors(block, match):
 
 def test_too_large_substep_warns():
     """k_cv dt_sub max(16/(9 gamma), 1/kappa) above the method's limit warns, naming the subcycles needed."""
-    parameters = metric_parameters('cf', k_cv=1.0 / 60.0)
+    parameters = metric_parameters('cf', k_cv=1000.0)
     parameters['timestepping']['subcycle_list'] = [2, 1]
     with pytest.warns(UserWarning, match='subcycles'):
         build_model(parameters=parameters)

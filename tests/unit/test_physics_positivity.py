@@ -43,8 +43,8 @@ def physics_step(qv_over_qsat, qc, qr=0.0):
 def test_full_evaporation_with_rain_keeps_cloud_water_non_negative():
     """Subsaturated air evaporating all its cloud while qc > q_p ends with Qc = 0, not < 0."""
     # qsat - qv = q0/2 evaporates more than qc in one step (the KKT cap of the adjustment), and qc > q_p
-    _, physics, old, new = physics_step(qv_over_qsat=0.5, qc=5.0e-4)
-    assert 5.0e-4 > physics.q_p, 'the cloud water should be above the rain threshold'
+    _, physics, old, new = physics_step(qv_over_qsat=0.5, qc=0.25)
+    assert 0.25 > physics.q_p, 'the cloud water should be above the rain threshold'
     scale = old['Qc']
     assert np.min(new['Qc']) >= -1e-12 * scale, np.min(new['Qc'])
     assert np.allclose(new['Qc'], 0.0, atol=1e-12 * scale)
@@ -56,7 +56,7 @@ def test_full_evaporation_with_rain_keeps_cloud_water_non_negative():
 
 def test_rain_is_unchanged_when_cloud_is_not_evaporating():
     """In supersaturated air the cap is inactive: rain is k_r dt (q_c⁺ - q_p), q_c⁺ the cloud after condensation."""
-    qc = 5.0e-4
+    qc = 0.25
     setup, physics, old, new = physics_step(qv_over_qsat=1.2, qc=qc)
     h0 = setup.model.initcond.H0
     kdt = physics.k_r * physics.dt

@@ -274,12 +274,22 @@ def read_references():
     return json.loads(REFERENCE_FILE.read_text(encoding='utf-8'))
 
 
+def format_references(references):
+    """The references as JSON text with one field per line, so that a change can be read in a diff."""
+    def entries(values, depth):
+        """The items of a dict, indented by depth."""
+        lines = [' ' * depth + json.dumps(key) + ': ' + (entries(value, depth + 1) if isinstance(value, dict) else json.dumps(value))
+                 for key, value in values.items()]
+        return '{\n' + ',\n'.join(lines) + '\n' + ' ' * (depth - 1) + '}'
+    return entries(references, 1) + '\n'
+
+
 def main():
     """Compute the references and write them to the path on the command line."""
     import tempfile
     with tempfile.TemporaryDirectory() as directory:
         references = compute_references(directory)
-    Path(sys.argv[1]).write_text(json.dumps(references, indent=1) + '\n', encoding='utf-8')
+    Path(sys.argv[1]).write_text(format_references(references), encoding='utf-8')
 
 
 if __name__ == '__main__':

@@ -63,9 +63,9 @@ def moist_state(setup, thermo_variable='S'):
     X, Y = SpatialCoordinate(model.mesh)
     L = model.initcond.Lx
     h0, g = model.initcond.H0, model.initcond.g
-    q_p = physics_term(model).q_p if any(t.name == 'threewayphysics' for t in model.dynamics.forcing_terms) else 1e-4
+    q_p = physics_term(model).q_p if any(t.name == 'threewayphysics' for t in model.dynamics.forcing_terms) else 0.05
     wave = sin(2 * pi * X / L) * cos(2 * pi * Y / L)
-    h = h0 + 10.0 * wave
+    h = h0 + 0.013 * wave
     theta = g * (1.0 + 0.002 * cos(2 * pi * Y / L))
     b = model.dynamics.hamiltonian.bottom_topography
     qv = entropy.qsat(theta, h / 2. + b) * (1.0 + 0.05 * sin(6 * pi * X / L))
@@ -252,8 +252,8 @@ def away_from_kinks(setup):
     entropy = model.dynamics.thermodynamics.entropy
     h, S = x['h'], x['S']
     x['Qv'].interpolate(1.2 * h * entropy.qsat(S / h, h / 2. + model.dynamics.hamiltonian.bottom_topography))
-    x['Qc'].interpolate(2.0e-3 * h)
-    x['Qr'].interpolate(5.0e-5 * h)
+    x['Qc'].interpolate(1.0 * h)
+    x['Qr'].interpolate(0.025 * h)
 
 
 def test_gradient_in_latent_energy_and_rates():
@@ -283,7 +283,7 @@ def test_gradient_in_latent_energy_and_rates():
                                         ('qprecip', 'renamed q_p')])
 def test_removed_physics_keys_name_their_replacement(key, match):
     """The keys of the former moist physics raise with the replacement."""
-    block = {'k_r': 2.5e-6, 'q_p': 1e-4, key: 1.0}
+    block = {'k_r': 0.146, 'q_p': 0.05, key: 1.0}
     with pytest.raises(ValueError, match=match):
         parse_threewayphysics_config({'threewayphysics': block})
 

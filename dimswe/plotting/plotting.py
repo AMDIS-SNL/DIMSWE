@@ -49,7 +49,7 @@ def plot_mesh(mesh):
     fig.savefig('mesh.png')
 
 def finish_axes(axes, colorbar, dim, quantity, units):
-    """Label a finished plot of a field with its quantity and lengths (nondimensional runs; see PlotUnits).
+    """Label a finished plot of a field with its quantity and lengths (runs with known units; see PlotUnits).
 
     Args:
         axes: the matplotlib axes.
@@ -58,7 +58,7 @@ def finish_axes(axes, colorbar, dim, quantity, units):
         quantity: the field's name.
         units: dimswe.output_units.PlotUnits, or None (no labels).
     """
-    if units is None or not units.nondimensional:
+    if units is None or not units.labelled:
         return
     units.label_axes(axes, dim)
     if colorbar is not None:
@@ -160,15 +160,15 @@ def plot_variable(data, name, dim, is_vector, center_negative=False, units=None,
             plot_scalar2D(data, name, center_negative=center_negative, units=units, quantity=quantity)
 
 def statistic_times(data, units, stat_freq):
-    """(abscissae, x label) of a statistic: times for a nondimensional run, else the index without a label."""
-    if units is None or not units.nondimensional:
+    """(abscissae, x label) of a statistic: times for a run with known units, else the index without a label."""
+    if units is None or not units.labelled:
         return np.arange(len(data)), None
     return units.times(np.arange(len(data)) * stat_freq), 'time (' + units.time_label + ')'
 
 def plot_statistic(data, name, units=None, stat_freq=1):
     """Plot a statistic time series and its change: in percent of the initial value, or absolute if that is 0.
 
-    units (dimswe.output_units.PlotUnits) scales and labels the values of a nondimensional run and shows them
+    units (dimswe.output_units.PlotUnits) scales and labels the values and shows them
     over time, which needs stat_freq, the number of steps between statistics.
     """
     times, xlabel = statistic_times(data, units, stat_freq)
@@ -178,7 +178,7 @@ def plot_statistic(data, name, units=None, stat_freq=1):
         ylabel = units.quantity_label(name, statistic=True)
 
     def label_axes(text):
-        """Axis labels, for nondimensional runs only."""
+        """Axis labels, for runs with known units only."""
         if xlabel is not None:
             plt.xlabel(xlabel)
             plt.ylabel(text)
@@ -219,7 +219,7 @@ def plot_positivity_statistics(stats, density, units=None, stat_freq=1):
             axes.plot(times, stats[key] * factor, color=color, linestyle=linestyle, label=f'{extremum} of cell {measure[4:]}')
     axes.axhline(0.0, color='k', linewidth=0.8)
     axes.set_xlabel('statistics step')
-    if units is not None and units.nondimensional:
+    if units is not None and units.labelled:
         axes.set_xlabel('time (' + units.time_label + ')')
         axes.set_ylabel(units.quantity_label(density))
     axes.set_title(f'{density}: cell means and whole-cell minima')

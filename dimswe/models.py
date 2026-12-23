@@ -28,7 +28,7 @@ from .diagnostics import AdvDensDiagnostics_CF_H1, AdvDensDiagnostics_CF, AdvDen
 from .dynamics import AdvDensCF_H1_Dynamics, MetriplecticDynamics, complete_model_thermo_expressions
 from .initial_conditions import get_advdens_initcond
 from .meshes import get_mesh_and_spaces
-from .nondimensional import is_nondimensional
+from .nondimensional import check_model_units
 from .output_units import read_physical_scales
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
 from .entropies import EmptyEntropy, MoistEntropy
@@ -46,8 +46,6 @@ from .dg_forms import shallow_water_upwind_switch
 from firedrake import Constant, inner, assemble
 
 LEARNED_HAMILTONIAN_SUFFIX = '-nn'
-#: model.type values of the thermal shallow-water models (the ones with a nondimensional form)
-SHALLOW_WATER_MODEL_TYPES = ('advdens-cf-h1', 'metriplectic')
 #: model.metric_bracket values (one name or a list of them)
 METRIC_BRACKETS = (THREEWAYMETRIC, THERMOVISCOUSMETRIC)
 #: forcing terms that carry their own phase change (the fast limit): not with threewaymetric
@@ -171,7 +169,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
             if not positivity_densities:
                 raise ValueError("model.forcing_terms lists positivitylimiter, but no density it may limit is limited: "
                                  "it limits the DG tracers (H1) or the inactive densities (CF/LP) of "
-                                 "spatial-discretization.positivity_limiter.densities (nondimensional path only)")
+                                 "spatial-discretization.positivity_limiter.densities")
             check_positivity_limiter_entry(parameters)
             config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
             forcing_terms.append(PositivityLimiter(parameters, spaces, list(positivity_densities), config))
@@ -437,7 +435,7 @@ class Model():
         """The constants that the model's metric brackets and forcing terms take from an initial condition's flow numbers.
 
         Args:
-            initcond: an initial condition (its ``flow``, None in dimensional runs).
+            initcond: an initial condition (its ``flow``).
 
         Returns:
             ``{name: value}``; a value is symbolic when a flow number is.
@@ -756,8 +754,7 @@ class AdvDensH1Model(AdvDensModel):
         # lies in the S space (h and the Hamiltonian's b are CG of one degree), so it is exactly the discrete one
         # the positivity limiter acts on the DG tracers (dg1limiter, and positivitylimiter on the state)
         limiter, limited = shallow_water_limiter(parameters, vars.dg_inactive_density_names)
-        if is_nondimensional(parameters):
-            logger.output(limiter_report(limiter, limited), 1)
+        logger.output(limiter_report(limiter, limited), 1)
         positivity_densities = [(name, vars.get_spacelist()[vars.get_varlist().index(name)]) for name in limited]
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='raw',
@@ -873,8 +870,7 @@ class MetriplecticModel(AdvDensModel):
         bracket = poisson_brackets[0]
         positivity_densities = [(var.name, var.space(self.spaces)) for var in bracket.inactive
                                 if var.name in bracket.limited]
-        if is_nondimensional(parameters):
-            logger.output(limiter_report(bracket.limiter, bracket.limited), 1)
+        logger.output(limiter_report(bracket.limiter, bracket.limited), 1)
         limited_variables = [var for var in bracket.active + bracket.inactive if var.name in bracket.limited]
         self._attach_limiter_diagnostics(
             parameters, bracket.limiter, [(var.name, var.space(self.spaces)) for var in limited_variables], ['model'],
@@ -904,14 +900,11 @@ def get_model(parameters, logger, has_dynamics_statistics=True, mesh=None):
     truth checkpoint), which makes functions loaded from that checkpoint directly usable by the model.
     model.type 'elliptic' returns a time-invariant dimswe.elliptic.EllipticProblem (see run_model.py).
 
-    The transition key ``nondimensional: true`` (dimswe.nondimensional) is only accepted by the
-    shallow-water models (ValueError otherwise).
+    A shallow-water cfg that is still in SI units is refused (dimswe.nondimensional.check_model_units).
     """
+    check_model_units(parameters)
     # only the plots use the block, but a wrong one should not wait until the run is over
     read_physical_scales(parameters)
-    if is_nondimensional(parameters) and parameters['model']['type'] not in SHALLOW_WATER_MODEL_TYPES:
-        raise ValueError("nondimensional: true applies to the shallow-water models (model.type "
-                         + ", ".join(SHALLOW_WATER_MODEL_TYPES) + "), not to " + repr(parameters['model']['type']))
     if parameters['model']['type'] == 'advdens-cf-h1':
         return AdvDensH1Model(parameters, logger, has_dynamics_statistics=has_dynamics_statistics, mesh=mesh)
     elif parameters['model']['type'] == 'metriplectic':

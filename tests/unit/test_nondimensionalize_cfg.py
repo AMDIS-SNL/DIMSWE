@@ -1,8 +1,8 @@
-"""Tests of the conversion of dimensional shallow-water cfgs (workflows/nondimensionalize_cfg.py).
+"""Tests of the conversion of shallow-water cfgs in SI units (workflows/nondimensionalize_cfg.py).
 
-The conversion factors are checked against the pointwise formulas they must leave unchanged, and the
-table of physical constants against the initial-condition classes. Whole runs are compared in
-tests/integration/test_nondimensional_comparison.py.
+The converted cfg of the double vortex must be the one in tests/, which was migrated from the cfg written out here, and the
+conversion factors are checked against the pointwise formulas they must leave unchanged. While the dimensional models
+existed, whole runs of the two forms were compared as well (plans/nondimensional-tswe-plan.md, section 6).
 """
 import copy
 import math
@@ -13,56 +13,64 @@ import pytest
 
 from dimswe import thermodynamics
 from dimswe.initial_conditions import get_advdens_initcond
-from dimswe.nondimensional import read_flow_numbers
-from workflows.common import load_yaml
-from workflows.nondimensionalize_cfg import CASES, case_units, convert_parameters, flow_numbers, physical_case
+from dimswe.nondimensional import check_model_units, read_flow_numbers
+from workflows.common import dump_yaml, load_yaml
+from workflows.nondimensionalize_cfg import CASES, case_units, convert_parameters, flow_numbers, main, physical_case
 
 ROOT = Path(__file__).resolve().parents[2]
-# the dimensional ones: a cfg that is nondimensional already has nothing to convert
-SHALLOW_WATER_CFGS = [path for path in sorted(ROOT.glob('*tswe*.cfg')) + sorted((ROOT / 'tests').glob('*tswe*.cfg'))
-                      if not load_yaml(path).get('nondimensional')]
 
 
 def parameters_for(name, **ics):
-    """A small moist cfg with the named initial condition."""
+    """A small moist cfg in SI units with the named initial condition (the former tests/mtswe-cf-threewaymetric.cfg)."""
     parameters = load_yaml(ROOT / 'tests' / 'mtswe-cf-threewaymetric.cfg')
     parameters['initial-conditions'] = {'name': name, 'ox': 0.1, 'oy': 0.1, **ics}
+    parameters['timestepping']['dt'] = 400
+    parameters['hyperviscosity']['c0'] = 0.07
+    parameters['thermodynamics']['L'] = 36773.1
+    parameters['threewaymetric'].update(k_cv=1.6667e-3, k_r=2.5e-6, q_p=1.0e-4, switch_scale=1.0e-7)
+    parameters['spatial-discretization'].pop('positivity_limiter')
     return parameters
 
 
-def test_there_are_shallow_water_cfgs():
-    assert len(SHALLOW_WATER_CFGS) >= 30
-
-
-@pytest.mark.parametrize('path', SHALLOW_WATER_CFGS, ids=lambda path: path.name)
-def test_every_shallow_water_cfg_converts(path):
-    original = load_yaml(path)
+def test_double_vortex_gives_the_cfg_in_model_units():
+    """Every converted value agrees with tests/mtswe-cf-threewaymetric.cfg, whose values are rounded to three digits."""
+    original = parameters_for('doublevortex', tracer_init_conds=[], dg_tracer_init_conds=[])
     before = copy.deepcopy(original)
     converted, units = convert_parameters(original)
     assert original == before
-    assert converted['nondimensional'] is True
-    assert converted['spatial-discretization']['upwind_width'] < 0.1
-    assert converted['mesh'] == original['mesh'] and converted['model'] == original['model']
-    dt = original['timestepping']['dt']
-    assert converted['timestepping']['dt'] * units.time == pytest.approx(dt, rel=1e-15)
+    assert converted['timestepping']['dt'] * units.time == pytest.approx(400, rel=1e-15)
+    # the default width of the dimensional models was 1e-2 m/s; that of the present ones is 1e-4
+    assert converted['spatial-discretization'].pop('upwind_width') == pytest.approx(1.166e-4, rel=1e-3)
+    assert converted.pop('physical_scales') == {'length': 5.0e6, 'depth': 750.0, 'gravity': 9.80616, 'humidity': 0.002}
+    expected = load_yaml(ROOT / 'tests' / 'mtswe-cf-threewaymetric.cfg')
+    assert set(converted) == set(expected)
+    for section, block in expected.items():
+        assert set(converted[section]) == set(block), section
+        for key, value in block.items():
+            if isinstance(value, float):
+                value = pytest.approx(value, rel=5e-3)
+            assert converted[section][key] == value, section + '.' + key
+    check_model_units(converted)
+    with pytest.raises(ValueError, match='SI units'):
+        check_model_units(original)
+
+
+@pytest.mark.parametrize('name', sorted(CASES))
+def test_every_case_converts_to_a_valid_initial_condition(name):
+    """The class accepts the converted section, with the flow numbers and sizes of the physical case."""
+    original = parameters_for(name)
+    converted, units = convert_parameters(original)
+    ic, flow = get_advdens_initcond(converted), flow_numbers(original)
+    assert (ic.flow.Bu, ic.flow.Ro, ic.flow.Fr) == (flow.Bu, flow.Ro, flow.Fr)
+    assert ic.flow.flow_length == pytest.approx(flow.flow_length, rel=1e-14)
+    # the defaults of the class are those of the physical case: at full precision for the cases below, else rounded
+    default = get_advdens_initcond({**converted, 'initial-conditions': {'name': name, 'ox': 0.1, 'oy': 0.1}})
+    exact = name in ('TC2', 'TC5', 'galewsky', 'densitywave')
+    for key in ('Bu', 'Ro', 'Fr'):
+        value = getattr(flow, key)
+        assert getattr(default.flow, key) == (None if value is None else pytest.approx(value, rel=1e-14 if exact else 4e-3))
     with pytest.raises(ValueError, match='already'):
         convert_parameters(converted)
-
-
-def test_double_vortex_values():
-    """The values quoted in the plan (section 3.1)."""
-    parameters = load_yaml(ROOT / 'mtswe-cf-threewaymetric.cfg')
-    converted, _ = convert_parameters(parameters)
-    ics = converted['initial-conditions']
-    assert (ics['Bu'], ics['Ro']) == pytest.approx((13.84, 0.8395), rel=1e-3)
-    assert converted['timestepping']['dt'] == pytest.approx(6.861e-3, rel=1e-3)
-    assert converted['spatial-discretization']['upwind_width'] == pytest.approx(1.166e-4, rel=1e-3)
-    assert converted['hyperviscosity']['c0'] == pytest.approx(0.01785, rel=1e-3)
-    assert converted['thermodynamics']['L'] == pytest.approx(0.01, rel=1e-6)
-    block = converted['threewaymetric']
-    assert block['k_cv'] == pytest.approx(97.17, rel=1e-3)
-    assert block['k_r'] == pytest.approx(0.1458, rel=1e-3)
-    assert (block['q_p'], block['switch_scale']) == pytest.approx((0.05, 5e-5), rel=1e-12)
 
 
 def test_unit_defaults_are_written_out():
@@ -76,12 +84,7 @@ def test_unit_defaults_are_written_out():
     assert convert_parameters(parameters)[0]['threewaymetric']['k_cv'] == pytest.approx(97.17, rel=1e-3)
     assert 'upwind_width' in converted['spatial-discretization']
     assert 'k_rv' not in converted['threewaymetric']
-    parameters['model']['metric_bracket'] = ['threewaymetric']
-    assert convert_parameters(parameters)[0]['threewaymetric']['k_cv'] == pytest.approx(97.17, rel=1e-3)
-    parameters['model']['metric_bracket'] = ['threewaymetric', 'thermoviscousmetric']
-    with pytest.raises(ValueError, match='only in nondimensional'):
-        convert_parameters(parameters)
-    # the dimensional path has no positivity limiter; on the nondimensional one it is on by default
+    # the dimensional models had no positivity limiter; it is on by default now
     assert converted['spatial-discretization']['positivity_limiter'] == {'densities': []}
 
 
@@ -103,25 +106,12 @@ def test_other_models_and_mixed_cfgs_are_rejected():
         convert_parameters(parameters_for('doublevortex', Bu=1.0))
     with pytest.raises(ValueError, match='RP1'):
         convert_parameters(parameters_for('RP1'))
+    parameters['model']['metric_bracket'] = ['threewaymetric', 'thermoviscousmetric']
+    with pytest.raises(ValueError, match='thermoviscousmetric'):
+        convert_parameters(parameters)
     parameters['model']['type'] = 'advection'
     with pytest.raises(ValueError, match='shallow-water'):
         convert_parameters(parameters)
-
-
-@pytest.mark.parametrize('name', sorted(CASES))
-def test_constants_match_the_initial_condition_classes(name):
-    """The converter's constants are those of the classes, while the classes still have them."""
-    parameters = parameters_for(name)
-    ic, case, units = get_advdens_initcond(parameters), physical_case(parameters), case_units(parameters)
-    assert (ic.Lx, ic.H0, ic.g, ic.q0) == pytest.approx((units.length, units.depth, units.gravity, units.humidity), rel=1e-15)
-    coriolis = {'TC2': 'f', 'TC5': 'f', 'densitywave': 'coriolis'}.get(name, 'f0')
-    if name != 'gaussian':
-        assert getattr(ic, coriolis) == case.coriolis
-    expected = {'doublevortex': ('sigmax', None), 'TC2': ('a', 'u0'), 'TC5': ('a', 'u0'), 'galewsky': ('jet_width', 'u0'),
-                'geostrophicturbulence': (None, 'U_rms')}.get(name, (None, None))
-    for attribute, value in zip(expected, (case.flow_length, case.velocity)):
-        if attribute is not None:
-            assert getattr(ic, attribute) == pytest.approx(value, rel=1e-15)
 
 
 @pytest.mark.parametrize('name', sorted(CASES))
@@ -170,3 +160,18 @@ def test_moist_thermodynamics_is_unchanged(entropy, q0):
         b = thermodynamics.saturation_adjustment(new, theta, qv, qc, varpi, iterations)
         for x, y, unit in zip(a, b, (units.gravity, q0, q0)):
             agree(x / unit, y)
+
+
+def test_command_line(tmp_path, monkeypatch, capsys):
+    """The command writes the converted cfg and reports the units and flow numbers."""
+    source, output = tmp_path / 'dimensional.cfg', tmp_path / 'converted.cfg'
+    parameters = parameters_for('doublevortex')
+    dump_yaml(parameters, source)
+    monkeypatch.setattr('sys.argv', ['nondimensionalize_cfg.py', str(source), str(output)])
+    main()
+    assert load_yaml(output) == convert_parameters(parameters)[0]
+    text = capsys.readouterr().out
+    assert 'c = 85.7' in text and 'Ro = 0.8395' in text and 'steps' in text
+    # a flow without rotation has an infinite Burger number, which must survive the YAML round trip
+    dump_yaml(convert_parameters(parameters_for('gravitywave', f0=0.0))[0], output)
+    assert load_yaml(output)['initial-conditions']['Bu'] == math.inf

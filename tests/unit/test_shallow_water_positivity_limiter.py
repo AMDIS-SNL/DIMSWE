@@ -1,14 +1,12 @@
 """The positivity limiter in the thermal shallow-water models (plans/dg-positivity-limiter-plan.md Phases 2, 4).
 
-The limiter settings are nondimensional, so it only runs on the nondimensional path: these tests convert
-the test cfgs with workflows/nondimensionalize_cfg.py (which switches the limiter off, for equivalence
-with the dimensional run) and switch it back on.
+The test cfgs switch the limiter off (densities: []); these tests switch it back on.
 
-- Resolution: on the dimensional path 'auto' limits nothing and an explicit list raises; on the
-  nondimensional path 'auto' limits the DG tracers (H1) or every density but Eta (CF/LP).
+- Resolution: 'auto' limits the DG tracers (H1) or every density but Eta (CF/LP), [] nothing; every cfg in the
+  repository's root resolves and passes the checks of the integrators.
 - Validation: RK4 for limited densities, llf as the global switch of CF/LP, h without S, unequal widths.
 - CF/LP brackets with limited active and inactive densities conserve energy and mass exactly (random
-  states, both active fluxes, both bounds), and leave the unlimited forms unchanged with densities: [].
+  states, both active fluxes, both bounds).
 - Runs: a block tracer on a zero background stays non-negative on the whole cell at every step (the
   initial state included) and keeps its mass, in H1 (dg1limiter + positivitylimiter) and in CF and LP
   (SSPKG64 + positivitylimiter).
@@ -18,6 +16,7 @@ with the dimensional run) and switch it back on.
 The runs limit only the tracer (fast); with every density limited they are marked slow.
 """
 import copy
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -35,15 +34,15 @@ from dimswe.parameters import get_parameters  # noqa: E402
 from dimswe.poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket  # noqa: E402
 from dimswe.positivity_limiter import BernsteinBound, LimiterConfig, density_degree  # noqa: E402
 from dimswe.variables import AdvDensVariables_CF, AdvDensVariables_LP  # noqa: E402
-from workflows.nondimensionalize_cfg import convert_parameters  # noqa: E402
+from workflows.common import load_yaml  # noqa: E402
 
 BRACKETS = {'cf': (CurlForm_AdvectedQuantities_Bracket, AdvDensVariables_CF),
             'lp': (LiePoisson_AdvectedQuantities_Bracket, AdvDensVariables_LP)}
 
 
-def nondimensional(cfg, limiter=None):
-    """The nondimensional form of a test cfg, with the limiter section limiter (default: on, defaults)."""
-    parameters, _ = convert_parameters(get_parameters(cfg))
+def limited_parameters(cfg, limiter=None):
+    """A test cfg with the limiter section limiter (default: on, defaults)."""
+    parameters = get_parameters(cfg)
     parameters['spatial-discretization']['positivity_limiter'] = dict(limiter or {'densities': 'auto'})
     return parameters
 
@@ -70,16 +69,16 @@ def add_state_limiter(parameters):
 
 
 def h1_parameters(limiter=None):
-    """Nondimensional H1 (mtswe) with a DG block tracer, dg1limiter (SSPRK43) and positivitylimiter."""
-    parameters = nondimensional('tests/mtswe-h1.cfg', limiter)
+    """H1 (mtswe) with a DG block tracer, dg1limiter (SSPRK43) and positivitylimiter."""
+    parameters = limited_parameters('tests/mtswe-h1.cfg', limiter)
     add_block_tracer(parameters, dg=True)
     add_state_limiter(parameters)
     return parameters
 
 
 def metriplectic_parameters(cfg, limiter=None, method='SSPKG64'):
-    """Nondimensional CF or LP (mtswe) with a block tracer, an SSP model integrator and positivitylimiter."""
-    parameters = nondimensional(cfg, limiter)
+    """CF or LP (mtswe) with a block tracer, an SSP model integrator and positivitylimiter."""
+    parameters = limited_parameters(cfg, limiter)
     add_block_tracer(parameters, dg=False)
     parameters['timestepping']['method'] = method
     add_state_limiter(parameters)
@@ -111,15 +110,28 @@ def run_states(parameters, nsteps):
 
 
 # ------------------------------------------------------------------------------------ resolution
-def test_dimensional_path_has_no_limiter():
-    """Dimensional cfgs: auto limits nothing (RK4 stays allowed); an explicit list raises."""
+def test_no_limited_density():
+    """densities: [] limits nothing, and RK4 stays allowed."""
     for cfg in ('tests/mtswe-cf.cfg', 'tests/mtswe-h1.cfg'):
-        parameters = get_parameters(cfg)
-        model = get_model(copy.deepcopy(parameters), EmptyLogger(), has_dynamics_statistics=False)
+        model = get_model(get_parameters(cfg), EmptyLogger(), has_dynamics_statistics=False)
         assert model.initial_state_limiter is None
-        parameters['spatial-discretization']['positivity_limiter'] = {'densities': ['Qv']}
-        with pytest.raises(ValueError, match='nondimensional'):
-            get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
+
+
+ROOT_CFGS = [path for path in sorted(Path(__file__).resolve().parents[2].glob('*tswe*.cfg'))
+             if not str(load_yaml(path)['model']['hamiltonian']).endswith('-nn')
+             and 'neuralthreewayphysics' not in load_yaml(path)['model']['forcing_terms']]
+
+
+@pytest.mark.parametrize('path', ROOT_CFGS, ids=lambda path: path.stem)
+def test_root_cfgs_run_with_the_default_limiter(path):
+    """Every cfg (without learned components) builds, limits its densities, and limits the moist ones on the state too."""
+    parameters = get_parameters(str(path))
+    parameters['mesh'].update(nx=4, ny=4)
+    assert 'positivity_limiter' not in parameters['spatial-discretization']
+    model = get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
+    assert model.initial_state_limiter is not None
+    terms = [term.name for term in model.dynamics.forcing_terms]
+    assert ('positivitylimiter' in terms) == (parameters['timestepping']['method'] == 'LieSplit')
 
 
 def test_auto_resolution_and_validation():
@@ -156,9 +168,8 @@ def test_auto_resolution_and_validation():
 
 # ------------------------------------------------------------------------------- bracket identities
 def bracket_setup(bracket_name, simplicial, limiter):
-    """A nondimensional CF/LP bracket (h, S active, T inactive), a random state with consistent bound aux."""
-    parameters = {'nondimensional': True,
-                  'mesh': {'type': 'rectangle-periodic', 'nx': 4, 'ny': 4, 'simplicial_cells': simplicial, 'dim': 2},
+    """A CF/LP bracket (h, S active, T inactive), a random state with consistent bound aux."""
+    parameters = {'mesh': {'type': 'rectangle-periodic', 'nx': 4, 'ny': 4, 'simplicial_cells': simplicial, 'dim': 2},
                   'spatial-discretization': {'family': 'P-' if simplicial else 'Q', 'order': 2, 'lump_mass': False,
                                              'alpha_s': 1.0, 'upwind_v': True, 'upwind_switch': 'tanh',
                                              'upwind_width': 0.5, 'positivity_limiter': limiter}}
@@ -218,20 +229,10 @@ def test_limited_brackets_conserve_energy_and_mass(case):
 
 
 @pytest.mark.parametrize('bracket_name', ['cf', 'lp'])
-def test_unlimited_bracket_is_unchanged(bracket_name):
-    """densities: [] on the nondimensional path assembles the same vector as the dimensional bracket."""
-    bracket, variables, spaces, xvars = bracket_setup(bracket_name, False, {'densities': []})
+def test_unlimited_bracket_has_no_bounds(bracket_name):
+    """densities: [] adds no auxiliary variables (the values are checked by tests/shallow_water_references.py)."""
+    bracket, _, _, _ = bracket_setup(bracket_name, False, {'densities': []})
     assert bracket.limited == [] and bracket.get_aux_vars_list() == []
-    xhats = dict(zip(variables.varlist, TestFunctions(MixedFunctionSpace(variables.spacelist))))
-    reference_parameters = {'mesh': {'dim': 2}, 'spatial-discretization': {
-        'alpha_s': 1.0, 'upwind_v': True, 'upwind_switch': 'tanh', 'upwind_width': 0.5}}
-    reference = BRACKETS[bracket_name][0](spaces, variables, reference_parameters)
-    if reference.has_coriolis:
-        reference.coriolis.assign(bracket.coriolis)
-    new = assemble(bracket.rhs(xvars, None, None, xhats)).dat.data_ro
-    old = assemble(reference.rhs(xvars, None, None, xhats)).dat.data_ro
-    for a, b in zip(new, old):
-        assert np.array_equal(a, b)
 
 
 # ------------------------------------------------------------------------------------------ runs

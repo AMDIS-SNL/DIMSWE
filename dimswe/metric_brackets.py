@@ -15,7 +15,7 @@ derivatives it reads (``derivative_sources``) to the statistics.
 """
 from .parameters import overall_solver_parameters
 from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
-from .nondimensional import is_nondimensional, transport_report
+from .nondimensional import transport_report
 from .operators import BracketBase, ForcingBase, FunctionalBase
 from .thermoviscous import (DIAGONAL_COEFFS, THERMOVISCOUSMETRIC, THERMOVISCOUS_COEFFS, check_thermoviscous_setup,
                             diffusive_time_step, lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
@@ -42,12 +42,7 @@ import numpy as np
 THREEWAYMETRIC = 'threewaymetric'
 #: optimizable coefficients (the block's keys), their scales for the optimizer
 THREEWAYMETRIC_COEFFS = ('k_cv', 'k_rv', 'k_r', 'q_p')
-_TWM_SCALES = {'k_cv': 1.0 / 600.0, 'k_rv': 1.0 / 3600.0, 'k_r': 2.5e-6, 'q_p': 1e-4}
-#: defaults of the block's keys that have a unit, in the units of dimswe.nondimensional (the double vortex's rates and
-#: thresholds, rounded): they replace the dimensional defaults of ThreeWayMetricConfig in a nondimensional run
-NONDIMENSIONAL_DEFAULTS = {'k_cv': 100.0, 'k_r': 0.15, 'q_p': 0.05, 'switch_scale': 5e-5}
-#: _TWM_SCALES in the units of dimswe.nondimensional
-_NONDIMENSIONAL_TWM_SCALES = {'k_cv': 100.0, 'k_rv': 16.0, 'k_r': 0.15, 'q_p': 0.05}
+_TWM_SCALES = {'k_cv': 100.0, 'k_rv': 16.0, 'k_r': 0.15, 'q_p': 0.05}
 #: largest k dt (relaxation rate times substep) of the explicit methods: min(real-axis limit, linear
 #: positivity limit), Phase 0 results (plans/metriplectic-moist-tswe-phase0-results.md)
 STIFFNESS_LIMITS = {'Euler': 1.0, 'SSPRK33': 1.6, 'RK4': 2.78, 'SSPRK63': 7.2, 'SSPRK104': 9.38}
@@ -55,15 +50,17 @@ STIFFNESS_LIMITS = {'Euler': 1.0, 'SSPRK33': 1.6, 'RK4': 2.78, 'SSPRK63': 7.2, '
 
 @dataclasses.dataclass(frozen=True)
 class ThreeWayMetricConfig:
-    """The parsed ``threewaymetric`` block (plan section 11).
+    """The parsed ``threewaymetric`` block (plan section 11), in the units of ``dimswe.nondimensional``.
+
+    The default rates and thresholds are typical of the double vortex on a 5000 km box (1/(600 s) for ``k_cv``).
 
     Attributes:
-        k_cv: condensation/evaporation rate (1/s).
-        k_rv: rain-evaporation rate (1/s; 0 switches it off).
-        k_r: autoconversion rate (1/s).
-        q_p: autoconversion threshold.
+        k_cv: condensation/evaporation rate (c/L).
+        k_rv: rain-evaporation rate (c/L; 0 switches it off).
+        k_r: autoconversion rate (c/L).
+        q_p: autoconversion threshold (q0).
         switch: condensate factor, 'rational' or 'tanh'.
-        switch_scale: q_eps of the mobility switch (width of the condensing weight, floor of the condensate scale).
+        switch_scale: q_eps (q0) of the mobility switch (width of the condensing weight, floor of the condensate scale).
         switch_relative: κ >= 0 of the relative condensate scale κ (q_sat − q_v)_+ + q_eps.
         quadrature_degree: degree of the single physics measure (None: 2 * order + 2).
         treat_as_coeffs: the rates and the threshold (or the subset ``coeffs``) are optimizable.
@@ -71,12 +68,12 @@ class ThreeWayMetricConfig:
         mobility: the learned mobility network (MobilityNetworkConfig) or None (analytic mobilities).
     """
 
-    k_cv: float = 1.0 / 600.0
+    k_cv: float = 100.0
     k_rv: float = 0.0
-    k_r: float = 2.5e-6
-    q_p: float = 1e-4
+    k_r: float = 0.15
+    q_p: float = 0.05
     switch: str = 'rational'
-    switch_scale: float = 1e-7
+    switch_scale: float = 5e-5
     switch_relative: float = 1.0
     quadrature_degree: int = None
     treat_as_coeffs: bool = False
@@ -140,8 +137,6 @@ def parse_threewaymetric_config(parameters):
     """
     from .thermodynamics import SWITCHES
     block = dict(parameters.get(THREEWAYMETRIC) or {})
-    if is_nondimensional(parameters):
-        block = dict(NONDIMENSIONAL_DEFAULTS, **block)
     unknown = sorted(set(block) - set(_TWM_KEYS))
     if unknown:
         raise ValueError("unknown " + THREEWAYMETRIC + " keys " + str(unknown) + "; allowed: " + str(list(_TWM_KEYS)))
@@ -249,7 +244,7 @@ class ThreeWayMetricBracket(BracketBase):
         self.k_cv, self.k_rv, self.k_r, self.q_p = config.k_cv, config.k_rv, config.k_r, config.q_p
         self.coeff_names = tuple(config.coeffs or THREEWAYMETRIC_COEFFS) if config.treat_as_coeffs else ()
         self.treat_as_coeffs = bool(self.coeff_names)
-        self.coeff_scale = _NONDIMENSIONAL_TWM_SCALES if is_nondimensional(parameters) else _TWM_SCALES
+        self.coeff_scale = _TWM_SCALES
         if initcond is not None:
             self.time_step_ratio = stiffness_check(parameters, config, thermodynamics.entropy,
                                                    float(initcond.H0), float(initcond.g))
