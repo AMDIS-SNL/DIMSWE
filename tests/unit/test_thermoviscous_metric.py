@@ -402,8 +402,9 @@ def test_time_step_rule_bounds_the_coupled_operator(formulation, order, block):
     forces = ThermoviscousForces(FunctionalDerivatives(thermal=0.5 * one, species={'v': -0.01}), FacetNormal(mesh), uniform=('v', 'c', 'r'))
     bulk = limited_bulk_coupling({name: values['a_' + name] * one for name in config.couplings('a_')}, factors)
     slopes, odd_slopes = (limited_slopes({name: values[prefix + name] * one for name in config.couplings(prefix)}, factors) for prefix in ('s_', 'o_'))
-    diagonal = {'theta': heat_mobility(entropy, one, 1.0, values['kappa']), 'v': vapour_mobility(entropy, one, qv, values['D_v'])}
-    channels = forces.viscous_channels(2 * values['nu'] * T * one, values['lam'] * T * one, bulk)
+    diagonal = {'theta': heat_mobility(entropy, one, 1.0, values['kappa']) if values['kappa'] else None,
+                'v': vapour_mobility(entropy, one, qv, values['D_v']) if values['D_v'] else None}
+    channels = forces.viscous_channels(2 * values['nu'] * T * one if values['nu'] else None, values['lam'] * T * one if values['lam'] else None, bulk)
     channels = channels + forces.transport_channels(diagonal, slopes, odd_slopes)
     test, trial = split(TestFunction(space)), split(TrialFunction(space))
     F = FunctionalDerivatives(test[0], test[1], {'v': test[2]}, continuous)
@@ -698,8 +699,8 @@ def test_gradient_in_the_coefficients(bracket, form):
     assert_taylor_convergence(rates)
 
 
-@pytest.mark.parametrize('bracket, form', [('lp', 'S'), pytest.param('h1', 'S', marks=pytest.mark.slow),
-                                           pytest.param('cf', 'Eta', marks=pytest.mark.slow)])
+@pytest.mark.slow
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S'), ('cf', 'Eta')])
 def test_gradient_in_the_couplings(bracket, form):
     """Taylor test in one coefficient of each kind next to the diagonal ones; the couplings may have any sign."""
     couplings = {'s_v_theta': 2.0, 's_c_v': -0.5, 'o_c_theta': 0.8, 'a_cv': -60.0}
