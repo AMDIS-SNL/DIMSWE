@@ -77,7 +77,9 @@ class PointSpace:
 
 
 class NodalPointSpace(PointSpace):
-    """The Gauss–Lobatto points of a family Q cell as the nodes of a discontinuous polynomial space.
+    """The points of a rule as the nodes of a discontinuous polynomial space.
+
+    On intervals and quadrilaterals they are the Gauss–Lobatto points, on triangles those of the mass-lumping element ``KMV``.
 
     A ``Quadrature`` element has values at its points only. The members of this space are polynomials (degree ``degree`` in
     each direction), so they also have values on facets, on each side: at the points of the facet rule with as many points
@@ -90,9 +92,12 @@ class NodalPointSpace(PointSpace):
         super().__init__(mesh, degree, 'KMV')
 
     def _scalar_element(self):
-        """The broken continuous element with nodes at the Gauss–Lobatto points."""
+        """The broken continuous element with nodes at the points of the rule."""
         cell = self.mesh.ufl_cell()
-        family = 'CG' if ufl_attribute(cell, 'cellname') == 'interval' else 'Q'
+        name = ufl_attribute(cell, 'cellname')
+        if name == 'triangle':
+            return BrokenElement(FiniteElement('KMV', cell, self.degree))
+        family = 'CG' if name == 'interval' else 'Q'
         return BrokenElement(FiniteElement(family, cell, self.degree, variant='spectral'))
 
 

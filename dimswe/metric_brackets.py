@@ -654,7 +654,7 @@ class ThermoViscousMetricBracket(BracketBase):
         self.weights = weights_function(mesh, self.network.n_params, name=self.name + '_transport_weights')
         set_weights(self.weights, self.network.init_params(config.seed) if config.weights_file is None
                     else load_params(config.weights_file, self.network))
-        self.network_outputs = network_operator(self.network, nodal_point_space(mesh, self.order), name='transport')
+        self.network_outputs = network_operator(self.network, nodal_point_space(mesh, self.degree), name='transport')
 
     #: names of the derivatives that do not jump between cells (dimswe.dissipative_forms.FunctionalDerivatives)
     continuous = frozenset()

@@ -140,3 +140,35 @@ def facet_matched_triangle_rule(order):
         if weights.min() > 0 and (best is None or fraction > best.facet_fraction * (1.0 + 1e-6)):
             best = FacetMatchedRule(points @ _VERTICES, weights, edge_points[:, None], edge_weights, fraction)
     return best
+
+
+# ------------------------------------------------------------------------------- mass-lumping (KMV) rules
+def edge_rule_of(points, weights):
+    """The FacetMatchedRule of a symmetric cell rule on the reference triangle: its points on an edge, and the edge weights.
+
+    Args:
+        points, weights: a rule on the reference triangle (area 1/2), symmetric under permutations of the vertices, with positive weights.
+
+    Raises:
+        ValueError: the interpolatory edge weights are not positive.
+    """
+    points, weights = np.asarray(points, dtype=float), np.asarray(weights, dtype=float)
+    bottom = np.flatnonzero(np.abs(points[:, 1]) < 1e-12)
+    bottom = bottom[np.argsort(points[bottom, 0])]
+    x = points[bottom, 0]
+    # interpolatory weights in Legendre polynomials: the integral of all but the constant one vanishes
+    edge = np.linalg.solve(np.polynomial.legendre.legvander(2.0 * x - 1.0, len(x) - 1).T, np.eye(len(x))[0])
+    if edge.min() <= 0 or weights.min() <= 0:
+        raise ValueError('the triangle rule has no positive edge rule')
+    # a vertex belongs to two edges, and its cell weight has to serve both
+    facets = np.where((x < 1e-12) | (x > 1.0 - 1e-12), 2.0, 1.0)
+    return FacetMatchedRule(points, weights, x[:, None], edge, float(np.min(weights[bottom] / (facets * edge))))
+
+
+@functools.lru_cache(maxsize=None)
+def lumped_triangle_rule(degree):
+    """The rule of the mass-lumping element KMV of a degree (FIAT), whose nodes are its points, with its edge rule."""
+    import FIAT
+    import finat
+    rule = finat.quadrature.make_quadrature(FIAT.ufc_simplex(2), int(degree), scheme='KMV')
+    return edge_rule_of(np.array(rule.point_set.points).reshape(-1, 2), np.array(rule.weights))

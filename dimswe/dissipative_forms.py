@@ -86,8 +86,8 @@ def bracket_measures(mesh, degree):
     if cell == 'triangle':
         from finat.point_set import PointSet
         from finat.quadrature import QuadratureRule
-        from .simplex_rules import facet_matched_triangle_rule
-        rule = facet_matched_triangle_rule(degree)
+        from .simplex_rules import lumped_triangle_rule
+        rule = lumped_triangle_rule(degree)
         return BracketMeasures(dx(scheme=QuadratureRule(PointSet(rule.points), rule.weights)),
                                dS(scheme=QuadratureRule(PointSet(rule.facet_points), rule.facet_weights)), rule.facet_fraction, 2, mesh)
     dim = dims[cell]

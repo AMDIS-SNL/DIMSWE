@@ -309,9 +309,6 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
         raise ValueError(THERMOVISCOUSMETRIC + ' needs order >= ' + ('3' if family == 'P+' else '2') + ' on CF and LP with family ' + family
                          + ': below that the densities are constant in each cell, so their gradients vanish and the diffusivity '
                          'would be set by the penalty')
-    if config.network is not None and family != 'Q' and dim > 1:
-        raise ValueError(THERMOVISCOUSMETRIC + '.networks needs family Q: the network is evaluated at the nodes of a space that '
-                         'exists on quadrilaterals only')
 
 
 def rule_degree(formulation, order, family):

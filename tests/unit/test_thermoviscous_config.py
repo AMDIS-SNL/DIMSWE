@@ -153,7 +153,6 @@ SETUP = dict(moist=True, dim=2, rotation=True, formulation='lp', order=2)
     ({'nu': 1e-4}, {'order': 1}, 'order >= 2'), ({'nu': 1e-4}, {'order': 1, 'formulation': 'cf'}, 'order >= 2'),
     ({'nu': 1e-4}, {'family': 'S'}, 'families Q, P- and P[+]'),
     ({'nu': 1e-4}, {'family': 'P-', 'order': 1}, 'order >= 2'), ({'nu': 1e-4}, {'family': 'P+', 'order': 2}, 'order >= 3'),
-    ({'nu': 1e-4, 'networks': network()}, {'family': 'P-'}, 'family Q'),
 ])
 def test_setup_errors(block, change, message):
     config = parse(**block)
@@ -166,6 +165,7 @@ def test_admissible_setups_pass():
     check_thermoviscous_setup(everything, **SETUP)
     check_thermoviscous_setup(parse(nu=1e-4, kappa=1e-4), moist=False, dim=1, rotation=False, formulation='h1', order=1)
     check_thermoviscous_setup(everything, **{**SETUP, 'family': 'P-'})
+    check_thermoviscous_setup(parse(nu=1e-4, networks=network()), **{**SETUP, 'family': 'P-'})
     check_thermoviscous_setup(everything, **{**SETUP, 'family': 'P+', 'order': 3})
     assert [rule_degree(*case) for case in (('cf', 3, 'Q'), ('cf', 3, 'P-'), ('cf', 3, 'P+'), ('h1', 3, 'P+'))] == [3, 3, 2, 3]
 
