@@ -265,15 +265,15 @@ def lie_split_stage(parameters, name):
         name: a term name (as in ``timestepping.termlist``).
 
     Returns:
-        (method, substeps) of the first ``LieSplit`` entry that lists the term, or None when no entry does or the
-        method is not ``LieSplit``.
+        (method, substeps) of the first ``LieSplit`` entry that lists the term or is ``all`` (every term), or None when no
+        entry does or the method is not ``LieSplit``.
     """
     stepping = parameters.get('timestepping') or {}
     if stepping.get('method') != 'LieSplit':
         return None
     termlist = stepping.get('termlist') or []
     for k, terms in enumerate(termlist):
-        if name in (terms if isinstance(terms, (list, tuple)) else [terms]):
+        if terms == 'all' or name in (terms if isinstance(terms, (list, tuple)) else [terms]):
             return stepping['timestepper_list'][k], (stepping.get('subcycle_list') or [1] * len(termlist))[k]
     return None
 

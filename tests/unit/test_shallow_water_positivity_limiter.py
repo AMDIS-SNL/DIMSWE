@@ -12,7 +12,8 @@ with the dimensional run) and switch it back on.
 - Runs: a block tracer on a zero background stays non-negative on the whole cell at every step (the
   initial state included) and keeps its mass, in H1 (dg1limiter + positivitylimiter) and in CF and LP
   (SSPKG64 + positivitylimiter).
-- Gradient Taylor tests through the limited CF and LP time steppers (slow).
+- Gradient Taylor tests through the limited CF and LP time steppers (slow), and gradient and Hessian tests with
+  the active densities limited (CF, LP) and through the limited H1 tracer transport (slow).
 
 The runs limit only the tracer (fast); with every density limited they are marked slow.
 """
@@ -288,3 +289,60 @@ def test_gradient_taylor_through_limited_brackets(cfg):
     _, remainders, rates = taylor_test(problem, direction)
     print(cfg, remainders, rates)
     assert_taylor_convergence(rates)
+
+
+# At larger steps the smooth max is pre-asymptotic (see test_positivity_limiter_derivatives.HESSP_EPS).
+DERIVATIVE_EPS = list(2.5e-3 * 0.5 ** np.arange(0, 6))
+
+
+def derivative_parameters(case):
+    """Cases whose derivatives pass through every kind of limited density.
+
+    cf, lp: the active densities h and S are limited (Lambda in the transport and the diamond terms). h1: the DG
+    tracer of dg1limiter and the positivitylimiter step. Every integrator is forward Euler: each stage has its own
+    second-order forms, and with two stages the release Firedrake took over an hour to compile them. The coupling of
+    the stages is tested with advection (test_positivity_limiter_derivatives.py).
+
+    The Taylor test needs a smooth model besides the limiter. So the model is dry (the H1 mtswe model has a kink
+    within reach of the perturbations, also without the limiter), and the upwind width is large (the cfgs' width is 1e-4
+    in model units, far below the perturbations).
+    """
+    if case == 'h1':
+        parameters = h1_parameters({'densities': ['T1'], 'width': 0.05})
+        timestepping = parameters['timestepping']
+        timestepping['timestepper_list'] = ['Euler'] * len(timestepping['timestepper_list'])
+        timestepping['subcycle_list'] = [1] * len(timestepping['subcycle_list'])
+    else:
+        parameters = nondimensional('tests/mtswe-' + case + '.cfg', {'densities': 'auto', 'width': 0.2})
+        parameters['timestepping']['method'] = 'Euler'
+    parameters['model']['hamiltonian'] = 'tswe'
+    parameters['spatial-discretization']['upwind_width'] = 0.5
+    return parameters
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('case', ['cf', 'lp', 'h1'])
+def test_gradient_and_hessp_with_limited_densities(case):
+    """Gradient and Hessian-vector product with respect to the initial state, through the limited time steppers."""
+    from dimswe.optimize_common import taylor_test
+    from tests.gradient_helpers import assert_taylor_convergence, flat, reduced_hessian_taylor_test, setup_problem
+    setup = setup_problem(1, parameters=derivative_parameters(case))
+    dynamics = setup.model.dynamics
+    if case == 'h1':
+        assert [term.limited for term in dynamics.forcing_terms if term.name == 'dg1limiter'] == [['T1']]
+    else:
+        assert sorted(dynamics.poisson_brackets[0].limited) == ['S', 'h']
+    x0 = flat(setup.x0[0])
+    # away from the truth (where the loss has no first-order part), with within-cell noise so that the limiter acts
+    point = x0 + 0.05 * np.random.default_rng(3).standard_normal(x0.size)
+
+    def make_problem():
+        """A fresh reduced problem at the noisy point."""
+        return setup.optimizer.reduced_problem(point, opt_type='ics', coeffs0=None, scaling_factors=np.abs(x0) + 0.1)
+    direction = np.random.default_rng(23).standard_normal(x0.size)
+    _, remainders, rates = taylor_test(make_problem(), direction, eps_list=DERIVATIVE_EPS)
+    print(case, 'gradient', remainders, rates)
+    assert_taylor_convergence(rates)
+    _, remainders, rates, change = reduced_hessian_taylor_test(make_problem, direction, eps_list=DERIVATIVE_EPS)
+    print(case, 'hessp', remainders, rates)
+    assert_taylor_convergence(rates, remainders=remainders, change=change)
