@@ -2,7 +2,7 @@
 name: Thermoviscous (temporary)
 on:
   push:
-    branches: [ thermoviscous-simplicial ]
+    branches: [ thermoviscous-docs ]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {name: models, firedrake: release, run: "pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_thermoviscous_config.py -k 'triangles or config or time_step' -n logical -rfEs --durations=15"}
+        - {name: models, firedrake: release, run: "pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_thermoviscous_config.py -k statistics -n logical -rfEs --durations=15"}
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
       options: --user root
