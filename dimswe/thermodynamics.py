@@ -653,7 +653,8 @@ def mobility_switch(qv, qsat, qx, q_eps, kind='rational', relative=1.0):
     ``k Δ/q_eps`` needs a time step of about ``2 q_eps/(k Δ)``.
 
     Args:
-        qv: vapour mixing ratio.
+        qv: vapour mixing ratio. Only ``qv - qsat`` matters: ``threewaymetric`` passes the supersaturation of its
+            discrete affinity and ``qsat = 0``, so that the switch and the rate change sign at the same points.
         qsat: saturation mixing ratio.
         qx: condensate mixing ratio of the reaction (cloud or rain).
         q_eps: switch scale: the width of the condensing weight and the floor of the condensate scale.

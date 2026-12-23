@@ -383,7 +383,8 @@ $q_0 = 0.002$, i.e. $\varpi_0 = H_0/2$) and $k_r = \gamma_r/\Delta t$ (0.146 for
   $S$ space. The affinities use projected entropy derivatives $P(\eta_\theta)$, $P(\eta_{q_v})$
   ({py:class}`~dimswe.entropies.MoistEntropy`). All sources are one integrand on one quadrature rule. So
   $(H, \cdot) = 0$, water conservation and $\dot S = \sum_\rho\int\Lambda_\rho\mathcal A_\rho^2 \ge 0$ hold to round-off
-  before time discretization.
+  before time discretization. The switch $m$ takes $q_\mathrm{sat} - q_v$ from the discrete affinity as well, so evaporation
+  stops with the cloud also where the projections shift the saturation curve ({ref}`metri-threewaymetric`).
 - **Stiffness.** The phase change is stiff, and the relative condensate scale bounds its Jacobian: the stage step must
   satisfy $k_{cv}\,\Delta t_\mathrm{sub}\max(16/(9\gamma), 1/\kappa) \le z$, with $z$ = 1.6 (`SSPRK33`), 2.8 (`RK4`),
   7.2 (`SSPRK63`). The model warns when a cfg exceeds it ({ref}`cfg-threewaymetric`).

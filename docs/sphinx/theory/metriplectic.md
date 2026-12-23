@@ -552,7 +552,13 @@ $(\mathcal H, \cdot) = 0$, $\dot{\mathcal S} = \sum_\rho \int \Lambda_\rho A_\rh
 conserved; all terms are one integrand on one quadrature rule. For the DIMSWE entropy
 $\bar\Lambda A_{cv} = q_\mathrm{sat} - q_v$, so the condensation rate is $h k_{cv}(q_\mathrm{sat} - q_v) m$. The switch
 $m = w + (1 - w) m_c$ is 1 when condensing and vanishes with the condensate when evaporating
-({ref}`cfg-threewaymetric`). Autoconversion $c \to r$ has zero affinity ($L_c = L_r$, $\eta$ independent of $q_c, q_r$)
+({ref}`cfg-threewaymetric`). It reads the supersaturation from the same discrete affinity, $-\bar\Lambda A_\rho$, and not
+from the pointwise $q_v - q_\mathrm{sat}$: near saturation the projections can make the two differ in sign, and the bracket
+would then evaporate cloud that is not there. So every point evaporates at most $k_\rho/\kappa$ times its own condensate.
+With the state limited before the stage ({doc}`positivity_limiter`) and the substeps of the example cfgs
+($k_{cv}\,\Delta t_\mathrm{sub} \approx 0.3$), the cell means of cloud and rain stay non-negative (above $-10^{-7} q_0$ in runs of
+these cfgs). At the largest substep that the stiffness rule allows, the Runge-Kutta stages can undershoot slightly.
+Autoconversion $c \to r$ has zero affinity ($L_c = L_r$, $\eta$ independent of $q_c, q_r$)
 and is added as the neutral source $h k_r (q_c - q_p)_+$.
 
 Metric brackets are selected by name: a `LieSplit` stage `[threewaymetric]` solves exactly the aux variables the
