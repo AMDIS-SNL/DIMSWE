@@ -127,6 +127,8 @@ def test_the_stage_that_advances_a_term_is_found():
     assert lie_split_stage(stepping(), 'positivitylimiter') == ('Euler', 1)
     assert lie_split_stage(stepping(), 'threewaymetric') is None
     assert lie_split_stage({'timestepping': {'method': 'RK4'}}, 'thermoviscousmetric') is None
+    every_term = {'timestepping': {'method': 'LieSplit', 'termlist': ['all'], 'timestepper_list': ['RK4']}}
+    assert lie_split_stage(every_term, 'thermoviscousmetric') == ('RK4', 1)
 
 
 def test_diffusive_time_step_takes_the_fastest_process():
