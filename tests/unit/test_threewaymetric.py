@@ -5,6 +5,7 @@
   production ``(S, S) = Σ ∫ Λ A²`` is positive and equals its own form;
 - one stage step conserves water and the moist energy (buoyancy form);
 - terms and aux variables are selected by name;
+- saturated air without cloud: the bracket evaporates nothing, and cloud keeps non-negative cell means (CF, LP, H1);
 - with a large rate, the relaxation reaches the fast limit (``threewayphysics``, converged);
 - coefficients: their place in the parameter vector and a gradient Taylor test;
 - the entropy-form run does not decrease ``∫ Eta``;
@@ -17,7 +18,18 @@ import pytest
 
 pytest.importorskip("firedrake")
 
-from firedrake import assemble  # noqa: E402
+from firedrake import (  # noqa: E402
+    FunctionSpace,
+    SpatialCoordinate,
+    TestFunction,
+    assemble,
+    conditional,
+    cos,
+    gt,
+    max_value,
+    pi,
+    sin,
+)
 
 from dimswe.metric_brackets import parse_threewaymetric_config  # noqa: E402
 from dimswe.parameters import get_parameters  # noqa: E402
@@ -35,6 +47,7 @@ METRIC_CFG = 'tests/mtswe-cf-threewaymetric.cfg'
 PHYSICS_CFG = 'tests/mtswe-cf-physics.cfg'
 #: couplings between the reactions
 SLOPES = {'s_rv_cv': 0.6, 's_cr_cv': -2.0, 's_cr_rv': 1.5}
+H1_CFG = 'tests/mtswe-h1-threewaymetric.cfg'
 
 
 def metric_parameters(bracket='cf', thermo_variable=None, **block):
@@ -81,26 +94,29 @@ def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form, 
 
 @pytest.mark.parametrize('bracket, form', [('cf', 'S'), ('lp', 'Eta')])
 def test_coupled_reactions_run_in_the_ratio_of_the_slopes(bracket, form):
-    """With k_rv = k_r = 0 the rates are ``j_rv/j_cv = s χ_r χ_v`` and ``j_cr/j_cv = s χ_c χ_r``; without rain nothing is coupled."""
+    """With k_rv = k_r = 0 the rates are ``j_rv/j_cv = s χ_r χ_v`` and ``j_cr/j_cv = s χ_c χ_r``; without rain nothing is coupled.
+
+    A slope can reverse the force of cv. Then supersaturated air would evaporate cloud, and without cloud nothing may happen.
+    """
     from dimswe.thermodynamics import condensate_factor
     thermo = 'entropy' if form == 'Eta' else None
     q = {'v': 1.02, 'c': 0.3, 'r': 0.1}
 
-    def fill(rain):
-        """A uniform state that condenses (q_sat = 1), with cloud and the given rain."""
+    def fill(rain, cloud):
+        """A uniform supersaturated state (q_sat = 1), with the given rain and cloud."""
         def fill_state(model, sub, thermo_variable):
             """h = θ = 1 without topography."""
             model.dynamics.hamiltonian.bottom_topography.assign(0.0)
             entropy = model.dynamics.thermodynamics.entropy
-            for name, value in (('h', 1.0), ('S', 1.0), ('Eta', float(entropy.eta(1.0, q['v']))), ('Qv', q['v']), ('Qc', q['c']), ('Qr', rain)):
+            for name, value in (('h', 1.0), ('S', 1.0), ('Eta', float(entropy.eta(1.0, q['v']))), ('Qv', q['v']), ('Qc', cloud), ('Qr', rain)):
                 if name in sub:
                     sub[name].assign(value)
         return fill_state
 
-    def totals(rain, **slopes):
+    def totals(rain, cloud=q['c'], **slopes):
         """The integrated tendencies of vapour, cloud and rain."""
         setup = build_model(parameters=metric_parameters(bracket, thermo, k_rv=0.0, k_r=0.0, **slopes))
-        full, _, full_split, xhats = state_with_aux(setup, ['threewaymetric'], form, fill(rain))
+        full, _, full_split, xhats = state_with_aux(setup, ['threewaymetric'], form, fill(rain, cloud))
         rhs = flat(assemble(setup.model.rhs(full_split, setup.t0, setup.coeff_sub, xhats, terms=['threewaymetric'])))
         return [-float(rhs @ direction(setup.model, {name: 1.0})) for name in ('Qv', 'Qc', 'Qr')]
 
@@ -113,6 +129,8 @@ def test_coupled_reactions_run_in_the_ratio_of_the_slopes(bracket, form):
     assert cloud == pytest.approx(-condensing * (1 + ratio['cr']), rel=1e-9)
     assert rain == pytest.approx(condensing * (ratio['cr'] - ratio['rv']), rel=1e-9)
     np.testing.assert_allclose(totals(0.0, **slopes), totals(0.0), rtol=1e-12, atol=1e-18)
+    assert totals(q['r'], s_rv_cv=-3.0)[1] < 0  # evaporates cloud
+    assert totals(q['r'], cloud=0.0, s_rv_cv=-3.0) == [0.0, 0.0, 0.0]
 
 
 @pytest.mark.parametrize('bracket', ['cf', 'lp'])
@@ -134,6 +152,64 @@ def test_stage_step_conserves_water_and_moist_energy(bracket):
     exchanged = L * float(assemble(abs(x1_sub['Qv'] - state_sub['Qv']) * dx))
     assert exchanged > 0
     assert abs(change) <= 1e-11 * exchanged, (change, exchanged)
+
+
+def fill_saturated_state(model, sub, thermo_variable='S'):
+    """Saturated air without cloud or rain, with a buoyancy so steep that projections move the saturation curve."""
+    entropy = model.dynamics.thermodynamics.entropy
+    X, Y = SpatialCoordinate(model.mesh)
+    h = 1.0 + 0.05 * sin(2 * pi * X) * cos(2 * pi * Y)
+    theta = 1.0 + 0.05 * cos(2 * pi * Y) * sin(2 * pi * X)
+    qv = entropy.qsat(theta, h / 2. + model.dynamics.hamiltonian.bottom_topography)
+    sub['h'].interpolate(h)
+    if thermo_variable == 'Eta':
+        sub['Eta'].interpolate(h * entropy.eta(theta, qv))
+    else:
+        sub['S'].interpolate(h * theta)
+    sub['Qv'].interpolate(h * qv)
+    sub['Qc'].assign(0.0)
+    sub['Qr'].assign(0.0)
+
+
+@pytest.mark.parametrize('bracket, form', [('cf', 'S'), ('lp', 'S'), ('lp', 'Eta'), ('h1', 'S')])
+def test_no_evaporation_without_cloud(bracket, form):
+    """Cloud-free saturated air: no evaporation at any point, and one stage step leaves cell means of cloud >= 0.
+
+    The test needs points that are supersaturated pointwise but not in the discrete affinity (checked): there, a
+    switch on the pointwise supersaturation evaporated cloud that was not there.
+    """
+    if bracket == 'h1':
+        parameters = get_parameters(H1_CFG)
+        parameters['threewaymetric']['k_rv'] = 16.0
+        # with lumped mass the entropy derivatives are almost pointwise, and nothing is left to test
+        parameters['spatial-discretization']['lump_mass'] = False
+    else:
+        parameters = metric_parameters(bracket, 'entropy' if form == 'Eta' else None, k_rv=16.0)
+    setup = build_model(parameters=parameters)
+    model = setup.model
+    _, _, full_split, _ = state_with_aux(setup, ['threewaymetric'], form, fill=fill_saturated_state)
+    metric, coeff = bracket_of(model), setup.coeff_sub
+    fluxes, _ = metric.terms(full_split, coeff)
+    entropy, _, theta, varpi, qv, _, _ = metric.state(full_split, coeff)
+    affinity = metric.force(full_split, coeff, 'cv', 'Qc', metric.entropy_test(full_split))
+    mismatch = conditional(gt(qv, entropy.qsat(theta, varpi) + metric.config.switch_scale), max_value(affinity, 0.0), 0.0)
+    assert float(assemble(mismatch * metric.physics_dx)) > 0
+    condensed = 0.0
+    for flux, _, _ in fluxes:
+        assert float(assemble(max_value(flux, 0.0) * metric.physics_dx)) == 0.0
+        condensed -= float(assemble(flux * metric.physics_dx))
+    assert condensed > 0
+
+    state, state_sub, _ = model.get_x_var('state')
+    fill_saturated_state(model, state_sub, form)
+    integrator = physics_integrator(setup.timestepper, 'threewaymetric')
+    x1, x1_sub, _ = model.get_full_var('x1', split_x_and_aux=True)
+    integrator.take_forward_step(x1, x1_sub, [state, setup.x0[1]], setup.t0, setup.dt / 2)
+    one = TestFunction(FunctionSpace(model.mesh, 'DG', 0))
+    for name in ('Qc', 'Qr'):
+        means = assemble(x1_sub[name] * one * model.spaces.dx).dat.data_ro
+        assert means.min() >= -1e-15, name
+    assert float(assemble(x1_sub['Qc'] * model.spaces.dx)) > 0
 
 
 # ---------------------------------------------------------------------------------------------
