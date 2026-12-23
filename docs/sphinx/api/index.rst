@@ -43,6 +43,7 @@ act on, and the models and dynamics assembled from them.
    dimswe.dissipative_forms
    dimswe.simplex_rules
    dimswe.thermoviscous
+   dimswe.network_config
    dimswe.advection
    dimswe.advection_config
 
@@ -104,6 +105,7 @@ built without them); see :doc:`../theory/neural_operators` for the design.
    dimswe.ml.operator_cache
    dimswe.ml.energies
    dimswe.ml.mobilities
+   dimswe.ml.transport_coefficients
    dimswe.ml.rates
 
 Time stepping

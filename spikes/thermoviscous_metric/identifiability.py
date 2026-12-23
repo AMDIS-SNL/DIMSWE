@@ -9,7 +9,8 @@ other step, each variable normalized by its largest norm) with every cross effec
 - the sensitivity of the trajectory to each coefficient, in units of its value (central differences), and the correlations
   between the sensitivities: near ±1, two coefficients cannot be told apart;
 - the relative error of each coefficient, alone and when all are fitted together, that noise of 1e-6 of the size of each
-  variable (independent at every point of the comparison) would cause.
+  variable (independent at every point of the comparison) would cause (null: the trajectory does not depend on it at all, for
+  example on the diffusion of rain where there is none).
 
 Run from the repository root:  python spikes/thermoviscous_metric/identifiability.py [--cells 25]
 Results: printed, and written to `identifiability.json` in the working directory (`results_identifiability.json` next to
@@ -73,16 +74,21 @@ def main():
                             for name in names])
     # independent noise of relative size NOISE at every point: in the scaled vector each variable's entries have NOISE/sqrt(count)
     noise = np.concatenate([np.full(values.size, NOISE / np.sqrt(values.size)) for values in truth])
-    whitened = sensitivity / noise
+    sizes = dict(zip(names, map(float, np.linalg.norm(sensitivity, axis=1))))
+    seen = [name for name in names if sizes[name] > 1e-14]
+    whitened = sensitivity[[names.index(name) for name in seen]] / noise
     gram = whitened @ whitened.T
     norms = np.sqrt(np.diag(gram))
     correlation = gram / np.outer(norms, norms)
+    # scaled first: the sensitivities differ by orders of magnitude
+    together = np.sqrt(np.diag(np.linalg.pinv(correlation, hermitian=True))) / norms
     result = {'cells': cells, 'coefficients': TRUTH, 'loss without': loss,
-              'sensitivity': dict(zip(names, map(float, np.linalg.norm(sensitivity, axis=1)))),
-              'relative error alone': dict(zip(names, map(float, 1.0 / norms))),
-              'relative error together': dict(zip(names, map(float, np.sqrt(np.diag(np.linalg.inv(gram)))))),
-              'correlation': [[round(float(value), 3) for value in row] for row in correlation]}
-    print(json.dumps(result, indent=1))
+              'sensitivity': sizes,
+              'relative error alone': {name: None for name in names} | dict(zip(seen, map(float, 1.0 / norms))),
+              'relative error together': {name: None for name in names} | dict(zip(seen, map(float, together))),
+              'correlation between': seen, 'correlation': [[round(float(value), 3) for value in row] for row in correlation]}
+    print(json.dumps({**result, 'correlation': None}, indent=1))
+    print('\n'.join(' '.join(format(value, '6.2f') for value in row) for row in correlation))
     with open('identifiability.json', 'w', encoding='utf-8') as handle:
         json.dump(result, handle, indent=1)
 
