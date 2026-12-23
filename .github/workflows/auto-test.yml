@@ -44,8 +44,8 @@ jobs:
     # and each group runs its tests in parallel with pytest-xdist (-n logical: one worker per
     # logical CPU, so 4 on a 4-vCPU runner; -n auto counts physical cores via psutil, giving 2).
     # tests/unit and tests/integration are split further (unit-1 ... unit-4, integration-1 and
-    # integration-2), and so are the slow tests (slow-1 and slow-2): each job runs the whole test files that --file-group assigns to it, balanced
-    # by the recorded per-file times in tests/test_durations.json (see tests/file_groups.py). To
+    # integration-2), and so are the slow tests (slow-1 and slow-2). Each job runs the whole test files that
+    # --file-group assigns to it, balanced by the recorded per-file times in tests/test_durations.json (see tests/file_groups.py). To
     # change the number of jobs of a directory, edit the group list and its file_group values
     # together; to rebalance, refresh tests/test_durations.json from the jobs' artifacts.
     # Every group runs against the Firedrake release and against Firedrake main.
@@ -85,16 +85,18 @@ jobs:
             paths: tests/integration
             markers: "not slow and not mpi"
             file_group: 2/2
-          # two jobs because a worker's memory grows with every form it compiles (on Firedrake main up to several
-          # GB): in one job the slow tests filled the runner's memory, and it was killed
+          # The memory of a test worker grows with every form it compiles, by several GB in a run. The slow
+          # tests filled a runner that way, which was then killed (exit code 137) before it could save its kernel
+          # cache. So they are split over two jobs, and each job runs its two file groups one after the other, in new
+          # worker processes.
           - group: slow-1
             paths: tests
             markers: "slow and not mpi"
-            file_group: 1/2
+            file_group: 1/4 2/4
           - group: slow-2
             paths: tests
             markers: "slow and not mpi"
-            file_group: 2/2
+            file_group: 3/4 4/4
           # optax backend (TODO-optimization-backends.md section 7): optax is installed only in this
           # dedicated job, which runs the optax-marked tests; every other job skips them.
           - group: optax
@@ -183,9 +185,15 @@ jobs:
         # the end, and --durations=20 lists the slowest tests, so a test that gets expensive shows
         # in the log. --file-durations lists the time per test file at the end and writes it for
         # the artifact below (the input for refreshing tests/test_durations.json).
-        pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" ${{ matrix.file_group && format('--file-group={0}', matrix.file_group) || '' }} \
-          -n logical --dist loadgroup --spread-files-over=450 -rfEs --durations=20 \
-          --file-durations=file-durations-${{ matrix.firedrake }}-${{ matrix.group }}.json
+        # With several file groups there is one run per group, and the step fails if any of them does.
+        status=0
+        for file_group in ${{ matrix.file_group || 'all' }}; do
+          if [ "$file_group" = all ]; then selection=""; else selection="--file-group=$file_group"; fi
+          pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" $selection \
+            -n logical --dist loadgroup --spread-files-over=450 -rfEs --durations=20 \
+            --file-durations="file-durations-${{ matrix.firedrake }}-${{ matrix.group }}-${file_group%%/*}.json" || status=$?
+        done
+        exit $status
 
     - name: Run the backend's MPI tests (pyrol, optax)
       if: matrix.group == 'pyrol' || matrix.group == 'optax'
@@ -228,7 +236,7 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         name: file-durations-${{ matrix.firedrake }}-${{ matrix.group }}
-        path: file-durations-${{ matrix.firedrake }}-${{ matrix.group }}.json
+        path: file-durations-${{ matrix.firedrake }}-${{ matrix.group }}-*.json
         if-no-files-found: ignore
         retention-days: 30
 

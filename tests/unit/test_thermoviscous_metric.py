@@ -700,7 +700,7 @@ def optimization(bracket, form='S', **couplings):
                          prepare=lambda setup: fill_smooth(setup.model, setup.x0_sub, variable))
 
 
-@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S'), pytest.param('cf', 'Eta', marks=pytest.mark.slow)])
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S')])
 def test_gradient_in_the_coefficients(bracket, form):
     """Taylor test of the gradient in [nu, kappa, D_v, D_c] with the model's own scales."""
     setup = optimization(bracket, form)
@@ -728,8 +728,7 @@ def test_gradient_in_the_couplings(bracket, form):
     assert setup.model.get_coeff_list() == ['nu', 'kappa', 'D_v', 'D_c'] + list(couplings)
     x, scale = 1.2 * flat(setup.coeff), setup.model.get_coeff_scaling_factors()
     np.testing.assert_allclose(np.abs(x) / scale, 1.2)
-    vector = np.zeros(x.size)
-    vector[4:] = [1.0, -0.7, 0.8, 0.6]
+    vector = np.array([0.5, -0.4, 0.3, 0.6, 1.0, -0.7, 0.8, 0.6])
     problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale)
     _, remainders, rates = reduced_taylor_test(problem, vector, eps_list=list(5e-2 * 0.5 ** np.arange(6)))
     print(remainders, rates)
