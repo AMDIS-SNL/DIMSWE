@@ -13,7 +13,7 @@ Every diagonal coefficient may take any value ``>= 0`` and every other one any r
 positive semidefinite and conserves energy and water (dimswe.dissipative_forms).
 
 The bracket itself is ``dimswe.metric_brackets.ThermoViscousMetricBracket`` (CF and LP; ``model.metric_bracket:
-thermoviscousmetric``). ``diffusive_time_step`` is the stability rule of its explicit time stepping.
+thermoviscousmetric``), on H1 ``ThermoViscousMetricPhysics``. ``diffusive_time_step`` is the stability rule of its explicit time stepping.
 """
 import dataclasses
 import math
@@ -248,10 +248,13 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
 
 # --------------------------------------------------------------------------------- explicit time stepping
 #: largest eigenvalue of the discrete operators times (cell size)²/coefficient on uniform square meshes, for penalty 1:
-#: (formulation, order) → (shear viscosity ν, bulk viscosity λ, scalar diffusion). The viscous operator with both
-#: is bounded by the sum of its parts. Checked in tests/unit/test_thermoviscous_metric.py.
-STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0), ('lp', 3): (655.0, 288.0, 437.0),
-                       ('cf', 2): (274.0, 120.0, 120.0), ('cf', 3): (875.0, 341.0, 437.0)}
+#: (formulation, order) → (shear viscosity ν, bulk viscosity λ, conduction κ, water diffusion D). The viscous operator
+#: with both is bounded by the sum of its parts. On H1 the mass matrix matters: ``'h1-lumped'`` is ``lump_mass: true``.
+#: Checked in tests/unit/test_thermoviscous_metric.py.
+STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0, 120.0), ('lp', 3): (655.0, 288.0, 437.0, 437.0),
+                       ('cf', 2): (274.0, 120.0, 120.0, 120.0), ('cf', 3): (875.0, 341.0, 437.0, 437.0),
+                       ('h1-lumped', 2): (72.0, 26.1, 48.0, 120.0), ('h1-lumped', 3): (223.0, 90.0, 149.0, 264.0),
+                       ('h1', 2): (450.0, 150.0, 300.0, 120.0), ('h1', 3): (1186.0, 397.0, 791.0, 264.0)}
 
 
 def lie_split_stage(parameters, name):
@@ -310,14 +313,14 @@ class DiffusiveTimeStep:
 def diffusive_time_step(parameters, config, formulation, order, cell_size, dt):
     """The explicit stability rule of the ``thermoviscousmetric`` stage (plan section 6).
 
-    ``dt_sub · λ_max ≤ β_R(method)`` with ``λ_max = C max(c_ν ν + c_λ λ, c_D max(κ, D_v, D_c, D_r))/Δx²``, the constants
+    ``dt_sub · λ_max ≤ β_R(method)`` with ``λ_max = C max(c_ν ν + c_λ λ, c_κ κ, c_D max(D_v, D_c, D_r))/Δx²``, the constants
     of STIFFNESS_CONSTANTS and β_R the method's limit on the negative real axis. The processes act on different
     variables at rest, so the largest one decides. The constants are those of square cells; Δx is the smallest cell.
 
     Args:
         parameters: the full cfg dict (its ``timestepping`` section).
         config: ThermoviscousConfig.
-        formulation: ``'cf'`` or ``'lp'``.
+        formulation: ``'cf'``, ``'lp'``, ``'h1'`` or ``'h1-lumped'`` (H1 with ``lump_mass: true``).
         order: spatial order.
         cell_size: Δx in model units.
         dt: the full time step.
@@ -332,10 +335,10 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt):
     if stage is None or stage[0] not in EXPLICIT_TABLEAUX or constants is None or isinstance(dt, bool) \
             or not isinstance(dt, (int, float)):
         return None
-    shear, bulk, scalar = constants
+    shear, bulk, heat, water = constants
     values = config.values
     viscous = shear * values['nu'] + bulk * values['lam']
-    diffusive = scalar * max(values[name] for name in ('kappa', 'D_v', 'D_c', 'D_r'))
+    diffusive = max(heat * values['kappa'], water * max(values[name] for name in ('D_v', 'D_c', 'D_r')))
     rate = config.penalty * max(viscous, diffusive) / cell_size ** 2
     return DiffusiveTimeStep(stage[0], stage[1], dt / stage[1] * rate, EXPLICIT_TABLEAUX[stage[0]].real_limit)
 

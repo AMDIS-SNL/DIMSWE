@@ -164,6 +164,13 @@ the entropy derivatives $\mathtt{dSdS} = P(\eta_\theta)$ (CG, the $S$ space) and
 touch only $S$, $Q_v$, $Q_c$, $Q_r$. A learned mobility (`threewaymetric.networks.mobility`,
 {ref}`metri-learned-mobility`) keeps all of this for any weights.
 
+**Viscosity, conduction and diffusion** ({py:class}`~dimswe.metric_brackets.ThermoViscousMetricPhysics`,
+`model.metric_bracket: thermoviscousmetric`) is the bracket of {ref}`metri-thermoviscousmetric` in the same way, in the
+stage `[thermoviscousmetric]`. It shares `dSdS` and `dSdQv` with `threewaymetric` and adds the aux variable
+$F_v = P(hv)$ (CG vector), so that the kinetic energy lost to viscosity returns as heat to round-off. Its tendencies
+touch $v$, $S$, $Q_v$ and, with `D_c` and `D_r`, $Q_c$ and $Q_r$. Unlike `hyperviscosity`, which stabilizes the model
+and is not part of the thermodynamics, it conserves energy and never decreases the entropy.
+
 **Learned moist physics** (`neuralthreewayphysics`) is `threewayphysics` with learned rates
 (see {ref}`metri-learned-physics`); on H1 it uses the same pointwise $B_S$ and measure, so it conserves water and
 the moist energy for any weights too.
