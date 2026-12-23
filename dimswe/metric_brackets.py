@@ -218,7 +218,8 @@ class ThreeWayMetricBracket(BracketBase):
 
     The switch m compares vapour and saturation through the same discrete affinity (``Λ̄ A`` is ``q_sat − q_v`` for the
     DIMSWE entropy, up to the projections). So a point evaporates only in proportion to its condensate, and
-    without condensate not at all, which keeps the cell means of cloud and rain non-negative.
+    without condensate not at all. This keeps the cell means of cloud and rain non-negative, up to undershoots inside a
+    cell between the Runge-Kutta stages (none or below 1e-7 in the example runs).
 
     All terms are one integrand on one measure (``quadrature_degree``, or the GLL rule with ``lump_mass``).
 

@@ -137,6 +137,8 @@ def test_no_evaporation_without_cloud(bracket, form):
     if bracket == 'h1':
         parameters = get_parameters(H1_CFG)
         parameters['threewaymetric']['k_rv'] = 16.0
+        # with lumped mass the entropy derivatives are almost pointwise, and nothing is left to test
+        parameters['spatial-discretization']['lump_mass'] = False
     else:
         parameters = metric_parameters(bracket, 'entropy' if form == 'Eta' else None, k_rv=16.0)
     setup = build_model(parameters=parameters)
