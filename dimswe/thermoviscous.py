@@ -25,6 +25,7 @@ import warnings
 
 import numpy as np
 
+from .network_config import PointwiseNetworkConfig, parse_network_config
 from .nondimensional import TRANSPORT_NUMBERS, read_transport_numbers
 from .onsager import BULK_REACTIONS, CHANNELS, SLOPES, transport_matrix
 from .rk_tableaux import EXPLICIT_TABLEAUX
@@ -56,6 +57,19 @@ _INERT_COEFFS = tuple(prefix + name for prefix in ('s_', 'o_') for name, _, _ in
 
 
 @dataclasses.dataclass(frozen=True)
+class TransportNetworkConfig(PointwiseNetworkConfig):
+    """``thermoviscousmetric.networks.transport``: coefficients learned as functions of the state (dimswe.ml.transport_coefficients).
+
+    Attributes (besides those of PointwiseNetworkConfig):
+        outputs: the coefficients the network changes, in parameter order (cfg: absent or empty: every coefficient that is on).
+        strain_features: the invariants of the strain rate are features too.
+    """
+
+    outputs: tuple = ()
+    strain_features: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
 class ThermoviscousConfig:
     """The parsed ``thermoviscousmetric`` block, in model units.
 
@@ -67,6 +81,7 @@ class ThermoviscousConfig:
         penalty: ``C >= 1`` of the interior-penalty form.
         coeffs: the optimizable coefficients, in parameter order (empty: none).
         reynolds: ``Re`` when it gives the viscosity, else None. Then ``ν = Fr ℓ*/Re`` depends on the initial condition.
+        network: TransportNetworkConfig with its outputs resolved, or None.
     """
 
     values: dict
@@ -75,16 +90,17 @@ class ThermoviscousConfig:
     penalty: float = 1.0
     coeffs: tuple = ()
     reynolds: float | None = None
+    network: TransportNetworkConfig | None = None
 
     def flow_viscosity(self, flow):
         """The viscosity that ``Re`` gives for a flow (FlowNumbers; ``Fr`` may be symbolic), or None without ``Re``."""
         return None if self.reynolds is None else flow.Fr * flow.flow_length / self.reynolds
 
     def active(self, name):
-        """True when a coefficient takes part in the forms: it is nonzero or optimizable."""
+        """True when a coefficient takes part in the forms: it is nonzero, optimizable or changed by the network."""
         if name == 'lam' and self.bulk_tied:
             return self.active('nu')
-        return self.values[name] != 0 or name in self.coeffs
+        return self.values[name] != 0 or name in self.coeffs or (self.network is not None and name in self.network.outputs)
 
     def couplings(self, prefix):
         """The names (without prefix) of the active couplings of a kind (``'s_'``, ``'o_'``, ``'a_'``) whose channel is on."""
@@ -151,6 +167,37 @@ def _select_coeffs(block, values, bulk_tied):
     return tuple(name for name in THERMOVISCOUS_COEFFS if name in requested)
 
 
+def _resolve_network(network, values, bulk_tied):
+    """Check a TransportNetworkConfig (or None) against the scalar coefficients and list its outputs.
+
+    Raises:
+        ValueError: unknown outputs, a viscosity or diffusivity of 0 (the network multiplies it), nothing to learn, or strain
+            features without viscosity.
+    """
+    if network is None:
+        return None
+    where = THERMOVISCOUSMETRIC + '.networks.transport'
+    outputs = network.outputs or ()
+    if not isinstance(outputs, (list, tuple)):
+        raise ValueError(where + '.outputs must be a list of coefficient names, got ' + repr(outputs))
+    unknown = [name for name in outputs if name not in THERMOVISCOUS_COEFFS]
+    if unknown:
+        raise ValueError(where + '.outputs may contain ' + str(list(THERMOVISCOUS_COEFFS)) + ', got ' + str(unknown))
+    # a tied λ follows ν, so it is an output of its own only when it is listed
+    outputs = tuple(name for name in THERMOVISCOUS_COEFFS
+                    if (name in outputs if outputs else values[name] != 0 and not (name == 'lam' and bulk_tied)))
+    zero = [name for name in outputs if name in DIAGONAL_COEFFS and values[name] == 0]
+    if zero:
+        raise ValueError(where + ' multiplies ' + ', '.join(zero) + ', so the value in the cfg must be positive')
+    if not outputs:
+        raise ValueError(where + ': every coefficient is 0, so there is nothing to learn')
+    if not isinstance(network.strain_features, bool):
+        raise ValueError(where + '.strain_features must be true or false, got ' + repr(network.strain_features))
+    if network.strain_features and values['nu'] == 0 and values['lam'] == 0:
+        raise ValueError(where + '.strain_features need viscosity (nu or lam), without which the bracket does not read the velocity')
+    return dataclasses.replace(network, outputs=outputs)
+
+
 def parse_thermoviscous_config(parameters, flow):
     """Parse and check the ``thermoviscousmetric`` block.
 
@@ -175,11 +222,7 @@ def parse_thermoviscous_config(parameters, flow):
     unknown = sorted(set(block) - set(_BLOCK_KEYS))
     if unknown:
         raise ValueError('unknown ' + THERMOVISCOUSMETRIC + ' keys ' + str(unknown) + '; allowed: ' + str(list(_BLOCK_KEYS)))
-    networks = block.get('networks') or {}
-    if not isinstance(networks, dict):
-        raise ValueError(THERMOVISCOUSMETRIC + '.networks must be a mapping, got ' + repr(networks))
-    if any(networks.values()):
-        raise ValueError(THERMOVISCOUSMETRIC + '.networks is not implemented yet (Phase 5 of plans/thermoviscous-metric-plan.md)')
+    network = parse_network_config(THERMOVISCOUSMETRIC, 'transport', block.get('networks'), TransportNetworkConfig)
 
     values = read_transport_numbers(block, flow, THERMOVISCOUSMETRIC)
     bulk_tied = block.get('lam') is None
@@ -198,7 +241,8 @@ def parse_thermoviscous_config(parameters, flow):
         raise ValueError(THERMOVISCOUSMETRIC + '.penalty must be >= 1, or entropy production can become negative; got ' + repr(penalty))
 
     coeffs = _select_coeffs(block, values, bulk_tied)
-    if 'lam' in coeffs:
+    network = _resolve_network(network, values, bulk_tied)
+    if 'lam' in coeffs or (network is not None and 'lam' in network.outputs):
         bulk_tied = False  # optimized on its own, starting from 2 ν unless given
     relative = [number for number in ('Pr', 'Sc') if block.get(number) is not None]
     if 'nu' in coeffs and relative:
@@ -208,12 +252,12 @@ def parse_thermoviscous_config(parameters, flow):
                          + ' and '.join(TRANSPORT_NUMBERS[number] + ' = ' + format(values[TRANSPORT_NUMBERS[number]], '.6g')
                                         for number in relative) + ' instead')
     config = ThermoviscousConfig(values, bulk_tied, coupling_scale, penalty, coeffs,
-                                 None if block.get('Re') is None else float(block['Re']))
+                                 None if block.get('Re') is None else float(block['Re']), network)
     for name, carrier in _CARRIER.items():
         if config.active(name) and not config.active(carrier):
             message = (THERMOVISCOUSMETRIC + ': ' + name + ' has no effect while ' + carrier + ' = 0, because it acts through '
                        'that process')
-            if name in coeffs:
+            if name in coeffs or (network is not None and name in network.outputs):
                 raise ValueError(message + '; set ' + carrier + ' or optimize it too')
             # not an error: an optimization may end with the process switched off, and its result must run
             warnings.warn(message, stacklevel=2)

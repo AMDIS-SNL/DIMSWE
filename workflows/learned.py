@@ -4,9 +4,11 @@ A learned component is a cfg block whose model part has network weights:
 
 - ``neural_hamiltonian``: active when ``model.hamiltonian`` is ``tswe-nn`` or ``mtswe-nn``;
 - ``neuralthreewayphysics``: active when it is listed in ``model.forcing_terms``;
-- ``threewaymetric``: the learned mobility of the metric bracket, active with ``model.metric_bracket:
-  threewaymetric`` and a ``threewaymetric.networks.mobility`` entry (its weights file is
-  ``threewaymetric.networks.mobility.weights_file``).
+- ``threewaymetric``: the learned mobility of the metric bracket, active when ``model.metric_bracket`` contains
+  ``threewaymetric`` and the block has a ``networks.mobility`` entry (its weights file is
+  ``threewaymetric.networks.mobility.weights_file``);
+- ``thermoviscousmetric``: the learned viscosities, diffusivities and couplings, in the same way with its
+  ``networks.transport`` entry.
 
 The optimization spec describes the model being trained relative to the truth cfg, and the
 networks to train:
@@ -40,7 +42,10 @@ from workflows.common import check_paths_exist, metric_bracket_names, set_by_dot
 HAMILTONIAN_BLOCK = "neural_hamiltonian"
 PHYSICS_BLOCK = "neuralthreewayphysics"
 METRIC_BLOCK = "threewaymetric"
-LEARNED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, METRIC_BLOCK)
+TRANSPORT_BLOCK = "thermoviscousmetric"
+# The network of each metric bracket: the key below its networks entry
+METRIC_NETWORKS = {METRIC_BLOCK: "mobility", TRANSPORT_BLOCK: "transport"}
+LEARNED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, METRIC_BLOCK, TRANSPORT_BLOCK)
 LEARNED_HAMILTONIAN_SUFFIX = "-nn"
 
 
@@ -52,38 +57,39 @@ def active_learned_blocks(parameters: dict[str, Any]) -> list[str]:
     """Return the learned blocks a cfg activates, in parameter-vector order.
 
     The model orders its parameter owners as the Hamiltonian, the metric brackets (CF, LP), then the forcing
-    terms in model.forcing_terms order; on H1 threewaymetric is a forcing term after the listed ones. The network
+    terms in model.forcing_terms order; on H1 the metric brackets are forcing terms after the listed ones. The network
     weights follow that order.
     """
     model = parameters.get("model", {})
     blocks = []
     if str(model.get("hamiltonian", "")).endswith(LEARNED_HAMILTONIAN_SUFFIX):
         blocks.append(HAMILTONIAN_BLOCK)
-    mobility = has_mobility_network(parameters)
-    if mobility and model.get("type") != "advdens-cf-h1":
-        blocks.append(METRIC_BLOCK)
+    metric_blocks = [name for name in metric_bracket_names(parameters) if has_metric_network(parameters, name)]
+    if model.get("type") != "advdens-cf-h1":
+        blocks += metric_blocks
     blocks += [term for term in model.get("forcing_terms", []) or [] if term == PHYSICS_BLOCK]
-    if mobility and model.get("type") == "advdens-cf-h1":
-        blocks.append(METRIC_BLOCK)
+    if model.get("type") == "advdens-cf-h1":
+        blocks += metric_blocks
     return blocks
 
 
-def has_mobility_network(parameters: dict[str, Any]) -> bool:
-    """True when the cfg uses threewaymetric with a learned mobility (threewaymetric.networks.mobility)."""
-    if METRIC_BLOCK not in metric_bracket_names(parameters):
+def has_metric_network(parameters: dict[str, Any], block: str) -> bool:
+    """True when a metric bracket's block has its network (such as threewaymetric.networks.mobility)."""
+    if block not in METRIC_NETWORKS:
         return False
-    return bool(((parameters.get(METRIC_BLOCK) or {}).get("networks") or {}).get("mobility"))
+    networks = (parameters.get(block) or {}).get("networks") or {}
+    return networks.get(METRIC_NETWORKS[block]) is not None
 
 
 def network_settings(parameters: dict[str, Any], block: str) -> dict[str, Any]:
     """The cfg mapping that holds a learned block's network settings (and its weights_file)."""
-    if block == METRIC_BLOCK:
-        return parameters[METRIC_BLOCK]["networks"]["mobility"]
+    if block in METRIC_NETWORKS:
+        return parameters[block]["networks"][METRIC_NETWORKS[block]]
     return parameters[block]
 
 
 def set_weights_file(parameters: dict[str, Any], block: str, path: str) -> None:
-    """Point a learned block at a weights file (threewaymetric: its networks.mobility entry)."""
+    """Point a learned block at a weights file (a metric bracket: its networks entry)."""
     network_settings(parameters, block)["weights_file"] = path
 
 
@@ -271,6 +277,17 @@ def block_network(parameters: dict[str, Any], block: str) -> tuple[Any, Any]:
         if config is None:
             raise ValueError("threewaymetric has no learned mobility (threewaymetric.networks.mobility)")
         return mobility_network(config.mode, hidden=config.hidden, activation=config.activation), config
+    if block == TRANSPORT_BLOCK:
+        from dimswe.ml.transport_coefficients import transport_network
+        from dimswe.nondimensional import FlowNumbers
+        from dimswe.thermoviscous import parse_thermoviscous_config
+
+        # the outputs depend on which coefficients are on, not on their values, so any flow numbers do
+        config = parse_thermoviscous_config(parameters, FlowNumbers(Bu=1.0, Ro=1.0, Fr=1.0, flow_length=1.0)).network
+        if config is None:
+            raise ValueError("thermoviscousmetric has no learned coefficients (thermoviscousmetric.networks.transport)")
+        moist = str(parameters.get("model", {}).get("hamiltonian", "")).startswith("mtswe")
+        return transport_network(config, moist), config
     raise ValueError(f"{block!r} is not a learned component; use one of {list(LEARNED_BLOCKS)}")
 
 def network_layout(model: Any) -> list[dict[str, Any]]:

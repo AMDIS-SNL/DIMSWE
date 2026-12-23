@@ -19,7 +19,7 @@ This module needs only Firedrake.
 
 import weakref
 
-from finat.ufl import FiniteElement, TensorElement, VectorElement
+from finat.ufl import BrokenElement, FiniteElement, TensorElement, VectorElement
 from firedrake import FunctionSpace, dx
 
 from ..ufl_helpers import ufl_attribute
@@ -54,14 +54,17 @@ class PointSpace:
         """
         shape = tuple(int(n) for n in shape)
         if shape not in self._spaces:
-            element = FiniteElement("Quadrature", self.mesh.ufl_cell(), degree=self.degree,
-                                    quad_scheme=self.scheme)
+            element = self._scalar_element()
             if len(shape) == 1:
                 element = VectorElement(element, dim=shape[0])
             elif len(shape) > 1:
                 element = TensorElement(element, shape=shape)
             self._spaces[shape] = FunctionSpace(self.mesh, element)
         return self._spaces[shape]
+
+    def _scalar_element(self):
+        """The scalar element whose nodes are the points of the rule."""
+        return FiniteElement("Quadrature", self.mesh.ufl_cell(), degree=self.degree, quad_scheme=self.scheme)
 
     @property
     def measure(self):
@@ -71,6 +74,35 @@ class PointSpace:
     def __repr__(self):
         """Short description for logs and error messages."""
         return "PointSpace(degree=" + str(self.degree) + ", scheme=" + repr(self.scheme) + ")"
+
+
+class NodalPointSpace(PointSpace):
+    """The Gauss–Lobatto points of a family Q cell as the nodes of a discontinuous polynomial space.
+
+    A ``Quadrature`` element has values at its points only. The members of this space are polynomials (degree ``degree`` in
+    each direction), so they also have values on facets, on each side: at the points of the facet rule with as many points
+    per direction, which are nodes, these are the values at the nodes, without interpolation. Forms with facet
+    terms (dimswe.dissipative_forms) evaluate networks here.
+    """
+
+    def __init__(self, mesh, degree):
+        """The rule with ``degree + 1`` points per direction."""
+        super().__init__(mesh, degree, 'KMV')
+
+    def _scalar_element(self):
+        """The broken continuous element with nodes at the Gauss–Lobatto points."""
+        cell = self.mesh.ufl_cell()
+        family = 'CG' if ufl_attribute(cell, 'cellname') == 'interval' else 'Q'
+        return BrokenElement(FiniteElement(family, cell, self.degree, variant='spectral'))
+
+
+def nodal_point_space(mesh, degree):
+    """Return the shared NodalPointSpace of a mesh and a polynomial degree."""
+    per_mesh = _POINT_SPACES.setdefault(mesh, {})
+    key = (int(degree), 'nodal')
+    if key not in per_mesh:
+        per_mesh[key] = NodalPointSpace(mesh, degree)
+    return per_mesh[key]
 
 
 def point_space(mesh, degree, scheme='default'):

@@ -81,7 +81,7 @@ def test_listed_coeffs_may_start_at_zero_and_untie_the_bulk_viscosity():
     ({'nu': -1e-4}, '>= 0'), ({'D_c': -1e-4}, '>= 0'), ({'lam': -1e-4}, '>= 0'), ({'D_r': math.nan}, 'finite'),
     ({'penalty': 0.5}, 'penalty'), ({'coupling_scale': 0}, 'positive'), ({'treat_as_coeffs': 'yes'}, 'true or false'),
     ({'treat_as_coeffs': True}, 'every coefficient is 0'), ({'treat_as_coeffs': True, 'coeffs': ['s_r_c']}, 'may contain'),
-    ({'treat_as_coeffs': True, 'coeffs': ['s_v_theta']}, 'kappa = 0'), ({'networks': {'transport': {}, 'x': {'mode': 1}}}, 'Phase 5'),
+    ({'treat_as_coeffs': True, 'coeffs': ['s_v_theta']}, 'kappa = 0'), ({'networks': {'transport': {}, 'x': {'mode': 1}}}, 'unknown entries'),
 ])
 def test_bad_blocks_are_rejected(block, message):
     with pytest.raises(ValueError, match=message):
@@ -108,6 +108,38 @@ def test_the_couplings_that_act_and_what_they_read():
     assert config.coupled and not config.reads_vapour
     assert parse(kappa=1e-4, o_v_theta=1.0).reads_vapour and parse(nu=1e-4, a_rv=1.0).reads_vapour
     assert not parse(nu=1e-4, a_cr=1.0).reads_vapour  # its affinity is 0
+
+
+# ----------------------------------------------------------------------------------- learned coefficients
+def network(**entries):
+    """A ``networks`` entry with the given settings of the transport network."""
+    return {'transport': entries}
+
+
+def test_the_network_learns_the_coefficients_that_are_on():
+    assert parse(nu=1e-4).network is None
+    config = parse(nu=1e-4, D_v=1e-4, kappa=1e-4, s_v_theta=-0.5, networks=network(hidden=[4]))
+    assert config.network.outputs == ('nu', 'kappa', 'D_v', 's_v_theta') and config.bulk_tied
+    assert config.network.hidden == (4,) and config.network.mode == 'residual' and not config.network.strain_features
+
+
+def test_listed_outputs_may_switch_couplings_on_and_untie_the_bulk_viscosity():
+    config = parse(nu=1e-4, kappa=1e-4, networks=network(outputs=['s_c_theta', 'lam']))
+    assert config.network.outputs == ('lam', 's_c_theta') and not config.bulk_tied
+    assert config.couplings('s_') == ('c_theta',) and config.coeffs == ()
+
+
+@pytest.mark.parametrize('block, message', [
+    ({'nu': 1e-4, 'networks': network(outputs=['kappa'])}, 'multiplies kappa'), ({'networks': network()}, 'nothing to learn'),
+    ({'nu': 1e-4, 'networks': network(outputs=['s_v_theta'])}, 'kappa = 0'), ({'nu': 1e-4, 'networks': network(outputs='nu')}, 'must be a list'),
+    ({'nu': 1e-4, 'networks': network(outputs=['viscosity'])}, 'may contain'), ({'nu': 1e-4, 'networks': network(mode='direct')}, 'residual or rates'),
+    ({'nu': 1e-4, 'networks': network(width=8)}, 'unknown'), ({'nu': 1e-4, 'networks': network(strain_features='yes')}, 'true or false'),
+    ({'kappa': 1e-4, 'networks': network(strain_features=True)}, 'need viscosity'),
+    ({'nu': 1e-4, 'networks': {'transport': True}}, 'must be a mapping'),
+])
+def test_bad_network_entries_are_rejected(block, message):
+    with pytest.raises(ValueError, match=message):
+        parse(**block)
 
 
 SETUP = dict(moist=True, dim=2, rotation=True, formulation='lp', order=2)

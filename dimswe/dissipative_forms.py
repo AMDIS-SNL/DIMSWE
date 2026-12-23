@@ -168,12 +168,12 @@ def _rotate_transpose(vector):
     return ufl.as_vector([vector[1], -vector[0]])
 
 
-def _symmetric_gradient(velocity):
+def strain_rate(velocity):
     """``sym ∇v`` (``∇v`` for the scalar velocity of a one-dimensional model)."""
     return ufl.sym(ufl.grad(velocity)) if velocity.ufl_shape else ufl.grad(velocity)
 
 
-def _trace(strain):
+def trace(strain):
     """The trace of a strain (the only component in one dimension)."""
     return ufl.tr(strain) if len(strain.ufl_shape) == 2 else strain[0]
 
@@ -233,9 +233,9 @@ class ThermoviscousForces:
 
     def strain(self, F):
         """``D[F]``."""
-        own = None if F.velocity is None else _symmetric_gradient(F.velocity)
+        own = None if F.velocity is None else strain_rate(F.velocity)
         ratio = self.ratio(F)
-        heating = None if ratio is None or self.energy.velocity is None else -ratio * _symmetric_gradient(self.energy.velocity)
+        heating = None if ratio is None or self.energy.velocity is None else -ratio * strain_rate(self.energy.velocity)
         return _add(own, heating)
 
     def transport(self, F):
@@ -312,7 +312,7 @@ class ThermoviscousForces:
             def force(F):
                 """``tr D[F] + Σ_ρ a_ρ N_ρ[F]``."""
                 strain = self.strain(F)
-                total = None if strain is None else _trace(strain)
+                total = None if strain is None else trace(strain)
                 for reaction, a in coupling.items():
                     term = self.reaction(F, reaction)
                     total = _add(total, None if term is None else a * term)
@@ -321,7 +321,7 @@ class ThermoviscousForces:
             def jump(F, side):
                 """The trace of the strain jump (the reactions have none)."""
                 strain = self.strain_jump(F)
-                return None if strain is None else _trace(strain)
+                return None if strain is None else trace(strain)
 
             channels.append(Channel('bulk', bulk, force, jump))
         return channels

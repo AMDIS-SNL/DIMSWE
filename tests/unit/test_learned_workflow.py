@@ -97,6 +97,20 @@ def test_mobility_network_block_order_and_weights_file():
     assert "weights_file" not in parameters["threewaymetric"]
 
 
+def test_transport_network_block_order_and_weights_file():
+    """The networks of several metric brackets follow model.metric_bracket; each has its own weights file."""
+    parameters = mobility_parameters()
+    parameters["thermoviscousmetric"] = {"nu": 1.0e-4, "networks": {"transport": {}}}
+    parameters["model"]["metric_bracket"] = ["thermoviscousmetric", "threewaymetric"]
+    assert active_learned_blocks(parameters) == ["neural_hamiltonian", "thermoviscousmetric", "threewaymetric"]
+    set_weights_file(parameters, "thermoviscousmetric", "w.npz")
+    assert parameters["thermoviscousmetric"]["networks"]["transport"]["weights_file"] == "w.npz"
+    parameters["model"].update(type="advdens-cf-h1", hamiltonian="mtswe", forcing_terms=["neuralthreewayphysics"])
+    assert active_learned_blocks(parameters) == ["neuralthreewayphysics", "thermoviscousmetric", "threewaymetric"]
+    parameters["thermoviscousmetric"]["networks"] = {"transport": None}
+    assert "thermoviscousmetric" not in active_learned_blocks(parameters)
+
+
 def test_mobility_weights_in_validation_cfgs(tmp_path):
     """parameters_for_case points threewaymetric.networks.mobility at the case's weights."""
     files = weight_file_paths(tmp_path / "job", ["threewaymetric"])["threewaymetric"]
@@ -325,6 +339,24 @@ def test_threewaymetric_example_specs_against_their_truth(name, learned):
     assert active_learned_blocks(parameters) == learned
     assert list(resolve_networks(spec, parameters)) == learned
     assert "threewaymetric" in coefficient_sections(parameters)
+
+
+@pytest.mark.parametrize("name, truth, learned, trained", [
+    ("optimize_thermoviscous.cfg", "mtswe-lp-thermoviscous.cfg", [], {"nu", "kappa", "D_v"}),
+    ("optimize_thermoviscous_cross.cfg", "mtswe-lp-thermoviscous.cfg", [], {"s_v_theta", "a_cv"}),
+    ("optimize_nn_transport.cfg", "mtswe-h1-thermoviscous.cfg", ["thermoviscousmetric"], set())])
+def test_thermoviscous_example_specs_against_their_truth(name, truth, learned, trained):
+    """The examples train coefficients of the truth's bracket, or its network."""
+    from dimswe.nondimensional import FlowNumbers
+    from dimswe.thermoviscous import parse_thermoviscous_config
+
+    spec, parameters = load_spec(EXAMPLES / name), load_yaml(PROJECT_ROOT / truth)
+    check_spec_against_truth(spec, parameters)
+    parameters = apply_model_changes(parameters, spec["model_changes"])
+    assert active_learned_blocks(parameters) == learned == list(resolve_networks(spec, parameters))
+    assert {path.split(".")[1] for path in spec["parameters"]} == trained
+    config = parse_thermoviscous_config(parameters, FlowNumbers(Bu=13.8, Ro=0.84, Fr=0.226, flow_length=0.075))
+    assert (config.network is not None) == bool(learned)
 
 
 @pytest.mark.parametrize("name", ["truth_nn_hamiltonian.cfg", "optimize_nn_hamiltonian.cfg", "optimize_nn_physics.cfg",
