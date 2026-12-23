@@ -55,6 +55,7 @@ def main():
         """The compared states with some coefficients changed: one list of arrays per variable."""
         for name in names:
             setup.coeff_sub[name].assign(changes.get(name, TRUTH[name]))
+        setup.timestepper.set_coeff(setup.coeff)  # it keeps a copy
         compute_states(xns, xn_subs, tns, model, setup.timestepper, STEPS, setup.dt, setup.x0, setup.t0)
         return [np.array([xn_subs[n][name].dat.data_ro.ravel().copy() for n in range(EVERY, STEPS + 1, EVERY)]) for name in variables]
 
@@ -76,6 +77,8 @@ def main():
     noise = np.concatenate([np.full(values.size, NOISE / np.sqrt(values.size)) for values in truth])
     sizes = dict(zip(names, map(float, np.linalg.norm(sensitivity, axis=1))))
     seen = [name for name in names if sizes[name] > 1e-14]
+    if 'nu' not in seen:
+        raise RuntimeError('the viscosity has no effect, so the coefficients do not reach the model')
     whitened = sensitivity[[names.index(name) for name in seen]] / noise
     gram = whitened @ whitened.T
     norms = np.sqrt(np.diag(gram))
