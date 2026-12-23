@@ -134,6 +134,11 @@ class OutputUnits:
         for measure in ('_cellmean', '_cellmin'):
             if measure in name:
                 return state[name.split(measure)[0]]
+        # the positivity limiter (dimswe.limiter_diagnostics): pure numbers, and a density's minimum
+        if name.endswith(('_theta', '_theta_min', '_limited_fraction')) or name == 'positivity_courant':
+            return _ONE
+        if name.endswith('_limited_min'):
+            return state[name[:-len('_limited_min')]]
         if statistic:
             area = ((1, 0, 0, 0), self.dim)
             if name == 'entropy_production':

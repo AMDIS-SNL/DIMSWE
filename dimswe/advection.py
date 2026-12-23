@@ -41,8 +41,9 @@ from .advection_config import AdvectionConfig, mesh_dimension
 from .dg_forms import BoundaryTrace, UpwindSwitch
 from .dynamics import Dynamics
 from .models import Model
-from .positivity_limiter import (InitialStateLimiter, LimiterConfig, PositivityLimiter, check_positivity_limiter_entry,
-                                 check_ssp_integrators, density_degree, make_bound)
+from .positivity_limiter import (InitialStateLimiter, LimiterConfig, PositivityLimiter, check_boundary_data,
+                                 check_positivity_limiter_entry, check_ssp_integrators, density_degree, limiter_report,
+                                 make_bound, warn_small_densities)
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 from .variables import FormVariable, VariablesBase
 
@@ -185,8 +186,11 @@ class AdvectionDynamics(Dynamics):
         self.limited = self.limiter.resolve_densities(quantities.density_names)
         check_ssp_integrators(parameters, ['model'], self.limited)
         # one setup line, so that the default-on limiter is visible in every run
-        logger.output('positivity limiter: ' + (', '.join(self.limited) + ' (bound ' + self.limiter.bound + ')'
-                                                if self.limited else 'off'), 1)
+        logger.output(limiter_report(self.limiter, self.limited), 1)
+        if self.limited and self.boundary_measure is not None and not self.homogeneous_data:
+            from firedrake import Constant
+            values = initcond.get_value(mesh, Constant(initcond.get_t0()))
+            check_boundary_data({name: values[name] for name in self.limited}, self.boundary_measure)
         self.limited_switch = (UpwindSwitch(1.0, 'llf', self.switch.width) if self.limiter.flux == 'llf'
                                else UpwindSwitch(1.0, 'sign'))
         self.bounds = {name: make_bound(spaces, density_degree(quantities.get_variable(name).space(spaces)), name,
@@ -394,6 +398,7 @@ class AdvectionDynamics(Dynamics):
         """
         from .harmonic_forms import l2_project
         self.vars.initialize(varexpr, x)
+        warn_small_densities(self.limiter, self.limited, x)
         if self.initial_state_limiter is not None:
             self.initial_state_limiter.apply(x)
         # the model's measure, as for the aux solve and project_velocity
@@ -427,8 +432,7 @@ class AdvectionDynamics(Dynamics):
             return 0
         var = self.vars.get_variable(name)
         one = Function(var.space(self.spaces)).assign(1.0)
-        # a limited density's boundary flux uses its flux switch; the statistics pass the state, so the
-        # flux of the unlimited value (equal to the rhs's where the limiter is inactive at the boundary)
+        # a limited density uses its flux switch, and the caller passes its limited value Lambda(a)
         switch = self.limited_switch if name in self.bounds else self.switch
         return boundary_transport_terms(var.form, trace, a, one, switch, self.spaces.n)
 
@@ -571,6 +575,15 @@ class AdvectionDiagnostics:
         self.positivity = CellPositivity(spaces, quantities, quantities.density_names, spaces.dx)
         self.var_list += self.positivity.field_names()
         self.vars.update(self.positivity.fields)
+        # the LimiterDiagnostics of the limited densities (set_limiter), or None
+        self.limiter = None
+
+    def set_limiter(self, limiter):
+        """Add the scaling factors '<dens>_theta' (a LimiterDiagnostics; None: no limited density)."""
+        self.limiter = limiter
+        if limiter is not None:
+            self.var_list += limiter.field_names()
+            self.vars.update(limiter.fields)
 
     def get_diagnostics_list(self):
         """The diagnostic field names."""
@@ -600,6 +613,8 @@ class AdvectionDiagnostics:
         self.exact_projectors = {} if exact is None else {name: _Projector(exact[name], self.vars[name + '_exact'])
                                                           for name in self.exact_names}
         self.positivity.create(xn)
+        if self.limiter is not None:
+            self.limiter.create(xn, t)
 
     def compute_diagnostics(self):
         """Compute every field at the current state and time."""
@@ -619,6 +634,8 @@ class AdvectionDiagnostics:
                     exact.assign(0.0)
                     error.assign(0.0)
         self.positivity.compute()
+        if self.limiter is not None:
+            self.limiter.compute()
 
 
 class AdvectionStatistics:
@@ -659,6 +676,8 @@ class AdvectionStatistics:
             if self.has_exact:
                 names.append('l2error_' + name)
         self.dynamics = dynamics
+        # the LimiterDiagnostics of the limited densities (set_limiter), or None
+        self.limiter = None
         self.has_boundary = dynamics is not None and dynamics.boundary_measure is not None
         if self.has_boundary:
             names += ['boundary_flux_' + name for name in quantities.density_names]
@@ -666,6 +685,15 @@ class AdvectionStatistics:
         names += self.positivity.statistic_names()
         self.statistic_names = names
         self.statistics = {name: np.zeros(nstat) for name in names}
+
+    def set_limiter(self, limiter):
+        """Add the statistics of the positivity limiter (a LimiterDiagnostics; None: no limited density)."""
+        self.limiter = limiter
+        if limiter is not None:
+            nstat = len(self.statistics[self.statistic_names[0]])
+            for name in limiter.statistic_names():
+                self.statistic_names.append(name)
+                self.statistics[name] = np.zeros(nstat)
 
     def get_statistics_list(self):
         """The statistic names."""
@@ -695,11 +723,15 @@ class AdvectionStatistics:
             for name in self.quantities.varlist:
                 difference = xn[name] - exact[name]
                 self.error_forms['l2error_' + name] = inner(difference, difference) * dx
+        if self.limiter is not None:
+            self.limiter.create(xn, t)
         self.flux_forms = {}
         if self.has_boundary:
             for name in self.quantities.density_names:
-                # 0 for zero boundary data (no flux)
-                self.flux_forms['boundary_flux_' + name] = self.dynamics.boundary_flux(name, xn[name], t)
+                # a limited density is transported as Lambda(a); 0 for zero boundary data (no flux)
+                limited = self.limiter is not None and name in self.limiter.densities
+                a = self.limiter.limited(name) if limited else xn[name]
+                self.flux_forms['boundary_flux_' + name] = self.dynamics.boundary_flux(name, a, t)
         self.positivity.create(xn)
 
     def _dof_extrema(self, name):
@@ -713,6 +745,9 @@ class AdvectionStatistics:
 
     def compute_statistics(self, step, stat_step):
         """Assemble every statistic into sample stat_step."""
+        if self.limiter is not None:
+            # before the boundary fluxes, which use the limited values
+            self.limiter.compute()
         for name, form in self.forms.items():
             self.statistics[name][stat_step] = assemble(form)
         for name in self.quantities.scalar_names:
@@ -728,6 +763,9 @@ class AdvectionStatistics:
         self.positivity.compute()
         for name, value in self.positivity.domain_extrema().items():
             self.statistics[name][stat_step] = value
+        if self.limiter is not None:
+            for name, value in self.limiter.statistics(self.positivity).items():
+                self.statistics[name][stat_step] = value
 
 
 class AdvectionModel(Model):
@@ -770,6 +808,26 @@ class AdvectionModel(Model):
             self.statistics = AdvectionStatistics(self.spaces, self.quantities, self.initcond, nstat,
                                                   dynamics=self.dynamics)
             self.diagnostics = AdvectionDiagnostics(self.spaces, self.dynamics, self.initcond)
+            self._attach_limiter_diagnostics(parameters)
+
+    def _attach_limiter_diagnostics(self, parameters):
+        """Give the statistics and diagnostics the LimiterDiagnostics of the limited densities, if there are any."""
+        dynamics = self.dynamics
+        if not dynamics.limited:
+            return
+        from .limiter_diagnostics import LimiterDiagnostics, transport_substep
+
+        def velocity(xn, t):
+            """The fixed velocity, or the prescribed one at the time t (aux mode)."""
+            return dynamics.prescribed_velocity(t) if dynamics.velocity_aux else dynamics.velocity
+        self.limiter_diagnostics = LimiterDiagnostics(
+            self.spaces, dynamics.limiter,
+            [(name, self.quantities.get_variable(name).space(self.spaces)) for name in dynamics.limited], velocity,
+            dynamics.switch.width, transport_substep(parameters, ['model']), parameters['timestepping'].get('dt'),
+            switches={name: dynamics.limited_switch for name in dynamics.limited},
+            boundary_measure=dynamics.boundary_measure)
+        self.statistics.set_limiter(self.limiter_diagnostics)
+        self.diagnostics.set_limiter(self.limiter_diagnostics)
 
     def _boundary_config(self, parameters):
         """The boundary-condition config of the mesh (natural faces only), or None for a mesh without faces.

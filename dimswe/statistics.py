@@ -3,7 +3,7 @@
 This module computes conserved and diagnostic scalar quantities—total energy (with the latent
 energy of moist models), total density, per-density totals, total water (moist models), total
 entropy (thermal shallow water), the entropy production of the metric bracket (threewaymetric), and
-cell-positivity extrema—
+cell-positivity extrema and, with the positivity limiter, its activity and Courant number—
 accumulated into NumPy arrays over the course of a simulation run.
 
 The main class is ``AdvDensStatistics``.  Three thin subclasses,
@@ -175,6 +175,9 @@ class AdvDensStatistics():
         # model with set_dissipative_terms
         self.dissipative_terms = []
 
+        # the LimiterDiagnostics of the limited densities (set_limiter), or None
+        self.limiter = None
+
         # positivity statistics: domain min and max of the cell means and whole-cell lower bounds
         # of every density (an own CellPositivity, since statistics are computed every stat step).
         # The entropy density Eta is not a positive quantity (an entropy's datum is arbitrary): skipped.
@@ -203,6 +206,20 @@ class AdvDensStatistics():
         if self.dissipative_terms and 'entropy_production' not in self.statistics:
             self.statistic_names.append('entropy_production')
             self.statistics['entropy_production'] = np.zeros(self.nstat)
+
+    def set_limiter(self, limiter):
+        """Add the statistics of the positivity limiter (dimswe.limiter_diagnostics).
+
+        The boundary fluxes of limited densities then use the limited value and its flux, as the bracket does.
+
+        Args:
+            limiter: the LimiterDiagnostics, or None (no limited density).
+        """
+        self.limiter = limiter
+        if limiter is not None:
+            for name in limiter.statistic_names():
+                self.statistic_names.append(name)
+                self.statistics[name] = np.zeros(self.nstat)
 
     def get_statistics_list(self):
         """Return the list of statistic names.
@@ -255,6 +272,8 @@ class AdvDensStatistics():
         for dens in self.density_names:
             self.total_density_expressions[dens] = xn[dens]*self.dx
         self.squared_norm_expressions = {name: inner(xn[name], xn[name])*self.dx for name in self.form_tracer_names}
+        if self.limiter is not None:
+            self.limiter.create(xn, t)
         self.boundary_flux_expressions = {}
         if self.boundary is not None and self.boundary.has_natural:
             # The outward flux of a density is the boundary term of its weak Lie derivative tested
@@ -265,8 +284,11 @@ class AdvDensStatistics():
             for dens in self.density_names:
                 variable = self.vars.get_variable(dens)
                 one = Function(variable.space(self.spaces)).assign(1.0)
-                terms = boundary_transport_terms(variable.form, state.trace(dens), xn[dens], one,
-                                                 self.alpha_s, self.spaces.n)
+                value, switch = xn[dens], self.alpha_s
+                if self.limiter is not None and dens in self.limiter.densities:
+                    # the bracket transports Lambda(a), with the flux of the limited densities
+                    value, switch = self.limiter.limited(dens), self.limiter.switches[dens]
+                terms = boundary_transport_terms(variable.form, state.trace(dens), value, one, switch, self.spaces.n)
                 # zero data (a wall velocity given as 0) give no boundary term: no flux
                 self.boundary_flux_expressions[dens] = None if isinstance(terms, int) else terms
         if 'Qv' in self.vars.varlist:
@@ -288,6 +310,9 @@ class AdvDensStatistics():
             step: current time-step index (not stored; available for subclasses).
             stat_step: index into the statistics arrays at which to store results.
         """
+        if self.limiter is not None:
+            # before the boundary fluxes, which use the limited values
+            self.limiter.compute()
         self.statistics['total_energy'][stat_step] = assemble(self.total_energy_expression)
         for name, form in self.energy_statistic_expressions.items():
             self.statistics[name][stat_step] = assemble(form)
@@ -309,6 +334,9 @@ class AdvDensStatistics():
         self.positivity.compute()
         for name, value in self.positivity.domain_extrema().items():
             self.statistics[name][stat_step] = value
+        if self.limiter is not None:
+            for name, value in self.limiter.statistics(self.positivity).items():
+                self.statistics[name][stat_step] = value
 #Unclear if there is anything that differs here
 #probably for computing PV, etc. there will be
 class AdvDensStatistics_LP(AdvDensStatistics):

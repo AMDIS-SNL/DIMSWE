@@ -21,6 +21,7 @@ auxiliary space.  ``linear_rhs`` raises ``NotImplementedError``.
 """
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF
 from firedrake import Function, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
+from .positivity_limiter import warn_small_densities
 from .ufl_helpers import skewgrad, curl2D, rot2D
 from .variables import (WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
                         well_balanced_expressions)
@@ -820,6 +821,7 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         if not spaces is None:
             from .positivity_limiter import InitialStateLimiter, density_degree, make_bound, shallow_water_limiter
             config, limited = shallow_water_limiter(parameters, self.variableset.dg_inactive_density_names)
+            self.limiter_config, self.limited = config, limited
             if limited and config.initial_condition:
                 varlist, spacelist = self.variableset.get_varlist(), self.variableset.get_spacelist()
                 limited_spaces = {name: spacelist[varlist.index(name)] for name in limited}
@@ -867,6 +869,7 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         # an initial condition may supply S or the entropy density Eta (H1 is buoyancy form: S is prognostic)
         varexpr = complete_model_thermo_expressions(varexpr, self.thermodynamics, self.variableset)
         self.variableset.initialize(varexpr, x)
+        warn_small_densities(self.limiter_config, self.limited, x)
         if self.initial_state_limiter is not None:
             self.initial_state_limiter.apply(x)
         # the Hamiltonian's bottom topography (in H and B_S); it used to be left at zero
@@ -1244,6 +1247,9 @@ class MetriplecticDynamics(Dynamics):
         self.hamiltonian.initialize(varexpr)
         self.vars.initialize(self.initial_expressions(varexpr), x,
                              solver_parameters=self.initial_projection_parameters(varexpr))
+        for bracket in self.poisson_brackets:
+            if getattr(bracket, 'limited', []):
+                warn_small_densities(bracket.limiter, bracket.limited, x)
         if self.initial_state_limiter is not None:
             self.initial_state_limiter.apply(x)
         for bracket in self.poisson_brackets:

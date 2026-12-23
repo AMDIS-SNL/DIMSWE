@@ -63,6 +63,18 @@ def cell_simplex_factors(cell):
     return SIMPLEX_FACTORS[name]
 
 
+def factor_degrees(cell, degree):
+    """The polynomial degree of every simplex factor of a UFL cell, as a tuple.
+
+    A tuple degree (tensor-product elements on extruded cells, (horizontal, vertical)) is expanded to the
+    factors of each sub-cell: (k, l) on quadrilateral x interval gives (k, k, l).
+    """
+    if not isinstance(degree, (tuple, list)):
+        return (degree,) * len(cell_simplex_factors(cell))
+    sub_cells = _attribute(cell, 'sub_cells')
+    return tuple(k for sub, k in zip(sub_cells, degree) for _ in cell_simplex_factors(sub))
+
+
 def simplex_multi_indices(dim, degree):
     """Return the multi-indices (a_0, ..., a_dim) with sum = degree, ordered by (a_1, ..., a_dim).
 
@@ -212,14 +224,7 @@ class ReferenceBernsteinBasis:
         A tuple degree (tensor-product elements on extruded cells, (horizontal, vertical)) is expanded
         to the factors of each sub-cell.
         """
-        factors = cell_simplex_factors(cell)
-        if isinstance(degree, (tuple, list)):
-            sub_cells = _attribute(cell, 'sub_cells')
-            degrees = []
-            for sub, k in zip(sub_cells, degree):
-                degrees += [k] * len(cell_simplex_factors(sub))
-            degree = tuple(degrees)
-        return cls(factors, degree)
+        return cls(cell_simplex_factors(cell), factor_degrees(cell, degree))
 
     @property
     def dimension(self):
