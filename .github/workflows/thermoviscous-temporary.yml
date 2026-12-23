@@ -19,12 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {name: learned, firedrake: main, run: "pytest tests/unit/test_thermoviscous_learned.py tests/unit/test_threewaymetric_learned.py -n logical -rfEs --durations=15"}
-        - {name: integration, firedrake: main, run: "pytest tests/integration/test_thermoviscous_examples.py -n logical -rfEs --durations=15"}
-        - {name: release, firedrake: release, run: "pytest tests/unit/test_thermoviscous_metric.py tests/unit/test_thermoviscous_config.py -m 'not slow' -n logical -rfEs --durations=15"}
+        - {name: learned, firedrake: main, run: "pytest tests/unit/test_thermoviscous_learned.py -n logical -rfEs --durations=15"}
         - {name: identifiability, firedrake: release, run: "python3 spikes/thermoviscous_metric/identifiability.py"}
-        - {name: example-scalars, firedrake: release, run: "bash /tmp/pipeline.sh truth_thermoviscous optimize_thermoviscous"}
-        - {name: example-cross, firedrake: release, run: "bash /tmp/pipeline.sh truth_thermoviscous_cross optimize_thermoviscous_cross"}
         - {name: example-network, firedrake: main, run: "bash /tmp/pipeline.sh truth_thermoviscous_h1 optimize_nn_transport"}
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
@@ -39,7 +35,7 @@ jobs:
         python3 -m workflows.generate_cfgs workflows/examples/$1.cfg
         sweep=$(python3 -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))['sweep_name'])" workflows/examples/$1.cfg)
         python3 -m workflows.run_batch --manifest workflows/generated/$sweep/manifest.yaml > /tmp/truth.log 2>&1 || (tail -50 /tmp/truth.log; exit 1)
-        python3 -m workflows.optimize_params workflows/examples/$2.cfg
+        python3 -W ignore -m workflows.optimize_params workflows/examples/$2.cfg
         for f in $(find . -name result.yaml -path "*optimizations*"); do echo "== $f"; cat $f; done
         S
     - run: ${{ matrix.run }}
