@@ -143,6 +143,8 @@ class OutputUnits:
             area = ((1, 0, 0, 0), self.dim)
             if name.startswith('entropy_production'):  # the total and its parts by process
                 return _product(state['Eta'], area, (_TIME, -1))
+            if name == 'dSdS_min':
+                return _product(eta, (_BUOYANCY, -1))
             if name.endswith('_energy'):
                 return _product(_DEPTH, energy, area)
             if name.startswith('boundary_flux_'):

@@ -585,6 +585,18 @@ So on H1 lumping allows a viscous step five to six times larger. The setup log r
 | `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients. Viscosities and diffusivities have the bounds $[0, \infty)$, slopes and couplings none. |
 | `coeffs` | list | the nonzero ones | The optimizable subset of the coefficients above; it may contain coefficients that are 0. |
 
+**What conduction does.** The heat flux follows the gradient of the temperature $T = \varpi/\eta_\theta$, which grows with the depth, not that of the
+buoyancy:
+
+- a layer at rest with uniform buoyancy over topography, or a balanced vortex, is not in conductive equilibrium. Conduction moves buoyancy
+  from deep to shallow places, until $T$ is uniform. In numbers: a relative change of $\varpi$ drives the same flux as a relative change of
+  the buoyancy that is $\alpha$ (20) times smaller;
+- plain diffusion of the buoyancy, $-\kappa h\nabla\theta$, is not available: its entropy production has no sign;
+- the heat of the viscous friction raises the buoyancy, which lowers the saturation mixing ratio. The effect is of relative order
+  $\nu t/\ell^2$ and visible in long viscous runs only.
+
+With $\kappa = 0$ a layer at rest over topography stays at rest.
+
 **Cross effects.** The viscosities and diffusivities are what remains without coupling: a slope also adds to the coefficient of the
 species it moves, so with `s_v_theta` vapour diffuses faster than `D_v`. The setup log prints the full matrices and the reaction rates
 per unit of convergence. Cross effects raise the largest eigenvalue: the time-step check then uses the largest eigenvalue of the
@@ -593,7 +605,8 @@ gives a warning, and an error when the coupling is optimized.
 
 The key `networks` is read and checked, but the models do not implement it yet and raise an error. The statistic `entropy_production` is the total over all metric
 brackets; with more than one process, `entropy_production_shear`, `_bulk`, `_heat`, `_water` and `_phase_change` record
-the parts, each $\ge 0$.
+the parts, each $\ge 0$. With viscosity in buoyancy form `dSdS_min` is the smallest value of the projected $\eta_\theta$: if it becomes negative, the
+buoyancy is so badly under-resolved that the viscous stress has the wrong sign there.
 
 (cfg-threewayphysics)=
 ## `threewayphysics`

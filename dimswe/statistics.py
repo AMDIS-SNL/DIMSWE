@@ -174,6 +174,7 @@ class AdvDensStatistics():
         # dissipative terms (the metric brackets) whose entropy production is recorded; set by the
         # model with set_dissipative_terms
         self.dissipative_terms = []
+        self.monitored = []
         # the processes whose production is recorded separately (more than one process)
         self.recorded_processes = []
 
@@ -201,7 +202,8 @@ class AdvDensStatistics():
         the projected derivatives it reads (``derivative_sources``). The statistic projects those derivatives from the
         state at every statistics step, as the dynamics does, so it is the semi-discrete rate ``dS/dt`` of the brackets
         (≥ 0; next to essential walls up to the projection of ``F``, whose wall condition only the dynamics imposes).
-        With more than one process, each is recorded too, as ``entropy_production_<process>``.
+        With more than one process, each is recorded too, as ``entropy_production_<process>``. A term can also name
+        derivatives whose smallest value over the domain is recorded, as ``<name>_min`` (``monitored_derivatives``).
 
         Args:
             terms: list of dissipative terms (empty: no statistic).
@@ -215,6 +217,10 @@ class AdvDensStatistics():
         for process in self.recorded_processes:
             self.statistic_names.append('entropy_production_' + process)
             self.statistics['entropy_production_' + process] = np.zeros(self.nstat)
+        self.monitored = sorted({name for term in self.dissipative_terms for name in getattr(term, 'monitored_derivatives', tuple)()})
+        for name in self.monitored:
+            self.statistic_names.append(name + '_min')
+            self.statistics[name + '_min'] = np.zeros(self.nstat)
 
     def set_limiter(self, limiter):
         """Add the statistics of the positivity limiter (dimswe.limiter_diagnostics).
@@ -306,10 +312,12 @@ class AdvDensStatistics():
             self.entropy_expression = total_entropy_density(self.thermodynamics, xn, coeff)*self.dx
         self.production_solvers = []
         self.production_forms = {}
+        self.monitored_functions = {}
         for term in self.dissipative_terms:
             state, solvers = projected_derivatives(term.derivative_sources(), xn, t, coeff)
             self.production_solvers += solvers
             self.production_forms.update(term.entropy_production_forms(state, coeff))
+            self.monitored_functions.update({name: state[name] for name in self.monitored if name not in self.monitored_functions and name in state})
         self.positivity.create(xn)
 
     def compute_statistics(self, step, stat_step):
@@ -343,6 +351,9 @@ class AdvDensStatistics():
             self.statistics['entropy_production'][stat_step] = sum(production.values())
             for process in self.recorded_processes:
                 self.statistics['entropy_production_' + process][stat_step] = production[process]
+            for name, function in self.monitored_functions.items():
+                with function.dat.vec_ro as values:  # over every rank
+                    self.statistics[name + '_min'][stat_step] = values.min()[1]
         self.positivity.compute()
         for name, value in self.positivity.domain_extrema().items():
             self.statistics[name][stat_step] = value

@@ -554,6 +554,7 @@ def test_statistics_record_the_production_by_process(bracket):
     assert min(parts) > 0 and len(values) == 5
     assert values['entropy_production'] == pytest.approx(sum(parts), rel=1e-12)
     assert values['entropy_production'] == pytest.approx(-float(rhs @ entropy), rel=1e-8)
+    assert 0 < model.get_statistics()['dSdS_min'][0] == pytest.approx(full_sub['dSdS'].dat.data_ro.min(), rel=1e-8)
 
 
 @pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('cf', 'Eta'), ('h1', 'S')])
@@ -566,7 +567,7 @@ def test_statistics_without_entropy_production(bracket, form, block):
     model.create_statistics(state_sub, model.get_t_var(), {})
     model.compute_statistics(0, 0)
     values = {name: array[0] for name, array in model.get_statistics().items() if name.startswith('entropy_production')}
-    assert values == {'entropy_production': 0.0}
+    assert values == {'entropy_production': 0.0} and 'dSdS_min' not in model.get_statistics()
 
 
 @pytest.mark.parametrize('bracket', ['lp', 'h1'])
