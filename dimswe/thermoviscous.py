@@ -60,7 +60,9 @@ _INERT_COEFFS = tuple(prefix + name for prefix in ('s_', 'o_') for name, _, _ in
 class TransportNetworkConfig(PointwiseNetworkConfig):
     """``thermoviscousmetric.networks.transport``: coefficients learned as functions of the state (dimswe.ml.transport_coefficients).
 
-    Attributes (besides those of PointwiseNetworkConfig):
+    It has the entries of PointwiseNetworkConfig and these.
+
+    Attributes:
         outputs: the coefficients the network changes, in parameter order (cfg: absent or empty: every coefficient that is on).
         strain_features: the invariants of the strain rate are features too.
         max_factor: r > 1; in residual mode the factors stay between 1/r and r, so that a trial step of an optimizer cannot raise a
