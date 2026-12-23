@@ -17,6 +17,8 @@ With direct solves everywhere (``tests.gradient_helpers.SOLVER_PARAMETERS``):
 - ``ParametricInitialCondition`` projects the same balanced state as ``Model.initialize`` (LP, Ro);
 - the moist densities are rescaled with the depth, so ``Qv / h`` and ``S / h`` stay uniform for a
   uniform lake;
+- with the positivity limiter on ``h`` and ``S`` (nondimensional path) the lake stays at rest for any width; in entropy
+  form, where ``Eta`` is not limited, up to the squared width;
 - ``advdens-cf-h1`` rejects the option, and a non-bool value is an error.
 
 In entropy form (``model.thermo_variable: entropy``, prognostic ``Eta = h η``) the same holds with ``Eta = η0 h``:
@@ -34,9 +36,11 @@ from dimswe.models import get_model
 from dimswe.optimize_common import ParametricInitialCondition
 from dimswe.parameters import get_parameters
 from dimswe.logger import EmptyLogger
+from dimswe.positivity_limiter import InitialStateLimiter
 from dimswe.variables import WELL_BALANCED_PROJECTION, well_balanced_expressions
 
 from tests.gradient_helpers import build_model, flat
+from workflows.nondimensionalize_cfg import convert_parameters
 
 #: model kinds: (cfg, hamiltonian); the walled channel is CF only
 KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tswe'),
@@ -143,6 +147,57 @@ def test_balanced_lake_stays_at_rest(kind, topography):
     plain = speed_after_one_step(build_model(parameters=lake_parameters(kind, well_balanced=False,
                                                                         topography=topography)))
     print(kind, topography, 'RMS speed after one step: balanced', balanced, ' unbalanced', plain)
+    assert math.isfinite(plain) and plain > 0.0
+    assert balanced <= 1e-6 * plain
+
+
+def limited_lake_parameters(kind, topography, width, well_balanced=None):
+    """The nondimensional lake with the positivity limiter on every density it may limit, and an SSP integrator.
+
+    The initial state is not limited (initial_condition: false), so that h + P(b) stays constant for any width.
+    """
+    parameters, _ = convert_parameters(lake_parameters(kind, well_balanced=well_balanced, topography=topography))
+    parameters['spatial-discretization']['positivity_limiter'] = {'densities': 'auto', 'width': width,
+                                                                  'initial_condition': False}
+    parameters['timestepping']['method'] = 'SSPKG64'
+    return parameters
+
+
+@pytest.mark.parametrize('kind,topography', [('cf', 'seamount'), ('lp', 'ridge'), ('cf-walls', 'seamount')])
+def test_limited_lake_stays_at_rest(kind, topography):
+    """With h and S limited the balanced lake stays at rest to round-off, however strongly the limiter acts.
+
+    The transport and the diamond terms see Lambda(h) and Lambda(S) = s0 Lambda(h) (s0 = 1 in model units and one
+    width), so the diamond terms still combine to -(B_h + s0 B_S, L Lambda(h)) with a constant B_h + s0 B_S. The width
+    0.5 makes Lambda(h) differ visibly from h (checked): at the default width the test would pass with a broken
+    limiter as well.
+    """
+    setup = build_model(parameters=limited_lake_parameters(kind, topography, 0.5))
+    bracket = setup.model.dynamics.poisson_brackets[0]
+    assert sorted(bracket.limited) == ['S', 'h']
+    h = setup.x0_sub['h']
+    limiter = InitialStateLimiter({'h': bracket.bounds['h']}, {'h': h.function_space()}, setup.model.spaces.dx)
+    change = np.max(np.abs(limiter.apply({'h': h.copy(deepcopy=True)})['h'].dat.data_ro - h.dat.data_ro))
+    assert change > 1e-4, 'the limiter must act on the lake'
+    balanced = speed_after_one_step(setup)
+    plain = speed_after_one_step(build_model(parameters=limited_lake_parameters(kind, topography, 0.5, well_balanced=False)))
+    print(kind, topography, 'limiter change', change, 'RMS speed: balanced', balanced, ' unbalanced', plain)
+    assert math.isfinite(plain) and plain > 0.0
+    assert balanced <= 1e-6 * plain
+
+
+@pytest.mark.parametrize('kind,topography', [('cf-entropy', 'seamount'), ('lp-entropy', 'ridge')])
+def test_limited_entropy_lake_stays_at_rest_at_the_default_width(kind, topography):
+    """In entropy form h is limited and Eta is not, so the balance holds up to the squared width only.
+
+    At the default width (1e-6) that is far below the speed of the unbalanced lake. Exact balance needs the ratio
+    bounds of plans/entropy-bounds-limiter-plan.md.
+    """
+    setup = build_model(parameters=limited_lake_parameters(kind, topography, 1e-6))
+    assert setup.model.dynamics.poisson_brackets[0].limited == ['h']
+    balanced = speed_after_one_step(setup)
+    plain = speed_after_one_step(build_model(parameters=limited_lake_parameters(kind, topography, 1e-6, well_balanced=False)))
+    print(kind, topography, 'RMS speed: balanced', balanced, ' unbalanced', plain)
     assert math.isfinite(plain) and plain > 0.0
     assert balanced <= 1e-6 * plain
 

@@ -77,3 +77,43 @@ def test_hessp_taylor_with_limiter(bound, stepper):
     _, remainders, rates, change = assert_repeatable(lambda: reduced_hessian_taylor_test(make_problem, direction, eps_list=HESSP_EPS))
     print(bound, stepper, remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
+
+
+@pytest.mark.parametrize('bound', ['bernstein', 'zhang-shu'])
+def test_derivatives_at_the_default_width_with_positive_data(bound):
+    """Positive data of order 1 at width 1e-6: gradient and HVP are finite and match differences.
+
+    The powers of the point sum (zhang-shu) underflow to zero here, where the root has no derivative without the
+    sum's floor: the gradient was NaN.
+    """
+    parameters = limited_parameters(bound, 'liesplit')
+    parameters['spatial-discretization']['positivity_limiter']['width'] = 1e-6
+    parameters['initial-conditions']['background'] = 1.0
+    setup = setup_problem(2, parameters=parameters)
+    x0 = flat(setup.x0[0])
+    assert x0.min() > 0.1
+    # a base point off the minimum, still positive
+    base = x0 * (1.0 + 0.05 * np.random.default_rng(5).uniform(-1, 1, x0.size))
+    problem = setup.optimizer.reduced_problem(base, opt_type='ics', coeffs0=None, scaling_factors=np.abs(x0) + 1.0)
+    direction = np.random.default_rng(6).standard_normal(x0.size)
+    eps = 1e-4
+    slope = problem.jac(problem.z0) @ direction
+    curvature = problem.hessp(problem.z0, direction)
+    assert np.isfinite(slope) and np.all(np.isfinite(curvature))
+    plus, minus = problem.z0 + eps * direction, problem.z0 - eps * direction
+    assert np.isclose(slope, (problem.fun(plus) - problem.fun(minus)) / (2 * eps), rtol=1e-5)
+    difference = (problem.jac(plus) - problem.jac(minus)) / (2 * eps)
+    assert np.allclose(curvature, difference, rtol=0, atol=1e-5 * np.abs(difference).max())
+
+
+@pytest.mark.parametrize('method', ['L-BFGS-B', 'Newton-CG'])
+def test_initial_state_optimization_through_the_limiter(method):
+    """Fitting the initial state through the limiter (the ic-field target) reduces the loss with either optimizer."""
+    from scipy.optimize import minimize
+    make_problem, _ = problem_maker('bernstein', 'liesplit')
+    problem = make_problem()
+    start = problem.fun(problem.z0)
+    options = {'hessp': problem.hessp} if method == 'Newton-CG' else {}
+    result = minimize(problem.fun, problem.z0, jac=problem.jac, method=method, options={'maxiter': 5}, **options)
+    print(method, 'loss', start, '->', result.fun)
+    assert np.isfinite(result.fun) and result.fun < 0.1 * start

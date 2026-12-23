@@ -38,7 +38,7 @@ from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
 from .positivity_limiter import (LimiterConfig, PositivityLimiter, check_positivity_limiter_entry,
-                                 shallow_water_limiter)
+                                 limiter_report, shallow_water_limiter)
 from .metriplectic_bcs import build_boundary_data
 from .assembly import zero_bc_rows
 from .dg_forms import shallow_water_upwind_switch
@@ -187,7 +187,13 @@ class Model():
     Concrete subclasses (``AdvDensH1Model``, ``MetriplecticModel`` and
     ``dimswe.advection.AdvectionModel``) build those objects in their ``__init__``
     and may override ``create_initcond``.
+
+    Attributes:
+        limiter_diagnostics: the dimswe.limiter_diagnostics.LimiterDiagnostics that the statistics and the
+            diagnostics share, or None (no limited density, or a model built without them).
     """
+
+    limiter_diagnostics = None
 
     def get_max_wavespeed(self):
         """Return the maximum wavespeed estimate from the dynamics object (used by dt_type: cfl).
@@ -202,7 +208,8 @@ class Model():
         return self.dynamics.get_max_wavespeed()
 
     def set_timestep(self, dt):
-        """Pass the time step to the terms that depend on it (ThreeWayPhysics; the check of thermoviscousmetric).
+        """Pass the time step to the terms and diagnostics that depend on it (ThreeWayPhysics; the check of
+        thermoviscousmetric; the positivity Courant number).
 
         run_model calls this after dt_type: cfl has computed the step, before the time stepper
         builds any rhs form; terms without a ``set_timestep`` method are left unchanged.
@@ -213,6 +220,9 @@ class Model():
         for term in self._terms():
             if hasattr(term, 'set_timestep'):
                 term.set_timestep(dt)
+        # the positivity Courant number of the statistics
+        if self.limiter_diagnostics is not None:
+            self.limiter_diagnostics.set_timestep(dt)
 
     def _terms(self):
         """The metric brackets and the forcing terms of the dynamics."""
@@ -659,6 +669,31 @@ class AdvDensModel(Model):
         from .wavespeeds import node_spacing
         return node_spacing(cell_spacing, self.spaces.order)
 
+    def _attach_limiter_diagnostics(self, parameters, config, densities, terms, switches=None, boundary_measure=None):
+        """Give the statistics and diagnostics the LimiterDiagnostics of the limited densities, if there are any.
+
+        Args:
+            parameters: the cfg dict.
+            config: the LimiterConfig.
+            densities: the limited densities, as (name, space) pairs.
+            terms: the terms that transport them (['model'] or ['dg1limiter']).
+            switches: {density: the UpwindSwitch of its flux} (for the boundary fluxes).
+            boundary_measure: the facet measure of the natural faces, or None.
+        """
+        if not densities or not self.has_dynamics_statistics:
+            return
+        from .limiter_diagnostics import LimiterDiagnostics, transport_substep
+
+        def velocity(xn, t):
+            """The velocity of the state: v (CF, H1) or m / h (LP)."""
+            return xn['v'] if 'v' in xn else xn['m'] / xn['h']
+        self.limiter_diagnostics = LimiterDiagnostics(
+            self.spaces, config, densities, velocity, shallow_water_upwind_switch(parameters).width,
+            transport_substep(parameters, terms), parameters['timestepping'].get('dt'), switches=switches,
+            boundary_measure=boundary_measure)
+        self.statistics.set_limiter(self.limiter_diagnostics)
+        self.diagnostics.set_limiter(self.limiter_diagnostics)
+
 
 class AdvDensH1Model(AdvDensModel):
     """H1 curl-form advected-density model (``model.type: advdens-cf-h1``).
@@ -720,7 +755,9 @@ class AdvDensH1Model(AdvDensModel):
         # H1 evaluates the energy derivatives pointwise (no aux): its physics uses the raw B_S = h/2 + b, which
         # lies in the S space (h and the Hamiltonian's b are CG of one degree), so it is exactly the discrete one
         # the positivity limiter acts on the DG tracers (dg1limiter, and positivitylimiter on the state)
-        _, limited = shallow_water_limiter(parameters, vars.dg_inactive_density_names)
+        limiter, limited = shallow_water_limiter(parameters, vars.dg_inactive_density_names)
+        if is_nondimensional(parameters):
+            logger.output(limiter_report(limiter, limited), 1)
         positivity_densities = [(name, vars.get_spacelist()[vars.get_varlist().index(name)]) for name in limited]
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='raw',
@@ -740,6 +777,7 @@ class AdvDensH1Model(AdvDensModel):
             self.dissipative_terms.append(metric)
         if has_dynamics_statistics:
             self.statistics.set_dissipative_terms(self.dissipative_terms)
+        self._attach_limiter_diagnostics(parameters, limiter, positivity_densities, ['dg1limiter'])
         self.dynamics = AdvDensCF_H1_Dynamics(parameters, self.mesh, self.spaces, vars, hamiltonian, forcing_terms, logger,
                                               thermodynamics=thermodynamics)
 
@@ -837,6 +875,13 @@ class MetriplecticModel(AdvDensModel):
         bracket = poisson_brackets[0]
         positivity_densities = [(var.name, var.space(self.spaces)) for var in bracket.inactive
                                 if var.name in bracket.limited]
+        if is_nondimensional(parameters):
+            logger.output(limiter_report(bracket.limiter, bracket.limited), 1)
+        limited_variables = [var for var in bracket.active + bracket.inactive if var.name in bracket.limited]
+        self._attach_limiter_diagnostics(
+            parameters, bracket.limiter, [(var.name, var.space(self.spaces)) for var in limited_variables], ['model'],
+            switches={var.name: bracket.limited_flux(var) for var in limited_variables},
+            boundary_measure=self.boundary.measure if self.boundary is not None else None)
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='projected',
                                           positivity_densities=positivity_densities)

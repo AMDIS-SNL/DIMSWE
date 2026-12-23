@@ -245,6 +245,10 @@ with `tswe` / `mtswe` the limiter only runs with `nondimensional: true`. On the 
 `densities: auto` limits nothing, and an explicit list raises. `workflows/nondimensionalize_cfg.py`
 writes `densities: []`, so a converted cfg stays equivalent to its dimensional run.
 
+**Checks and diagnostics.** With natural faces, the boundary data of limited densities must be non-negative (otherwise
+leave the density out, or use `model.boundary_data: homogeneous`). The run writes the activity of the limiter and the
+positivity Courant number, and warns when the step is too large for the guarantee ({ref}`pl-diagnostics`).
+
 `positivitylimiter` (model.forcing_terms) applies the limiter to the state in its own `LieSplit`
 entry (`Euler`, one substep): to the limited densities of the advection model, the limited DG tracers
 of H1, and the limited inactive densities of CF/LP (never to active ones, which would change the
@@ -255,7 +259,7 @@ energy).
 | `densities` | string or list | `auto` | `auto`: every eligible density. A list: those densities. `[]`: no limiter, the unlimited forms (any integrator). |
 | `bound` | string | `bernstein` | `bernstein`: Bernstein coefficients, so $\Lambda(q) \ge 0$ on the whole cell. `zhang-shu`: the Zhang–Shu point set (the facet quadrature points and interior points), less limiting of smooth solutions for degree $\ge 2$. |
 | `width` | float or mapping | `1e-6` | Width $\delta$ of the smooth negative part, a pure number (densities are of order 1), or `{name: number}`. |
-| `exponent` | `auto` or int | `auto` | Exponent of the smooth maximum: `auto` grows with the number of bound values (at most `bound_slack` overestimate), or an integer from 2 to 64. |
+| `exponent` | `auto` or int | `auto` | Exponent of the smooth maximum: `auto` grows with the number of bound values (at most `bound_slack` overestimate; with `zhang-shu` it is also limited by the floating-point range, 31 at the default width), or an integer from 2 to 64. |
 | `bound_slack` | float | `0.1` | The overestimate allowed for the smooth maximum (`exponent: auto`). |
 | `kind` | string | `smooth` | `smooth`, or `exact` (classical Zhang–Shu scaling, not differentiable; `bernstein` only). |
 | `flux` | string | `llf` | The facet flux of limited densities: `llf` (smooth local Lax–Friedrichs, monotone and differentiable) or `sign` (exact upwinding). |

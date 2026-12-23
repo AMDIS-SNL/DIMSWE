@@ -63,6 +63,7 @@ outside the geometric-mechanics framework.
    dimswe.ufl_helpers
    dimswe.bernstein
    dimswe.bernstein_basis
+   dimswe.limiter_diagnostics
    dimswe.positivity_limiter
    dimswe.zhang_shu_points
    dimswe.assembly

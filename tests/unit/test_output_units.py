@@ -60,6 +60,15 @@ def test_factors_and_labels(name, statistic, factor, label):
     assert units.label(name, statistic) == label
 
 
+def test_limiter_outputs_have_units():
+    """The statistics of the positivity limiter are pure numbers, except the minimum of a density."""
+    units = OutputUnits(Units(**SCALES))
+    assert units.factor('h_limited_min', statistic=True) == units.factor('h')
+    for name in ('h_theta_min', 'h_limited_fraction', 'positivity_courant'):
+        assert units.factor(name, statistic=True) == 1.0 and units.label(name, statistic=True) == ''
+    assert units.factor('h_theta') == 1.0
+
+
 def test_ideal_gas_entropy_has_its_own_unit():
     """``c ln θ`` has no unit, so Eta is a depth and the temperature depth times buoyancy; tracers have no known unit."""
     units = OutputUnits(Units(**SCALES), entropy='idealgas')

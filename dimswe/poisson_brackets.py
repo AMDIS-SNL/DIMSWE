@@ -24,7 +24,7 @@ to solve for auxiliary variables.
 """
 import warnings
 
-from firedrake import Function, inner
+from firedrake import Constant, Function, inner
 from ufl import as_ufl
 from ufl.classes import Zero
 
@@ -32,7 +32,7 @@ from .dg_forms import (BoundaryTrace, UpwindSwitch, cellwise_weak_d, exterior_fa
                        normal_component, shallow_water_upwind_switch, upwind_trace)
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
-from .positivity_limiter import (check_active_densities, check_ssp_integrators, density_degree, limited_flux_switch,
+from .positivity_limiter import (check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
                                  make_bound, shallow_water_limiter)
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 # The velocity and momentum components are grad-curl 1-form proxies; the variable spaces use the
@@ -144,6 +144,13 @@ class AdvectedQuantitiesBracket(PoissonBracket):
                 if var.name in self.limited:
                     self.bounds[var.name] = make_bound(spaces, density_degree(var.space(spaces)), var.name,
                                                        self.limiter)
+            if self.bounds and boundary is not None and boundary.has_natural and not boundary.homogeneous:
+                data = boundary.initial_values(Constant(0.0))
+                check_boundary_data({name: data[name] for name in self.bounds}, boundary.measure)
+
+    def limited_flux(self, var):
+        """The UpwindSwitch of a limited density: the bracket's trace (active) or the monotone flux (inactive)."""
+        return self.active_switch if var.role == 'active' else self.limited_switch
 
     def limiter_aux_names(self):
         """The bound aux variables of the limited densities."""
@@ -270,7 +277,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         """
         a = self.bounds[var.name].limited(xvars[var.name], xvars)
         un = normal_component(velocity.facet, self.n('+'))
-        switch = self.active_switch if var.role == 'active' else self.limited_switch
+        switch = self.limited_flux(var)
         terms = [lie_derivative(var.form, velocity, a, xhats[var.name], switch, self.n, self.dx, self.dS,
                                 skip_cell_terms=skip, boundary=trace, facet_normal_velocity=un)]
         if var.role == 'active':
