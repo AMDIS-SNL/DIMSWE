@@ -555,6 +555,11 @@ $m = w + (1 - w) m_c$ is 1 when condensing and vanishes with the condensate when
 ({ref}`cfg-threewaymetric`). Autoconversion $c \to r$ has zero affinity ($L_c = L_r$, $\eta$ independent of $q_c, q_r$)
 and is added as the neutral source $h k_r (q_c - q_p)_+$.
 
+The reactions can be coupled: with the slopes `s_rv_cv`, `s_cr_cv`, `s_cr_rv` the force of reaction $b$ becomes
+$Z_b = X_b + \sum_{a > b} s_{ab}\chi_a X_a$ in the order cv, rv, cr, and the bracket is $\sum_b\int\Lambda_b Z_b[\mathcal F] Z_b[\mathcal G]$. It is
+still a sum of squares of forces that annihilate the energy, so nothing above changes for any slopes. The factor $\chi_a$, the
+product of $q/(q + q_s)$ over the two species of reaction $a$, stops a coupled reaction where there is nothing to convert.
+
 Metric brackets are selected by name: a `LieSplit` stage `[threewaymetric]` solves exactly the aux variables the
 bracket reads ($B_S$, `dSdS`, `dSdQv`; or $B_\mathrm{Eta}$, $B_{Q_v}$), and `model` does not include the bracket. Its
 coefficients (`k_cv`, `k_rv`, `k_r`, `q_p`) are model coefficients with `treat_as_coeffs`. With a large $k_{cv}$ the
@@ -633,6 +638,30 @@ the DG1 water keeps them. $B_S = h/2 + b$ lies in the space of $S$ and is used p
 $F_v = P(hv)$, the projection into the CG velocity space, an aux variable of the term: $hv$ itself is not a member of
 that space, and with it the viscous heating would match the loss of kinetic energy only up to the discretization error.
 `dSdS` and `dSdQv` are shared with `threewaymetric`.
+
+**Cross effects.** The general closure couples the fluxes of heat and water to each other's forces, with rotation-odd parts, and
+the reactions to the viscous pressure. Its matrices must be symmetric (antisymmetric in the odd part) and positive semidefinite.
+They are written in triangular factors ({py:mod}`~dimswe.onsager`), which makes this automatic: the forces in the squares
+above are replaced by
+
+$$
+Z_\theta = X_\theta + \sum_{\alpha = v, c, r} \chi_\alpha (s_{\alpha\theta} + o_{\alpha\theta} J_\perp^\mathsf{T}) X_\alpha, \qquad
+Z_v = X_v + \sum_{\alpha = c, r} \chi_\alpha (s_{\alpha v} + o_{\alpha v} J_\perp^\mathsf{T}) X_\alpha, \qquad
+Z_b = \mathrm{tr}D + \sum_\rho a_\rho \chi_\rho N_\rho ,
+$$
+
+with $X_\alpha = \nabla\frac{\delta\mathcal F}{\delta Q_\alpha} - R\nabla\frac{\delta\mathcal H}{\delta Q_\alpha}$, the reaction forces
+$N_\rho = \sum_\alpha \nu^\rho_\alpha (\frac{\delta\mathcal F}{\delta Q_\alpha} - R\frac{\delta\mathcal H}{\delta Q_\alpha})$, whose values at the entropy are the affinities $A_\rho$, and
+the rotation by a right angle $J_\perp (x, y) = (-y, x)$. The slopes $s$, $o$ and the couplings $a$ may be any real numbers. Then
+
+- the flux of a species is its own plus the carried ones, $J_v = \chi_v (s_{v\theta} + o_{v\theta}J_\perp) J_\theta - h D_v\nabla q_v$, and the heat flux
+  $J_\theta$ gains the part driven by $\nabla q_v$ that symmetry requires (Soret and Dufour effects);
+- the viscous pressure is $p = \lambda h(-\nabla\cdot u + T\sum_\rho a_\rho\chi_\rho A_\rho)$ and reaction $\rho$ runs at the rate $a_\rho\chi_\rho p$ (with $a_{cv} < 0$ convergence condenses).
+
+The factors $\chi_\alpha = q_\alpha/(q_\alpha + q_s)$, and $\chi_\rho$ their product over the two species of a reaction, vanish with the water, so a cross
+effect can grow or shrink a cloud but not start one, and it does not pull water out of dry air. This leaves out the
+couplings among the reactions, which belong to {ref}`metri-threewaymetric`, and the slope of rain on the cloud channel, which has no
+force.
 
 **Cloud and rain.** The entropy does not depend on $q_c$ and $q_r$, so their gradients drive no flux in the bracket. Their
 diffusion $J = -hD\nabla q$ (`D_c`, `D_r`) is added outside it, with the same facet terms; it changes neither energy nor

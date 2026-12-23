@@ -1,0 +1,27 @@
+# TEMPORARY: a quick run of the thermoviscous tests on this branch only. Removed before the PR leaves draft.
+name: Thermoviscous (temporary)
+on:
+  push:
+    branches: [ thermoviscous-cross-effects ]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  PYTHONPATH: ${{ github.workspace }}
+  PYOP2_CFLAGS: "-march=x86-64-v3"
+jobs:
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["tests/unit/test_thermoviscous_metric.py", "tests/unit/test_threewaymetric.py tests/unit/test_threewaymetric_h1.py tests/unit/test_dissipative_forms.py tests/unit/test_thermoviscous_config.py"]
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pytest-xdist pyyaml jax
+    - run: pytest ${{ matrix.part }} -n logical -rfEs --durations=15
