@@ -20,7 +20,8 @@ from dimswe.tswe_ic_helpers import (balanced_sum, check_subsaturation, check_vor
                                     thermogeostrophic_velocity)
 from dimswe.tswe_initial_conditions import Frame, ThermalShallowWaterIC
 
-L = 5.0e6
+L = 1.0  # the unit box
+F = 3.58  # a Coriolis parameter in model units (the double vortex's)
 MOIST_CLASSES_2D = [DoubleVortex, TC2, TC5, DensityWave]
 
 
@@ -200,22 +201,22 @@ def test_thermogeostrophic_velocity_reproduces_tc2(mesh):
 def test_thermogeostrophic_lake_at_rest(mesh):
     """Uniform s and h + B constant give u = 0, with any topography."""
     xs = SpatialCoordinate(mesh)
-    B = 75.0 * ufl.exp(-periodic_distance2(xs, (L / 2, L / 2), (L, L)) / (2 * 2.5e5 ** 2))
-    u = thermogeostrophic_velocity(750.0 - B, 9.80616, B, 6.147e-5)
-    # u is the round-off of grad(750 - B + B); compare with the size of one of the cancelling terms
-    assert norm(u, mesh) <= 1e-12 * norm(9.80616 * ufl.grad(B) / 6.147e-5, mesh)
+    B = 0.1 * ufl.exp(-periodic_distance2(xs, (L / 2, L / 2), (L, L)) / (2 * 0.05 ** 2))
+    u = thermogeostrophic_velocity(1.0 - B, 1.0, B, F)
+    # u is the round-off of grad(1 - B + B); compare with the size of one of the cancelling terms
+    assert norm(u, mesh) <= 1e-12 * norm(ufl.grad(B) / F, mesh)
 
 
 def vortex_residual_ratio(mesh, lam, sign, periodic, R):
     """|(u·∇)u + f k×u + G| / |f u| (L2 over the disc r < 2R) for the closed-form vortex."""
     xs = SpatialCoordinate(mesh)
     c = (L / 2, L / 2)
-    f = 6.147e-5
+    f = F
     V0 = sign * 0.3 * f * R
     per = (periodic, periodic)
     offsets = (periodic_offset(xs[0], c[0], L, periodic), periodic_offset(xs[1], c[1], L, periodic))
     r2 = periodic_distance2(xs, c, (L, L), per)
-    v = gradient_wind_vortex(offsets, r2, R, V0, f, lam, 750.0, 9.80616)
+    v = gradient_wind_vortex(offsets, r2, R, V0, f, lam, 1.0, 1.0)
     residual = (ufl.dot(v['u'], ufl.nabla_grad(v['u'])) + f * ufl.perp(v['u'])
                 + thermal_pressure_force(v['h'], v['s']))
     disc = ufl.conditional(ufl.lt(r2, 4 * R * R), 1.0, 0.0)
@@ -225,21 +226,21 @@ def vortex_residual_ratio(mesh, lam, sign, periodic, R):
 @pytest.mark.parametrize('lam,sign', [(1.0, 1), (0.9, 1), (0.9, -1), (0.0, 1)])
 def test_gradient_wind_vortex_is_exact_in_the_plane(mesh, lam, sign):
     """With plain (non-periodic) offsets, (u·∇)u + f k×u + G = 0 to round-off, for any λ."""
-    assert vortex_residual_ratio(mesh, lam, sign, periodic=False, R=5.0e5) <= 1e-9
+    assert vortex_residual_ratio(mesh, lam, sign, periodic=False, R=0.1) <= 1e-9
 
 
-@pytest.mark.parametrize('R,bound', [(5.0e5, 0.05), (2.5e5, 0.015)])
+@pytest.mark.parametrize('R,bound', [(0.1, 0.05), (0.05, 0.015)])
 def test_gradient_wind_vortex_periodic_mapping_error(mesh, R, bound):
     """On the periodic box the sine-mapped coordinates distort the curvature term, an O(Ro (2πr/L)²)
-    imbalance (Phase 1 finding): about 3.5% of f|u| within 2R at R = 500 km, 0.9% at 250 km."""
+    imbalance (Phase 1 finding): about 3.5% of f|u| within 2R at R = 0.1 L, 0.9% at 0.05 L."""
     assert vortex_residual_ratio(mesh, 0.9, 1, periodic=True, R=R) <= bound
 
 
 def test_check_vortex_positive():
     """A too-strong anticyclone with λ = 0 has negative centre buoyancy; a moderate one is fine."""
     with pytest.raises(ValueError, match='not positive'):
-        check_vortex_positive(2e5, -100.0, 1e-4, 0.0, 750.0, 9.8)
-    check_vortex_positive(2e5, 5.0, 1e-4, 0.9, 750.0, 9.8)
+        check_vortex_positive(0.04, -1.17, 5.83, 0.0, 1.0, 1.0)
+    check_vortex_positive(0.04, 0.058, 5.83, 0.9, 1.0, 1.0)
 
 
 def test_periodic_offset_is_periodic_and_signed(mesh):
@@ -248,8 +249,8 @@ def test_periodic_offset_is_periodic_and_signed(mesh):
     d = periodic_offset(xs[0], 0.3 * L, L)
     V = FunctionSpace(mesh, 'CG', 2)
     fd = Function(V).interpolate(d)
-    assert abs(fd.at((0.0, 1.0)) - fd.at((L * (1 - 1e-12), 1.0))) < 1e-6 * L
-    assert fd.at((0.31 * L, 1.0)) > 0 > fd.at((0.29 * L, 1.0))
+    assert abs(fd.at((0.0, 0.5)) - fd.at((L * (1 - 1e-12), 0.5))) < 1e-6 * L
+    assert fd.at((0.31 * L, 0.5)) > 0 > fd.at((0.29 * L, 0.5))
 
 
 def test_balanced_sum_handles_many_terms(mesh):

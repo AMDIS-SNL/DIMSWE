@@ -556,13 +556,13 @@ def test_learned_energy_drift_shrinks_with_dt(tmp_path, bracket):
 
     This test found a bug in the analytic discretization: without lumped mass, each block of the
     mixed form had its own estimated quadrature degree, which broke the brackets' energy
-    cancellation. The analytic drift over 4800 s did not shrink with dt (1.05e-8, 5.30e-9,
-    5.56e-9 at dt 800, 400, 200), and the teacher's was 2.6e-7 at every dt. Fixed by one degree
+    cancellation. The analytic drift over these six steps did not shrink with dt (1.05e-8, 5.30e-9,
+    5.56e-9 at dt, dt/2 and dt/4), and the teacher's was 2.6e-7 at every dt. Fixed by one degree
     for all forms (spatial-discretization.quadrature_degree);
     tests/unit/test_energy_conservation.py checks the semi-discrete rate. The learned energy is a
     residual network with a random last layer (a "teacher"); the analytic run checks the setup.
     """
-    steps, dt = 6, 800.0
+    steps, dt = 6, 1.37e-2
     learned_block = block(residual_scale=1.0e-3, treat_as_coeffs=False, hidden=[8])
     drifts = {}
     for label, hamiltonian, extra, teacher in (('analytic', 'tswe', None, None),

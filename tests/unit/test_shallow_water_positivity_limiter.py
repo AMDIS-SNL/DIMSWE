@@ -314,7 +314,7 @@ def derivative_parameters(case):
         timestepping['timestepper_list'] = ['Euler'] * len(timestepping['timestepper_list'])
         timestepping['subcycle_list'] = [1] * len(timestepping['subcycle_list'])
     else:
-        parameters = nondimensional('tests/mtswe-' + case + '.cfg', {'densities': 'auto', 'width': 0.2})
+        parameters = limited_parameters('tests/mtswe-' + case + '.cfg', {'densities': 'auto', 'width': 0.2})
         parameters['timestepping']['method'] = 'Euler'
     parameters['model']['hamiltonian'] = 'tswe'
     parameters['spatial-discretization']['upwind_width'] = 0.5

@@ -63,6 +63,8 @@ def test_residual_form_derivatives():
         for name, form, jacobian, variable, direction in derivative_cases(setup, integrator):
             _, remainders, rates, change = form_taylor_test(form, jacobian, variable, direction)
             print(f'integrator {index} {name}', remainders, rates)
-            assert_taylor_convergence(rates, remainders=remainders, change=change)
+            # the auxiliary directions change the right-hand side by 1e-7 of its size only, so the round-off of a form
+            # that is linear in them is larger relative to the change than usual (5e-10)
+            assert_taylor_convergence(rates, remainders=remainders, change=change, linear_tol=1e-8)
             checked.append(name)
     assert 'dF/dx' in checked

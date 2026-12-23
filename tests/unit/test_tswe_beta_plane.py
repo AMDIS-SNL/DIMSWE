@@ -120,7 +120,7 @@ def test_isolated_vortex_uses_the_local_coriolis_parameter():
     print('gradient-wind residual', ratio, 'beta R / f0', scale)
     assert ratio < 2.0 * scale
     shifted = make_ic('isolatedvortices', n_vortices=1, ox=0.0, oy=0.2, signs=[1], beta=BETA)
-    assert shifted.local_coriolis(0.7) == pytest.approx(ic.f0 + BETA * 0.2 * ic.Ly, rel=1e-14)
+    assert shifted.local_coriolis(0.7) == pytest.approx(shifted.f0 + BETA * 0.2 * ic.Ly, rel=1e-14)
 
 
 @pytest.mark.parametrize('name', ['isolatedvortices', 'galewsky', 'vortexovertopography', 'gravitywave'])

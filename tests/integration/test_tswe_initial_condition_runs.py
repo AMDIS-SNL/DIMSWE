@@ -29,6 +29,7 @@ from firedrake import Constant, SpatialCoordinate, assemble, dx, inner, max_valu
 from dimswe.initial_conditions import ADVDENS_INITCONDS
 from dimswe.parameters import get_parameters
 from run_model import run_model
+from tests.gradient_helpers import SOLVER_PARAMETERS
 
 pytestmark = pytest.mark.integration
 
@@ -256,9 +257,14 @@ PLANE_WAVE_RATE = {'cf': 1.5, 'lp': 0.8}
 
 
 @pytest.mark.parametrize('kind', ['cf', 'lp'])
-def test_plane_wave_converges(kind, tmp_path):
+def test_plane_wave_converges(kind, tmp_path, monkeypatch):
     """The error against the exact plane wave falls from 10 x 10 to 20 x 20 at the model's expected rate
-    (PLANE_WAVE_RATE: second order for CF, first order for LP's centred DG fluxes)."""
+    (PLANE_WAVE_RATE: second order for CF, first order for LP's centred DG fluxes).
+
+    The solves are direct: run_model's CG solves the velocity derivative, of the size of the wave (1e-6), together with
+    those of h and S, of order 1, to a common tolerance of 1e-5, which would hide the convergence.
+    """
+    monkeypatch.setattr('run_model.overall_solver_parameters', SOLVER_PARAMETERS)
     coarse = plane_wave_error(kind, 10, tmp_path / 'coarse')
     fine = plane_wave_error(kind, 20, tmp_path / 'fine')
     rate = math.log(coarse / fine, 2.0)
