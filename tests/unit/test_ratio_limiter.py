@@ -171,9 +171,13 @@ def test_settings_are_checked():
 
 
 # ------------------------------------------------------------------------------------ local bounds
-def bounds_at(limiter, set_eta, n=8):
+def bounds_at(limiter, set_eta, n=8, triangles=False):
     """(mean ratio, lower, upper) of Eta/h per cell, with Eta = h set_eta(X, Y) at the start of a step, and the model."""
-    setup = model_of(entropy_parameters(limiter=limiter, n=n))
+    parameters = entropy_parameters(limiter=limiter, n=n)
+    if triangles:
+        parameters['mesh']['simplicial_cells'] = True
+        parameters['spatial-discretization']['family'] = 'P-'
+    setup = model_of(parameters)
     model, state = setup.model, setup.x0_sub
     X, Y = SpatialCoordinate(model.mesh)
     state['Eta'].interpolate(state['h'] * set_eta(X, Y))
@@ -184,9 +188,11 @@ def bounds_at(limiter, set_eta, n=8):
     return [cell_values(e, model) for e in (ratio, lower, upper)] + [model]
 
 
-def test_strict_bounds_lie_in_the_neighbours_range():
+@pytest.mark.parametrize('triangles', [False, True])
+def test_strict_bounds_lie_in_the_neighbours_range(triangles):
     """phibar <= upper <= max over two rings, and upper comes close to that maximum (likewise below)."""
-    ratio, lower, upper, model = bounds_at({'ratio_bounds': 'strict'}, lambda X, Y: 0.03 * sin(17.0 * X * Y + 5.0 * X))
+    ratio, lower, upper, model = bounds_at({'ratio_bounds': 'strict'}, lambda X, Y: 0.03 * sin(17.0 * X * Y + 5.0 * X),
+                                           triangles=triangles)
     near = neighbour_lists(model, 2)
     highest = np.array([max(ratio[j] for j in s) for s in near])
     lowest = np.array([min(ratio[j] for j in s) for s in near])
@@ -313,16 +319,17 @@ def test_run_conserves_vapour_and_keeps_a_uniform_entropy():
 
 
 # ------------------------------------------------------------------------------------ derivatives
-@pytest.mark.parametrize('bracket', [pytest.param('lp', marks=pytest.mark.slow), pytest.param('cf', marks=pytest.mark.slow)])
-def test_gradient_and_hessp_through_the_step_fields(bracket):
-    """Taylor tests of the gradient and the Hessian-vector product, through the limited transport and ratiolimiter.
+@pytest.mark.slow
+def test_gradient_and_hessp_through_the_step_fields():
+    """Taylor tests of the gradient and the Hessian-vector product, through the limited transport and ratiolimiter (LP).
 
-    Dry, one forward Euler step and a wide upwind switch and limiter, as in test_gradient_and_hessp_with_limited_densities.
+    LP only: the step fields and the limited values are the same code for CF, and two of these tests at the same time
+    need more memory than a CI runner has. Dry, one forward Euler step and a wide upwind switch and limiter, as in test_gradient_and_hessp_with_limited_densities.
     """
     from dimswe.optimize_common import taylor_test
     from tests.gradient_helpers import assert_taylor_convergence, flat, reduced_hessian_taylor_test, setup_problem
     from tests.unit.test_shallow_water_positivity_limiter import DERIVATIVE_EPS
-    parameters = entropy_parameters(bracket, limiter={'width': 0.2}, terms=['ratiolimiter'], n=4, dry=True)
+    parameters = entropy_parameters('lp', limiter={'width': 0.2}, terms=['ratiolimiter'], n=4, dry=True)
     parameters['timestepping']['timestepper_list'] = ['Euler', 'Euler']
     parameters['spatial-discretization']['upwind_width'] = 0.5
     setup = setup_problem(1, parameters=parameters)
@@ -334,13 +341,10 @@ def test_gradient_and_hessp_through_the_step_fields(bracket):
         return setup.optimizer.reduced_problem(point, opt_type='ics', coeffs0=None, scaling_factors=np.abs(x0) + 0.1)
     direction = np.random.default_rng(23).standard_normal(x0.size)
     _, remainders, rates = taylor_test(make_problem(), direction, eps_list=DERIVATIVE_EPS)
-    print(bracket, 'gradient', remainders, rates)
+    print('gradient', remainders, rates)
     assert_taylor_convergence(rates)
-    if bracket == 'cf':
-        # the second-order step fields are the same code for both brackets, and the kernels take long to compile
-        return
     _, remainders, rates, change = reduced_hessian_taylor_test(make_problem, direction, eps_list=DERIVATIVE_EPS)
-    print(bracket, 'hessp', remainders, rates)
+    print('hessp', remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
 
 
