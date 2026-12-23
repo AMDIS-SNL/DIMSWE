@@ -25,7 +25,7 @@ assembly on every call, which redoes symbolic work each time. PersistentAssemble
 replaces the operators once by value Functions (dimswe.ml.pointwise_operator.FormOperatorValues)
 and refreshes those before every assembly, so the form is assembled like an analytic one. Only
 such forms import dimswe.ml; any other form, or a form with other external operators, is
-assembled as it is.
+assembled as it is. The same goes for the forms of a Firedrake solver: see OperatorRefreshingSolver.
 
 The second half of the module removes the per-solver setup of the explicit RK stage solves
 (first-call setup): AffineSolver
@@ -138,6 +138,41 @@ def replace_learned_operators(form):
         return form, None
     values = FormOperatorValues.from_form(form)
     return (form, None) if values is None else (values.form, values)
+
+
+class OperatorRefreshingSolver():
+    """A solver whose forms contain the value Functions of learned operators: solve() refreshes them first.
+
+    With the operators themselves in its forms, a LinearVariationalSolver assembles through Firedrake's
+    BaseFormAssembler, which builds a new form and a new assembler at every solve. Firedrake main then
+    looks every loop up in a cache of 100 entries, and a model with more loops than that compiles them again at every
+    time step. Forms with the value Functions are ordinary, and keep their compiled loops.
+    """
+
+    def __init__(self, solver, operator_values):
+        """solver: an object with solve(); operator_values: list of the FormOperatorValues of its forms."""
+        self.solver = solver
+        self.operator_values = list(operator_values)
+
+    def solve(self):
+        """Bring the operator values up to date, then solve (collective)."""
+        for values in self.operator_values:
+            values.refresh()
+        self.solver.solve()
+
+
+def replace_operators_for_solver(form, unknown):
+    """replace_learned_operators for a form of a linear equation: the operators must not depend on unknown.
+
+    An operator of the unknown would lose its derivative, so such a form is returned unchanged (with None).
+    """
+    from ufl.algorithms.analysis import extract_coefficients
+
+    replaced, values = replace_learned_operators(form)
+    if values is not None and any(unknown in extract_coefficients(operand)
+                                  for operator, _ in values.operators for operand in operator.ufl_operands):
+        return form, None
+    return replaced, values
 
 
 class PersistentAssembler():

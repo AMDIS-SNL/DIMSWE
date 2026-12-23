@@ -68,6 +68,7 @@ def projected_derivatives(sources, xn, t, coeff=None):
         (state, solvers): xn extended with one Function per named derivative, and the solvers to call before use.
     """
     import ufl
+    from .assembly import OperatorRefreshingSolver, replace_operators_for_solver
     state = dict(xn)
     solvers = []
     for functional, names in sources:
@@ -81,10 +82,11 @@ def projected_derivatives(sources, xn, t, coeff=None):
         for name in names:
             lhs, rhs = expressions[name]
             lhs = ufl.replace(lhs, {unknowns[name]: TrialFunction(unknowns[name].function_space())})
+            rhs, operator_values = replace_operators_for_solver(rhs, unknowns[name])
             problem = LinearVariationalProblem(lhs, rhs, unknowns[name])
             # direct: the affinity is a near-cancelling difference of these derivatives near saturation
-            solvers.append(LinearVariationalSolver(problem, solver_parameters=PROJECTION_SOLVER,
-                                                   options_prefix=name + 'stat'))
+            solver = LinearVariationalSolver(problem, solver_parameters=PROJECTION_SOLVER, options_prefix=name + 'stat')
+            solvers.append(solver if operator_values is None else OperatorRefreshingSolver(solver, [operator_values]))
             state[name] = unknowns[name]
     return state, solvers
 
