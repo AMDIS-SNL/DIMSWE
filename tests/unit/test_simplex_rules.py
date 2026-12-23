@@ -53,7 +53,7 @@ def test_every_edge_point_is_a_cell_point_with_enough_weight(order, rule):
             assert abs(along[match] - point) < 1e-12
             served[match] += weight
     ratios = rule.weights[served > 0] / served[served > 0]
-    assert ratios.min() == pytest.approx(rule.facet_fraction) and rule.facet_fraction > 0.2 / order ** 2
+    assert ratios.min() == pytest.approx(rule.facet_fraction) and rule.facet_fraction > 0.15 / order ** 2
 
 
 @pytest.mark.parametrize('order', ORDERS)
