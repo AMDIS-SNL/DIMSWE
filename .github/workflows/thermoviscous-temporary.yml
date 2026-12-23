@@ -19,9 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {name: rules, firedrake: release, run: "python3 -W ignore compare_rules.py; python3 -W ignore spikes/thermoviscous_metric/stiffness.py"}
-        - {name: learned, firedrake: main, run: "pytest tests/unit/test_thermoviscous_learned.py -n 2 -rfEs --durations=15"}
-        - {name: triangles, firedrake: release, run: "pytest tests/unit/test_dissipative_forms.py tests/unit/test_thermoviscous_metric.py -k 'triangle or True or optimal' -n 2 -rfEs --durations=10"}
+        - {name: learned, firedrake: main, run: "pytest tests/unit/test_thermoviscous_learned.py tests/unit/test_simplex_rules.py -k 'rule or triangle or P- or exact' -n 2 -rfEs --durations=15"}
+        - {name: triangles, firedrake: release, run: "pytest tests/unit/test_simplex_rules.py tests/unit/test_dissipative_forms.py tests/unit/test_thermoviscous_metric.py -k 'rule or triangle or True or optimal' -n 2 -rfEs --durations=10"}
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
       options: --user root

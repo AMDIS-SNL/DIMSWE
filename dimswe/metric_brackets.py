@@ -639,7 +639,7 @@ class ThermoViscousMetricBracket(BracketBase):
     def _build_network(self, mesh):
         """The network of the learned coefficients (Firedrake main), its weights and its operator.
 
-        It is evaluated at the nodes of the discontinuous Gauss–Lobatto space, which are the quadrature points of the bracket in
+        It is evaluated at the nodes of a discontinuous space (NodalPointSpace), which are the quadrature points of the bracket in
         the cells and on the facets. So the weights of the form are positive where the argument for its sign needs them.
         """
         from .ml.compat import check_learned_components_support

@@ -73,8 +73,8 @@ the CG degree with `lump_mass`, and otherwise the default rule of degree $2r + 2
 block's `quadrature_degree`).
 
 A `Quadrature` element has no values on facets. Forms with facet terms evaluate their network in a
-{py:class}`~dimswe.ml.point_spaces.NodalPointSpace` instead: a discontinuous polynomial space (family Q) with its nodes at the Gauss–Lobatto
-points. The points of the matching facet rule are nodes, so there too the values are the network's, on each side of the facet.
+{py:class}`~dimswe.ml.point_spaces.NodalPointSpace` instead: a discontinuous polynomial space with its nodes at the points of
+the cell rule, which are the Gauss–Lobatto points on quadrilaterals and those of the mass-lumping element KMV on triangles. The points of the matching facet rule are nodes, so there too the values are the network's, on each side of the facet.
 
 (nn-evaluation)=
 ### Evaluation

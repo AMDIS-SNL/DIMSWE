@@ -12,7 +12,8 @@ It is symmetric, consistent, and positive semidefinite for *any* weights and for
 facet quadrature point is also a cell quadrature point. The cell integral then contains, at each facet point, the share
 ``ĥ_± |Z|² w dS`` with ``ĥ_± = t |det J|/|det J_F|``. On quadrilaterals ``t = w_0/d`` (``w_0`` the end weight of the Gauss–Lobatto
 rule on the unit interval; ``d`` because a corner point serves ``d`` facets), on triangles it comes with the rule
-(dimswe.simplex_rules). Then completing the square at that point bounds the cross terms. No inverse inequality is used, so the forces may be ratios and the weights exponentials or networks.
+(dimswe.simplex_rules). Then completing the square at that point bounds the cross terms. No inverse inequality is used, so
+the forces may be ratios and the weights exponentials or networks.
 
 ``ThermoviscousForces`` gives the forces and jumps of viscosity, conduction and diffusion. All of them are projected
 against the energy: with ``R = F_th/H_th`` for the thermodynamic density, a force is (the operator on F) − R (the same
@@ -64,7 +65,7 @@ def bracket_measures(mesh, degree):
 
     On intervals and quadrilaterals they are the Gauss–Lobatto rules with ``degree + 1`` points per direction. ``degree = order`` is
     the rule the spaces use with ``lump_mass``, and the smallest that keeps the convergence order (plan section 4). On
-    triangles they are those of dimswe.simplex_rules, with the same exactness.
+    triangles they are the rules of the mass-lumping elements (dimswe.simplex_rules), with the same exactness in the cells.
 
     Args:
         mesh: a Firedrake mesh of intervals, quadrilaterals or triangles.
@@ -86,8 +87,8 @@ def bracket_measures(mesh, degree):
     if cell == 'triangle':
         from finat.point_set import PointSet
         from finat.quadrature import QuadratureRule
-        from .simplex_rules import lumped_triangle_rule
-        rule = lumped_triangle_rule(degree)
+        from .simplex_rules import facet_matched_triangle_rule
+        rule = facet_matched_triangle_rule(degree)
         return BracketMeasures(dx(scheme=QuadratureRule(PointSet(rule.points), rule.weights)),
                                dS(scheme=QuadratureRule(PointSet(rule.facet_points), rule.facet_weights)), rule.facet_fraction, 2, mesh)
     dim = dims[cell]
