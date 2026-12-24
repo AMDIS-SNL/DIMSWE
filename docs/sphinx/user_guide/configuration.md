@@ -513,13 +513,13 @@ projected derivatives as the dynamics, next to `total_entropy`. Unknown keys are
 | `k_r` | float | `0.15` | Autoconversion rate ($c/L$). |
 | `q_p` | float | `0.05` | Autoconversion threshold ($q_0$). |
 | `s_rv_cv`, `s_cr_cv`, `s_cr_rv` | float | `0` | Couplings between the reactions (any real number): what drives condensation (`cv`) also runs rain evaporation (`rv`) and autoconversion (`cr`) in these ratios, and what drives rain evaporation runs autoconversion. |
-| `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ of both species of a coupled reaction: the coupling stops where one is missing. |
+| `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ of both species of a coupled reaction: the coupling stops where one is missing. The species a coupled reaction consumes is emptied at a relative rate of up to $\lvert s\rvert k \lvert q_\mathrm{sat} - q_v\rvert/q_s$. The time-step check does not include this, because it depends on the state; far from saturation use more substeps. |
 | `switch` | string | `rational` | Condensate factor of the mobility switch: `rational` ($q_x/(q_x + s)$) or `tanh` ($\tanh(q_x/s)$). Both vanish without condensate, so evaporation stops with the cloud. |
 | `switch_scale` | float | `5e-5` | $q_\varepsilon$ ($q_0$): width of the condensing weight and floor of the condensate scale $s$. |
 | `switch_relative` | float | `1` | $\kappa \ge 0$: condensate scale $s = \kappa (q_\mathrm{sat} - q_v)_+ + q_\varepsilon$, with $q_\mathrm{sat} - q_v$ from the discrete affinity. A cloud thinner than $\kappa\Delta$ evaporates with e-folding time $\kappa/k_{cv}$; this bounds the stiffness. $\kappa = 0$ is a fixed scale, whose stiffness $k\Delta/q_\varepsilon$ needs very small steps. |
 | `quadrature_degree` | int | $2r+2$ | Degree of the single quadrature rule of all terms (ignored with `lump_mass: true`). |
 | `treat_as_coeffs` | bool | `false` | `k_cv`, `k_rv`, `k_r`, `q_p` and the nonzero slopes (or the subset `coeffs`) are model coefficients, with bounds $[0, \infty)$ (none for the slopes) and optimizer scales 100, 16, 0.15, 0.05 (1 for the slopes). |
-| `coeffs` | list | all | The optimizable subset. |
+| `coeffs` | list | all, without slopes that are 0 | The optimizable subset. |
 | `networks` | mapping | none | `{mobility: {...}}`: a learned mobility factor (below); without it the mobilities are analytic. |
 
 `networks.mobility` multiplies each reaction's mobility by a positive learned factor,
