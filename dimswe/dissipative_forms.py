@@ -10,15 +10,15 @@ discontinuous spaces each force comes with a facet jump ``y_k``, and the discret
 
 It is symmetric, consistent, and positive semidefinite for *any* weights and forces when ``C >= 1``, provided every
 facet quadrature point is also a cell quadrature point. The cell integral then contains, at each facet point, the share
-``ĥ_± |Z|² w dS`` with ``ĥ_± = w_0 |det J|/(d |det J_F|)`` (``w_0`` the end weight of the Gauss–Lobatto rule on the unit
-interval; ``d`` because a corner point serves ``d`` facets), and completing the square at that point bounds the cross
-terms. No inverse inequality is used, so the forces may be ratios and the weights exponentials or networks.
+``ĥ_± |Z|² w dS`` with ``ĥ_± = t |det J|/|det J_F|``. On quadrilaterals ``t = w_0/d`` (``w_0`` the end weight of the Gauss–Lobatto
+rule on the unit interval; ``d`` because a corner point serves ``d`` facets), on triangles it comes with the rule
+(dimswe.simplex_rules). Then completing the square at that point bounds the cross terms. No inverse inequality is used, so the forces may be ratios and the weights exponentials or networks.
 
 ``ThermoviscousForces`` gives the forces and jumps of viscosity, conduction and diffusion. All of them are projected
 against the energy: with ``R = F_th/H_th`` for the thermodynamic density, a force is (the operator on F) − R (the same
 operator on H), so ``Z_k[H] = y_k[H] = 0`` pointwise and the bracket conserves energy to round-off.
 
-The module needs UFL only; the Gauss–Lobatto measures come from ``bracket_measures`` (Firedrake).
+The module needs UFL only; the measures come from ``bracket_measures`` (Firedrake).
 """
 import dataclasses
 import typing
@@ -41,32 +41,33 @@ class BracketMeasures:
     Attributes:
         dx: cell measure whose rule contains every point of the rule of dS.
         dS: interior-facet measure.
-        end_weight: ``w_0``, the weight of an end point of the one-dimensional rule on the unit interval.
+        facet_fraction: t, the cell weight at a facet point per unit facet weight, on the reference cell and facet.
         dim: topological dimension of the cells.
         mesh: the mesh (for the geometric factors).
     """
 
     dx: object
     dS: object
-    end_weight: float
+    facet_fraction: float
     dim: int
     mesh: object
 
     def share(self, side):
         """``ĥ_±``: the cell weight available per unit facet weight at a facet point, on one side."""
-        length = self.end_weight / self.dim * abs(JacobianDeterminant(self.mesh)(side))
+        length = self.facet_fraction * abs(JacobianDeterminant(self.mesh)(side))
         # the facets of an interval are points, with facet Jacobian 1
         return length if self.dim == 1 else length / abs(FacetJacobianDeterminant(self.mesh)(side))
 
 
 def bracket_measures(mesh, degree):
-    """Gauss–Lobatto measures with ``degree + 1`` points per direction, on intervals and quadrilaterals.
+    """The matching measures for polynomials of a degree.
 
-    ``degree = order`` is the rule the spaces use with ``lump_mass``, and the smallest that keeps the convergence order
-    (plan section 4).
+    On intervals and quadrilaterals they are the Gauss–Lobatto rules with ``degree + 1`` points per direction. ``degree = order`` is
+    the rule the spaces use with ``lump_mass``, and the smallest that keeps the convergence order (plan section 4). On
+    triangles they are those of dimswe.simplex_rules, with the same exactness.
 
     Args:
-        mesh: a Firedrake mesh of intervals or quadrilaterals.
+        mesh: a Firedrake mesh of intervals, quadrilaterals or triangles.
         degree: polynomial degree, at least 1.
 
     Raises:
@@ -76,16 +77,23 @@ def bracket_measures(mesh, degree):
     from .meshes import gauss_lobatto_legendre_cube_rule
     cell = mesh.ufl_cell().cellname
     cell = cell() if callable(cell) else cell  # a method in the Firedrake release, a property in UFL main
-    dims = {'interval': 1, 'quadrilateral': 2}
+    dims = {'interval': 1, 'quadrilateral': 2, 'triangle': 2}
     if cell not in dims:
-        raise ValueError('dissipative forms need interval or quadrilateral cells, got ' + str(cell))
+        raise ValueError('dissipative forms need interval, quadrilateral or triangle cells, got ' + str(cell))
     degree = int(degree)
     if degree < 1:
-        raise ValueError('the Gauss–Lobatto rule needs degree >= 1, got ' + repr(degree))
+        raise ValueError('the quadrature rule needs degree >= 1, got ' + repr(degree))
+    if cell == 'triangle':
+        from finat.point_set import PointSet
+        from finat.quadrature import QuadratureRule
+        from .simplex_rules import facet_matched_triangle_rule
+        rule = facet_matched_triangle_rule(degree)
+        return BracketMeasures(dx(scheme=QuadratureRule(PointSet(rule.points), rule.weights)),
+                               dS(scheme=QuadratureRule(PointSet(rule.facet_points), rule.facet_weights)), rule.facet_fraction, 2, mesh)
     dim = dims[cell]
     facet_measure = dS(degree=0) if dim == 1 else dS(scheme=gauss_lobatto_legendre_cube_rule(dim - 1, degree))
     return BracketMeasures(dx(scheme=gauss_lobatto_legendre_cube_rule(dim, degree)), facet_measure,
-                           1.0 / (degree * (degree + 1)), dim, mesh)
+                           1.0 / (degree * (degree + 1) * dim), dim, mesh)
 
 
 # --------------------------------------------------------------------------------- the generic form

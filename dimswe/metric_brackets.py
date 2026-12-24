@@ -20,7 +20,8 @@ from .nondimensional import transport_report
 from .onsager import BULK_REACTIONS, species_factors
 from .operators import BracketBase, ForcingBase, FunctionalBase
 from .thermoviscous import (BULK_COEFFS, DIAGONAL_COEFFS, THERMOVISCOUSMETRIC, THERMOVISCOUS_COEFFS,
-                            check_thermoviscous_setup, coupling_report, diffusive_time_step, lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
+                            check_thermoviscous_setup, coupling_report, diffusive_time_step, lie_split_stage,
+                            parse_thermoviscous_config, rule_degree, warn_if_unstable)
 from .ufl_helpers import ufl_attribute
 
 class DissipativeMaxwell(BracketBase):
@@ -605,9 +606,11 @@ class ThermoViscousMetricBracket(BracketBase):
         self.thermo_variable = vars.entropy_name
         self.formulation, self.velocity_name, self.velocity_derivative = self._layout(vars)
         disc = parameters['spatial-discretization']
-        self.order = disc['order']
-        check_thermoviscous_setup(config, self.moist, parameters['mesh']['dim'], flow.coriolis > 0, self.formulation,
-                                  self.order, disc.get('family', 'Q'))
+        self.order, self.dim = disc['order'], parameters['mesh']['dim']
+        # every family is the Q complex on intervals
+        self.family = disc.get('family', 'Q') if self.dim > 1 else 'Q'
+        self.degree = rule_degree(self.formulation, self.order, self.family)
+        check_thermoviscous_setup(config, self.moist, self.dim, flow.coriolis > 0, self.formulation, self.order, self.family)
         if parameters['timestepping']['method'] == 'LieSplit' and lie_split_stage(parameters, self.name) is None:
             raise ValueError('model.metric_bracket lists ' + self.name + ', but no entry of timestepping.termlist advances it')
         self.coeff_names = config.coeffs
@@ -624,7 +627,7 @@ class ThermoViscousMetricBracket(BracketBase):
             mesh = spaces.mesh
             if ufl_attribute(mesh, 'geometric_dimension') != ufl_attribute(mesh, 'topological_dimension'):
                 raise ValueError(THERMOVISCOUSMETRIC + ' does not support surface meshes: the strain needs a tangential projection')
-            self.measures = bracket_measures(mesh, self.order)
+            self.measures = bracket_measures(mesh, self.degree)
             self.normal = FacetNormal(mesh)
             self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
             self.cell_size = smallest_cell_size(mesh)
@@ -664,8 +667,13 @@ class ThermoViscousMetricBracket(BracketBase):
 
     @property
     def stiffness_key(self):
-        """The formulation in STIFFNESS_CONSTANTS (the DG densities' eigenvalues do not depend on ``lump_mass``)."""
-        return self.formulation
+        """The formulation in STIFFNESS_CONSTANTS (the DG densities' eigenvalues do not depend on ``lump_mass``).
+
+        On triangles CF has its own constants for the velocity spaces RT (family ``P-``) and BDM (``P+``).
+        """
+        if self.family == 'Q':
+            return self.formulation
+        return 'cf-bdm' if self.formulation == 'cf' and self.family == 'P+' else self.formulation + '-triangle'
 
     # --- the time step --------------------------------------------------------------------
 
@@ -674,7 +682,7 @@ class ThermoViscousMetricBracket(BracketBase):
 
         The model calls it again when ``dt_type: cfl`` has computed the step.
         """
-        self.time_step = diffusive_time_step(self.parameters, self.config, self.stiffness_key, self.order, self.cell_size, dt,
+        self.time_step = diffusive_time_step(self.parameters, self.config, self.stiffness_key, self.degree, self.cell_size, dt,
                                              self.thermodynamics.entropy)
         network = self.config.network
         warn_if_unstable(self.time_step, network.max_factor if network is not None and network.bounded else None)
@@ -997,7 +1005,7 @@ class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
     @property
     def stiffness_key(self):
         """``'h1-lumped'`` with ``lump_mass``: the lumped CG mass gives much smaller largest eigenvalues."""
-        return 'h1-lumped' if self.lumped else 'h1'
+        return 'h1-lumped' if self.lumped else super().stiffness_key
 
     def discrete_B_S(self, xvars):
         """``h/2 + b`` with the Hamiltonian's (CG) topography, plus ``dB_S`` with a learned energy (pointwise_B_S)."""
@@ -1042,11 +1050,12 @@ def _zero_form(depth, test, dx):
 
 def smallest_cell_size(mesh):
     """The smallest cell spacing of a mesh: the uniform spacings DIMSWE sets on periodic boxes, else the smallest
-    (cell volume)^(1/dimension)."""
-    spacings = [getattr(mesh, name) for name in ('dx', 'dy', 'dz') if isinstance(getattr(mesh, name, None), (int, float))]
+    (cell volume)^(1/dimension). On triangles it is the smallest leg of a right isosceles triangle with the volume of the cell."""
+    triangles = ufl_attribute(mesh.ufl_cell(), 'cellname') == 'triangle'
+    spacings = [getattr(mesh, name) for name in ('dx', 'dy', 'dz') if isinstance(getattr(mesh, name, None), (int, float)) and not triangles]
     if spacings:
         return min(spacings)
     from firedrake import CellVolume, Function, FunctionSpace
     volume = Function(FunctionSpace(mesh, 'DG', 0)).interpolate(CellVolume(mesh))
     with volume.dat.vec_ro as values:
-        return values.min()[1] ** (1.0 / ufl_attribute(mesh, 'topological_dimension'))
+        return ((2.0 if triangles else 1.0) * values.min()[1]) ** (1.0 / ufl_attribute(mesh, 'topological_dimension'))

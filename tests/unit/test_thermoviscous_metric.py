@@ -28,11 +28,13 @@ from firedrake import (FacetNormal, Function, FunctionSpace, Identity, MixedFunc
 from dimswe.dissipative_forms import (FunctionalDerivatives, ThermoviscousForces, bracket_measures,  # noqa: E402
                                       dissipative_form)
 from dimswe.logger import EmptyLogger  # noqa: E402
+from dimswe.metric_brackets import smallest_cell_size  # noqa: E402
 from dimswe.models import get_model, metric_bracket_names  # noqa: E402
 from dimswe.parameters import get_parameters  # noqa: E402
 from dimswe.thermoviscous import STIFFNESS_CONSTANTS, THERMOVISCOUSMETRIC  # noqa: E402
 from tests.gradient_helpers import (assert_repeatable, assert_taylor_convergence, build_model, flat,  # noqa: E402
                                     hessian_taylor_test, reduced_taylor_test, setup_problem)
+from tests.dissipative_helpers import matrix, stiffness_constants  # noqa: E402
 from tests.moist_helpers import direction, physics_integrator, state_with_aux  # noqa: E402
 
 CFG = 'tests/mtswe-lp-thermoviscous.cfg'
@@ -43,10 +45,11 @@ COUPLINGS = {'s_v_theta': 2.0, 's_c_theta': -1.5, 's_r_theta': 1.0, 's_c_v': 0.5
 COEFFICIENTS = {'nu': 2.0e-3, 'lam': 1.0e-3, 'kappa': 1.5e-3, 'D_v': 1.0e-3}
 
 
-def parameters_for(bracket='lp', form='S', moist=True, n=6, **block):
+def parameters_for(bracket='lp', form='S', moist=True, n=6, family='Q', **block):
     """The test cfg with thermoviscousmetric as its only metric bracket and the given block (default COEFFICIENTS).
 
-    bracket 'h1' is the model advdens-cf-h1 at order 3 with lumped mass, the setting of the shipped H1 cfgs.
+    bracket 'h1' is the model advdens-cf-h1 at order 3 with lumped mass, the setting of the shipped H1 cfgs. The families 'P-'
+    and 'P+' are on triangles, at the lowest order with linear densities (H1: order 2, consistent mass).
     """
     parameters = get_parameters(CFG)
     parameters['mesh'].update(nx=n, ny=n)
@@ -56,6 +59,9 @@ def parameters_for(bracket='lp', form='S', moist=True, n=6, **block):
     if bracket == 'h1':
         parameters['model'].update(type='advdens-cf-h1', poisson_bracket='none')
         parameters['spatial-discretization'].update(order=3, lump_mass=True, use_split_form={'h': True, 'S': True})
+    if family != 'Q':
+        parameters['mesh']['simplicial_cells'] = True
+        parameters['spatial-discretization'].update(family=family, lump_mass=False, order=3 if family == 'P+' and bracket != 'h1' else 2)
     if not moist:
         parameters['model']['hamiltonian'] = 'tswe'
         block = block or {name: value for name, value in COEFFICIENTS.items() if name != 'D_v'}
@@ -201,8 +207,20 @@ def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form, 
     """
     if coupled and not moist:
         pytest.skip('every cross effect needs water')
+    check_structure(bracket, form, moist, coupled)
+
+
+@pytest.mark.parametrize('bracket, form, family', [('lp', 'S', 'P-'), ('cf', 'Eta', 'P-'), ('cf', 'S', 'P+'), ('h1', 'S', 'P-'),
+                                                   pytest.param('lp', 'Eta', 'P+', marks=pytest.mark.slow)])
+def test_structure_on_triangles(bracket, form, family):
+    """The same on the simplicial families, with every cross effect."""
+    check_structure(bracket, form, True, True, family)
+
+
+def check_structure(bracket, form, moist, coupled, family='Q'):
+    """Energy, water, momentum and entropy production of the bracket at a rough state."""
     block = dict(COEFFICIENTS, **{name: 10 * value for name, value in COUPLINGS.items()}) if coupled else {}
-    setup = build_model(parameters=parameters_for(bracket, form, moist, **block))
+    setup = build_model(parameters=parameters_for(bracket, form, moist, family=family, **block))
     model, metric = setup.model, metric_term(setup.model)
     rhs, _, full_sub, full_split = assembled(setup, form)
     energy, entropy = functional_derivatives(model, full_sub, form)
@@ -304,11 +322,23 @@ def test_tendencies_converge_to_the_strong_form(bracket, form, coupled):
 
     Both thermodynamic forms are compared with one strong form, so they are the same bracket.
     """
+    check_strong_form(bracket, form, coupled, (4, 8) if bracket == 'h1' else (6, 12))
+
+
+@pytest.mark.parametrize('bracket, family', [('lp', 'P-'), ('cf', 'P+'), pytest.param('cf', 'P-', marks=pytest.mark.slow),
+                                             pytest.param('h1', 'P-', marks=pytest.mark.slow)])
+def test_tendencies_converge_to_the_strong_form_on_triangles(bracket, family):
+    """The same on the simplicial families, with every cross effect."""
+    check_strong_form(bracket, 'S', True, (6, 12), family)
+
+
+def check_strong_form(bracket, form, coupled, cells, family='Q'):
+    """Errors of the tendencies on two meshes: small on the fine one, and of second order."""
     block = dict(COEFFICIENTS, D_c=2.0e-3, D_r=1.0e-3, **(COUPLINGS if coupled else {}))
     names = ['m' if bracket == 'lp' else 'v', form, 'Qv', 'Qc', 'Qr']
     errors = []
-    for n in ((4, 8) if bracket == 'h1' else (6, 12)):
-        setup = build_model(parameters=parameters_for(bracket, form, n=n, **block))
+    for n in cells:
+        setup = build_model(parameters=parameters_for(bracket, form, n=n, family=family, **block))
         model = setup.model
         rhs, *_ = assembled(setup, form, fill_smooth)
         exact = SmoothState(model.mesh, model.dynamics.thermodynamics.entropy).tendencies(block)
@@ -412,10 +442,6 @@ def test_time_step_rule_bounds_the_coupled_operator(formulation, order, block):
     G = FunctionalDerivatives(-trial[0] / T, float(entropy.eta_thetatheta(1.0)) * trial[1],
                               {'v': float(entropy.eta_moist_qvqv(qv)) * trial[2]}, continuous)
     measures = bracket_measures(mesh, order)
-
-    def matrix(form):
-        """Dense matrix of a bilinear form."""
-        return np.array(assemble(form, mat_type='aij').petscmat.convert('dense').getDenseArray())
 
     mass = matrix(inner(TestFunction(space), TrialFunction(space)) * (measures.dx if formulation == 'h1-lumped' else dx))
     decay = np.linalg.solve(mass, -matrix(dissipative_form(channels, F, G, measures)))
@@ -629,42 +655,36 @@ def test_time_step_constants_are_the_largest_eigenvalues(formulation, order):
 
     On H1 the velocity and the buoyancy are CG and the water is DG1, with the lumped or the consistent mass matrix.
     """
-    from scipy.linalg import eigh
     n = 4
     mesh = PeriodicRectangleMesh(n, n, 1.0, 1.0, quadrilateral=True)
-    scalars = [FunctionSpace(mesh, 'DG', order - 1)] * 2
-    if formulation == 'lp':
-        velocity = VectorFunctionSpace(mesh, 'DG', order - 1)
-    elif formulation == 'cf':
-        velocity = FunctionSpace(mesh, 'RTCF', order)
-    else:
-        velocity = VectorFunctionSpace(mesh, 'CG', order)
-        scalars = [FunctionSpace(mesh, 'CG', order), FunctionSpace(mesh, 'DG', 1)]
-    space = MixedFunctionSpace([velocity] + scalars)
-    continuous = frozenset(('velocity', 'thermal')) if formulation.startswith('h1') else frozenset()
-    one = 1.0 + 0.0 * SpatialCoordinate(mesh)[0]
-    # at rest R = 0 for these variations, so the energy derivatives do not enter
-    forces = ThermoviscousForces(FunctionalDerivatives(thermal=one), FacetNormal(mesh))
-    measures = bracket_measures(mesh, order)
-
-    def slot(function):
-        """Velocity, the thermal derivative (without its heating of the strain: the energy has no velocity) and a species."""
-        parts = split(function)
-        return FunctionalDerivatives(parts[0], parts[1], {'v': parts[2]}, continuous)
-
-    def matrix(form):
-        """Dense matrix of a bilinear form."""
-        return np.array(assemble(form, mat_type='aij').petscmat.convert('dense').getDenseArray())
-
-    test, trial = TestFunction(space), TrialFunction(space)
-    mass = matrix(inner(test, trial) * (measures.dx if formulation == 'h1-lumped' else dx))
-    channels = (forces.viscous_channels(shear=2.0 * one), forces.viscous_channels(bulk=one), forces.transport_channels({'theta': one}),
-                forces.transport_channels({'v': one}))
-    for process, expected in zip(channels, STIFFNESS_CONSTANTS[formulation, order]):
-        operator = matrix(dissipative_form(process, slot(test), slot(trial), measures))
-        largest = eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] / n ** 2
+    constants = stiffness_constants(formulation.removesuffix('-lumped'), order, mesh, 1.0 / n, lumped=formulation == 'h1-lumped')
+    for largest, expected in zip(constants, STIFFNESS_CONSTANTS[formulation, order]):
         assert largest == pytest.approx(expected, rel=5e-3)
         assert largest <= expected * (1 + 1e-9)
+
+
+@pytest.mark.parametrize('kind, order', [('lp', 2), ('cf', 2), ('cf-bdm', 2), ('h1', 2), pytest.param('cf-bdm', 3, marks=pytest.mark.slow)])
+@pytest.mark.parametrize('diagonal', ['left', 'crossed'])
+def test_time_step_constants_on_triangles(kind, order, diagonal):
+    """The constants bound the eigenvalues on squares cut along one or both diagonals, with the model's cell size, within 45 %."""
+    n = 4
+    mesh = PeriodicRectangleMesh(n, n, 1.0, 1.0, diagonal=diagonal)
+    size = smallest_cell_size(mesh)
+    assert size == pytest.approx(1.0 / n if diagonal == 'left' else 1.0 / (n * 2 ** 0.5))
+    key = kind if kind == 'cf-bdm' else kind + '-triangle'
+    for largest, bound in zip(stiffness_constants(kind, order, mesh, size), STIFFNESS_CONSTANTS[key, order]):
+        assert bound / 1.45 < largest <= bound * 1.001
+
+
+@pytest.mark.parametrize('bracket, family, key', [('lp', 'P-', 'lp-triangle'), ('lp', 'P+', 'lp-triangle'), ('cf', 'P-', 'cf-triangle'),
+                                                  ('cf', 'P+', 'cf-bdm'), ('h1', 'P-', 'h1-triangle')])
+def test_models_on_triangles_check_their_time_step(bracket, family, key):
+    """The rule uses the constants of the family, at the degree of the densities' spaces, and the size of the triangles."""
+    parameters = parameters_for(bracket, family=family, nu=1e-3, lam=0.0)
+    metric = metric_term(get_model(parameters, EmptyLogger(), has_dynamics_statistics=False))
+    assert (metric.stiffness_key, metric.degree) == (key, 2) and metric.cell_size == pytest.approx(1 / 6)
+    expected = parameters['timestepping']['dt'] * STIFFNESS_CONSTANTS[key, 2][0] * 1e-3 * 36
+    assert metric.time_step.product == pytest.approx(expected)
 
 
 # --------------------------------------------------------------------------------------------- derivatives

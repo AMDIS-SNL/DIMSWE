@@ -9,6 +9,7 @@ The structure of the Firedrake forms is checked by `tests/unit/test_dissipative_
 | `spike_firedrake.py` | Firedrake (part 2: Firedrake main) | first (compile) and later assembly times of the bracket's forward, adjoint and second-order forms on LP, CF and H1; networks evaluated at the facet points: values, structure, weight and state gradients | `results_firedrake.json` |
 | `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phases 2 and 3; `--model h1`) | `results_undershoot.json`, `results_undershoot_h1.json` |
 | `identifiability.py` | Firedrake | which coefficients and cross effects a short LP trajectory determines (phase 5) | `results_identifiability.json` |
+| `stiffness.py` | Firedrake | the constants of the explicit time-step rule on triangles (phase 6) | printed; they are in `dimswe.thermoviscous.STIFFNESS_CONSTANTS` |
 
 Run from the repository root: `python spikes/thermoviscous_metric/spike_firedrake.py`.
 

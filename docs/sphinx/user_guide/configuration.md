@@ -543,8 +543,8 @@ quadrature points, which become its measure. Needs Firedrake main with JAX ({doc
 The metric bracket of `model.metric_bracket: thermoviscousmetric`: viscosity, heat conduction and vapour diffusion of the
 CF and LP models in buoyancy or entropy form and of the H1 model (buoyancy form), for `tswe` (viscosity and conduction) and `mtswe`, the cross effects between them and with the reactions, and a neutral
 diffusion of cloud and rain (see {ref}`metri-thermoviscousmetric`). Before time discretization it conserves energy, total
-water and, on LP, momentum to round-off, and never decreases the entropy, for any viscosities and diffusivities $\ge 0$ and any slopes and couplings. It needs
-`family: Q` and, on CF and LP, `order` $\ge 2$. Viscosities and diffusivities have the unit $cL$.
+water and, on LP, momentum to round-off, and never decreases the entropy, for any viscosities and diffusivities $\ge 0$ and any slopes and couplings. It works
+with the families `Q`, `P-` and `P+` and, on CF and LP, needs `order` $\ge 2$ (`P+`: $\ge 3$). Viscosities and diffusivities have the unit $cL$.
 
 List it in its own `LieSplit` stage, before `positivitylimiter` where that is used:
 `termlist: [[model], [thermoviscousmetric], [positivitylimiter], [threewaymetric]]` (an example is
@@ -559,6 +559,13 @@ $\lambda_\max = \max(c_\nu \nu + c_\lambda \lambda,\; c_\kappa \kappa,\; c_D \ma
 | CF | 2 / 3 | 274 / 875 | 120 / 341 | 120 / 437 | 120 / 437 |
 | H1, `lump_mass: true` | 2 / 3 | 72 / 223 | 26.1 / 90 | 48 / 149 | 120 / 264 |
 | H1, `lump_mass: false` | 2 / 3 | 450 / 1186 | 150 / 397 | 300 / 791 | 120 / 264 |
+| LP, `P-` (`P+`: order 3 / 4) | 2 / 3 | 367 / 1139 | 174 / 589 | 203 / 651 | 203 / 651 |
+| CF, `P-` | 2 / 3 | 332 / 795 | 129 / 338 | 203 / 651 | 203 / 651 |
+| CF, `P+` | 3 / 4 | 344 / 811 | 169 / 423 | 203 / 651 | 203 / 651 |
+| H1, `P-` and `P+` | 2 / 3 | 242 / 681 | 120 / 341 | 158 / 401 | 203 / 385 |
+
+On triangles $\Delta x$ is the leg of a right isosceles triangle of the area of the smallest cell, which is the spacing of a square mesh cut
+along one diagonal.
 
 So on H1 lumping allows a viscous step five to six times larger. The setup log reports the ratio, and a step beyond the limit warns with the substeps needed.
 
@@ -587,7 +594,7 @@ gives a warning, and an error when the coupling is optimized.
 **Learned coefficients.** `networks.transport` makes coefficients functions of the state, from one network with an output per coefficient
 (see {ref}`metri-learned-transport`). It multiplies viscosities and diffusivities by a positive factor and adds to slopes and couplings,
 so energy, water and the second law hold for any weights. The weights are trained with the coefficients ({doc}`workflows`: the
-learned block is `thermoviscousmetric`).  Needs Firedrake main with JAX
+learned block is `thermoviscousmetric`). Needs family `Q`.  Needs Firedrake main with JAX
 ({doc}`../install_firedrake_main`).
 
 | `networks.transport` key | Type | Default | Description |

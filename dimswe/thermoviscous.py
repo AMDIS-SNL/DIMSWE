@@ -303,22 +303,42 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
     if odd and not rotation:
         raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(odd) + ' need rotation (finite Bu): odd transport is proportional to the '
                          'Coriolis parameter')
-    if family != 'Q':
-        raise ValueError(THERMOVISCOUSMETRIC + ' supports family Q (intervals and quadrilaterals), not ' + str(family))
-    if formulation in ('cf', 'lp') and order < 2:
-        raise ValueError(THERMOVISCOUSMETRIC + ' needs order >= 2 on CF and LP: at order 1 the densities are constant in each '
-                         'cell, so their gradients vanish and the diffusivity would be set by the penalty')
+    if family not in ('Q', 'P-', 'P+'):
+        raise ValueError(THERMOVISCOUSMETRIC + ' supports the families Q, P- and P+, not ' + str(family))
+    if formulation in ('cf', 'lp') and rule_degree(formulation, order, family) < 2:
+        raise ValueError(THERMOVISCOUSMETRIC + ' needs order >= ' + ('3' if family == 'P+' else '2') + ' on CF and LP with family ' + family
+                         + ': below that the densities are constant in each cell, so their gradients vanish and the diffusivity '
+                         'would be set by the penalty')
+    if config.network is not None and family != 'Q' and dim > 1:
+        raise ValueError(THERMOVISCOUSMETRIC + '.networks needs family Q: the network is evaluated at the nodes of a space that '
+                         'exists on quadrilaterals only')
+
+
+def rule_degree(formulation, order, family):
+    """The polynomial degree the bracket's quadrature is made for.
+
+    It is the order, except for the full polynomials ``P+`` on CF and LP, whose velocities have degree ``order − 1`` and densities
+    ``order − 2``: those of family ``P-`` (or, on CF, BDM instead of RT) at one order less.
+    """
+    return order - 1 if family == 'P+' and formulation in ('cf', 'lp') else order
 
 
 # --------------------------------------------------------------------------------- explicit time stepping
 #: largest eigenvalue of the discrete operators times (cell size)²/coefficient on uniform square meshes, for penalty 1:
 #: (formulation, order) → (shear viscosity ν, bulk viscosity λ, conduction κ, water diffusion D). The viscous operator
 #: with both is bounded by the sum of its parts. On H1 the mass matrix matters: ``'h1-lumped'`` is ``lump_mass: true``.
-#: Checked in tests/unit/test_thermoviscous_metric.py.
+#: On triangles (``-triangle``: family P-; ``cf-bdm``: the BDM velocity of family P+; H1 the same for both) the order is the
+#: ``rule_degree`` and the cell size the leg of a right isosceles triangle of the cell's area. They are the largest values over squares cut
+#: along one and along both diagonals, which differ by up to 30 %.
+#: Checked in tests/unit/test_thermoviscous_metric.py; measured by spikes/thermoviscous_metric/stiffness.py.
 STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0, 120.0), ('lp', 3): (655.0, 288.0, 437.0, 437.0),
                        ('cf', 2): (274.0, 120.0, 120.0, 120.0), ('cf', 3): (875.0, 341.0, 437.0, 437.0),
                        ('h1-lumped', 2): (72.0, 26.1, 48.0, 120.0), ('h1-lumped', 3): (223.0, 90.0, 149.0, 264.0),
-                       ('h1', 2): (450.0, 150.0, 300.0, 120.0), ('h1', 3): (1186.0, 397.0, 791.0, 264.0)}
+                       ('h1', 2): (450.0, 150.0, 300.0, 120.0), ('h1', 3): (1186.0, 397.0, 791.0, 264.0),
+                       ('lp-triangle', 2): (367.0, 174.0, 203.0, 203.0), ('lp-triangle', 3): (1139.0, 589.0, 651.0, 651.0),
+                       ('cf-triangle', 2): (332.0, 129.0, 203.0, 203.0), ('cf-triangle', 3): (795.0, 338.0, 651.0, 651.0),
+                       ('cf-bdm', 2): (344.0, 169.0, 203.0, 203.0), ('cf-bdm', 3): (811.0, 423.0, 651.0, 651.0),
+                       ('h1-triangle', 2): (242.0, 120.0, 158.0, 203.0), ('h1-triangle', 3): (681.0, 341.0, 401.0, 385.0)}
 
 
 def lie_split_stage(parameters, name):
@@ -461,7 +481,8 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
 
     ``dt_sub · λ_max ≤ β_R(method)`` with ``λ_max = C max(c_ν ν + c_λ λ, c_κ κ, c_D max(D_v, D_c, D_r))/Δx²``, the constants
     of STIFFNESS_CONSTANTS and β_R the method's limit on the negative real axis. The processes act on different
-    variables at rest, so the largest one decides. The constants are those of square cells; Δx is the smallest cell.
+    variables at rest, so the largest one decides. The constants are those of squares (or their
+    halves, on triangles); Δx is the smallest cell.
 
     Cross effects raise the eigenvalues (transport_stiffness, bulk_stiffness). Reactions coupled to the bulk viscosity act
     on heat and water as well, so then the viscous and the diffusive parts are added.
@@ -469,8 +490,7 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
     Args:
         parameters: the full cfg dict (its ``timestepping`` section).
         config: ThermoviscousConfig.
-        formulation: ``'cf'``, ``'lp'``, ``'h1'`` or ``'h1-lumped'`` (H1 with ``lump_mass: true``).
-        order: spatial order.
+        formulation, order: the key in STIFFNESS_CONSTANTS (``'h1-lumped'`` is H1 with ``lump_mass: true``).
         cell_size: Δx in model units.
         dt: the full time step.
         entropy: the model's MoistEntropy with numeric parameters (needed with cross effects only).

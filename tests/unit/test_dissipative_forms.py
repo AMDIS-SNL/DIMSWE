@@ -1,7 +1,7 @@
 """Tests of dimswe.dissipative_forms on LP, CF and H1 spaces (plans/thermoviscous-metric-plan.md, sections 3, 4 and 9).
 
 The bracket is assembled as a matrix between two copies of the model's mixed space, with random discontinuous states,
-strongly varying weights, every cross effect on and non-affine quadrilaterals. Its structure is then linear algebra:
+strongly varying weights, every cross effect on and non-affine quadrilaterals or triangles. Its structure is then linear algebra:
 
 - symmetric;
 - the discrete energy derivative is in its null space (energy conservation), and so are total water and, on LP, uniform
@@ -20,6 +20,8 @@ from tests.dissipative_helpers import BracketSetup, distorted_mesh, flat
 #: (formulation, order, entropy form); compiling the matrix of all channels takes most of a test's time
 CASES = [('lp', 2, True), ('cf', 2, False), ('h1', 2, False)]
 SLOW_CASES = [('lp', 2, False), ('lp', 3, False), ('cf', 2, True), ('h1', 3, False)]
+TRIANGLES = [('lp', 2, True), pytest.param('cf', 2, False, marks=pytest.mark.slow), ('cf-bdm', 2, False), ('h1', 2, False),
+             pytest.param('lp', 3, False, marks=pytest.mark.slow)]
 
 
 def dense(setup, penalty=1.0):
@@ -31,7 +33,18 @@ def dense(setup, penalty=1.0):
 
 @pytest.mark.parametrize('kind, order, entropy_form', CASES + [pytest.param(*case, marks=pytest.mark.slow) for case in SLOW_CASES])
 def test_bracket_structure(kind, order, entropy_form):
-    setup = BracketSetup(kind, order, entropy_form=entropy_form, seed=order)
+    check_structure(kind, order, entropy_form, distorted_mesh(3))
+
+
+@pytest.mark.parametrize('kind, order, entropy_form', TRIANGLES)
+def test_bracket_structure_on_triangles(kind, order, entropy_form):
+    """The same with the rules of dimswe.simplex_rules, for the velocity spaces of the families P- and P+."""
+    check_structure(kind, order, entropy_form, distorted_mesh(3, triangles=True))
+
+
+def check_structure(kind, order, entropy_form, mesh):
+    """Symmetry, invariants and the sign of a random bracket on a mesh."""
+    setup = BracketSetup(kind, order, entropy_form=entropy_form, seed=order, mesh=mesh)
     matrix = dense(setup)
     scale = np.abs(matrix).max()
     np.testing.assert_allclose(matrix, matrix.T, rtol=0, atol=1e-13 * scale)
@@ -47,9 +60,9 @@ def test_bracket_structure(kind, order, entropy_form):
     assert np.sum(eigenvalues > 1e-10 * eigenvalues[-1]) > 0.8 * len(eigenvalues)
 
 
-@pytest.mark.parametrize('kind', ['lp', 'cf', 'h1'])
-def test_too_small_a_penalty_breaks_the_second_law(kind):
-    eigenvalues = np.linalg.eigvalsh(dense(BracketSetup(kind, 2, seed=1, couplings=False), penalty=0.05))
+@pytest.mark.parametrize('kind, triangles', [('lp', False), ('cf', False), ('h1', False), ('lp', True)])
+def test_too_small_a_penalty_breaks_the_second_law(kind, triangles):
+    eigenvalues = np.linalg.eigvalsh(dense(BracketSetup(kind, 2, seed=1, couplings=False, mesh=distorted_mesh(3, triangles=triangles)), penalty=0.05))
     assert eigenvalues[0] < -1e-6 * eigenvalues[-1]
 
 
@@ -75,12 +88,12 @@ def test_absent_derivatives_are_zero():
     np.testing.assert_allclose(flat(swapped), reference, rtol=0, atol=1e-12 * np.abs(reference).max())
 
 
-@pytest.mark.parametrize('n_coarse, order', [(8, 2), (8, 3)])
-def test_diffusion_converges_at_the_optimal_order(n_coarse, order):
+@pytest.mark.parametrize('n_coarse, order, triangles', [(8, 2, False), (8, 3, False), (8, 2, True), (6, 3, True)])
+def test_diffusion_converges_at_the_optimal_order(n_coarse, order, triangles):
     """``u − ∇·(d ∇u) = f`` with the vapour channel on DG(order − 1), and with the neutral diffusion form."""
     errors = {'bracket': [], 'neutral': []}
     for n in (n_coarse, 2 * n_coarse):
-        mesh = distorted_mesh(n)
+        mesh = distorted_mesh(n, triangles=triangles)
         space, (x, y), normal = FunctionSpace(mesh, 'DG', order - 1), SpatialCoordinate(mesh), FacetNormal(mesh)
         measures, u, v = bracket_measures(mesh, order), TrialFunction(space), TestFunction(space)
         exact, weight = sin(2 * pi * x) * cos(2 * pi * y), 0.1 * (1 + 0.3 * sin(2 * pi * (x + y)))
@@ -113,9 +126,9 @@ def test_neutral_diffusion_conserves_and_smooths():
 
 
 def test_unsupported_cells_and_degrees_are_rejected():
-    from firedrake import UnitSquareMesh
-    with pytest.raises(ValueError, match='quadrilateral'):
-        bracket_measures(UnitSquareMesh(1, 1), 2)
+    from firedrake import UnitCubeMesh
+    with pytest.raises(ValueError, match='quadrilateral or triangle'):
+        bracket_measures(UnitCubeMesh(1, 1, 1), 2)
     with pytest.raises(ValueError, match='degree'):
         bracket_measures(distorted_mesh(3), 0)
 
