@@ -148,5 +148,6 @@
  "tests/unit/test_wavespeeds.py": 3.8,
  "tests/unit/test_well_balanced.py": 396.7,
  "tests/unit/test_workflow_optimizer_tables.py": 0,
- "tests/unit/test_zhang_shu_points.py": 0.6
+ "tests/unit/test_zhang_shu_points.py": 0.6,
+ "tests/unit/test_water_edges.py": 120.0
 }
