@@ -473,17 +473,18 @@ boundary machinery is in {py:mod}`dimswe.metriplectic_bcs`.
   mass rate to round-off), and the energy budget is $\mathrm{d}H/\mathrm{d}t = -\oint (\ldots)\, u_b\cdot n$.
   Faces where the data have no normal velocity are therefore **walls**: no mass, tracer or energy flux, and the
   semi-discrete energy is conserved exactly.
-- **Essential faces** constrain the variables that have a trace. The densities and the LP momentum are $n$-forms
-  (DG) without one, so LP models reject essential faces (`ValueError`). For CF, essential faces are
-  **walls only** for now: $v\cdot n = 0$ and $F\cdot n = 0$, imposed strongly with homogeneous `DirichletBC`s on
-  the normal traces of $v$ (in the stage solves) and of the mass flux $F$ (in its auxiliary solve), see
-  {doc}`time_stepping`. The initial condition must have no normal velocity on the essential faces at any time
+- **Essential faces** are **walls only** for now. For CF, $v\cdot n = 0$ and $F\cdot n = 0$ are imposed strongly with homogeneous
+  `DirichletBC`s on the normal traces of $v$ (in the stage solves) and of the mass flux $F$ (in its auxiliary solve), see
+  {doc}`time_stepping`. The LP variables are $n$-forms (DG) without a trace, so their walls are weak: the transport of the densities and of the
+  momentum has no boundary term, and neither have the diamond terms, its transposes. Nothing crosses the wall, mass and energy are conserved
+  exactly, and $u\cdot n = 0$ is the natural condition of this form, met up to the discretization error. The H1 model has walls too, see
+  {doc}`advdens_h1`. The initial condition must have no normal velocity on the essential faces at any time
   (checked when the model is built, with the time derivative from `ufl.diff`); open or time-dependent essential
   faces raise `NotImplementedError` (future work). On walls:
   - the weak curl of the vorticity term (both `upwind_v` variants) and of the vorticity diagnostics uses the
     interior velocity as the tangential boundary value (free slip);
   - the transport of a $k$-form tracer with $0 < k < n$ gets the boundary part of its weak $d(i_u a)$ with the
-    interior values; the density fluxes $a\, u\cdot n$ vanish exactly, since $F\cdot n = 0$;
+    interior values; the density fluxes $a\, u\cdot n$ vanish exactly, since $F\cdot n = 0$ (CF) or because they are left out (LP);
   - the diamond terms have no boundary terms, as on natural faces.
 
   So walls conserve mass and, for densities and 0-forms, energy exactly. The planned open essential condition is
@@ -685,14 +686,17 @@ cell, with its own value on each side of a facet. For the adjoints it is smoothe
 diffusion $J = -hD\nabla q$ (`D_c`, `D_r`) is added outside it, with the same facet terms; it changes neither energy nor
 entropy.
 
-**Boundaries.** Walls (CF) are closed to heat and water, and there is no viscous or diffusive flux through natural faces: these are the natural
-conditions, without a term. By default walls are free-slip in the same way. With `walls: no-slip` the velocity along the wall is 0 too. The
-normal velocity vanishes in the space; the tangential part is imposed weakly by treating the wall as the other side of a facet, at rest. The jump
-of the strain is $y[\mathcal F] = \mathrm{sym}((\mathcal F_M - R u)_t\otimes n)$ and the shear channel gets
+**Boundaries.** Walls are closed to heat and water, and there is no viscous or diffusive flux through natural faces: these are the natural
+conditions, without a term. By default walls are free-slip in the same way. With `walls: no-slip` the velocity along the wall is 0 too. On CF and H1 the
+normal velocity vanishes in the space. The conditions the space does not hold are imposed weakly by treating the wall as the other side of a facet, at
+rest: the tangential one of no slip, and on LP the normal one with either choice. The jump
+of the strain is $y[\mathcal F] = \mathrm{sym}(P(\mathcal F_M - R u)\otimes n)$ with $P$ the projection on these parts, and the shear channel gets
 
 $$
--\int_\text{walls} w\,(y[\mathcal F]:D[\mathcal G] + D[\mathcal F]:y[\mathcal G])\,ds + C\int_\text{walls}\frac{w}{\hat h}\,y[\mathcal F]:y[\mathcal G]\,ds, \qquad w = 2\nu hT.
+-\int_\text{walls} w\,(y[\mathcal F]:D[\mathcal G] + D[\mathcal F]:y[\mathcal G])\,ds + C\int_\text{walls}\frac{w}{\hat h}\,y[\mathcal F]:y[\mathcal G]\,ds, \qquad w = 2\nu hT,
 $$
+
+and the bulk channel the same with the trace of $y$, which is not 0 on LP only.
 
 Here one cell alone supplies the share of the cell integral, so its penalty is $w/\hat h$ instead of $w/4\hat h$ on each side, and completing the square works as
 before. Since $y[\mathcal H] = 0$, energy is exact: the walls do no work, and their friction becomes heat. Momentum along the walls is lost

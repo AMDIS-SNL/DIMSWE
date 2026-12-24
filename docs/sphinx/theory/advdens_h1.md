@@ -109,6 +109,15 @@ and after integrating the last term by parts the momentum term is again $-\ip{\h
 discrete forms differ: the split form averages the advective and conservative forms, so that the density
 and momentum terms are discrete transposes of each other. For $a = h$, $\chi = 1$ and the two forms coincide.
 
+(h1-walls)=
+### Walls
+
+A non-periodic box needs `essential` in `model.boundary_conditions` for each of its faces, which makes them walls. The component of $v$ normal to the wall is 0,
+imposed strongly on the CG field ({py:class}`~dimswe.metriplectic_bcs.H1Walls`). Then $F\cdot n = 0$ as well, so no equation needs a boundary term: with
+the split form energy is conserved as on periodic meshes, and mass is exact. The auxiliary fields that stand for a velocity, $F_v$ of
+`thermoviscousmetric` and the Laplacian $Q_v$ of `hyperviscosity`, get the same condition. The velocity along the wall slips freely, unless
+`thermoviscousmetric.walls` is `no-slip`. The DG1 water is transported by $v$, so none crosses a wall.
+
 (h1-forcing)=
 ## Forcing terms
 
