@@ -183,8 +183,8 @@ class AdvDensStatistics():
 
         # the LimiterDiagnostics of the limited densities (set_limiter), or None
         self.limiter = None
-        # the RatioLimitedValues of the densities limited by their ratio to h (set_ratio_limiter), or None
-        self.ratio_values = None
+        # the RatioLimiterDiagnostics of the densities limited by their ratio to h (set_ratio_limiter), or None
+        self.ratio_limiter = None
 
         # positivity statistics: domain min and max of the cell means and whole-cell lower bounds
         # of every density (an own CellPositivity, since statistics are computed every stat step).
@@ -246,13 +246,19 @@ class AdvDensStatistics():
                 self.statistic_names.append(name)
                 self.statistics[name] = np.zeros(self.nstat)
 
-    def set_ratio_limiter(self, values):
-        """Use the values and fluxes of the ratio limiter in the boundary fluxes of Eta and Qv, as the bracket does.
+    def set_ratio_limiter(self, limiter):
+        """Add the statistics of the ratio limiter of Eta and Qv (dimswe.limiter_diagnostics).
+
+        Their boundary fluxes then use the limited values and their fluxes, as the bracket does.
 
         Args:
-            values: the dimswe.limiter_diagnostics.RatioLimitedValues, or None.
+            limiter: the RatioLimiterDiagnostics, or None.
         """
-        self.ratio_values = values
+        self.ratio_limiter = limiter
+        if limiter is not None:
+            for name in limiter.statistic_names():
+                self.statistic_names.append(name)
+                self.statistics[name] = np.zeros(self.nstat)
 
     def get_statistics_list(self):
         """Return the list of statistic names.
@@ -307,10 +313,10 @@ class AdvDensStatistics():
         self.squared_norm_expressions = {name: inner(xn[name], xn[name])*self.dx for name in self.form_tracer_names}
         if self.limiter is not None:
             self.limiter.create(xn, t)
+        if self.ratio_limiter is not None:
+            self.ratio_limiter.create(xn, t)
         self.boundary_flux_expressions = {}
         if self.boundary is not None and self.boundary.has_natural:
-            if self.ratio_values is not None:
-                self.ratio_values.create(xn, t)
             # The outward flux of a density is the boundary term of its weak Lie derivative tested
             # with 1, built by the same code as in the brackets (boundary_transport_terms) and with
             # 1 as a Function of the density's own space, so that the integrand, and hence the
@@ -323,9 +329,9 @@ class AdvDensStatistics():
                 if self.limiter is not None and dens in self.limiter.densities:
                     # the bracket transports Lambda(a), with the flux of the limited densities
                     value, switch = self.limiter.limited(dens), self.limiter.switches[dens]
-                elif self.ratio_values is not None and dens in self.ratio_values.densities:
+                elif self.ratio_limiter is not None and dens in self.ratio_limiter.densities:
                     # Eta and Qv in entropy form: limited by the local bounds of their ratio to h
-                    value, switch = self.ratio_values.limited(dens), self.ratio_values.switches[dens]
+                    value, switch = self.ratio_limiter.limited(dens), self.ratio_limiter.switches[dens]
                 terms = boundary_transport_terms(variable.form, state.trace(dens), value, one, switch, self.spaces.n)
                 # zero data (a wall velocity given as 0) give no boundary term: no flux
                 self.boundary_flux_expressions[dens] = None if isinstance(terms, int) else terms
@@ -362,8 +368,8 @@ class AdvDensStatistics():
         if self.limiter is not None:
             # before the boundary fluxes, which use the limited values
             self.limiter.compute()
-        if self.ratio_values is not None and self.boundary_flux_expressions:
-            self.ratio_values.compute()
+        if self.ratio_limiter is not None:
+            self.ratio_limiter.compute()
         self.statistics['total_energy'][stat_step] = assemble(self.total_energy_expression)
         for name, form in self.energy_statistic_expressions.items():
             self.statistics[name][stat_step] = assemble(form)
@@ -396,6 +402,9 @@ class AdvDensStatistics():
             self.statistics[name][stat_step] = value
         if self.limiter is not None:
             for name, value in self.limiter.statistics(self.positivity).items():
+                self.statistics[name][stat_step] = value
+        if self.ratio_limiter is not None:
+            for name, value in self.ratio_limiter.statistics().items():
                 self.statistics[name][stat_step] = value
 #Unclear if there is anything that differs here
 #probably for computing PV, etc. there will be

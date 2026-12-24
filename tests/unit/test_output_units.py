@@ -61,12 +61,15 @@ def test_factors_and_labels(name, statistic, factor, label):
 
 
 def test_limiter_outputs_have_units():
-    """The statistics of the positivity limiter are pure numbers, except the minimum of a density."""
+    """The statistics of the limiters are pure numbers, except the minimum of a density and the extrema of a ratio to h."""
     units = OutputUnits(Units(**SCALES))
     assert units.factor('h_limited_min', statistic=True) == units.factor('h')
     for name in ('h_theta_min', 'h_limited_fraction', 'positivity_courant'):
         assert units.factor(name, statistic=True) == 1.0 and units.label(name, statistic=True) == ''
     assert units.factor('h_theta') == 1.0
+    for name in ('Eta', 'Qv'):
+        for end in ('_ratio_min', '_ratio_max'):
+            assert units.factor(name + end, statistic=True) == pytest.approx(units.factor(name) / units.factor('h'), rel=1e-13)
 
 
 def test_ideal_gas_entropy_has_its_own_unit():

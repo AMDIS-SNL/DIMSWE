@@ -8,6 +8,7 @@
   strict ones and keep a smooth extremum.
 - The CF/LP brackets conserve energy and mass with h, Eta and Qv limited, and with natural faces the boundary-flux statistics
   are their rates of the totals.
+- The activity statistics and the field of scaling factors describe what the limiter does to the transported value.
 - The term 'ratiolimiter' keeps every cell's h, Qv and energy, brings the ratios into their bounds, and does nothing to a
   uniform ratio.
 - A run conserves the mass of Qv, and Taylor tests of the gradient and the Hessian-vector product go through the step fields.
@@ -318,6 +319,50 @@ def test_boundary_fluxes_are_those_of_the_limited_values(bracket):
         assert abs(rate - flux) < 1e-11, (name, rate, flux)
     for name in ('Eta', 'Qv'):
         assert abs(reported[name] - unlimited[name]) > 1e-5, 'the limiter must act at the boundary: ' + name
+
+
+def test_activity_statistics_of_the_ratio_limiter():
+    """Eta_theta is the factor in the transported value, inactive cells are not changed, and uniform ratios are not limited."""
+    width = 1e-6
+    setup = model_of(entropy_parameters(limiter={'ratio_bounds': 'strict', 'width': width}))
+    model, state = setup.model, setup.x0_sub
+    limiter = model.ratio_limiter_diagnostics
+    test = TestFunction(FunctionSpace(model.mesh, 'DG', 0))
+
+    def cells(expr):
+        """The cell integrals of an expression."""
+        return np.array(assemble(expr * test * model.spaces.dx).dat.data_ro)
+
+    def statistics():
+        """The statistics of the ratio limiter, as a run records them."""
+        model.compute_statistics(0, 0)
+        return {name: float(model.get_statistics()[name][0]) for name in limiter.statistic_names()}
+    noisy_state(setup)
+    model.create_statistics(state, setup.t0, setup.coeff_sub)
+    model.create_diagnostics(state, setup.t0, setup.coeff_sub)
+    values = statistics()
+    assert {'Eta_theta', 'Qv_theta'} <= set(model.get_diagnostics_list())
+    for name in ('Eta', 'Qv'):
+        means = cells(state[name]) / cells(state['h'])
+        assert values[name + '_ratio_min'] == pytest.approx(means.min(), rel=1e-10)
+        assert values[name + '_ratio_max'] == pytest.approx(means.max(), rel=1e-10)
+        # the depth is far from 0, so h_L = h up to the squared width, and A_L - phibar h = theta (A - phibar h)
+        ratio, theta = limiter.ratios[name], limiter.fields[name + '_theta'].dat.data_ro
+        uniform = ratio * state['h']
+        measured = np.sqrt(cells((limiter.limited(name) - uniform)**2) / cells((state[name] - uniform)**2))
+        np.testing.assert_allclose(theta, measured, atol=1e-6)
+        active = limiter.excess[name].dat.data_ro > width
+        assert active.any()
+        assert values[name + '_limited_fraction'] == pytest.approx(active.mean())
+        assert values[name + '_theta_min'] == pytest.approx(theta[active].min()) and theta[active].min() < 0.9
+        change = np.sqrt(cells((limiter.limited(name) - state[name])**2) / cells(1.0 + 0.0 * state['h']))
+        assert np.all(change[~active] < 10 * width)
+    for name, ratio in (('Eta', 0.01), ('Qv', 0.5)):
+        state[name].assign(ratio * state['h'])
+    values = statistics()
+    for name, ratio in (('Eta', 0.01), ('Qv', 0.5)):
+        assert values[name + '_limited_fraction'] == 0.0 and values[name + '_theta_min'] == 1.0
+        assert values[name + '_ratio_min'] == pytest.approx(ratio) and values[name + '_ratio_max'] == pytest.approx(ratio)
 
 
 # ------------------------------------------------------------------------------------ the state

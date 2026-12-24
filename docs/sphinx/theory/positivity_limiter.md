@@ -190,6 +190,18 @@ Runs with limited densities write these statistics ({py:mod}`dimswe.limiter_diag
 
 and the DG0 field `<dens>_theta`.
 
+In entropy form, `Eta` and `Qv` are limited by their ratios to $h$ ({ref}`pl-ratio`) and have these instead, with the
+local bounds of a step that starts at the state:
+
+| Statistic | Meaning |
+| --- | --- |
+| `<dens>_limited_fraction` | fraction of the cells where the limiter of the transport acts: a Bernstein coefficient leaves the local bounds by more than the width |
+| `<dens>_theta_min` | smallest $\theta_K$ over those cells (1 without any) |
+| `<dens>_ratio_min`, `<dens>_ratio_max` | domain extrema of the cell-mean ratios $\bar\eta$ and $\bar q_v$ |
+
+and the DG0 fields `Eta_theta` and `Qv_theta`. Without entropy or moisture sources the extrema of the cell means do not grow with
+`ratio_bounds: strict`; with `relaxed` they may grow a little at jumps.
+
 - **The Courant number:** the cell means are guaranteed to stay non-negative while it is at most the SSP coefficient
   of the method. A larger value gives one warning. The condition is sufficient, not necessary, so the means may stay
   non-negative anyway.
