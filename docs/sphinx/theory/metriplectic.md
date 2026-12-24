@@ -674,6 +674,13 @@ effect can grow or shrink a cloud but not start one, and it does not pull water 
 couplings among the reactions, which belong to {ref}`metri-threewaymetric`, and the slope of rain on the cloud channel, which has no
 force.
 
+**Eddy viscosity.** Positivity holds at each point for the values of the coefficients there, so they may depend on the state. With `C_s`
+the viscosity gets the part $\nu_t = (C_s\Delta)^2 S$ of Smagorinsky, where $S^2 = 2D:D - (\mathrm{tr}D)^2$ is the squared deformation rate (twice the square of the
+traceless strain rate in two dimensions) and $\Delta$ the spacing of the nodes, and with `Pr_t` and `Sc_t` the diffusivities get $\nu_t/\mathrm{Pr}_t$ and
+$\nu_t/\mathrm{Sc}_t$. The kinetic energy that the closure takes from the resolved flow becomes heat. $S$ comes from the discrete velocity $u$ inside each
+cell, with its own value on each side of a facet. For the adjoints it is smoothed at rest, $S \to \sqrt{S^2 + s_0^2} - s_0$ with $s_0 = 10^{-3}$
+({py:func}`~dimswe.thermoviscous.eddy_viscosity`).
+
 **Cloud and rain.** The entropy does not depend on $q_c$ and $q_r$, so their gradients drive no flux in the bracket. Their
 diffusion $J = -hD\nabla q$ (`D_c`, `D_r`) is added outside it, with the same facet terms; it changes neither energy nor
 entropy.

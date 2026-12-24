@@ -586,10 +586,12 @@ So on H1 lumping allows a viscous step five to six times larger. The setup log r
 | `s_c_v`, `s_r_v` | float | `0` | The vapour flux of diffusion carries cloud or rain in this ratio. They act through `D_v`. |
 | `o_v_theta`, `o_c_theta`, `o_r_theta`, `o_c_v`, `o_r_v` | float | `0` | The rotation-odd partner of each slope: the same flux, turned by a right angle. In two dimensions with rotation only. Odd transport is proportional to the Coriolis parameter; give the values at the Coriolis parameter of the run. |
 | `a_cv`, `a_rv`, `a_cr` | float | `0` | Reactions driven by the viscous pressure (unit $q_0/(cL)$): cloud to vapour, rain to vapour, cloud to rain. The rate per unit of convergence is $a\lambda$, so a negative `a_cv` makes convergence condense. They act through `lam`. |
+| `C_s` | float | `0` | Smagorinsky constant: adds the eddy viscosity $\nu_t = (C_s\Delta)^2 S$ to $\nu$, see below. Typical values are 0.1 to 0.2. |
+| `Pr_t`, `Sc_t` | float | none | Turbulent Prandtl and Schmidt numbers: add $\nu_t/\mathrm{Pr}_t$ to $\kappa$, and $\nu_t/\mathrm{Sc}_t$ to $D_v$, $D_c$ and $D_r$ (`mtswe`). Without them $\nu_t$ acts on the velocity only. |
 | `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ that switch a cross effect off with the water it moves. |
 | `penalty` | float | `1` | Interior-penalty factor $C \ge 1$. Larger values only reduce the stable time step. |
-| `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients. Viscosities and diffusivities have the bounds $[0, \infty)$, slopes and couplings none. |
-| `coeffs` | list | the nonzero ones | The optimizable subset of the coefficients above; it may contain coefficients that are 0. |
+| `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients. Viscosities, diffusivities and `C_s` have the bounds $[0, \infty)$, `Pr_t` and `Sc_t` $[0.05, \infty)$, slopes and couplings none. |
+| `coeffs` | list | the nonzero ones | The optimizable subset of the coefficients above; it may contain coefficients that are 0 (not `Pr_t`, `Sc_t`; and $\nu_t \propto C_s^2$ has no gradient at `C_s: 0`). |
 
 **What conduction does.** The heat flux follows the gradient of the temperature $T = \varpi/\eta_\theta$, which grows with the depth, not that of the
 buoyancy:
@@ -602,6 +604,16 @@ buoyancy:
   $\nu t/\ell^2$ and visible in long viscous runs only.
 
 With $\kappa = 0$ a layer at rest over topography stays at rest.
+
+**Eddy viscosity.** $\nu_t = (C_s\Delta)^2 S$ grows with the deformation rate of the flow, $S^2 = (\partial_x u - \partial_y v)^2 + (\partial_y u + \partial_x v)^2$
+($S = \lvert\partial_x u\rvert$ in one dimension), so it acts where the flow is sheared and is small in smooth regions.
+$\Delta$ is the spacing of the nodes, $\sqrt{\text{cell area}}$ over the order, as for `hyperviscosity`.
+
+- It adds to `nu`, and the bulk viscosity follows the sum when `lam` is not given. With `lam` given, the bulk viscosity has no eddy part.
+- Energy, water and the second law hold as before: the coefficients of the bracket may depend on the state.
+- $S$ is taken inside the cells; the jumps of the velocity between cells do not add to it.
+- The time-step check uses $\nu_t$ at the strain rate $\mathrm{Fr}/\ell_*$ of the initial flow. The statistic `eddy_viscosity_max` records the largest value
+  of a run. For $C_s$ up to about 0.2 it limits the step only if $S\,\Delta t$ is of order one, which the advective limit excludes.
 
 **Cross effects.** The viscosities and diffusivities are what remains without coupling: a slope also adds to the coefficient of the
 species it moves, so with `s_v_theta` vapour diffuses faster than `D_v`. The setup log prints the full matrices and the reaction rates
@@ -617,9 +629,9 @@ learned block is `thermoviscousmetric`). It works with the families `Q`, `P-` an
 
 | `networks.transport` key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `outputs` | list | every coefficient that is on | The coefficients to learn, any of those above. Viscosities and diffusivities need a positive value in the block, slopes and couplings may start at 0. Without `lam` in the list the bulk viscosity follows $\nu$ as before. |
+| `outputs` | list | every coefficient that is on | The coefficients to learn, any of those above. Viscosities, diffusivities, `C_s`, `Pr_t` and `Sc_t` need a positive value in the block, slopes and couplings may start at 0. Without `lam` in the list the bulk viscosity follows $\nu$ as before. |
 | `mode` | string | `residual` | `residual`: the factor is $\exp(\mathrm{NN}_\theta)$, limited by `max_factor`, and the last layer starts at zero, so the bracket starts at the scalar coefficients. `rates`: the factor is $\mathrm{softplus}(\mathrm{NN}_\theta)$. |
-| `max_factor` | float | `10` | $r > 1$: in residual mode the factors stay between $1/r$ and $r$. An optimizer's trial steps can otherwise raise a viscosity beyond the stability limit of the explicit step, and the run breaks off. The model warns when the time step is not stable for $r$ times the scalar values, and names an $r$ that is. Learned slopes and couplings are not limited, and the check uses their scalar values; if they grow in training and a run breaks off, use more substeps or `weight_decay`. |
+| `max_factor` | float | `10` | $r > 1$: in residual mode the factors stay between $1/r$ and $r$ (`C_s` enters squared). An optimizer's trial steps can otherwise raise a viscosity beyond the stability limit of the explicit step, and the run breaks off. The model warns when the time step is not stable for $r$ times the scalar values, and names an $r$ that is. Learned slopes and couplings are not limited, and the check uses their scalar values; if they grow in training and a run breaks off, use more substeps or `weight_decay`. |
 | `strain_features` | bool | `false` | The invariants $\ln(1 + \lvert D\rvert^2)$ and $\ln(1 + (\nabla\cdot u)^2)$ of the strain rate are inputs too (needs viscosity). |
 | `hidden`, `activation`, `seed`, `weights_file` | | | As for `threewaymetric.networks.mobility`. |
 
