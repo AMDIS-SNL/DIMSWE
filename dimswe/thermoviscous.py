@@ -451,6 +451,44 @@ def lie_split_stage(parameters, name):
     return None
 
 
+def water_limiter_advice(parameters, config, entropy_form):
+    """What the time stepping is missing to keep diffusing water non-negative at sharp edges (plans/thermoviscous-metric-plan.md).
+
+    Interior-penalty diffusion has no maximum principle: a jump makes the cell means undershoot by about 1.5 % of its height and
+    single points by 12 %. The limiter of the state repairs this after the stage: ``positivitylimiter`` the inactive water densities,
+    and ``ratiolimiter`` the vapour of entropy form, which is active. When the stage is one ``Euler`` step, it starts from
+    a limited state, and then the cell means stay non-negative too (measured up to 0.8 of the stability limit). The stages of a higher-order method
+    are not limited one by one, and leave a small undershoot.
+
+    Args:
+        parameters: the full cfg dict.
+        config: ThermoviscousConfig.
+        entropy_form: True when the vapour is an active density.
+
+    Returns:
+        list of lines for the setup log (empty: nothing is missing, or no water diffuses).
+    """
+    stepping = parameters.get('timestepping') or {}
+    stage = lie_split_stage(parameters, THERMOVISCOUSMETRIC)
+    diffusing = {name: config.active(name) for name in ('D_v', 'D_c', 'D_r')}
+    if stage is None or not any(diffusing.values()):
+        return []
+    entries = [terms if isinstance(terms, (list, tuple)) else [terms] for terms in stepping['termlist']]
+    position = next(k for k, terms in enumerate(entries) if THERMOVISCOUSMETRIC in terms or 'all' in terms)
+    after = [term for terms in entries[position + 1:] for term in terms]
+    needed = (['ratiolimiter'] if entropy_form and diffusing['D_v'] else [])
+    if diffusing['D_c'] or diffusing['D_r'] or not entropy_form:
+        needed.append('positivitylimiter')
+    missing = [term for term in needed if term not in after]
+    if missing:
+        return [THERMOVISCOUSMETRIC + ': diffusing water can fall below 0 at sharp edges; an Euler entry [' + '], ['.join(missing)
+                + '] after this stage prevents it']
+    if stage[0] != 'Euler' or stage[1] != 1:
+        return [THERMOVISCOUSMETRIC + ': small undershoots of the cell means of water can remain at sharp edges; one Euler step for this stage '
+                'keeps them non-negative']
+    return []
+
+
 @dataclasses.dataclass(frozen=True)
 class DiffusiveTimeStep:
     """How close an explicit stage is to the stability limit of the diffusive terms.

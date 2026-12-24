@@ -634,9 +634,9 @@ inverse inequality is used, which would not hold for these ratios and exponentia
 $B_S$ (or $B_\mathrm{Eta}$, $B_{Q_v}$) and `dSdS`, `dSdQv` are the projected aux variables of {ref}`metri-threewaymetric`, so
 energy, water and the second law hold to round-off before time discretization. Interior-penalty diffusion does not
 keep densities non-negative at sharp edges: on LP at order 2 a block of cloud goes 11–12 % of its height below zero, its cell
-means 1.3 % (14 % and 2.7 % on H1 at order 3). `positivitylimiter` after the stage reduces this to below 1 %, less for
-smaller steps. In entropy form $Q_v$
-is an active density, which that term does not limit.
+means 1.3 % (14 % and 2.7 % on H1 at order 3). `positivitylimiter` after the stage, and in entropy form
+`ratiolimiter` for the active $Q_v$, reduce this to below 1 %. If the stage is one `Euler` step, it always starts from a limited state, and the
+cell means stay non-negative ({ref}`cfg-thermoviscousmetric`).
 
 **Triangles.** The argument needs a cell rule with positive weights that contains the points of the facet rule. The rules of the
 mass-lumping elements KMV have this property, with the exactness of the Gauss–Lobatto rules (degree $2\,$`order`$\,- 1$; 7 points at

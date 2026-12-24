@@ -9,7 +9,7 @@ from dimswe.onsager import transport_matrix
 from dimswe.thermodynamics import DimsweEntropy, IdealGasEntropy
 from dimswe.thermoviscous import (SMOOTH_STRAIN, STIFFNESS_CONSTANTS, THERMOVISCOUS_COEFFS, bulk_stiffness, check_thermoviscous_setup, coupling_report,
                                   diffusive_time_step, eddy_viscosity, lie_split_stage, parse_thermoviscous_config, rule_degree,
-                                  transport_stiffness, warn_if_unstable)
+                                  transport_stiffness, warn_if_unstable, water_limiter_advice)
 
 FLOW = FlowNumbers(Bu=13.8, Ro=0.84, Fr=0.226, flow_length=0.075)
 REST = FlowNumbers(Bu=31.1, Ro=None, Fr=None, flow_length=0.05)
@@ -260,6 +260,24 @@ def test_diffusive_time_step_takes_the_fastest_process():
     assert large.ratio > 1 and diffusive_time_step(stepping(substeps=large.needed_substeps), config, 'lp', 2, 0.1, 0.4).ratio <= 1
     with pytest.warns(UserWarning, match='use at least ' + str(large.needed_substeps)):
         warn_if_unstable(large)
+
+
+def test_the_log_names_the_limiter_that_diffusing_water_needs():
+    def advice(method, after, entropy_form, substeps=1, **block):
+        """The advice for a stage with this method, followed by these terms."""
+        terms = [['model'], ['thermoviscousmetric']] + [[term] for term in after]
+        stage = {'method': 'LieSplit', 'termlist': terms, 'timestepper_list': ['SSPKG64', method] + ['Euler'] * len(after),
+                 'subcycle_list': [1, substeps] + [1] * len(after)}
+        return ' '.join(water_limiter_advice({'timestepping': stage}, parse(**block), entropy_form))
+
+    both = ['ratiolimiter', 'positivitylimiter']
+    assert '[ratiolimiter], [positivitylimiter]' in advice('Euler', [], True, D_v=1e-4, D_c=1e-4)
+    assert '[ratiolimiter]' in advice('Euler', ['positivitylimiter'], True, D_v=1e-4)
+    assert '[positivitylimiter]' in advice('Euler', ['ratiolimiter'], False, D_v=1e-4)
+    assert 'one Euler step' in advice('SSPRK33', both, True, D_v=1e-4) and 'one Euler step' in advice('Euler', both, True, 2, D_v=1e-4)
+    assert advice('Euler', both, True, D_v=1e-4, D_c=1e-4) == '' and advice('SSPRK33', [], True, nu=1e-4) == ''
+    # water that diffuses only with the eddy viscosity counts as well
+    assert '[ratiolimiter], [positivitylimiter]' in advice('Euler', [], True, C_s=0.1, Sc_t=0.7) and advice('Euler', [], True, C_s=0.1) == ''
 
 
 # ------------------------------------------------------------------------- cross effects in the time step and the report
