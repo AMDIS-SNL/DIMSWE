@@ -4,7 +4,6 @@ One Euler step of the bracket's stage followed by the limiter keeps the water no
 of entropy form (``ratiolimiter``) and for the inactive densities (``positivitylimiter``). Without the limiter the edge undershoots.
 Measurements: spikes/thermoviscous_metric/undershoot.py.
 """
-import numpy as np
 import pytest
 
 pytest.importorskip('firedrake')
@@ -19,13 +18,17 @@ CELLS = 8
 DIFFUSIVITY = 1e-3
 
 
-def run(species, form, limiter):
-    """Ten Euler steps at 0.6 of the stability limit for a block of a species: (smallest cell mean, smallest corner value, relative
+def run(species, form, limiter, kind='lp', order=2):
+    """Ten Euler steps at 0.6 of the stability limit for a block of a species on LP or H1 (kind 'h1-lumped'): (smallest cell mean, smallest corner value, relative
     change of the water, relative change of the energy), the first two over all steps."""
-    dt = 0.6 * 2.0 / (STIFFNESS_CONSTANTS['lp', 2][3] * DIFFUSIVITY * CELLS ** 2)
+    dt = 0.6 * 2.0 / (STIFFNESS_CONSTANTS[kind, order][3] * DIFFUSIVITY * CELLS ** 2)
     parameters = get_parameters('tests/mtswe-lp-thermoviscous.cfg')
     parameters['mesh'].update(nx=CELLS, ny=CELLS)
     parameters['model'].update(metric_bracket=THERMOVISCOUSMETRIC, thermo_variable=form, forcing_terms=[limiter] if limiter else [])
+    parameters['spatial-discretization']['order'] = order
+    if kind == 'h1-lumped':
+        parameters['model'].update(type='advdens-cf-h1', poisson_bracket='none')
+        parameters['spatial-discretization'].update(lump_mass=True, use_split_form={'h': True, 'S': True})
     parameters[THERMOVISCOUSMETRIC] = {'D_v' if species == 'Qv' else 'D_c': DIFFUSIVITY}
     if not limiter:
         parameters['spatial-discretization']['positivity_limiter'] = {'densities': []}
@@ -46,7 +49,9 @@ def run(species, form, limiter):
         state['S'].assign(1.0)
     water, energy = state[species] * dx, model.dynamics.hamiltonian.compute_total_energy(state) * dx
     before = float(assemble(water)), float(assemble(energy))
-    mean, corners = Function(cells), Function(FunctionSpace(model.mesh, 'DG', 1, variant='equispaced'))
+    # the water is bilinear (LP at order 2, H1) with its extrema at the corners, or biquadratic (LP at order 3), sampled on 5 x 5 points
+    points = 4 if (kind, order) == ('lp', 3) else 1
+    mean, corners = Function(cells), Function(FunctionSpace(model.mesh, 'DG', points, variant='equispaced'))
     lowest = [0.0, 0.0]
     for _ in range(10):
         setup.timestepper.take_forward_step(setup.x0, state, setup.x0, setup.t0, setup.dt)
@@ -65,5 +70,19 @@ def test_an_euler_step_and_the_limiter_keep_water_non_negative(species, form, li
     assert abs(water) < 1e-13 and abs(energy) < 1e-4
     if species == 'Qv' and form == 'entropy':
         free = run(species, form, None)
+        print(free)
+        assert free[0] < -1e-3 and free[1] < -1e-2
+
+
+@pytest.mark.parametrize('kind, order, species, form, limiter', [('lp', 3, 'Qv', 'entropy', 'ratiolimiter'), ('h1-lumped', 2, 'Qc', 'buoyancy', 'positivitylimiter'),
+                                                                 ('h1-lumped', 3, 'Qv', 'buoyancy', 'positivitylimiter')])
+def test_the_same_at_order_3_and_on_h1(kind, order, species, form, limiter):
+    """The Euler step and the limiter also keep the water non-negative on LP at order 3 and on H1; the control on H1 falls below 0."""
+    mean, corner, water, energy = run(species, form, limiter, kind, order)
+    print(mean, corner, water, energy)
+    assert mean > -1e-6 and corner > -1e-6
+    assert abs(water) < 1e-13 and abs(energy) < 1e-4
+    if (kind, order) == ('h1-lumped', 3):
+        free = run(species, form, None, kind, order)
         print(free)
         assert free[0] < -1e-3 and free[1] < -1e-2

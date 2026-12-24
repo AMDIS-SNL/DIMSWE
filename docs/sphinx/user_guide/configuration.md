@@ -592,9 +592,9 @@ So on H1 lumping allows a viscous step five to six times larger. The setup log r
 | `coeffs` | list | the nonzero ones | The optimizable subset of the coefficients above; it may contain coefficients that are 0. |
 
 **Water at sharp edges.** Diffusion takes the edge of a cloud or of moist air below zero: about 1.5 % of the jump in cell means and 12 % at single
-points. A limiter of the state in its own `Euler` entry after this stage repairs it: `positivitylimiter` for cloud, rain and the vapour of
+points at order 2, and 3 % and 18 % on H1 at order 3. A limiter of the state in its own `Euler` entry after this stage repairs it: `positivitylimiter` for cloud, rain and the vapour of
 buoyancy form, `ratiolimiter` for the vapour of entropy form. With one `Euler` step for this stage, the cell means then stay non-negative
-as well; `SSPRK33` leaves up to 0.3 %. For entropy form:
+as well (measured on LP and H1 at orders 2 and 3 and on CF at order 2, up to 0.8 of the stability limit); `SSPRK33` leaves up to 0.5 %. For entropy form:
 
 ```yaml
 model:

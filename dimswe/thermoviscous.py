@@ -365,8 +365,8 @@ def water_limiter_advice(parameters, config, entropy_form):
     Interior-penalty diffusion has no maximum principle: a jump makes the cell means undershoot by about 1.5 % of its height and
     single points by 12 %. The limiter of the state repairs this after the stage: ``positivitylimiter`` the inactive water densities,
     and ``ratiolimiter`` the vapour of entropy form, which is active. When the stage is one ``Euler`` step, it starts from
-    a limited state, and then the cell means stay non-negative too (measured up to 0.8 of the stability limit). The stages of a higher-order method
-    are not limited one by one, and leave a small undershoot.
+    a limited state, and then the cell means stay non-negative too (measured up to 0.8 of the stability limit on LP and H1 at orders 2 and 3 and on
+    CF at order 2). The stages of a higher-order method are not limited one by one, and can leave a small undershoot.
 
     Args:
         parameters: the full cfg dict.

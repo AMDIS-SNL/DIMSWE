@@ -1,0 +1,560 @@
+{
+ "LP, order 3: Qc, buoyancy form, dt = 0.2 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0009155141245396,
+  "highest corner value": 1.140165094026607,
+  "water": 4.440892098500626e-16,
+  "energy": 0.0,
+  "steps": 4370
+ },
+ "LP, order 3: Qc, buoyancy form, dt = 0.4 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0009624387684257,
+  "highest corner value": 1.144739117413327,
+  "water": 0.0,
+  "energy": 0.0,
+  "steps": 2185
+ },
+ "LP, order 3: Qc, buoyancy form, dt = 0.6 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0010126468427578,
+  "highest corner value": 1.1496545166349865,
+  "water": 8.881784197001252e-16,
+  "energy": 0.0,
+  "steps": 1457
+ },
+ "LP, order 3: Qc, buoyancy form, dt = 0.8 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0010665874059237,
+  "highest corner value": 1.1551386265119699,
+  "water": -3.3306690738754696e-16,
+  "energy": 0.0,
+  "steps": 1093
+ },
+ "H1, order 3: Qc, buoyancy form, dt = 0.2 of the limit of Euler": {
+  "cell mean": -0.02738625003417773,
+  "corner value": -0.1433398808366012,
+  "highest cell mean": 1.0540743356142073,
+  "highest corner value": 1.2704795687861086,
+  "water": 2.220446049250313e-16,
+  "energy": 0.0,
+  "steps": 2640
+ },
+ "H1, order 3: Qc, buoyancy form, dt = 0.4 of the limit of Euler": {
+  "cell mean": -0.02805076528370008,
+  "corner value": -0.1493342732840322,
+  "highest cell mean": 1.055366990672216,
+  "highest corner value": 1.2810943005217807,
+  "water": 0.0,
+  "energy": 0.0,
+  "steps": 1320
+ },
+ "H1, order 3: Qc, buoyancy form, dt = 0.6 of the limit of Euler": {
+  "cell mean": -0.028724952590238873,
+  "corner value": -0.15715852742299025,
+  "highest cell mean": 1.0566728384652773,
+  "highest corner value": 1.2947567618332083,
+  "water": 0.0,
+  "energy": 0.0,
+  "steps": 881
+ },
+ "H1, order 3: Qc, buoyancy form, dt = 0.8 of the limit of Euler": {
+  "cell mean": -0.02946965652232067,
+  "corner value": -0.1779614325068871,
+  "highest cell mean": 1.0581187104070104,
+  "highest corner value": 1.3235261707988981,
+  "water": 2.220446049250313e-16,
+  "energy": 0.0,
+  "steps": 660
+ },
+ "H1, order 3: Qc, buoyancy form, dt = 0.2 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.063292008312327,
+  "highest corner value": 1.3166057769100064,
+  "water": -3.3306690738754696e-16,
+  "energy": 0.0,
+  "steps": 2640
+ },
+ "H1, order 3: Qc, buoyancy form, dt = 0.4 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0649833678091924,
+  "highest corner value": 1.327605324876865,
+  "water": 4.440892098500626e-16,
+  "energy": 0.0,
+  "steps": 1320
+ },
+ "H1, order 3: Qc, buoyancy form, dt = 0.6 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0668098535784798,
+  "highest corner value": 1.3407002125225294,
+  "water": 4.440892098500626e-16,
+  "energy": 0.0,
+  "steps": 881
+ },
+ "H1, order 3: Qc, buoyancy form, dt = 0.8 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0688291746637397,
+  "highest corner value": 1.3533268291193206,
+  "water": 0.0,
+  "energy": 0.0,
+  "steps": 660
+ },
+ "H1, order 3: Qv, buoyancy form, dt = 0.2 of the limit of Euler": {
+  "cell mean": -0.027386250034177738,
+  "corner value": -0.14333988083660126,
+  "highest cell mean": 1.0540743356142073,
+  "highest corner value": 1.2704795687861092,
+  "water": 0.0,
+  "energy": -2.3314683517128287e-15,
+  "steps": 2640
+ },
+ "H1, order 3: Qv, buoyancy form, dt = 0.4 of the limit of Euler": {
+  "cell mean": -0.02805076528370008,
+  "corner value": -0.14933427328403226,
+  "highest cell mean": 1.055366990672216,
+  "highest corner value": 1.2810943005217807,
+  "water": -1.1102230246251565e-16,
+  "energy": -2.3314683517128287e-15,
+  "steps": 1320
+ },
+ "H1, order 3: Qv, buoyancy form, dt = 0.6 of the limit of Euler": {
+  "cell mean": -0.02872495259023887,
+  "corner value": -0.1571585274229903,
+  "highest cell mean": 1.0566728384652773,
+  "highest corner value": 1.2947567618332083,
+  "water": 0.0,
+  "energy": -1.887379141862766e-15,
+  "steps": 881
+ },
+ "H1, order 3: Qv, buoyancy form, dt = 0.8 of the limit of Euler": {
+  "cell mean": -0.029469656522320663,
+  "corner value": -0.17796143250688715,
+  "highest cell mean": 1.0581187104070107,
+  "highest corner value": 1.323526170798898,
+  "water": 0.0,
+  "energy": -3.3306690738754696e-15,
+  "steps": 660
+ },
+ "H1, order 3: Qv, buoyancy form, dt = 0.2 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0632920029485133,
+  "highest corner value": 1.316605772743709,
+  "water": 2.220446049250313e-16,
+  "energy": -1.5543122344752192e-15,
+  "steps": 2640
+ },
+ "H1, order 3: Qv, buoyancy form, dt = 0.4 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.064983365348773,
+  "highest corner value": 1.327605323850355,
+  "water": 0.0,
+  "energy": -3.1086244689504383e-15,
+  "steps": 1320
+ },
+ "H1, order 3: Qv, buoyancy form, dt = 0.6 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0668098518211129,
+  "highest corner value": 1.3407002122270508,
+  "water": 0.0,
+  "energy": -1.6653345369377348e-15,
+  "steps": 881
+ },
+ "H1, order 3: Qv, buoyancy form, dt = 0.8 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0688291740189242,
+  "highest corner value": 1.353326829175065,
+  "water": -3.3306690738754696e-16,
+  "energy": -1.3322676295501878e-15,
+  "steps": 660
+ },
+ "LP, order 3: Qv, buoyancy form, dt = 0.2 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0009155140892128,
+  "highest corner value": 1.140165094236594,
+  "water": 8.881784197001252e-16,
+  "energy": -9.992007221626409e-16,
+  "steps": 4370
+ },
+ "LP, order 3: Qv, buoyancy form, dt = 0.4 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0009624387697595,
+  "highest corner value": 1.144739117621804,
+  "water": 8.881784197001252e-16,
+  "energy": -2.55351295663786e-15,
+  "steps": 2185
+ },
+ "LP, order 3: Qv, buoyancy form, dt = 0.6 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0010126468444605,
+  "highest corner value": 1.1496545168182042,
+  "water": 4.440892098500626e-16,
+  "energy": -9.992007221626409e-16,
+  "steps": 1457
+ },
+ "LP, order 3: Qv, buoyancy form, dt = 0.8 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0010665874075702,
+  "highest corner value": 1.1551386266579884,
+  "water": -3.3306690738754696e-16,
+  "energy": -2.3314683517128287e-15,
+  "steps": 1093
+ },
+ "LP, order 3: Qv, entropy form, dt = 0.2 of the limit of Euler, ratiolimiter": {
+  "cell mean": -2.942810839490916e-18,
+  "corner value": -1.3677018898444262e-09,
+  "highest cell mean": 1.000000000000001,
+  "highest corner value": 1.0000361068718286,
+  "water": 8.881784197001252e-16,
+  "energy": 5.1243052274774215e-06,
+  "steps": 4370
+ },
+ "LP, order 3: Qv, entropy form, dt = 0.4 of the limit of Euler, ratiolimiter": {
+  "cell mean": -1.1040833473341503e-17,
+  "corner value": -7.551162111899064e-10,
+  "highest cell mean": 1.000000000000001,
+  "highest corner value": 1.0000474571843718,
+  "water": -3.3306690738754696e-16,
+  "energy": 1.0519213599513577e-05,
+  "steps": 2185
+ },
+ "LP, order 3: Qv, entropy form, dt = 0.6 of the limit of Euler, ratiolimiter": {
+  "cell mean": -2.7464135896021036e-17,
+  "corner value": -3.76404236331834e-09,
+  "highest cell mean": 1.000000000000001,
+  "highest corner value": 1.0000604902622534,
+  "water": 2.220446049250313e-16,
+  "energy": 1.6202524402597618e-05,
+  "steps": 1457
+ },
+ "LP, order 3: Qv, entropy form, dt = 0.8 of the limit of Euler, ratiolimiter": {
+  "cell mean": -5.220178381795501e-17,
+  "corner value": -1.8456333695201201e-09,
+  "highest cell mean": 1.000000000000001,
+  "highest corner value": 1.0000724627925843,
+  "water": -4.440892098500626e-16,
+  "energy": 2.2196308888888794e-05,
+  "steps": 1093
+ },
+ "LP, order 3: Qc, buoyancy form, dt = 0.4 of the limit of Euler": {
+  "cell mean": -0.0003665267023784652,
+  "corner value": -0.05639280803421883,
+  "highest cell mean": 1.0007311654300781,
+  "highest corner value": 1.1099023828087817,
+  "water": 2.220446049250313e-16,
+  "energy": 0.0,
+  "steps": 2185
+ },
+ "LP, order 3: Qv, buoyancy form, dt = 0.4 of the limit of Euler": {
+  "cell mean": -0.00036652670237846447,
+  "corner value": -0.056392808034218866,
+  "highest cell mean": 1.0007311654300781,
+  "highest corner value": 1.1099023828087815,
+  "water": -7.771561172376096e-16,
+  "energy": -1.6653345369377348e-15,
+  "steps": 2185
+ },
+ "LP, order 3: Qv, entropy form, dt = 0.4 of the limit of Euler": {
+  "cell mean": -0.00036664382443216424,
+  "corner value": -0.05636683598257026,
+  "highest cell mean": 1.0007313934933977,
+  "highest corner value": 1.1098303591853007,
+  "water": 4.440892098500626e-16,
+  "energy": 3.519113549899089e-06,
+  "steps": 2185
+ },
+ "LP, order 3: Qc, buoyancy form, dt = 0.8 of the limit, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0008543938031282,
+  "highest corner value": 1.130271360482883,
+  "water": -3.3306690738754696e-16,
+  "energy": 0.0,
+  "steps": 870
+ },
+ "LP, order 3: Qv, buoyancy form, dt = 0.8 of the limit, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0008543938041583,
+  "highest corner value": 1.1302713605909784,
+  "water": 1.5543122344752192e-15,
+  "energy": -2.1094237467877974e-15,
+  "steps": 870
+ },
+ "LP, order 3: Qv, entropy form, dt = 0.8 of the limit, ratiolimiter": {
+  "cell mean": -2.771668583700043e-17,
+  "corner value": -5.2634816676963014e-08,
+  "highest cell mean": 1.000000000000001,
+  "highest corner value": 1.0000230032543989,
+  "water": 4.440892098500626e-16,
+  "energy": 4.914490504992486e-06,
+  "steps": 870
+ },
+ "CF, order 2: Qc, buoyancy form, dt = 0.2 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.031160069301768,
+  "highest corner value": 1.2473182281415467,
+  "water": 8.881784197001252e-16,
+  "energy": 0.0,
+  "steps": 1200
+ },
+ "CF, order 2: Qc, buoyancy form, dt = 0.4 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.033141405387223,
+  "highest corner value": 1.2614508573912775,
+  "water": 4.440892098500626e-16,
+  "energy": 0.0,
+  "steps": 600
+ },
+ "CF, order 2: Qc, buoyancy form, dt = 0.6 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0355084423913825,
+  "highest corner value": 1.2800407434905487,
+  "water": 4.440892098500626e-16,
+  "energy": 0.0,
+  "steps": 400
+ },
+ "CF, order 2: Qc, buoyancy form, dt = 0.8 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0380198352153307,
+  "highest corner value": 1.308678729071634,
+  "water": 0.0,
+  "energy": 0.0,
+  "steps": 300
+ },
+ "CF, order 2: Qv, buoyancy form, dt = 0.2 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0311600679370008,
+  "highest corner value": 1.2473182265343965,
+  "water": -3.3306690738754696e-16,
+  "energy": 2.220446049250313e-16,
+  "steps": 1200
+ },
+ "CF, order 2: Qv, buoyancy form, dt = 0.4 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0331414048906342,
+  "highest corner value": 1.2614508570925005,
+  "water": -3.3306690738754696e-16,
+  "energy": -2.4424906541753444e-15,
+  "steps": 600
+ },
+ "CF, order 2: Qv, buoyancy form, dt = 0.6 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0355084423239485,
+  "highest corner value": 1.2800407435282368,
+  "water": 0.0,
+  "energy": -6.661338147750939e-16,
+  "steps": 400
+ },
+ "CF, order 2: Qv, buoyancy form, dt = 0.8 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0380198352114227,
+  "highest corner value": 1.3086787291253212,
+  "water": -1.1102230246251565e-16,
+  "energy": -9.992007221626409e-16,
+  "steps": 300
+ },
+ "CF, order 2: Qv, entropy form, dt = 0.2 of the limit of Euler, ratiolimiter": {
+  "cell mean": -2.4625118807068115e-09,
+  "corner value": -2.344317033744675e-07,
+  "highest cell mean": 1.0007670964420958,
+  "highest corner value": 1.0033085765493048,
+  "water": -8.881784197001252e-16,
+  "energy": 4.551881551906334e-06,
+  "steps": 1200
+ },
+ "CF, order 2: Qv, entropy form, dt = 0.4 of the limit of Euler, ratiolimiter": {
+  "cell mean": -7.743257615386069e-09,
+  "corner value": -3.1991003269968455e-07,
+  "highest cell mean": 1.0008040295461436,
+  "highest corner value": 1.0033764685309432,
+  "water": -9.992007221626409e-16,
+  "energy": 9.54636790084784e-06,
+  "steps": 600
+ },
+ "CF, order 2: Qv, entropy form, dt = 0.6 of the limit of Euler, ratiolimiter": {
+  "cell mean": -1.6006000930875777e-08,
+  "corner value": -2.3032648611334218e-07,
+  "highest cell mean": 1.00084164596087,
+  "highest corner value": 1.0034442024445673,
+  "water": -4.440892098500626e-16,
+  "energy": 1.5044040893030797e-05,
+  "steps": 400
+ },
+ "CF, order 2: Qv, entropy form, dt = 0.8 of the limit of Euler, ratiolimiter": {
+  "cell mean": -2.1244493135971406e-08,
+  "corner value": -2.548523965274767e-07,
+  "highest cell mean": 1.0008782951012667,
+  "highest corner value": 1.0035105483881617,
+  "water": -4.440892098500626e-16,
+  "energy": 2.1120541554120464e-05,
+  "steps": 300
+ },
+ "H1, order 2: Qc, buoyancy form, dt = 0.2 of the limit of Euler": {
+  "cell mean": -0.014287308741096736,
+  "corner value": -0.1174408309622271,
+  "highest cell mean": 1.028375022206427,
+  "highest corner value": 1.2235597684505988,
+  "water": 0.0,
+  "energy": 0.0,
+  "steps": 1200
+ },
+ "H1, order 2: Qc, buoyancy form, dt = 0.4 of the limit of Euler": {
+  "cell mean": -0.015144485621922278,
+  "corner value": -0.12503184,
+  "highest cell mean": 1.0300609623858108,
+  "highest corner value": 1.2371227733333334,
+  "water": 2.220446049250313e-16,
+  "energy": 0.0,
+  "steps": 600
+ },
+ "H1, order 2: Qc, buoyancy form, dt = 0.6 of the limit of Euler": {
+  "cell mean": -0.016154665437240003,
+  "corner value": -0.1335,
+  "highest cell mean": 1.03203903529792,
+  "highest corner value": 1.2518019999999999,
+  "water": 0.0,
+  "energy": 0.0,
+  "steps": 400
+ },
+ "H1, order 2: Qc, buoyancy form, dt = 0.8 of the limit of Euler": {
+  "cell mean": -0.017268815644444446,
+  "corner value": -0.15733333333333335,
+  "highest cell mean": 1.0342196224,
+  "highest corner value": 1.2858666666666667,
+  "water": 0.0,
+  "energy": 0.0,
+  "steps": 300
+ },
+ "H1, order 2: Qc, buoyancy form, dt = 0.2 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.031160069301768,
+  "highest corner value": 1.2473182281415467,
+  "water": 6.661338147750939e-16,
+  "energy": 0.0,
+  "steps": 1200
+ },
+ "H1, order 2: Qc, buoyancy form, dt = 0.4 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.033141405387223,
+  "highest corner value": 1.261450857391277,
+  "water": 4.440892098500626e-16,
+  "energy": 0.0,
+  "steps": 600
+ },
+ "H1, order 2: Qc, buoyancy form, dt = 0.6 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0355084423913825,
+  "highest corner value": 1.2800407434905492,
+  "water": 0.0,
+  "energy": 0.0,
+  "steps": 400
+ },
+ "H1, order 2: Qc, buoyancy form, dt = 0.8 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.038019835215331,
+  "highest corner value": 1.3086787290716342,
+  "water": -2.220446049250313e-16,
+  "energy": 0.0,
+  "steps": 300
+ },
+ "H1, order 2: Qv, buoyancy form, dt = 0.2 of the limit of Euler": {
+  "cell mean": -0.014287308741096747,
+  "corner value": -0.11744083096222706,
+  "highest cell mean": 1.028375022206427,
+  "highest corner value": 1.2235597684505992,
+  "water": -3.3306690738754696e-16,
+  "energy": -1.3322676295501878e-15,
+  "steps": 1200
+ },
+ "H1, order 2: Qv, buoyancy form, dt = 0.4 of the limit of Euler": {
+  "cell mean": -0.015144485621922285,
+  "corner value": -0.12503184,
+  "highest cell mean": 1.0300609623858108,
+  "highest corner value": 1.237122773333334,
+  "water": 0.0,
+  "energy": -3.9968028886505635e-15,
+  "steps": 600
+ },
+ "H1, order 2: Qv, buoyancy form, dt = 0.6 of the limit of Euler": {
+  "cell mean": -0.016154665437240017,
+  "corner value": -0.13350000000000004,
+  "highest cell mean": 1.03203903529792,
+  "highest corner value": 1.2518020000000005,
+  "water": 0.0,
+  "energy": -1.1102230246251565e-15,
+  "steps": 400
+ },
+ "H1, order 2: Qv, buoyancy form, dt = 0.8 of the limit of Euler": {
+  "cell mean": -0.017268815644444463,
+  "corner value": -0.1573333333333334,
+  "highest cell mean": 1.0342196224000002,
+  "highest corner value": 1.285866666666667,
+  "water": 0.0,
+  "energy": -2.9976021664879227e-15,
+  "steps": 300
+ },
+ "H1, order 2: Qv, buoyancy form, dt = 0.2 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0311600679370005,
+  "highest corner value": 1.2473182265343965,
+  "water": -3.3306690738754696e-16,
+  "energy": -1.1102230246251565e-16,
+  "steps": 1200
+ },
+ "H1, order 2: Qv, buoyancy form, dt = 0.4 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0331414048906342,
+  "highest corner value": 1.261450857092501,
+  "water": -3.3306690738754696e-16,
+  "energy": -3.1086244689504383e-15,
+  "steps": 600
+ },
+ "H1, order 2: Qv, buoyancy form, dt = 0.6 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0355084423239485,
+  "highest corner value": 1.2800407435282364,
+  "water": -1.1102230246251565e-16,
+  "energy": -1.7763568394002505e-15,
+  "steps": 400
+ },
+ "H1, order 2: Qv, buoyancy form, dt = 0.8 of the limit of Euler, positivitylimiter": {
+  "cell mean": 0.0,
+  "corner value": 0.0,
+  "highest cell mean": 1.0380198352114227,
+  "highest corner value": 1.3086787291253217,
+  "water": -1.1102230246251565e-16,
+  "energy": -1.5543122344752192e-15,
+  "steps": 300
+ }
+}

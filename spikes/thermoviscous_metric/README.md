@@ -7,7 +7,7 @@ The structure of the Firedrake forms is checked by `tests/unit/test_dissipative_
 | script | needs | measures | output |
 |---|---|---|---|
 | `spike_firedrake.py` | Firedrake (part 2: Firedrake main) | first (compile) and later assembly times of the bracket's forward, adjoint and second-order forms on LP, CF and H1; networks evaluated at the facet points: values, structure, weight and state gradients | `results_firedrake.json` |
-| `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phases 2 and 3; `--model h1`), and what `ratiolimiter` and `Euler` steps change (`--methods`) | `results_undershoot.json`, `results_undershoot_h1.json`, `results_undershoot_euler.json` |
+| `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phases 2 and 3; `--model h1`), and what `ratiolimiter` and `Euler` steps change (`--methods`), by model and order (`--model`, `--order`) | `results_undershoot.json`, `results_undershoot_h1.json`, `results_undershoot_euler.json`, `results_undershoot_orders.json` |
 | `identifiability.py` | Firedrake | which coefficients and cross effects a short LP trajectory determines (phase 5) | `results_identifiability.json` |
 | `stiffness.py` | Firedrake | the constants of the explicit time-step rule on triangles (phase 6) | printed; they are in `dimswe.thermoviscous.STIFFNESS_CONSTANTS` |
 
@@ -85,6 +85,25 @@ The same block, on LP (`results_undershoot_euler.json`). The fractions are those
 - The price in entropy form is the time error of the energy, 2e-5 of the total at 0.8 of the limit against 5e-6 with `SSPRK33`. In buoyancy form
   diffusion conserves the energy exactly with either.
 - `ratiolimiter` also keeps the upper edge: the largest cell mean is 1.0009 of the block's height, 1.03 without it.
+
+### The same on CF, on H1 and at order 3 (2026-12-24)
+
+One `Euler` step per stage at 0.2, 0.4, 0.6 and 0.8 of its limit (`results_undershoot_orders.json`): the lowest value of the four runs. H1 has only
+the buoyancy form.
+
+| | limiter | smallest cell mean | smallest value | without a limiter: cell mean, value |
+|---|---|---|---|---|
+| CF, order 2: cloud, vapour in buoyancy form | `positivitylimiter` | 0 | 0 | not run |
+| CF, order 2: vapour, entropy form | `ratiolimiter` | −2e-8 | −3e-7 | not run |
+| LP, order 3: cloud, vapour in buoyancy form | `positivitylimiter` | 0 | 0 | −0.04 %, −5.6 % (at 0.4) |
+| LP, order 3: vapour, entropy form | `ratiolimiter` | −5e-17 | −4e-9 | −0.04 %, −5.6 % (at 0.4) |
+| H1, order 2: cloud, vapour | `positivitylimiter` | 0 | 0 | −1.7 %, −16 % |
+| H1, order 3: cloud, vapour | `positivitylimiter` | 0 | 0 | −2.9 %, −18 % |
+
+- Water is conserved to 2e-15, and in buoyancy form so is the energy. In entropy form the time error of the energy is at most 2.2e-5.
+- On LP at order 3 `SSPRK33` at 0.8 of its limit also leaves no negative cell mean.
+- `positivitylimiter` has no upper bound: the largest cell mean is 1.04 of the block's height on CF and on H1 at order 2, and 1.07 on H1 at order 3
+  (1.03 and 1.06 on H1 without the limiter). `ratiolimiter` keeps it below 1.001.
 
 ## Findings (GitHub runners, 2026-12-22)
 
