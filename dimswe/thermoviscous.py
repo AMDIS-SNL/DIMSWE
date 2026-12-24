@@ -188,7 +188,7 @@ def eddy_viscosity(constant, width_squared, strain_squared, sqrt=math.sqrt):
     """Smagorinsky's viscosity ``ν_t = (C_s Δ)² S``, smooth at rest.
 
     ``S² = 2 D:D − (tr D)²``. In two dimensions this is ``2 |D'|²`` of the traceless strain rate, the squared deformation rate
-    ``(∂_x u − ∂_y v)² + (∂_y u + ∂_x v)²``, so pure convergence has no eddy viscosity. In one dimension S = |∂_x u|.
+    ``(∂_x u − ∂_y v)² + (∂_y u + ∂_x v)²``, so pure convergence has no eddy viscosity. In one dimension ``S = |∂_x u|``.
     The square root is not differentiable at rest, so ``S`` is replaced by ``√(S² + s0²) − s0`` with s0 = SMOOTH_STRAIN, which
     is smaller by at most s0.
 
