@@ -12,13 +12,18 @@ the interior values, and faces where the initial condition has no normal velocit
 mass, tracer or energy flux). With ``model.boundary_data: homogeneous`` the interior state and
 velocity are used instead (extrapolation: free outflow, and inflow of the interior values).
 
-Essential faces constrain the traces of the variables that have one. The densities and the LP
-momentum are n-forms (DG) without a trace, so an LP model rejects essential faces. For CF they are
-**walls only** for now (TODO-diff-forms step 8): v . n = 0 and F . n = 0 for the mass flux
-F = dH/dv, both imposed strongly with homogeneous DirichletBCs (v in the stage solves, F in the aux
-solves of the time steppers). The initial condition must have no normal velocity on the essential
-faces at any time (check_walls); open or time-dependent essential faces (v . n = g . n != 0) are
-future work and raise NotImplementedError.
+Essential faces are **walls only** for now (TODO-diff-forms step 8):
+
+- CF: v . n = 0 and F . n = 0 for the mass flux F = dH/dv, both imposed strongly with homogeneous DirichletBCs (v in the
+  stage solves, F in the aux solves of the time steppers);
+- LP: its variables are n-forms (DG) without a trace. The transport terms have no boundary term, so nothing crosses the wall, and
+  the diamond terms, which are their transposes, have none either. This is the weak form of u . n = 0: mass and energy are
+  conserved exactly, and u . n vanishes at the walls with the discretization error only;
+- H1 (H1Walls): the component of the CG velocity normal to the wall is 0, strongly, and so are those of the aux variables that
+  stand for a velocity or its Laplacian. Walls only, no natural faces.
+
+The initial condition must have no normal velocity on the essential faces at any time (check_walls); open or time-dependent
+essential faces (v . n = g . n != 0) are future work and raise NotImplementedError.
 
 The boundary data are frozen at the model's own initial condition: they are not rebuilt when the
 initial condition is changed for optimization (TODO-diff-forms §4.8).
@@ -60,9 +65,7 @@ class MetriplecticBCConfig:
         (the advection model), which allow natural faces only.
 
         Raises:
-            ValueError: unknown or missing faces, invalid BC types or data modes, and essential
-                faces on a model whose momentum variable has no trace (LP: all its variables are
-                n-forms).
+            ValueError: unknown or missing faces, and invalid BC types or data modes.
             NotImplementedError: model.boundary_conditions on 'file' meshes.
         """
         model = parameters['model']
@@ -93,9 +96,6 @@ class MetriplecticBCConfig:
         if essential and variables is None:
             raise ValueError("essential boundary conditions on " + str(essential) + " are not supported by this "
                              "model; use natural faces")
-        if essential and not variables.momentum.has_trace:
-            raise ValueError("essential boundary conditions on " + str(essential) + ": the variables of this model "
-                             "are n-forms (DG) without a trace; use natural faces")
         return cls(registry, face_bcs, mode, degree)
 
     @property
@@ -206,6 +206,14 @@ class BoundaryData:
         """True if the model has essential faces (walls)."""
         return bool(self.essential_faces)
 
+    @property
+    def constrained_names(self):
+        """(state variable, aux variables) whose normal traces are 0 on the walls: v and F for CF, none for LP."""
+        momentum = self.variables.momentum
+        if not self.has_essential or not momentum.has_trace:
+            return None, ()
+        return momentum.name, (momentum.dfdx_name,)
+
     def check_walls(self, tolerance=1e-20):
         """Require that the initial condition has no normal velocity on the essential faces, at any time.
 
@@ -271,6 +279,10 @@ class BoundaryData:
         block = space.sub(index) if len(space) > 1 else space
         return [DirichletBC(block, zero(), face.dirichlet_subdomain) for face in self.essential_faces]
 
+    def essential_components(self):
+        """The component each condition of essential_bcs acts on: None (the degrees of freedom are normal traces)."""
+        return [None] * len(self.essential_faces)
+
     def _velocities(self, state, dfdx):
         """(transport velocity, physical velocity) of a state with functional derivatives dfdx."""
         momentum = self.variables.momentum
@@ -319,6 +331,76 @@ class BoundaryData:
         expressions = {}
         self.hamiltonian.compute_raw_dfdx_expressions(state, None, None, expressions)
         return expressions
+
+
+class H1Walls:
+    """The walls of the H1 model (``advdens-cf-h1``): v . n = 0, strongly, on every face of a non-periodic box.
+
+    The velocity is a CG vector field, so on a face normal to a coordinate direction one of its components is 0. The densities
+    are transported by F = h v, whose normal component then vanishes too, and need no boundary term. The aux variables that
+    stand for a velocity (F_v = P(h v) of thermoviscousmetric) or its Laplacian (Q_v of hyperviscosity) get the same condition. The
+    tangential velocity has the natural condition of each term: free slip.
+
+    It has the part of BoundaryData's interface that the models, the brackets and the statistics use for walls.
+
+    Args:
+        config: MetriplecticBCConfig, all of whose faces are essential.
+        initcond: the model's initial condition.
+        mesh: the mesh.
+
+    Raises:
+        ValueError: natural faces, or faces that are not normal to a coordinate direction.
+        NotImplementedError: the initial condition has a normal velocity on a wall.
+    """
+
+    has_natural = False
+    has_essential = True
+    measure = None
+    #: (state variable, aux variables) with the condition
+    constrained_names = ('v', ('F_v', 'Q_v'))
+
+    def __init__(self, config, initcond, mesh):
+        """Check the faces and the initial velocity."""
+        natural = [face.name for face in config.natural_faces]
+        if natural:
+            raise ValueError("model.boundary_conditions: advdens-cf-h1 has walls only, so every face must be essential; got natural for "
+                             + str(natural))
+        self.essential_faces = config.essential_faces
+        if any(face.direction not in ('x', 'y') for face in self.essential_faces):
+            raise ValueError("advdens-cf-h1 supports walls on the faces left, right, bottom and top of a box only")
+        self.essential_measure = config.essential_measure()
+        self.mesh = mesh
+        self._check_initial_velocity(initcond)
+
+    def _check_initial_velocity(self, initcond, tolerance=1e-20):
+        """Require v . n = 0 on the walls initially, relative to the squared velocity there (or 1)."""
+        from firedrake import Constant, FacetNormal, assemble, inner
+        velocity = initcond.get_value(self.mesh, Constant(0.0))['v']
+        normal = inner(velocity, FacetNormal(self.mesh))
+        size = assemble(normal ** 2 * self.essential_measure)
+        if size > tolerance * max(1.0, assemble(inner(velocity, velocity) * self.essential_measure)):
+            raise NotImplementedError("essential faces are walls only (v . n = 0); the normal velocity of the initial condition "
+                                      + type(initcond).__name__ + " is not zero on them (integral of its square: " + repr(size) + ")")
+
+    def essential_components(self):
+        """The component each condition of essential_bcs acts on."""
+        return [('x', 'y').index(face.direction) for face in self.essential_faces]
+
+    def essential_bcs(self, space, index):
+        """Homogeneous DirichletBCs on the normal component of block index (a CG vector) of space, one per face."""
+        from firedrake import DirichletBC
+        from ufl import zero
+        block = space.sub(index) if len(space) > 1 else space
+        return [DirichletBC(block.sub(component), zero(), face.dirichlet_subdomain)
+                for component, face in zip(self.essential_components(), self.essential_faces)]
+
+
+def build_h1_walls(parameters, mesh, initcond, variables):
+    """The H1Walls of the H1 model, or None on a mesh without boundary faces."""
+    config = MetriplecticBCConfig.from_parameters(parameters, mesh, variables)
+    if not config.natural_faces and not config.essential_faces:
+        return None
+    return H1Walls(config, initcond, mesh)
 
 
 def build_boundary_data(parameters, mesh, initcond, variables, hamiltonian, complete_values=None):

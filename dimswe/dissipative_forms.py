@@ -15,7 +15,7 @@ rule on the unit interval; ``d`` because a corner point serves ``d`` facets), on
 (dimswe.simplex_rules). Then completing the square at that point bounds the cross terms. No inverse inequality is used, so
 the forces may be ratios and the weights exponentials or networks.
 
-At a wall where a variable is prescribed to be 0 (no slip) the wall takes the place of the other cell, with a jump ``y`` from the
+At a wall where the velocity, or a part of it, is prescribed to be 0 the wall takes the place of the other cell, with a jump ``y`` from the
 cell's value to 0, and the whole share of the cell integral is available for one side:
 
     ∫ −w ( y[F]·Z[G] + Z[F]·y[G] ) ds + C ∫ w/ĥ y[F]·y[G] ds.
@@ -71,11 +71,11 @@ class BracketMeasures:
 
 
 def _wall_measure(faces, rule):
-    """The sum of the facet measures of BoundaryFaces with a quadrature rule (None without faces)."""
+    """The sum of the facet measures of BoundaryFaces with a quadrature rule (None: points), or None without faces."""
     from .boundary_conditions import measure_for
     measure = None
     for face in faces:
-        part = measure_for(face, scheme=rule)
+        part = measure_for(face, degree=0) if rule is None else measure_for(face, scheme=rule)
         measure = part if measure is None else measure + part
     return measure
 
@@ -90,7 +90,7 @@ def bracket_measures(mesh, degree, walls=()):
     Args:
         mesh: a Firedrake mesh of intervals, quadrilaterals or triangles.
         degree: polynomial degree, at least 1.
-        walls: the BoundaryFaces of ``BracketMeasures.walls`` (two-dimensional meshes only).
+        walls: the BoundaryFaces of ``BracketMeasures.walls``.
 
     Raises:
         ValueError: another cell type, or degree < 1.
@@ -114,12 +114,10 @@ def bracket_measures(mesh, degree, walls=()):
         return BracketMeasures(dx(scheme=QuadratureRule(PointSet(rule.points), rule.weights)), dS(scheme=facet_rule),
                                rule.facet_fraction, 2, mesh, _wall_measure(walls, facet_rule))
     dim = dims[cell]
-    if dim == 1 and walls:
-        raise ValueError('walls with a prescribed velocity need a two-dimensional mesh')
     facet_measure = dS(degree=0) if dim == 1 else dS(scheme=gauss_lobatto_legendre_cube_rule(dim - 1, degree))
     return BracketMeasures(dx(scheme=gauss_lobatto_legendre_cube_rule(dim, degree)), facet_measure,
                            1.0 / (degree * (degree + 1) * dim), dim, mesh,
-                           _wall_measure(walls, gauss_lobatto_legendre_cube_rule(1, degree)) if walls else None)
+                           _wall_measure(walls, None if dim == 1 else gauss_lobatto_legendre_cube_rule(1, degree)))
 
 
 # --------------------------------------------------------------------------------- the generic form
@@ -239,8 +237,8 @@ class ThermoviscousForces:
 
     With ``R = F_th/H_th``:
 
-    - strain ``D[F] = sym∇F_M − R sym∇u``;  jump ``sym(([[F_M]] − {R}[[u]]) ⊗ n)``; at a no-slip wall ``sym((F_M − R u)_t ⊗ n)`` with
-      the tangential part;
+    - strain ``D[F] = sym∇F_M − R sym∇u``;  jump ``sym(([[F_M]] − {R}[[u]]) ⊗ n)``; at a wall ``sym((F_M − R u) ⊗ n)`` or a
+      part of it (strain_wall);
     - heat ``X_θ[F] = H_th ∇R``;  jump ``H_th^± [[R]] n``;
     - water ``X_α[F] = ∇F_α − R ∇H_α``;  jump ``([[F_α]] − {R}[[H_α]]) n``;
     - reactions ``N_ρ[F] = Σ_α ν^ρ_α (F_α − R H_α)``;  no jump.
@@ -331,19 +329,27 @@ class ThermoviscousForces:
         normal = self.normal('+')
         return ufl.sym(ufl.outer(jump, normal)) if jump.ufl_shape else jump * normal
 
-    def strain_wall(self, F):
-        """The strain jump to a wall at rest: ``sym((F_M − R u)_t ⊗ n)``.
+    def strain_wall(self, F, part='full'):
+        """The strain jump to a wall at rest: ``sym((F_M − R u) ⊗ n)``, for a part of the velocity.
 
-        Only the tangential part: the normal velocity vanishes at a wall as an essential condition of its space. For the energy
-        it is 0, so the work of the wall's friction becomes heat.
+        For the energy it is 0, so the work of the wall's friction becomes heat.
+
+        Args:
+            F: FunctionalDerivatives.
+            part: ``'full'``; ``'normal'`` (free slip); or ``'tangential'`` (no slip in a space whose members have no normal
+                component at the walls).
         """
         ratio, value = self.ratio(F), F.velocity
         if ratio is not None and self.energy.velocity is not None:
             value = _add(value, -ratio * self.energy.velocity)
         if value is None:
             return None
-        tangential = value - ufl.dot(value, self.normal) * self.normal
-        return ufl.sym(ufl.outer(tangential, self.normal))
+        if not value.ufl_shape:  # one dimension: the velocity is a number, and normal to the wall
+            return value * self.normal
+        if part != 'full':
+            normal = ufl.dot(value, self.normal) * self.normal
+            value = normal if part == 'normal' else value - normal
+        return ufl.sym(ufl.outer(value, self.normal))
 
     def transport_jumps(self, F, side):
         """``{channel: y_a^±[F]}`` for heat and the species."""
@@ -361,19 +367,20 @@ class ThermoviscousForces:
         return self._to_buoyancy_form(jumps, side)
 
     # --- channels
-    def viscous_channels(self, shear=None, bulk=None, coupling=None, no_slip=False):
+    def viscous_channels(self, shear=None, bulk=None, coupling=None, walls=None):
         """The shear channel ``|D|²`` and the bulk channel ``(tr D + Σ_ρ a_ρ N_ρ)²``.
 
         Args:
             shear: weight ``2 ν h T`` (None: no shear viscosity).
             bulk: weight ``λ h T`` (None: no bulk channel).
             coupling: ``{reaction: a_ρ}`` (the limited couplings of dimswe.onsager; missing: 0).
-            no_slip: the velocity is 0 at the walls (BracketMeasures.walls). The bulk channel has no wall term, because
-                the trace of the tangential jump is 0.
+            walls: the part of the velocity that is set to 0 at the walls (BracketMeasures.walls), see strain_wall; None: no term. The
+                bulk channel has none for ``'tangential'``, because the trace of that jump is 0.
         """
+        wall = None if walls is None else (lambda F: self.strain_wall(F, walls))
         channels = []
         if shear is not None:
-            channels.append(Channel('shear', shear, self.strain, lambda F, side: self.strain_jump(F), self.strain_wall if no_slip else None))
+            channels.append(Channel('shear', shear, self.strain, lambda F, side: self.strain_jump(F), wall))
         if bulk is not None:
             coupling = dict(coupling or {})
 
@@ -391,7 +398,12 @@ class ThermoviscousForces:
                 strain = self.strain_jump(F)
                 return None if strain is None else trace(strain)
 
-            channels.append(Channel('bulk', bulk, force, jump))
+            def wall_jump(F):
+                """The trace of the strain jump to a wall."""
+                strain = self.strain_wall(F, walls)
+                return None if strain is None else trace(strain)
+
+            channels.append(Channel('bulk', bulk, force, jump, wall_jump if walls in ('full', 'normal') else None))
         return channels
 
     def transport_channels(self, diagonal, slopes=None, odd_slopes=None):

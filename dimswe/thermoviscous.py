@@ -63,7 +63,7 @@ _CARRIER = {**{'s_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in S
             **{name: 'lam' for name in BULK_COEFFS}}
 _BLOCK_KEYS = (DIAGONAL_COEFFS + tuple(TRANSPORT_NUMBERS)
                + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS + ('walls', 'coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
-#: values of ``walls``: what the viscous stress does at the walls (essential faces of the CF model)
+#: values of ``walls``: what the viscous stress does at the walls (essential faces)
 WALLS = ('free-slip', 'no-slip')
 #: slopes the closure has but no entropy of DIMSWE acts through
 _INERT_COEFFS = tuple(prefix + name for prefix in ('s_', 'o_') for name, _, _ in SLOPES if name not in ACTIVE_SLOPES)
@@ -392,8 +392,8 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
         raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(odd) + ' need rotation (finite Bu): odd transport is proportional to the '
                          'Coriolis parameter')
     if config.no_slip and not (walls and dim == 2):
-        raise ValueError(THERMOVISCOUSMETRIC + '.walls: no-slip needs walls: the CF model on a two-dimensional mesh with essential faces '
-                         '(model.boundary_conditions). LP and H1 have no walls')
+        raise ValueError(THERMOVISCOUSMETRIC + '.walls: no-slip needs walls: a two-dimensional mesh with essential faces '
+                         '(model.boundary_conditions)')
     if family not in ('Q', 'P-', 'P+'):
         raise ValueError(THERMOVISCOUSMETRIC + ' supports the families Q, P- and P+, not ' + str(family))
     if formulation in ('cf', 'lp') and rule_degree(formulation, order, family) < 2:

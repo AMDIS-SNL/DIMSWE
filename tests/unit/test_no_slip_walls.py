@@ -19,7 +19,7 @@ from dimswe.metric_brackets import smallest_cell_size  # noqa: E402
 from dimswe.models import get_model  # noqa: E402
 from dimswe.parameters import get_parameters  # noqa: E402
 from dimswe.thermoviscous import STIFFNESS_CONSTANTS, THERMOVISCOUSMETRIC  # noqa: E402
-from tests.dissipative_helpers import wall_shear_constant  # noqa: E402
+from tests.dissipative_helpers import wall_constants  # noqa: E402
 from tests.gradient_helpers import assert_taylor_convergence, build_model, flat, reduced_taylor_test, setup_problem  # noqa: E402
 from tests.unit.test_thermoviscous_metric import (TERMS, assert_annihilated, assembled, fill_rough, functional_derivatives,  # noqa: E402
                                                   metric_term, parameters_for)
@@ -42,7 +42,7 @@ def free_rows(model):
     ones, _, _ = model.get_x_var('ones')
     for part in ones.subfunctions:
         part.dat.data[...] = 1.0
-    for bc in model._essential_bcs:
+    for bc in model.get_essential_bcs():
         bc.zero(ones)
     return flat(ones)
 
@@ -156,7 +156,7 @@ def test_time_step_constants_at_walls(kind, key, order):
     """No-slip walls do not raise the largest eigenvalue of shear: the constant of the periodic meshes bounds it."""
     for diagonal in ('left', 'crossed') if key != 'cf' else (None,):
         mesh = UnitSquareMesh(4, 4, quadrilateral=True) if diagonal is None else UnitSquareMesh(4, 4, diagonal=diagonal)
-        largest, bound = wall_shear_constant(kind, order, mesh, smallest_cell_size(mesh)), STIFFNESS_CONSTANTS[key, order][0]
+        largest, bound = wall_constants(kind, order, mesh, smallest_cell_size(mesh), 'tangential')[0], STIFFNESS_CONSTANTS[key, order][0]
         assert bound / 1.45 < largest <= bound, (diagonal, largest)
 
 
@@ -182,6 +182,6 @@ def test_gradient_with_walls():
 
 @pytest.mark.parametrize('bracket', ['cf', 'lp', 'h1'])
 def test_models_without_walls_reject_no_slip(bracket):
-    """Periodic CF, LP and H1 have no walls."""
+    """Periodic meshes have no walls."""
     with pytest.raises(ValueError, match='needs walls'):
         get_model(parameters_for(bracket, nu=NU, walls='no-slip'), EmptyLogger(), has_dynamics_statistics=False)

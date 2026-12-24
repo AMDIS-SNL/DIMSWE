@@ -83,11 +83,11 @@ class BracketSetup:
         pointwise_velocity: (control, H1) use a smooth velocity v, and F = the interpolant of h v, so F/h is not v.
         size: size of the slopes.
         mesh: use this mesh instead of a distorted n × n one.
-        no_slip: the velocity vanishes on the boundary of the mesh (walled_mesh).
+        walls: the part of the velocity set to 0 on the boundary of the mesh (walled_mesh; ThermoviscousForces.strain_wall), or None.
     """
 
     def __init__(self, kind, order, n=3, entropy_form=False, seed=0, couplings=True, pointwise_velocity=False, size=2.0,
-                 mesh=None, no_slip=False):
+                 mesh=None, walls=None):
         """Build the mesh, the fields and the channels."""
         rng = np.random.default_rng(seed)
         self.kind, self.mesh = kind, mesh or distorted_mesh(n)
@@ -102,8 +102,8 @@ class BracketSetup:
             randomize(parts[2], rng)
         else:
             parts[2].assign(-LATENT)
-        self.no_slip = no_slip
-        self.measures = bracket_measures(self.mesh, order, all_faces() if no_slip else ())
+        self.walls = walls
+        self.measures = bracket_measures(self.mesh, order, all_faces() if walls else ())
         self.normal = FacetNormal(self.mesh)
         self.continuous = frozenset(('velocity', 'thermal')) if kind == 'h1' else frozenset()
         energy = self.derivatives(self.energy_function)
@@ -138,7 +138,7 @@ class BracketSetup:
             slopes = {name: size * self.wave(rng) for name in SLOPE_NAMES}
             odd_slopes = {name: size * self.wave(rng) for name in SLOPE_NAMES}
             bulk = {name: size * self.wave(rng) for name in BULK_REACTIONS}
-        return (self.forces.viscous_channels(2 * positive(), positive(), bulk, self.no_slip)
+        return (self.forces.viscous_channels(2 * positive(), positive(), bulk, self.walls)
                 + self.forces.transport_channels({channel: positive() for channel in CHANNELS}, slopes, odd_slopes))
 
     def indicator(self, *names, component=None):
@@ -191,30 +191,42 @@ def stiffness_constants(kind, order, mesh, cell_size, lumped=False):
     return [float(eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] * cell_size ** 2) for operator in operators]
 
 
-def wall_shear_constant(kind, order, mesh, cell_size):
-    """The largest eigenvalue, times ``cell_size²``, of the shear channel with unit viscosity between no-slip walls (CF).
+def wall_constants(kind, order, mesh, cell_size, part, lumped=False):
+    """The largest eigenvalues, times ``cell_size²``, of the shear and bulk channels with unit viscosities between walls.
 
-    The normal velocity is 0 on the boundary, as in the model.
+    The normal velocity is 0 on the boundary where the space can hold it (CF, H1), as in the models.
 
     Args:
-        kind, order: 'cf' or 'cf-bdm', and the order as for BracketSetup.
+        kind, order: as for BracketSetup.
         mesh: a small mesh with a boundary on every side.
         cell_size: the spacing that goes with it.
+        part: the part of the velocity set to 0 weakly (ThermoviscousForces.strain_wall; None: no wall term).
+        lumped: use the bracket's own rule for the mass matrix (``lump_mass`` on H1).
     """
     from firedrake import DirichletBC
     from scipy.linalg import eigh
     from ufl import zero
     space = model_spaces(mesh, kind, order)[0].sub(0).collapse()
     one = 1.0 + 0.0 * SpatialCoordinate(mesh)[0]
-    forces, measures = ThermoviscousForces(FunctionalDerivatives(thermal=one), FacetNormal(mesh)), bracket_measures(mesh, order, all_faces())
+    forces = ThermoviscousForces(FunctionalDerivatives(thermal=one), FacetNormal(mesh))
+    measures = bracket_measures(mesh, order, () if part is None else all_faces())
     test, trial = TestFunction(space), TrialFunction(space)
     free = Function(space)
     free.dat.data[...] = 1.0
-    DirichletBC(space, zero(), 'on_boundary').zero(free)
-    free = np.flatnonzero(free.dat.data_ro)
-    operator = matrix(dissipative_form(forces.viscous_channels(shear=2.0 * one, no_slip=True), FunctionalDerivatives(test),
-                                       FunctionalDerivatives(trial), measures))[np.ix_(free, free)]
-    return float(eigh((operator + operator.T) / 2, matrix(inner(test, trial) * dx)[np.ix_(free, free)], eigvals_only=True)[-1] * cell_size ** 2)
+    if kind.startswith('cf'):
+        DirichletBC(space, zero(), 'on_boundary').zero(free)
+    elif kind == 'h1':
+        for face in all_faces():
+            DirichletBC(space.sub('xy'.index(face.direction)), zero(), face.dirichlet_subdomain).zero(free)
+    free = np.flatnonzero(free.dat.data_ro.reshape(-1))
+    continuous = frozenset(('velocity',)) if kind == 'h1' else frozenset()
+    mass = matrix(inner(test, trial) * (measures.dx if lumped else dx))[np.ix_(free, free)]
+    constants = []
+    for channels in (forces.viscous_channels(shear=2.0 * one, walls=part), forces.viscous_channels(bulk=one, walls=part)):
+        operator = matrix(dissipative_form(channels, FunctionalDerivatives(test, continuous=continuous), FunctionalDerivatives(trial, continuous=continuous),
+                                           measures))[np.ix_(free, free)]
+        constants.append(float(eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] * cell_size ** 2))
+    return constants
 
 
 def flat(function):

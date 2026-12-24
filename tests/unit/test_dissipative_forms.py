@@ -44,26 +44,27 @@ def test_bracket_structure_on_triangles(kind, order, entropy_form):
     check_structure(kind, order, entropy_form, distorted_mesh(3, triangles=True))
 
 
-@pytest.mark.parametrize('kind, order, entropy_form, triangles', [('cf', 2, False, False), ('cf-bdm', 2, True, True),
-                                                                   pytest.param('cf', 3, True, False, marks=pytest.mark.slow)])
-def test_bracket_structure_with_no_slip_walls(kind, order, entropy_form, triangles):
+@pytest.mark.parametrize('kind, order, entropy_form, triangles, walls', [
+    ('cf', 2, False, False, 'tangential'), ('cf-bdm', 2, True, True, 'tangential'), ('lp', 2, False, False, 'full'), ('lp', 2, True, True, 'normal'),
+    ('h1', 2, False, False, 'tangential'), pytest.param('cf', 3, True, False, 'tangential', marks=pytest.mark.slow)])
+def test_bracket_structure_with_walls(kind, order, entropy_form, triangles, walls):
     """The wall terms keep symmetry, energy, water and the sign; they are there, and a small penalty breaks the sign."""
     mesh = walled_mesh(3, triangles=triangles)
-    check_structure(kind, order, entropy_form, mesh, no_slip=True)
+    check_structure(kind, order, entropy_form, mesh, walls)
     if order > 2:
         return
-    walls, free = (dense(BracketSetup(kind, order, entropy_form=entropy_form, seed=order, mesh=mesh, no_slip=no_slip)) for no_slip in (True, False))
-    assert np.abs(walls - free).max() > 1e-3 * np.abs(free).max()
+    closed, free = (dense(BracketSetup(kind, order, entropy_form=entropy_form, seed=order, mesh=mesh, walls=part)) for part in (walls, None))
+    assert np.abs(closed - free).max() > 1e-3 * np.abs(free).max()
 
 
-def check_structure(kind, order, entropy_form, mesh, no_slip=False):
+def check_structure(kind, order, entropy_form, mesh, walls=None):
     """Symmetry, invariants and the sign of a random bracket on a mesh."""
-    setup = BracketSetup(kind, order, entropy_form=entropy_form, seed=order, mesh=mesh, no_slip=no_slip)
+    setup = BracketSetup(kind, order, entropy_form=entropy_form, seed=order, mesh=mesh, walls=walls)
     matrix = dense(setup)
     scale = np.abs(matrix).max()
     np.testing.assert_allclose(matrix, matrix.T, rtol=0, atol=1e-13 * scale)
     invariants = {'energy': setup.energy_function, 'water': setup.indicator('v', 'c', 'r')}
-    if kind == 'lp':
+    if kind == 'lp' and walls is None:
         invariants['momentum'] = setup.indicator('velocity', component=0)
     for name, function in invariants.items():
         residual = np.abs(matrix @ flat(function)).max() / scale
@@ -82,7 +83,7 @@ def test_too_small_a_penalty_breaks_the_second_law(kind, triangles):
 
 def test_too_small_a_penalty_at_the_walls_breaks_the_second_law():
     """The control at walls, with the interior facets at the full penalty."""
-    setup = BracketSetup('cf', 2, seed=1, couplings=False, mesh=walled_mesh(3), no_slip=True)
+    setup = BracketSetup('cf', 2, seed=1, couplings=False, mesh=walled_mesh(3), walls='tangential')
     slots = [setup.derivatives(function(setup.space)) for function in (TestFunction, TrialFunction)]
     without = dataclasses.replace(setup.measures, walls=None)
     for penalty, fine in ((1.0, True), (0.05, False)):

@@ -576,9 +576,9 @@ class ThermoViscousMetricBracket(BracketBase):
     entropy form (the same operator in two sets of variables) and with a learned Hamiltonian, whose discrete derivatives it reads. Like every division by
     a discrete energy derivative, it needs ``B_S > 0`` (``B_Eta > 0``), so ``h > 0``.
 
-    Walls (CF) are closed to heat and water. The velocity slips freely along them, or with ``walls: no-slip`` it vanishes: the
-    condition on its tangential part is imposed weakly by the boundary terms of dissipative_forms, and the work of the friction becomes
-    heat. There is no viscous or diffusive flux through natural faces.
+    Walls are closed to heat and water. The velocity slips freely along them, or with ``walls: no-slip`` it vanishes. The conditions that
+    the space of the velocity does not contain, the tangential one and on LP the normal one, are imposed weakly by the boundary terms of
+    dissipative_forms (``wall_part``), and the work of the friction becomes heat. There is no viscous or diffusive flux through natural faces.
 
     Args:
         parameters: the configuration (``thermoviscousmetric`` block, ``spatial-discretization``, ``timestepping``).
@@ -588,7 +588,7 @@ class ThermoViscousMetricBracket(BracketBase):
         thermodynamics: the model's ModelThermodynamics (dry or moist).
         entropy_functional: the model's MoistEntropy (its aux are read in buoyancy form).
         initcond: the initial condition (its flow numbers, for ``Re``).
-        boundary: the model's BoundaryData (None: a periodic mesh).
+        boundary: the model's BoundaryData or H1Walls (None: a periodic mesh).
 
     Raises:
         ValueError: an invalid block or a model it does not support (dimswe.thermoviscous), a surface mesh, or a
@@ -620,6 +620,10 @@ class ThermoViscousMetricBracket(BracketBase):
                                   walls=boundary is not None and boundary.has_essential)
         if parameters['timestepping']['method'] == 'LieSplit' and lie_split_stage(parameters, self.name) is None:
             raise ValueError('model.metric_bracket lists ' + self.name + ', but no entry of timestepping.termlist advances it')
+        # the part of the velocity that the bracket sets to 0 at the walls: what its space does not
+        walls = boundary is not None and boundary.has_essential
+        weak = walls and boundary.constrained_names[0] is None
+        self.wall_part = None if not walls else 'full' if weak and config.no_slip else 'normal' if weak else 'tangential' if config.no_slip else None
         self.coeff_names = config.coeffs
         self.viscous = config.active('nu') or config.active('lam')
         # the water densities whose functional derivatives enter: the vapour channel, slopes and coupled reactions
@@ -634,7 +638,7 @@ class ThermoViscousMetricBracket(BracketBase):
             mesh = spaces.mesh
             if ufl_attribute(mesh, 'geometric_dimension') != ufl_attribute(mesh, 'topological_dimension'):
                 raise ValueError(THERMOVISCOUSMETRIC + ' does not support surface meshes: the strain needs a tangential projection')
-            self.measures = bracket_measures(mesh, self.degree, boundary.essential_faces if config.no_slip else ())
+            self.measures = bracket_measures(mesh, self.degree, () if self.wall_part is None else boundary.essential_faces)
             self.normal = FacetNormal(mesh)
             self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
             self.cell_size = smallest_cell_size(mesh)
@@ -941,7 +945,7 @@ class ThermoViscousMetricBracket(BracketBase):
             factors = species_factors({a: xvars['Q' + a] / h for a in ('v', 'c', 'r')}, self.config.coupling_scale)
         bulk = limited_bulk_coupling({name: values['a_' + name] for name in couplings('a_')}, factors)
         channels = forces.viscous_channels(2.0 * values['nu'] * h * temperature if on('nu') else None,
-                                           values['lam'] * h * temperature if on('lam') else None, bulk, self.config.no_slip)
+                                           values['lam'] * h * temperature if on('lam') else None, bulk, self.wall_part)
         diagonal = {}
         if on('kappa'):
             diagonal['theta'] = heat_mobility(entropy, h, theta, values['kappa'])
@@ -1061,11 +1065,11 @@ class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
 
     continuous = frozenset(('velocity', 'thermal'))
 
-    def __init__(self, parameters, spaces, vars, hamiltonian, thermodynamics, entropy_functional, initcond):
+    def __init__(self, parameters, spaces, vars, hamiltonian, thermodynamics, entropy_functional, initcond, boundary=None):
         """As ThermoViscousMetricBracket, with the projection of ``h v``."""
         self.lumped = bool(parameters['spatial-discretization'].get('lump_mass', False))
         self.mass_flux = MassFluxProjection(spaces)
-        super().__init__(parameters, spaces, vars, hamiltonian, thermodynamics, entropy_functional, initcond)
+        super().__init__(parameters, spaces, vars, hamiltonian, thermodynamics, entropy_functional, initcond, boundary)
 
     @staticmethod
     def _layout(vars):

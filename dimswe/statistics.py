@@ -204,7 +204,7 @@ class AdvDensStatistics():
         (``production_processes``), gives the form of each one's part of ``(S, S)`` (``entropy_production_forms``) and
         the projected derivatives it reads (``derivative_sources``). The statistic projects those derivatives from the
         state at every statistics step, as the dynamics does, so it is the semi-discrete rate ``dS/dt`` of the brackets
-        (≥ 0), with its wall condition on ``F`` (CF).
+        (≥ 0), with their conditions at walls (``F`` on CF, ``F_v`` on H1).
         With more than one process, each is recorded too, as ``entropy_production_<process>``. A term can also name
         derivatives whose smallest value over the domain is recorded, as ``<name>_min`` (``monitored_derivatives``), and
         expressions whose largest nodal value is, as ``<name>_max`` (``monitored_maxima``).
@@ -332,8 +332,8 @@ class AdvDensStatistics():
         self.positivity.create(xn)
 
     def _wall_conditions(self, name, space):
-        """The essential conditions of a projected derivative: ``F . n = 0`` on the walls of CF, as in the dynamics; none for others."""
-        if self.boundary is None or not self.boundary.has_essential or name != self.vars.momentum.dfdx_name:
+        """The essential conditions of a projected derivative on the walls, as in the dynamics (``F`` on CF, ``F_v`` on H1)."""
+        if self.boundary is None or name not in self.boundary.constrained_names[1]:
             return []
         return self.boundary.essential_bcs(space, 0)
 

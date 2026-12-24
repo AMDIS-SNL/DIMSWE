@@ -2,9 +2,9 @@
 name: Walls (temporary)
 on:
   push:
-    branches: [ no-slip-walls ]
+    branches: [ walls-lp-h1 ]
 concurrency:
-  group: walls
+  group: walls-lp-h1
   cancel-in-progress: true
 env:
   OMP_NUM_THREADS: "1"
@@ -21,11 +21,11 @@ jobs:
       matrix:
         include:
         - { name: constants, command: "python3 spikes/thermoviscous_metric/stiffness.py --walls" }
-        - { name: tests, command: "pytest -n 4 -q -rs tests/unit/test_no_slip_walls.py tests/unit/test_dissipative_forms.py tests/unit/test_eddy_viscosity.py" }
+        - { name: tests, command: "pytest -n 4 -q -rs tests/unit/test_no_slip_walls.py tests/unit/test_dissipative_forms.py tests/unit/test_eddy_viscosity.py tests/unit/test_walls_lp_h1.py" }
     container: { image: "firedrakeproject/firedrake:latest", options: --user root }
     steps:
     - uses: actions/checkout@v5
     - run: |
         pip install pytest pytest-xdist pyyaml scipy jax
         ${{ matrix.command }} > /tmp/out.log 2>&1 || { tail -c 25000 /tmp/out.log; exit 1; }
-        tail -60 /tmp/out.log
+        tail -110 /tmp/out.log
