@@ -51,10 +51,10 @@ jobs:
     # Every group runs against the Firedrake release and against Firedrake main.
     name: ${{ matrix.firedrake == 'main' && format('tests main ({0})', matrix.group) || format('tests ({0})', matrix.group) }}
     runs-on: ubuntu-latest
-    # A job takes up to about 20 minutes without a kernel cache. Without a limit, a pytest
-    # worker that dies (a signal-killed Firedrake process) can leave pytest-xdist waiting until
-    # GitHub's 6-hour default.
-    timeout-minutes: 120
+    # A job takes up to about 20 minutes without a kernel cache, the slow group on the release much
+    # longer. Without a limit, a pytest worker that dies (a signal-killed Firedrake process) can leave
+    # pytest-xdist waiting until GitHub's 6-hour default.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -176,8 +176,12 @@ jobs:
         # the end, and --durations=20 lists the slowest tests, so a test that gets expensive shows
         # in the log. --file-durations lists the time per test file at the end and writes it for
         # the artifact below (the input for refreshing tests/test_durations.json).
+        # The slow group on the release runs with two workers: its largest kernels (the positivity limiter's)
+        # take so much memory to compile that four at once get the runner killed (exit code 137). A killed
+        # job saves no kernel cache, so it would fail again every time.
+        WORKERS=${{ matrix.group == 'slow' && matrix.firedrake == 'release' && '2' || 'logical' }}
         pytest ${{ matrix.paths }} -m "${{ matrix.markers }}" ${{ matrix.file_group && format('--file-group={0}', matrix.file_group) || '' }} \
-          -n logical --dist loadgroup --spread-files-over=450 -rfEs --durations=20 \
+          -n $WORKERS --dist loadgroup --spread-files-over=450 -rfEs --durations=20 \
           --file-durations=file-durations-${{ matrix.firedrake }}-${{ matrix.group }}.json
 
     - name: Run the backend's MPI tests (pyrol, optax)
