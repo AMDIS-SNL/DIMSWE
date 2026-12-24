@@ -45,16 +45,17 @@ def randomize(metric, seed=5, scale=0.4):
     return values
 
 
-def test_networks_have_exact_values_on_cells_and_facets():
+@pytest.mark.parametrize('bracket, family', [('lp', 'Q'), ('lp', 'P-'), ('cf', 'P+')])
+def test_networks_have_exact_values_on_cells_and_facets(bracket, family):
     """An operator on the nodal point space against the UFL expression of the same function, on both rules of the bracket."""
     from dimswe.assembly import PersistentAssembler
     from dimswe.ml.point_spaces import nodal_point_space
     from dimswe.ml.pointwise_operator import pointwise_operator
     import jax.numpy as jnp
-    setup = build_model(parameters=parameters_for('lp'))
+    setup = build_model(parameters=parameters_for(bracket, family=family))
     _, _, _, split_ = assembled(setup)
     measures, h, qv = metric_term(setup.model).measures, split_['h'], split_['Qv'] / split_['h']
-    operator = pointwise_operator(lambda z: jnp.exp(z[0] * z[1]), nodal_point_space(setup.model.mesh, 2), 2)(h, qv)
+    operator = pointwise_operator(lambda z: jnp.exp(z[0] * z[1]), nodal_point_space(setup.model.mesh, metric_term(setup.model).degree), 2)(h, qv)
     test = TestFunction(FunctionSpace(setup.model.mesh, 'DG', 0))
     expected = exp(h * qv)
     pairs = [(operator * test * measures.dx, expected * test * measures.dx)]
@@ -76,11 +77,12 @@ def test_residual_mode_starts_at_the_scalar_coefficients(bracket, form, moist):
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-11 * np.abs(expected).max())
 
 
-@pytest.mark.parametrize('bracket, form, network', [('lp', 'S', {'strain_features': True}), ('cf', 'Eta', {'mode': 'rates'}),
-                                                    ('h1', 'S', {'strain_features': True})])
-def test_random_weights_keep_the_structure(bracket, form, network):
+@pytest.mark.parametrize('bracket, form, family, network', [
+    ('lp', 'S', 'Q', {'strain_features': True}), ('cf', 'Eta', 'Q', {'mode': 'rates'}), ('h1', 'S', 'Q', {'strain_features': True}),
+    ('lp', 'Eta', 'P-', {'strain_features': True}), ('cf', 'S', 'P+', {}), ('h1', 'S', 'P-', {})])
+def test_random_weights_keep_the_structure(bracket, form, family, network):
     """Any weights: energy, water and momentum to round-off, and every process produces entropy."""
-    setup = build_model(parameters=parameters_for(bracket, form, networks=transport(**network), **EVERYTHING))
+    setup = build_model(parameters=parameters_for(bracket, form, family=family, networks=transport(**network), **EVERYTHING))
     model, metric = setup.model, metric_term(setup.model)
     before = assembled(setup, form)[0]
     randomize(metric)
@@ -136,10 +138,11 @@ def test_the_factor_is_bounded():
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize('bracket, network', [('h1', {'strain_features': True}), ('lp', {'mode': 'rates'})])
-def test_gradient_in_coefficients_and_weights(bracket, network):
+@pytest.mark.parametrize('bracket, family, network', [('h1', 'Q', {'strain_features': True}), ('lp', 'Q', {'mode': 'rates'}),
+                                                      ('lp', 'P-', {'strain_features': True})])
+def test_gradient_in_coefficients_and_weights(bracket, family, network):
     """Taylor test through three steps of the bracket's stage, with a learned factor and a learned slope."""
-    parameters = parameters_for(bracket, nu=2e-3, kappa=1.5e-3, s_v_theta=2.0, treat_as_coeffs=True,
+    parameters = parameters_for(bracket, family=family, nu=2e-3, kappa=1.5e-3, s_v_theta=2.0, treat_as_coeffs=True,
                                 networks=transport(outputs=['nu', 's_v_theta'], **network))
     parameters['timestepping'].update(termlist=[TERMS], timestepper_list=['SSPRK33'], subcycle_list=[1])
     setup = setup_problem(3, obs_steps=[1, 3], parameters=parameters, prepare=lambda setup: fill_smooth(setup.model, setup.x0_sub, 'S'))

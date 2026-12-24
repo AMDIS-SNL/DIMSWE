@@ -638,11 +638,10 @@ means 1.3 % (14 % and 2.7 % on H1 at order 3). `positivitylimiter` after the sta
 smaller steps. In entropy form $Q_v$
 is an active density, which that term does not limit.
 
-**Triangles.** The argument needs a cell rule with positive weights that contains the points of the facet rule. On triangles
-{py:mod}`~dimswe.simplex_rules` constructs one with the same exactness (degree $2\,$`order`$\,- 1$; 12 points at order 2) by a linear
-program that maximizes the smallest ratio $t$ of cell to facet weight, and $\hat h_\pm = t\,|\det J|/|\det J_F|$. At order 2 it is
-$t = 1/(6\sqrt5) \approx 0.075$, close to $1/12$ on quadrilaterals. The construction is that of the point sets of the positivity limiter.
-Networks are not available on triangles, because the nodal space they need exists on quadrilaterals only.
+**Triangles.** The argument needs a cell rule with positive weights that contains the points of the facet rule. The rules of the
+mass-lumping elements KMV have this property, with the exactness of the Gauss–Lobatto rules (degree $2\,$`order`$\,- 1$; 7 points at
+order 2: vertices, midpoints and centroid). {py:mod}`~dimswe.simplex_rules` adds the weights on the edges and the smallest ratio $t$ of cell
+to facet weight, and $\hat h_\pm = t\,|\det J|/|\det J_F|$. At order 2 it is $t = 3/40$, close to $1/12$ on quadrilaterals.
 
 **H1** ({py:class}`~dimswe.metric_brackets.ThermoViscousMetricPhysics`, a forcing term). The same form is used with
 $\mathcal F_M = \hat v/h$. The variables $v$, $h$ and $S$ are continuous, so viscosity and conduction have no facet terms;
@@ -689,8 +688,8 @@ Since any diagonal coefficients $\ge 0$ and any slopes and couplings are admissi
 the state, without a constraint to enforce. `networks.transport` ({ref}`cfg-thermoviscousmetric`) takes them from a network of the pointwise
 state $(h, \theta, q_v, q_c, q_r, q_\mathrm{sat}, b)$ and, optionally, of the invariants of the strain rate: $\nu \to \nu\,e^{N_\nu}$ (limited to
 a range, for the explicit time step) for the viscosities and diffusivities, $s \to s + s_0 N_s$ for the slopes and couplings. The form needs the coefficients on facets, and positivity needs
-their values there to be those in the cells. So the network is evaluated at the nodes of the discontinuous Gauss–Lobatto space of degree
-`order`, which are the quadrature points of both integrals ({py:class}`~dimswe.ml.point_spaces.NodalPointSpace`). Features that change
+their values there to be those in the cells. So the network is evaluated at the nodes of a discontinuous space, Gauss–Lobatto on quadrilaterals
+and KMV on triangles, which are the quadrature points of both integrals ({py:class}`~dimswe.ml.point_spaces.NodalPointSpace`). Features that change
 sign under a reflection, such as the vorticity, are left out: the coefficients must not.
 
 (metri-forcing)=

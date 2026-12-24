@@ -309,9 +309,6 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
         raise ValueError(THERMOVISCOUSMETRIC + ' needs order >= ' + ('3' if family == 'P+' else '2') + ' on CF and LP with family ' + family
                          + ': below that the densities are constant in each cell, so their gradients vanish and the diffusivity '
                          'would be set by the penalty')
-    if config.network is not None and family != 'Q' and dim > 1:
-        raise ValueError(THERMOVISCOUSMETRIC + '.networks needs family Q: the network is evaluated at the nodes of a space that '
-                         'exists on quadrilaterals only')
 
 
 def rule_degree(formulation, order, family):
@@ -335,10 +332,10 @@ STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0, 120.0), ('lp', 3): (655.0
                        ('cf', 2): (274.0, 120.0, 120.0, 120.0), ('cf', 3): (875.0, 341.0, 437.0, 437.0),
                        ('h1-lumped', 2): (72.0, 26.1, 48.0, 120.0), ('h1-lumped', 3): (223.0, 90.0, 149.0, 264.0),
                        ('h1', 2): (450.0, 150.0, 300.0, 120.0), ('h1', 3): (1186.0, 397.0, 791.0, 264.0),
-                       ('lp-triangle', 2): (367.0, 174.0, 203.0, 203.0), ('lp-triangle', 3): (1139.0, 589.0, 651.0, 651.0),
-                       ('cf-triangle', 2): (332.0, 129.0, 203.0, 203.0), ('cf-triangle', 3): (795.0, 338.0, 651.0, 651.0),
-                       ('cf-bdm', 2): (344.0, 169.0, 203.0, 203.0), ('cf-bdm', 3): (811.0, 423.0, 651.0, 651.0),
-                       ('h1-triangle', 2): (242.0, 120.0, 158.0, 203.0), ('h1-triangle', 3): (681.0, 341.0, 401.0, 385.0)}
+                       ('lp-triangle', 2): (365.0, 173.0, 202.0, 202.0), ('lp-triangle', 3): (1309.0, 655.0, 755.0, 755.0),
+                       ('cf-triangle', 2): (539.0, 129.0, 202.0, 202.0), ('cf-triangle', 3): (1507.0, 338.0, 755.0, 755.0),
+                       ('cf-bdm', 2): (540.0, 169.0, 202.0, 202.0), ('cf-bdm', 3): (1508.0, 423.0, 755.0, 755.0),
+                       ('h1-triangle', 2): (242.0, 120.0, 158.0, 202.0), ('h1-triangle', 3): (681.0, 341.0, 401.0, 415.0)}
 
 
 def lie_split_stage(parameters, name):

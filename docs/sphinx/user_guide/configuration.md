@@ -559,10 +559,10 @@ $\lambda_\max = \max(c_\nu \nu + c_\lambda \lambda,\; c_\kappa \kappa,\; c_D \ma
 | CF | 2 / 3 | 274 / 875 | 120 / 341 | 120 / 437 | 120 / 437 |
 | H1, `lump_mass: true` | 2 / 3 | 72 / 223 | 26.1 / 90 | 48 / 149 | 120 / 264 |
 | H1, `lump_mass: false` | 2 / 3 | 450 / 1186 | 150 / 397 | 300 / 791 | 120 / 264 |
-| LP, `P-` (`P+`: order 3 / 4) | 2 / 3 | 367 / 1139 | 174 / 589 | 203 / 651 | 203 / 651 |
-| CF, `P-` | 2 / 3 | 332 / 795 | 129 / 338 | 203 / 651 | 203 / 651 |
-| CF, `P+` | 3 / 4 | 344 / 811 | 169 / 423 | 203 / 651 | 203 / 651 |
-| H1, `P-` and `P+` | 2 / 3 | 242 / 681 | 120 / 341 | 158 / 401 | 203 / 385 |
+| LP, `P-` (`P+`: order 3 / 4) | 2 / 3 | 365 / 1309 | 173 / 655 | 202 / 755 | 202 / 755 |
+| CF, `P-` | 2 / 3 | 539 / 1507 | 129 / 338 | 202 / 755 | 202 / 755 |
+| CF, `P+` | 3 / 4 | 540 / 1508 | 169 / 423 | 202 / 755 | 202 / 755 |
+| H1, `P-` and `P+` | 2 / 3 | 242 / 681 | 120 / 341 | 158 / 401 | 202 / 415 |
 
 On triangles $\Delta x$ is the leg of a right isosceles triangle of the area of the smallest cell, which is the spacing of a square mesh cut
 along one diagonal.
@@ -606,7 +606,7 @@ gives a warning, and an error when the coupling is optimized.
 **Learned coefficients.** `networks.transport` makes coefficients functions of the state, from one network with an output per coefficient
 (see {ref}`metri-learned-transport`). It multiplies viscosities and diffusivities by a positive factor and adds to slopes and couplings,
 so energy, water and the second law hold for any weights. The weights are trained with the coefficients ({doc}`workflows`: the
-learned block is `thermoviscousmetric`). Needs family `Q`.  Needs Firedrake main with JAX
+learned block is `thermoviscousmetric`). It works with the families `Q`, `P-` and `P+`. Needs Firedrake main with JAX
 ({doc}`../install_firedrake_main`).
 
 | `networks.transport` key | Type | Default | Description |
