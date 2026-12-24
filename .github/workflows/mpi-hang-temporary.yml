@@ -1,0 +1,46 @@
+# TEMPORARY: native stacks of the intermittent hang of the MPI tests
+name: MPI hang (temporary)
+on:
+  push:
+    branches: [ fix-mpi-hang ]
+concurrency:
+  group: mpi-hang
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  PYTHONPATH: ${{ github.workspace }}
+  PYOP2_CFLAGS: "-march=x86-64-v3"
+jobs:
+  hang:
+    name: copy ${{ matrix.copy }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6]
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root --cap-add SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+    - uses: actions/checkout@v5
+    - run: |
+        pip install pytest pyyaml jax py-spy
+        (apt-get update && apt-get install -y gdb) > /tmp/apt.log 2>&1 || tail -3 /tmp/apt.log
+        python3 -c "from firedrake.petsc import PETSc; print('PETSc', PETSc.Sys.getVersion())"; mpiexec --version | head -2
+    - run: |
+        mpiexec -n 2 pytest tests/integration/test_elliptic_iterative_solvers.py tests/integration/test_optimizer_backends_mpi.py -m mpi -v -s > /tmp/out.log 2>&1 &
+        run=$!
+        last=-1; still=0
+        while kill -0 $run 2>/dev/null; do
+          sleep 15; size=$(stat -c %s /tmp/out.log)
+          if [ "$size" = "$last" ]; then still=$((still+1)); else still=0; fi
+          last=$size
+          if [ $still -ge 8 ]; then
+            echo "=== HANG"; tail -5 /tmp/out.log
+            for pid in $(pgrep -f "bin/pytest tests" ); do echo "=== rank pid $pid"; ps -o pid,stat,args -p $pid | tail -1 | cut -c1-120; py-spy dump --native --pid $pid 2>&1 | head -70; echo "--- gdb"; gdb -p $pid -batch -ex "bt 60" 2>/dev/null | grep "^#" | cut -c1-200; done
+            pkill -9 -f "bin/pytest tests"; exit 1
+          fi
+        done
+        tail -3 /tmp/out.log
