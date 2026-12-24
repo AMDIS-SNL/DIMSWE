@@ -18,7 +18,7 @@ from dimswe.logger import EmptyLogger  # noqa: E402
 from dimswe.metric_brackets import smallest_cell_size  # noqa: E402
 from dimswe.models import get_model  # noqa: E402
 from dimswe.parameters import get_parameters  # noqa: E402
-from dimswe.thermoviscous import STIFFNESS_CONSTANTS, THERMOVISCOUSMETRIC, WALL_SHEAR_CONSTANTS  # noqa: E402
+from dimswe.thermoviscous import STIFFNESS_CONSTANTS, THERMOVISCOUSMETRIC  # noqa: E402
 from tests.dissipative_helpers import wall_shear_constant  # noqa: E402
 from tests.gradient_helpers import assert_taylor_convergence, build_model, flat, reduced_taylor_test, setup_problem  # noqa: E402
 from tests.unit.test_thermoviscous_metric import (TERMS, assert_annihilated, assembled, fill_rough, functional_derivatives,  # noqa: E402
@@ -153,12 +153,11 @@ def test_statistics_use_the_wall_condition():
 @pytest.mark.parametrize('kind, key, order', [('cf', 'cf', 2), ('cf', 'cf-triangle', 2), ('cf-bdm', 'cf-bdm', 2),
                                               pytest.param('cf', 'cf', 3, marks=pytest.mark.slow)])
 def test_time_step_constants_at_walls(kind, key, order):
-    """The constant bounds the largest eigenvalue of shear between no-slip walls, and is not more than 45 % too large."""
+    """No-slip walls do not raise the largest eigenvalue of shear: the constant of the periodic meshes bounds it."""
     for diagonal in ('left', 'crossed') if key != 'cf' else (None,):
         mesh = UnitSquareMesh(4, 4, quadrilateral=True) if diagonal is None else UnitSquareMesh(4, 4, diagonal=diagonal)
-        largest, bound = wall_shear_constant(kind, order, mesh, smallest_cell_size(mesh)), WALL_SHEAR_CONSTANTS[key, order]
-        assert bound / 1.45 < largest <= bound * 1.001, (diagonal, largest)
-    assert bound >= STIFFNESS_CONSTANTS[key, order][0]
+        largest, bound = wall_shear_constant(kind, order, mesh, smallest_cell_size(mesh)), STIFFNESS_CONSTANTS[key, order][0]
+        assert bound / 1.45 < largest <= bound, (diagonal, largest)
 
 
 def test_gradient_with_walls():

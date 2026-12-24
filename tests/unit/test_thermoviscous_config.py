@@ -197,8 +197,6 @@ def test_walls_are_free_slip_unless_asked():
     with pytest.warns(UserWarning, match='no effect without shear viscosity'):
         parse(kappa=1e-4, walls='no-slip')
     check_thermoviscous_setup(parse(C_s=0.1, walls='no-slip'), **{**SETUP, 'formulation': 'cf'}, walls=True)
-    free, no_slip = (diffusive_time_step(stepping(), parse(nu=1e-3, walls=walls), 'cf', 2, 0.1, 0.01) for walls in ('free-slip', 'no-slip'))
-    assert no_slip.product > free.product
 
 
 SETUP = dict(moist=True, dim=2, rotation=True, formulation='lp', order=2)

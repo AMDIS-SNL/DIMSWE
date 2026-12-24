@@ -194,7 +194,7 @@ def stiffness_constants(kind, order, mesh, cell_size, lumped=False):
 def wall_shear_constant(kind, order, mesh, cell_size):
     """The largest eigenvalue, times ``cell_size²``, of the shear channel with unit viscosity between no-slip walls (CF).
 
-    These are the constants of dimswe.thermoviscous.WALL_SHEAR_CONSTANTS. The normal velocity is 0 on the boundary, as in the model.
+    The normal velocity is 0 on the boundary, as in the model.
 
     Args:
         kind, order: 'cf' or 'cf-bdm', and the order as for BracketSetup.

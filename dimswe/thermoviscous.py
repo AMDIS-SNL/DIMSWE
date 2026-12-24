@@ -418,6 +418,7 @@ def rule_degree(formulation, order, family):
 #: On triangles (``-triangle``: family P-; ``cf-bdm``: the BDM velocity of family P+; H1 the same for both) the order is the
 #: ``rule_degree`` and the cell size the leg of a right isosceles triangle of the cell's area. They are the largest values over squares cut
 #: along one and along both diagonals, which differ by up to 30 %.
+#: No-slip walls do not raise them (tests/unit/test_no_slip_walls.py).
 #: Checked in tests/unit/test_thermoviscous_metric.py; measured by spikes/thermoviscous_metric/stiffness.py.
 STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0, 120.0), ('lp', 3): (655.0, 288.0, 437.0, 437.0),
                        ('cf', 2): (274.0, 120.0, 120.0, 120.0), ('cf', 3): (875.0, 341.0, 437.0, 437.0),
@@ -427,10 +428,6 @@ STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0, 120.0), ('lp', 3): (655.0
                        ('cf-triangle', 2): (539.0, 129.0, 202.0, 202.0), ('cf-triangle', 3): (1507.0, 338.0, 755.0, 755.0),
                        ('cf-bdm', 2): (540.0, 169.0, 202.0, 202.0), ('cf-bdm', 3): (1508.0, 423.0, 755.0, 755.0),
                        ('h1-triangle', 2): (242.0, 120.0, 158.0, 202.0), ('h1-triangle', 3): (681.0, 341.0, 401.0, 415.0)}
-
-#: the same constant of the shear viscosity with no-slip walls, whose penalty acts on one cell instead of two (CF)
-WALL_SHEAR_CONSTANTS = {('cf', 2): 548.0, ('cf', 3): 1750.0, ('cf-triangle', 2): 1078.0, ('cf-triangle', 3): 3014.0,
-                        ('cf-bdm', 2): 1080.0, ('cf-bdm', 3): 3016.0}
 
 
 def lie_split_stage(parameters, name):
@@ -598,8 +595,6 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
             or not isinstance(dt, (int, float)):
         return None
     shear, bulk, heat, water = constants
-    if config.no_slip:
-        shear = WALL_SHEAR_CONSTANTS.get((formulation, order), 2.0 * shear)
     values = config.values
     viscous = shear * values['nu'] + bulk_stiffness(config, entropy, bulk, cell_size)
     diffusive = max(transport_stiffness(config, entropy, heat, water), water * max(values['D_c'], values['D_r']))

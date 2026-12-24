@@ -6,7 +6,7 @@ along one diagonal, with the spacing of the squares as cell size (the legs of th
 4 × 4 and 6 × 6 meshes, which contain the fastest modes; `crossed` is the square cut along both diagonals, whose
 triangles have legs of 1/√2 of the spacing.
 
-Last, the constants of shear between no-slip walls, `WALL_SHEAR_CONSTANTS`, on squares and triangles.
+First, the same for shear between no-slip walls (CF), on squares and triangles: they stay below those of the periodic meshes.
 
 Run from the repository root:  python spikes/thermoviscous_metric/stiffness.py
 """

@@ -696,7 +696,7 @@ $$
 
 Here one cell alone supplies the share of the cell integral, so its penalty is $w/\hat h$ instead of $w/4\hat h$ on each side, and completing the square works as
 before. Since $y[\mathcal H] = 0$, energy is exact: the walls do no work, and their friction becomes heat. Momentum along the walls is lost
-at the rate of the stress. The larger penalty raises the constant $c_\nu$ of the time step ({ref}`cfg-thermoviscousmetric`).
+at the rate of the stress. The largest eigenvalue stays below that of the interior facets, so the time-step rule does not change.
 
 (metri-learned-transport)=
 ### Learned viscosities, diffusivities and couplings
