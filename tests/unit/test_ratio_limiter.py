@@ -19,7 +19,7 @@ import pytest
 
 pytest.importorskip('firedrake')
 
-from firedrake import (Constant, Function, FunctionSpace, SpatialCoordinate, TestFunction, TrialFunction, assemble, dS, inner,  # noqa: E402
+from firedrake import (Constant, Function, FunctionSpace, SpatialCoordinate, TestFunction, TrialFunction, as_vector, assemble, dS, inner,  # noqa: E402
                        pi, sin, solve)
 
 from dimswe.firedrake_compat import cell_node_array  # noqa: E402
@@ -276,13 +276,23 @@ def test_limited_entropy_brackets_conserve_energy_and_mass(bracket, active_flux)
 
 @pytest.mark.parametrize('bracket', ['lp', 'cf'])
 def test_boundary_fluxes_are_those_of_the_limited_values(bracket):
-    """With natural faces the statistics boundary_flux_<dens> are the bracket's rates of the totals of h, Eta and Qv."""
+    """With natural faces the statistics boundary_flux_<dens> are the bracket's rates of the totals of h, Eta and Qv.
+
+    The double vortex has almost no flow through the boundary, so a uniform flow is added to its boundary data.
+    """
     from dimswe.logger import EmptyLogger
     from dimswe.models import get_model
     parameters = entropy_parameters(bracket, limiter={'width': 1e-3}, n=5)
     parameters['mesh']['type'] = 'rectangle'
     parameters['model']['boundary_conditions'] = {face: 'natural' for face in ('left', 'right', 'bottom', 'top')}
     model = get_model(parameters, EmptyLogger())
+    vortex_data = model.boundary.initial_values
+
+    def data_with_flow(t):
+        """The boundary data of the double vortex plus a uniform flow (v on CF, m = h u on LP)."""
+        data, flow = vortex_data(t), as_vector([0.3, 0.2])
+        return {**data, **({'v': data['v'] + flow} if bracket == 'cf' else {'m': data['m'] + data['h'] * flow})}
+    model.boundary.initial_values = data_with_flow
     _, state, _ = model.get_full_var('x', split_x_and_aux=True)
     _, coeff, _ = model.get_coeff_var('coeff')
     t = model.get_t_var()
@@ -307,7 +317,7 @@ def test_boundary_fluxes_are_those_of_the_limited_values(bracket):
         print(bracket, name, rate, flux, unlimited[name])
         assert abs(rate - flux) < 1e-11, (name, rate, flux)
     for name in ('Eta', 'Qv'):
-        assert abs(reported[name] - unlimited[name]) > 1e-7, 'the limiter must act at the boundary: ' + name
+        assert abs(reported[name] - unlimited[name]) > 1e-5, 'the limiter must act at the boundary: ' + name
 
 
 # ------------------------------------------------------------------------------------ the state
