@@ -7,7 +7,7 @@ The structure of the Firedrake forms is checked by `tests/unit/test_dissipative_
 | script | needs | measures | output |
 |---|---|---|---|
 | `spike_firedrake.py` | Firedrake (part 2: Firedrake main) | first (compile) and later assembly times of the bracket's forward, adjoint and second-order forms on LP, CF and H1; networks evaluated at the facet points: values, structure, weight and state gradients | `results_firedrake.json` |
-| `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phases 2 and 3; `--model h1`) | `results_undershoot.json`, `results_undershoot_h1.json` |
+| `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phases 2 and 3; `--model h1`), and what `ratiolimiter` and `Euler` steps change (`--methods`) | `results_undershoot.json`, `results_undershoot_h1.json`, `results_undershoot_euler.json` |
 | `identifiability.py` | Firedrake | which coefficients and cross effects a short LP trajectory determines (phase 5) | `results_identifiability.json` |
 | `stiffness.py` | Firedrake | the constants of the explicit time-step rule on triangles (phase 6) | printed; they are in `dimswe.thermoviscous.STIFFNESS_CONSTANTS` |
 
@@ -66,8 +66,25 @@ The DG1 water of H1 at order 3 (`--model h1`):
 
 - Cloud (`D_c`) and vapour in buoyancy form (`D_v`) behave the same.
 - The limiter cannot raise a negative cell mean, so what remains is what one step produces: it shrinks with the step.
-- **In entropy form vapour is an active density, which `positivitylimiter` does not touch: its undershoot stays at −1.3 %
-  and −11 %.** The bounds of `plans/entropy-bounds-limiter-plan.md` cover the transport only, not this stage.
+- In entropy form vapour is an active density, which `positivitylimiter` does not touch: its undershoot stays at −1.3 %
+  and −11 %. `ratiolimiter` after the stage repairs it:
+
+### One Euler step and the limiter (2026-12-24)
+
+The same block, on LP (`results_undershoot_euler.json`). The fractions are those of each method's own limit; the range is over the fractions.
+
+| | method of the stage | fraction | smallest cell mean | smallest value |
+|---|---|---|---|---|
+| vapour, entropy form, no limiter | `Euler` | 0.2 – 0.8 | −1.4 to −1.7 % | −12 to −16 % |
+| vapour, entropy form, `ratiolimiter` | `SSPRK33` | 0.05 / 0.2 / 0.8 | −0.003 / −0.043 / −0.28 % | the same |
+| vapour, entropy form, `ratiolimiter` | `Euler` | 0.2 – 0.8 | **−2e-8** | **−3e-7** |
+| cloud, `positivitylimiter` | `Euler` | 0.2 – 0.8 | **0** | **0** |
+
+- **One Euler step per stage keeps the cell means non-negative**, because it starts from a limited state. The later stages of `SSPRK33` start from
+  states that are not limited, and what they produce remains.
+- The price in entropy form is the time error of the energy, 2e-5 of the total at 0.8 of the limit against 5e-6 with `SSPRK33`. In buoyancy form
+  diffusion conserves the energy exactly with either.
+- `ratiolimiter` also keeps the upper edge: the largest cell mean is 1.0009 of the block's height, 1.03 without it.
 
 ## Findings (GitHub runners, 2026-12-22)
 
