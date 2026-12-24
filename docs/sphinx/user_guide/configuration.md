@@ -613,7 +613,7 @@ learned block is `thermoviscousmetric`). Needs family `Q`.  Needs Firedrake main
 | --- | --- | --- | --- |
 | `outputs` | list | every coefficient that is on | The coefficients to learn, any of those above. Viscosities and diffusivities need a positive value in the block, slopes and couplings may start at 0. Without `lam` in the list the bulk viscosity follows $\nu$ as before. |
 | `mode` | string | `residual` | `residual`: the factor is $\exp(\mathrm{NN}_\theta)$, limited by `max_factor`, and the last layer starts at zero, so the bracket starts at the scalar coefficients. `rates`: the factor is $\mathrm{softplus}(\mathrm{NN}_\theta)$. |
-| `max_factor` | float | `10` | $r > 1$: in residual mode the factors stay between $1/r$ and $r$. An optimizer's trial steps can otherwise raise a viscosity beyond the stability limit of the explicit step, and the run breaks off. The model warns when the time step is not stable for $r$ times the scalar values, and names an $r$ that is. |
+| `max_factor` | float | `10` | $r > 1$: in residual mode the factors stay between $1/r$ and $r$. An optimizer's trial steps can otherwise raise a viscosity beyond the stability limit of the explicit step, and the run breaks off. The model warns when the time step is not stable for $r$ times the scalar values, and names an $r$ that is. Learned slopes and couplings are not limited, and the check uses their scalar values; if they grow in training and a run breaks off, use more substeps or `weight_decay`. |
 | `strain_features` | bool | `false` | The invariants $\ln(1 + \lvert D\rvert^2)$ and $\ln(1 + (\nabla\cdot u)^2)$ of the strain rate are inputs too (needs viscosity). |
 | `hidden`, `activation`, `seed`, `weights_file` | | | As for `threewaymetric.networks.mobility`. |
 
