@@ -6,17 +6,20 @@
 - Resolution: which densities are limited by what, in both forms, and the checks of the settings and the LieSplit entry.
 - Local bounds on a mesh, against the neighbours' cell means: strict bounds never leave their range, relaxed ones contain the
   strict ones and keep a smooth extremum.
-- The CF/LP brackets conserve energy and mass with h, Eta and Qv limited.
+- The CF/LP brackets conserve energy and mass with h, Eta and Qv limited, and with natural faces the boundary-flux statistics
+  are their rates of the totals.
 - The term 'ratiolimiter' keeps every cell's h, Qv and energy, brings the ratios into their bounds, and does nothing to a
   uniform ratio.
 - A run conserves the mass of Qv, and Taylor tests of the gradient and the Hessian-vector product go through the step fields.
 """
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 pytest.importorskip('firedrake')
 
-from firedrake import (Constant, Function, FunctionSpace, SpatialCoordinate, TestFunction, TrialFunction, assemble, dS, inner,  # noqa: E402
+from firedrake import (Constant, Function, FunctionSpace, SpatialCoordinate, TestFunction, TrialFunction, as_vector, assemble, dS, inner,  # noqa: E402
                        pi, sin, solve)
 
 from dimswe.firedrake_compat import cell_node_array  # noqa: E402
@@ -231,24 +234,30 @@ def noisy_state(setup, amplitude=0.2, seed=4):
     return state
 
 
-@pytest.mark.parametrize('bracket,active_flux', [('lp', 'smooth'), ('cf', 'smooth'), ('cf', 'sign')])
-def test_limited_entropy_brackets_conserve_energy_and_mass(bracket, active_flux):
-    """<dH/dx, rhs> = 0 with h, Eta and Qv limited, and the masses of h, Eta and Qv are conserved."""
+def stage_values(model, state, t, coeff):
+    """Everything that the model term's right-hand side reads at a state: the state, its step fields and its aux variables."""
     from tests.moist_helpers import LU
-    setup = model_of(entropy_parameters(bracket, limiter={'active_flux': active_flux, 'width': 1e-3}))
-    model = setup.model
-    noisy_state(setup)
-    fields = solve_step_fields(model, setup.x0_sub, ['model'])
+    fields = solve_step_fields(model, state, ['model'])
     full, full_sub, full_split = model.get_full_var('aux_state', split_x_and_aux=True)
-    for name, function in setup.x0_sub.items():
+    for name, function in state.items():
         full_sub[name].assign(function)
     _, hats = model.get_full_test_vars(split_x_and_aux=True)
-    state = {**full_split, **fields.values}
-    expressions = model.compute_aux_expressions(state, setup.t0, setup.coeff_sub, hats, terms=['model'])
+    values = {**full_split, **fields.values}
+    expressions = model.compute_aux_expressions(values, t, coeff, hats, terms=['model'])
     needed = model.get_aux_var_list(terms=['model'])
     residual = sum((expressions[name][0] - expressions[name][1] if name in needed
                     else inner(hats[name], full_split[name]) * model.spaces.dx) for name in model.get_aux_var_list())
     solve(residual == 0, full[1], solver_parameters=LU)
+    return values
+
+
+@pytest.mark.parametrize('bracket,active_flux', [('lp', 'smooth'), ('cf', 'smooth'), ('cf', 'sign')])
+def test_limited_entropy_brackets_conserve_energy_and_mass(bracket, active_flux):
+    """<dH/dx, rhs> = 0 with h, Eta and Qv limited, and the masses of h, Eta and Qv are conserved."""
+    setup = model_of(entropy_parameters(bracket, limiter={'active_flux': active_flux, 'width': 1e-3}))
+    model = setup.model
+    noisy_state(setup)
+    state = stage_values(model, setup.x0_sub, setup.t0, setup.coeff_sub)
 
     poisson = model.dynamics.poisson_brackets[0]
     limited_change = assemble((poisson.ratio_limiter.limited('Eta', state) - state['Eta'])**2 * model.spaces.dx)
@@ -263,6 +272,52 @@ def test_limited_entropy_brackets_conserve_energy_and_mass(bracket, active_flux)
     for name in ('h', 'Eta', 'Qv'):
         one = Function(zero[name].function_space()).assign(1.0)
         assert abs(assemble(poisson.rhs(state, setup.t0, None, {**zero, name: one}))) < 1e-11
+
+
+@pytest.mark.parametrize('bracket', ['lp', 'cf'])
+def test_boundary_fluxes_are_those_of_the_limited_values(bracket):
+    """With natural faces the statistics boundary_flux_<dens> are the bracket's rates of the totals of h, Eta and Qv.
+
+    The double vortex has almost no flow through the boundary, so a uniform flow is added to its boundary data.
+    """
+    from dimswe.logger import EmptyLogger
+    from dimswe.models import get_model
+    parameters = entropy_parameters(bracket, limiter={'width': 1e-3}, n=5)
+    parameters['mesh']['type'] = 'rectangle'
+    parameters['model']['boundary_conditions'] = {face: 'natural' for face in ('left', 'right', 'bottom', 'top')}
+    model = get_model(parameters, EmptyLogger())
+    vortex_data = model.boundary.initial_values
+
+    def data_with_flow(t):
+        """The boundary data of the double vortex plus a uniform flow (v on CF, m = h u on LP)."""
+        data, flow = vortex_data(t), as_vector([0.3, 0.2])
+        return {**data, **({'v': data['v'] + flow} if bracket == 'cf' else {'m': data['m'] + data['h'] * flow})}
+    model.boundary.initial_values = data_with_flow
+    _, state, _ = model.get_full_var('x', split_x_and_aux=True)
+    _, coeff, _ = model.get_coeff_var('coeff')
+    t = model.get_t_var()
+    model.initialize(state, t)
+    model.set_coeffs(parameters, coeff)
+    noisy_state(SimpleNamespace(x0_sub=state), amplitude=0.4)
+    values = stage_values(model, state, t, coeff)
+
+    def fluxes():
+        """The boundary-flux statistics of the state."""
+        model.create_statistics(state, t, coeff)
+        model.compute_statistics(0, 0)
+        return {name: float(model.get_statistics()['boundary_flux_' + name][0]) for name in ('h', 'Eta', 'Qv')}
+    reported = fluxes()
+    model.statistics.set_ratio_limiter(None)
+    unlimited = fluxes()
+    variables = model.dynamics.vars
+    zero = {name: Function(space) for name, space in zip(variables.get_varlist(), variables.get_spacelist())}
+    for name, flux in reported.items():
+        one = Function(zero[name].function_space()).assign(1.0)
+        rate = assemble(model.dynamics.poisson_brackets[0].rhs(values, t, None, {**zero, name: one}))
+        print(bracket, name, rate, flux, unlimited[name])
+        assert abs(rate - flux) < 1e-11, (name, rate, flux)
+    for name in ('Eta', 'Qv'):
+        assert abs(reported[name] - unlimited[name]) > 1e-5, 'the limiter must act at the boundary: ' + name
 
 
 # ------------------------------------------------------------------------------------ the state

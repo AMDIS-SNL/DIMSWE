@@ -22,6 +22,9 @@ from it by the projection error.
 
 The models build the object (limiter_diagnostics) and pass it to their statistics and diagnostics, which also
 use it for the boundary fluxes of limited densities: they need Lambda(q), so the bound's aux variables.
+
+RatioLimitedValues does the same for the boundary fluxes of Eta and Qv in entropy form, which the CF/LP brackets limit by
+their ratios to h (dimswe.ratio_limiter): there the limited value also needs the local bounds, which are step fields.
 """
 import warnings
 from dataclasses import dataclass
@@ -342,3 +345,74 @@ class LimiterDiagnostics:
         if self.substep is not None:
             values[COURANT_NAME] = self.courant_number()
         return values
+
+
+# ---------------------------------------------------------------------------------------------
+# The ratio-limited densities (entropy form)
+# ---------------------------------------------------------------------------------------------
+
+class RatioLimitedValues:
+    """The values of Eta and Qv that the CF/LP bracket transports, at a state (for the boundary fluxes).
+
+    The bracket's limited value needs the Bernstein coefficients of h and of the density (aux variables of the stages) and
+    the local bounds of the ratio (step fields). Both belong to the time stepper, so they are computed again here, with the
+    bracket's own expressions. The bounds are those of a step that starts at the state, so the fluxes are those of
+    the step's first stage.
+
+    Args:
+        spaces: the DeRhamComplex.
+        bracket: the Poisson bracket, with a ratio_limiter.
+    """
+
+    def __init__(self, spaces, bracket):
+        self.spaces = spaces
+        self.bracket = bracket
+        self.densities = list(bracket.ratio_limited)
+        #: {density: the UpwindSwitch of its flux}
+        self.switches = {var.name: bracket.limited_flux(var) for var in bracket.active if var.name in self.densities}
+        self.solvers = []
+        self.functions = []
+        self.values = None
+
+    # The interface of a model that StepFields needs, for the bracket's step fields alone
+    def get_step_field_levels(self, terms='all'):
+        """The names of the bracket's step fields, level by level."""
+        return self.bracket.step_field_levels()
+
+    def compute_step_field_expressions(self, level, x, t, coeff, hats, terms='all'):
+        """{name: right-hand side} of a level of the bracket's step fields."""
+        return self.bracket.step_field_expressions(level, x, t, coeff, hats)
+
+    def create(self, xn, t):
+        """Build the solvers for the state xn (a dict of its Functions) and the time Constant t."""
+        from firedrake import Function, LinearVariationalProblem, LinearVariationalSolver, TestFunction, TrialFunction
+        from .timestepping import StepFields
+        self.solvers, self.functions, aux = [], [], {}
+
+        def add(lhs, rhs, function):
+            """One more linear problem with a cellwise diagonal mass matrix (DG0)."""
+            problem = LinearVariationalProblem(lhs, rhs, function, constant_jacobian=True)
+            self.solvers.append(LinearVariationalSolver(problem, solver_parameters={'ksp_type': 'preonly', 'pc_type': 'jacobi'}))
+            self.functions.append(function)
+
+        for name, bound in {'h': self.bracket.bounds['h'], **self.bracket.ratio_limiter.aux_bounds()}.items():
+            hats = {a: TestFunction(space) for a, space in zip(bound.aux_names, bound.aux_spaces)}
+            trials = {a: TrialFunction(space) for a, space in zip(bound.aux_names, bound.aux_spaces)}
+            for (a, (lhs, rhs)), space in zip(bound.aux_expressions(xn[name], hats, trials).items(), bound.aux_spaces):
+                aux[a] = Function(space)
+                add(lhs, rhs, aux[a])
+        fields = StepFields.create(self, 'all', dict(xn), t, None, self.spaces.dx)
+        for k in range(fields.nlevels):
+            add(*fields.equation(k), fields.functions[k])
+        self.values = {**xn, **aux, **fields.values}
+
+    def compute(self):
+        """Update the coefficients and the bounds from the current state (in order: each level needs the lower ones)."""
+        for function, solver in zip(self.functions, self.solvers):
+            # start from zero, as LimiterDiagnostics.compute: the power sums of the bounds span many orders of magnitude
+            function.assign(0.0)
+            solver.solve()
+
+    def limited(self, density):
+        """The limited value of a density of the state given to create(), at the last compute()."""
+        return self.bracket.ratio_limiter.limited(density, self.values)
