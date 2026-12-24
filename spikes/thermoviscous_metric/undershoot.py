@@ -9,7 +9,10 @@ block of vapour or cloud (1 inside, 0 outside, at uniform depth) goes when only 
 - for time steps of 0.05, 0.2 and 0.8 of the stability limit, up to the diffusion time `D t = (2 Δx)²`.
 
 `Qc` diffuses by the neutral form (`D_c`), `Qv` by the bracket (`D_v`), in buoyancy and in entropy form
-(CF and LP only).
+(CF and LP only). In entropy form vapour is an active density, so there the limiter step is `ratiolimiter`.
+
+With `--methods` other integrators of the diffusive stage are measured as well. After an `Euler` step the limiter acts on every
+stage, while `SSPRK33` takes three stages between two limiter steps.
 
 Run from the repository root:  python spikes/thermoviscous_metric/undershoot.py [--cells 16] [--model lp|h1]
 Results: printed, and written to `undershoot.json` in the working directory (`results_undershoot.json` and
@@ -32,33 +35,39 @@ HEIGHT = {'Qv': 0.5, 'Qc': 0.1}
 STIFFNESS_KEY = {'lp': ('lp', 2), 'h1': ('h1-lumped', 3)}
 
 
-def parameters_for(species, form, cells, dt, coefficient, limiter, kind):
-    """The LP test cfg (or its H1 counterpart, kind 'h1') with only this diffusion, and `positivitylimiter` after it when asked for."""
+def limiter_for(species, form):
+    """The term that limits the state: `ratiolimiter` for the active vapour of entropy form, else `positivitylimiter`."""
+    return 'ratiolimiter' if species == 'Qv' and form == 'entropy' else 'positivitylimiter'
+
+
+def parameters_for(species, form, cells, dt, coefficient, limiter, kind, method='SSPRK33'):
+    """The LP test cfg (or its H1 counterpart, kind 'h1') with only this diffusion, and its limiter after it when asked for."""
     parameters = get_parameters('tests/mtswe-lp-thermoviscous.cfg')
     parameters['mesh'].update(nx=cells, ny=cells)
     parameters['model'].update(metric_bracket='thermoviscousmetric', thermo_variable=form,
-                               forcing_terms=['positivitylimiter'] if limiter else [])
+                               forcing_terms=[limiter_for(species, form)] if limiter else [])
     if kind == 'h1':
         parameters['model'].update(type='advdens-cf-h1', poisson_bracket='none')
         parameters['spatial-discretization'].update(order=3, lump_mass=True, use_split_form={'h': True, 'S': True})
     parameters['thermoviscousmetric'] = {'D_v' if species == 'Qv' else 'D_c': coefficient}
-    termlist, methods = [['thermoviscousmetric']], ['SSPRK33']
+    termlist, methods = [['thermoviscousmetric']], [method]
     if limiter:
-        termlist, methods = termlist + [['positivitylimiter']], methods + ['Euler']
+        termlist, methods = termlist + [[limiter_for(species, form)]], methods + ['Euler']
     else:
         parameters['spatial-discretization']['positivity_limiter'] = {'densities': []}
     parameters['timestepping'].update(dt=dt, termlist=termlist, timestepper_list=methods, subcycle_list=[1] * len(methods))
     return parameters
 
 
-def measure(species, form, cells, fraction, limiter, kind, coefficient=1e-3):
-    """Minima of the block's density over the run, relative to its height."""
-    from firedrake import Function, FunctionSpace, SpatialCoordinate, conditional, max_value
+def measure(species, form, cells, fraction, limiter, kind, coefficient=1e-3, method='SSPRK33'):
+    """Minima and maxima of the block's density over the run, relative to its height, and the relative changes of water and energy."""
+    from firedrake import Function, FunctionSpace, SpatialCoordinate, assemble, conditional, dx, max_value
+    from dimswe.rk_tableaux import EXPLICIT_TABLEAUX
     from dimswe.thermoviscous import STIFFNESS_CONSTANTS
     size = 1.0 / cells
-    dt = fraction * 2.5127 * size ** 2 / (STIFFNESS_CONSTANTS[STIFFNESS_KEY[kind]][3] * coefficient)
+    dt = fraction * EXPLICIT_TABLEAUX[method].real_limit * size ** 2 / (STIFFNESS_CONSTANTS[STIFFNESS_KEY[kind]][3] * coefficient)
     steps = int(np.ceil((2 * size) ** 2 / coefficient / dt))
-    setup = build_model(parameters=parameters_for(species, form, cells, dt, coefficient, limiter, kind))
+    setup = build_model(parameters=parameters_for(species, form, cells, dt, coefficient, limiter, kind, method))
     model, state = setup.model, setup.x0_sub
     x, y = SpatialCoordinate(model.mesh)
     # the edges are 0.37 of a cell off the mesh lines, so the projected block is a hard case
@@ -78,13 +87,20 @@ def measure(species, form, cells, fraction, limiter, kind, coefficient=1e-3):
     mean, sampled = Function(space), FunctionSpace(model.mesh, 'DG', 1, variant='equispaced')
     full = setup.x0
     lowest = {'cell mean': 0.0, 'corner value': 0.0}
+    highest = {'highest cell mean': 0.0, 'highest corner value': 0.0}
+    water = state[species] * dx
+    energy = model.dynamics.hamiltonian.compute_total_energy(state) * dx
+    before = float(assemble(water)), float(assemble(energy))
     for _ in range(steps):
         setup.timestepper.take_forward_step(full, state, full, setup.t0, setup.dt)  # in place, as run_model does
         mean.project(state[species])
         corners = Function(sampled).interpolate(state[species])  # bilinear: its extrema are at the corners
         lowest['cell mean'] = min(lowest['cell mean'], float(mean.dat.data_ro.min()) / HEIGHT[species])
         lowest['corner value'] = min(lowest['corner value'], float(corners.dat.data_ro.min()) / HEIGHT[species])
-    return dict(lowest, steps=steps)
+        highest['highest cell mean'] = max(highest['highest cell mean'], float(mean.dat.data_ro.max()) / HEIGHT[species])
+        highest['highest corner value'] = max(highest['highest corner value'], float(corners.dat.data_ro.max()) / HEIGHT[species])
+    changes = [float(assemble(form_)) / value - 1.0 for form_, value in zip((water, energy), before)]
+    return dict(lowest, **highest, water=changes[0], energy=changes[1], steps=steps)
 
 
 def main():
@@ -92,15 +108,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--cells', type=int, default=16)
     parser.add_argument('--model', choices=list(STIFFNESS_KEY), default='lp')
+    parser.add_argument('--methods', nargs='+', default=['SSPRK33'])
+    parser.add_argument('--species', nargs='+', default=['Qc', 'Qv'])
+    parser.add_argument('--fractions', nargs='+', type=float, default=[0.05, 0.2, 0.8])
     args = parser.parse_args()
     results = {}
     cases = [('Qc', 'buoyancy'), ('Qv', 'buoyancy')] + ([('Qv', 'entropy')] if args.model == 'lp' else [])
-    for species, form in cases:
-        for limiter in (False, True):
-            for fraction in (0.05, 0.2, 0.8):
-                name = f'{species}, {form} form, dt = {fraction} of the limit' + (', positivitylimiter' if limiter else '')
-                results[name] = measure(species, form, args.cells, fraction, limiter, args.model)
-                print(name, json.dumps(results[name]), flush=True)
+    for species, form in [case for case in cases if case[0] in args.species]:
+        for method in args.methods:
+            for limiter in (False, True):
+                for fraction in args.fractions:
+                    name = (f'{species}, {form} form, dt = {fraction} of the limit' + ('' if method == 'SSPRK33' else ' of ' + method)
+                            + (', ' + limiter_for(species, form) if limiter else ''))
+                    results[name] = measure(species, form, args.cells, fraction, limiter, args.model, method=method)
+                    print(name, json.dumps(results[name]), flush=True)
     with open('undershoot.json', 'w') as stream:
         json.dump(results, stream, indent=1)
 
