@@ -51,7 +51,10 @@ class Output():
         self.coeff_sub = coeff_sub
 
         self.chkpoint_name = self.parameters['output']['outfile_name'] + '.h5'
-        CheckpointFile(self.chkpoint_name, 'w')
+        # Create the file, overwriting an existing one. Closing it is collective, so it is closed here
+        # explicitly: petsc4py leaves an object that is only dropped to PETSc's deferred garbage
+        # collection in parallel, and the file stayed open until then.
+        CheckpointFile(self.chkpoint_name, 'w').close()
 
         self.output_aux_vars = self.parameters['output']['output_aux_vars']
         self.plotoutfile = VTKFile(self.parameters['output']['outfile_name'] + '.pvd')
@@ -164,6 +167,11 @@ class Output():
                 if statistic_name in h5file:
                     del h5file[statistic_name]
                 h5file.create_dataset(statistic_name, data=self.statistics[statistic_name][:stat_step+1])
+        # h5file is a second reference to the open file, and dropping the last one closes the file, which
+        # is collective. Do it explicitly: an exception caught inside Firedrake (while it compiles a
+        # form, for example) can keep this frame and its variables alive until Python's garbage
+        # collection, which runs at different times on different ranks, and the ranks then deadlock.
+        h5file.close()
 
 
 #EVENTUALLY ADD RESTART CAPABILITIES TO THE CODE...

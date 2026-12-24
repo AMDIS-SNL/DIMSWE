@@ -7,11 +7,14 @@ Each test checks something that only goes wrong in parallel:
   parameter vector must be the same on every rank;
 - adjoint gradients and Hessian-vector products in the scalar coefficients, and in coefficients
   together with network weights: Taylor convergence, and the same values on every rank;
+- Output leaves no checkpoint file open on any rank, since closing an HDF5 file is collective;
 - truth runs written by one batch (dimswe.meshes.reuse_meshes) can be loaded together, as a joint
   optimization and workflows/profile_hvp.py do.
 
 Every test is skipped in serial. The learned-component test also needs Firedrake main and JAX.
 """
+
+import sys
 
 import numpy as np
 import pytest
@@ -164,6 +167,78 @@ def test_coefficients_and_weights_in_parallel(tmp_path):
         lambda: reduced_hessian_taylor_test(make_problem, 0.1 * direction, eps_list=eps_list))
     print('hessp', remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
+
+
+class OneFieldModel:
+    """The part of a model that Output reads, for a steady model with the single variable h."""
+
+    is_time_invariant = True
+
+    def __init__(self, mesh):
+        """Keep the mesh, which Output.output_mesh saves."""
+        self.mesh = mesh
+
+    def get_x_var_list(self):
+        """The one variable."""
+        return ['h']
+
+    def _nothing(self):
+        """An empty list, for everything else that Output asks for."""
+        return []
+
+    get_aux_var_list = get_coeff_list = get_diagnostics_list = get_diagnostics = _nothing
+    get_statistics_list = get_statistics = _nothing
+
+
+class FrameKeepingLogger:
+    """A logger that keeps the frame of its caller alive, with all its variables.
+
+    An exception that Firedrake catches while Output.output is running does the same, until
+    Python's garbage collection finds its traceback.
+    """
+
+    def __init__(self):
+        """No frames yet."""
+        self.frames = []
+
+    def output(self, message, level):
+        """Keep the frame that logs the message."""
+        self.frames.append(sys._getframe(1))
+
+
+def assert_closed(filename):
+    """Assert that no rank has the HDF5 file open."""
+    import h5py
+
+    open_files = [h5py.h5f.get_name(file_id).decode()
+                  for file_id in h5py.h5f.get_obj_ids(h5py.h5f.OBJ_ALL, h5py.h5f.OBJ_FILE)]
+    assert not COMM_WORLD.allreduce(filename in open_files), f"{filename} is still open"
+
+
+def test_output_leaves_no_checkpoint_file_open(tmp_path):
+    """The checkpoint file is closed on every rank when Output's methods return.
+
+    Closing an HDF5 file is collective. A file left to a garbage collection (PETSc's or Python's)
+    is closed at different times on different ranks: runs on two ranks deadlocked now and then in
+    the first time step, or after the run.
+    """
+    from firedrake import Constant, Function, FunctionSpace, UnitSquareMesh
+
+    from dimswe.output import Output
+
+    outfile = str(shared_tmp(tmp_path) / "sim")
+    mesh = UnitSquareMesh(3, 3)
+    h = Function(FunctionSpace(mesh, 'CG', 1), name='h').assign(1.0)
+    logger = FrameKeepingLogger()
+    output = Output([h], {'h': h}, {}, {'output': {'outfile_name': outfile, 'output_aux_vars': False}},
+                    OneFieldModel(mesh), logger)
+    assert_closed(outfile + ".h5")
+    output.output_mesh()
+    assert_closed(outfile + ".h5")
+    for step in range(2):
+        output.output(Constant(float(step)), step, step, step)
+        assert_closed(outfile + ".h5")
+    assert len(logger.frames) == 2
 
 
 def test_truth_runs_of_one_batch_load_together(tmp_path):
