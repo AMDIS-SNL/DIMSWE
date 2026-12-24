@@ -19,7 +19,8 @@ Scope decisions (resolved):
 - Essential (Dirichlet) and natural BCs are in scope for CF and LP. Boundary values come from
   `initcond.get_value(mesh, t)` and may depend on time.
 - `n`-forms (DG densities, the LP momentum) have no trace, so they reject essential faces. LP,
-  whose variables are all `n`-forms, therefore accepts only natural faces.
+  whose variables are all `n`-forms, therefore accepts only natural faces. **Superseded (2026-12-24):** LP takes essential
+  faces as weak walls, and `advdens-cf-h1` as strong ones (`docs/sphinx/theory/metriplectic.md`, boundaries).
 - Boundary data are frozen for IC-parameter gradients. The time derivative of the boundary data
   comes from `ufl.diff`. New code goes in new modules (`dg_forms.py`, `metriplectic_bcs.py`).
 - Transport of **scalar-valued k-forms for every k = 0, ..., dim** (1D: 0, 1; 2D: 0, 1, 2; 3D:
@@ -185,7 +186,7 @@ depends on the space of each variable, following the trace that the space carrie
 | --- | --- | --- | --- |
 | CF `v`, `F` (H(div), (n-1)-forms; 1D: CG) | normal component `v·n` | `DirichletBC` on the normal trace: `v·n = g·n` with `g = v_ic(t)`, and `F·n = (h_b g)·n` with the upwinded boundary depth `h_b` (decided, see below) | no constraint; exterior-facet terms with the exterior state from the IC |
 | CF `q` (`V^{n-2}`, when `upwind_v: false`) | tangential trace | `DirichletBC` from the IC PV | weak |
-| LP `m`, `u` (DG vectors) | none | rejected (`n`-form, no trace): cfg error | same |
+| LP `m`, `u` (DG vectors) | none | rejected (`n`-form, no trace): cfg error; since 2026-12-24 a weak wall | same |
 | advected scalar k-forms of every degree in `form_space(k)` (densities, tracers), and their `B_a` | depends on the space, but never constrained | always weak: inflow/outflow with IC exterior state (on an essential CF face with `g_v·n = 0` the flux terms vanish identically). Essential faces do not create `DirichletBC`s for advected quantities, because imposing data on outflow parts would over-determine the transport problem. | same |
 
 Exterior-facet terms (`ds`, through `measure_for` for each face) are the interior-facet terms of
@@ -290,7 +291,7 @@ time:
 
 - non-periodic faces without a BC type are an error;
 - essential faces on `n`-forms are an error, since `n`-forms have no trace. In particular, an LP
-  model (DG momentum and densities) with any essential face is rejected. In CF an essential face
+  model (DG momentum and densities) with any essential face is rejected (until 2026-12-24; now a weak wall). In CF an essential face
   constrains only `v`/`F`, and the densities on it are handled by the flux terms (§1.6);
 - `boundary_data: initial-condition` with an IC that does not provide the needed keys is an error
   that names the missing keys;

@@ -315,7 +315,7 @@ the plain Firedrake solve on its first uses and falls back to it if they disagre
 solve are looked up by name in {py:data}`~dimswe.parameters.overall_solver_parameters` (`erkstage-f` for
 the stage derivatives, `erkstage-aux` for the auxiliary stages, and so on).
 
-**Essential walls.** With essential CF faces (walls, $v\cdot n = F\cdot n = 0$; see {ref}`metri-boundaries`)
+**Essential walls.** With walls on CF ($v\cdot n = F\cdot n = 0$; on H1 the same for its $v$, $F_v$ and $Q_v$; see {ref}`metri-boundaries`)
 the model provides homogeneous `DirichletBC`s for $v$ (`Model.get_essential_bcs`, on the state space) and for
 $F$ (`get_essential_aux_bcs`, on the auxiliary space). The stage solves are then constrained: $M F_i = f_i$
 becomes $M_{bc} F_i = P f_i$, with the constrained rows of the operator replaced by the identity and those of

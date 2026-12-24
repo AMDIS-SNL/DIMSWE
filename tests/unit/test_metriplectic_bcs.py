@@ -116,8 +116,8 @@ def test_periodic_mesh_has_no_boundary_data():
 
 
 def test_bc_config_validation():
-    """Missing faces, bad types and modes are ValueErrors; essential faces are rejected for LP (n-forms)
-    and are walls for CF (step 8)."""
+    """Missing faces, bad types and modes are ValueErrors; essential faces are walls for CF and LP, and are rejected for a model
+    without a momentum variable (advection)."""
     parameters, mesh, _ = bounded_mesh(2, False)
     for bracket in ('cf', 'lp'):
         config = MetriplecticBCConfig.from_parameters(parameters, mesh, variables_for(bracket, 2))
@@ -134,11 +134,12 @@ def test_bc_config_validation():
         MetriplecticBCConfig.from_parameters(bad_mode, mesh, variables_for('lp', 2))
     essential = mesh_parameters(2, False, bcs='essential')
     with pytest.raises(ValueError):
-        MetriplecticBCConfig.from_parameters(essential, mesh, variables_for('lp', 2))
-    config = MetriplecticBCConfig.from_parameters(essential, mesh, variables_for('cf', 2))
-    assert [face.name for face in config.essential_faces] == FACES[2]
-    assert config.natural_faces == [] and config.natural_measure() is None
-    assert config.essential_measure() is not None
+        MetriplecticBCConfig.from_parameters(essential, mesh, None)
+    for bracket in ('cf', 'lp'):
+        config = MetriplecticBCConfig.from_parameters(essential, mesh, variables_for(bracket, 2))
+        assert [face.name for face in config.essential_faces] == FACES[2]
+        assert config.natural_faces == [] and config.natural_measure() is None
+        assert config.essential_measure() is not None
 
 
 @pytest.mark.parametrize("dim, simplicial", [(1, False), (2, False), (2, True), (3, False), (3, True)])

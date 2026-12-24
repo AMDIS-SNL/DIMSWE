@@ -6,7 +6,7 @@ along one diagonal, with the spacing of the squares as cell size (the legs of th
 4 × 4 and 6 × 6 meshes, which contain the fastest modes; `crossed` is the square cut along both diagonals, whose
 triangles have legs of 1/√2 of the spacing.
 
-First, the same for shear between no-slip walls (CF), on squares and triangles: they stay below those of the periodic meshes.
+First, those of shear and bulk between walls (`--walls`: only these), for the parts of the velocity that the wall terms set to 0.
 
 Run from the repository root:  python spikes/thermoviscous_metric/stiffness.py
 """
@@ -17,18 +17,21 @@ sys.path.insert(0, os.getcwd())
 
 from firedrake import PeriodicRectangleMesh, UnitSquareMesh  # noqa: E402
 
-from tests.dissipative_helpers import stiffness_constants, wall_shear_constant  # noqa: E402
+from tests.dissipative_helpers import stiffness_constants, wall_constants  # noqa: E402
 
 
 def main():
     """Print the constants of the walls, of the triangles, and those of the quadrilaterals for comparison."""
-    for order in (2, 3):
-        for n in (4, 6) if order == 2 else (3, 4):
-            print('walls cf', order, 'squares', n, format(wall_shear_constant('cf', order, UnitSquareMesh(n, n, quadrilateral=True), 1.0 / n), '.2f'), flush=True)
-            for kind in ('cf', 'cf-bdm'):
-                for diagonal, factor in (('left', 1.0), ('crossed', 0.5 ** 0.5)):
-                    value = wall_shear_constant(kind, order, UnitSquareMesh(n, n, diagonal=diagonal), factor / n)
-                    print('walls', kind, order, diagonal, n, format(value, '.2f'), flush=True)
+    for kind, part, lumped in (('cf', 'tangential', False), ('cf-bdm', 'tangential', False), ('lp', 'normal', False), ('lp', 'full', False),
+                               ('h1', None, True), ('h1', 'tangential', True), ('h1', None, False), ('h1', 'tangential', False)):
+        for order in (2, 3):
+            for n in (4, 6) if order == 2 else (3, 4):
+                for label, factor, options in (('squares', 1.0, {'quadrilateral': True}), ('left', 1.0, {'diagonal': 'left'}),
+                                               ('crossed', 0.5 ** 0.5, {'diagonal': 'crossed'})):
+                    if (kind == 'cf-bdm' and label == 'squares') or (lumped and label != 'squares'):
+                        continue
+                    values = wall_constants(kind, order, UnitSquareMesh(n, n, **options), factor / n, part, lumped)
+                    print('walls', kind, 'lumped' if lumped else '', part, order, label, n, ' '.join(format(value, '.2f') for value in values), flush=True)
     if '--walls' in sys.argv:
         return
     for kind in ('lp', 'cf', 'cf-bdm', 'h1'):

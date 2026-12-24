@@ -245,12 +245,13 @@ def test_cf_q_variant_runs_periodic(upwind_v, tmp_path):
     assert ('q' in model.get_aux_var_list()) == (not upwind_v)
 
 
-def test_lp_rejects_essential_faces():
-    """LP variables are n-forms without a trace: essential faces are a ValueError."""
+def test_lp_open_essential_faces_are_not_implemented():
+    """Essential faces are walls on LP too: an initial condition with normal flow through them (the double vortex, whose wind is small
+    but not zero there) raises NotImplementedError. LP models with walls: tests/unit/test_walls_lp_h1.py."""
     parameters = get_parameters(CFGS['lp'])
     parameters['mesh']['type'] = 'rectangle'
     parameters['model']['boundary_conditions'] = {face: 'essential' for face in ('left', 'right', 'bottom', 'top')}
-    with pytest.raises(ValueError):
+    with pytest.raises(NotImplementedError, match='walls only'):
         get_model(parameters, EmptyLogger())
 
 

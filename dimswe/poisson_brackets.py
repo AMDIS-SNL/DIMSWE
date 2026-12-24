@@ -250,7 +250,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
 
     @property
     def wall_measure(self):
-        """Facet measure of the essential faces (CF walls), or None without them."""
+        """Facet measure of the essential faces (walls), or None without them."""
         if self.boundary is None or not self.boundary.has_essential:
             return None
         return self.boundary.essential_measure
@@ -262,8 +262,9 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         otherwise it imposes tr(i_u a) = 0 on the boundary. On a wall there is no inflow, so the
         interior values are used (boundary_transport_terms with no exterior value). Only degrees
         0 < k < dim have such a term: for the densities (k = dim) it is the flux a (u . n), which
-        vanishes since F . n = 0 holds exactly on the walls (and the rows of the momentum test
-        functions with vtest . n != 0 there are constrained), and 0-forms have none. Returns 0
+        vanishes since F . n = 0 holds exactly on the walls of CF (and the rows of the momentum test
+        functions with vtest . n != 0 there are constrained) and is left out for LP, whose u . n is 0 on the
+        walls only weakly; 0-forms have none. Returns 0
         without walls or for those degrees.
         """
         measure = self.wall_measure

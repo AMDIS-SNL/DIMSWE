@@ -196,6 +196,9 @@ def test_walls_are_free_slip_unless_asked():
         parse(nu=1e-4, walls='sticky')
     with pytest.warns(UserWarning, match='no effect without shear viscosity'):
         parse(kappa=1e-4, walls='no-slip')
+    for formulation, larger in (('h1-lumped', True), ('cf', False)):  # the walls' penalty limits the step on H1
+        free, no_slip = (diffusive_time_step(stepping(), parse(nu=1e-3, walls=walls), formulation, 2, 0.1, 0.01).product for walls in ('free-slip', 'no-slip'))
+        assert (no_slip > free) == larger and no_slip >= free
     check_thermoviscous_setup(parse(C_s=0.1, walls='no-slip'), **{**SETUP, 'formulation': 'cf'}, walls=True)
 
 
