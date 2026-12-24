@@ -7,6 +7,7 @@ Each test checks something that only goes wrong in parallel:
   parameter vector must be the same on every rank;
 - adjoint gradients and Hessian-vector products in the scalar coefficients, and in coefficients
   together with network weights: Taylor convergence, and the same values on every rank;
+- Output leaves no checkpoint file open, since the last close of an HDF5 file is collective;
 - truth runs written by one batch (dimswe.meshes.reuse_meshes) can be loaded together, as a joint
   optimization and workflows/profile_hvp.py do.
 
@@ -164,6 +165,38 @@ def test_coefficients_and_weights_in_parallel(tmp_path):
         lambda: reduced_hessian_taylor_test(make_problem, 0.1 * direction, eps_list=eps_list))
     print('hessp', remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
+
+
+class ModelWithoutVariables:
+    """The part of a model that Output's constructor reads, with nothing to write."""
+
+    def _nothing(self):
+        """An empty list, for every list and dict that Output asks for."""
+        return []
+
+    get_x_var_list = get_aux_var_list = get_coeff_list = get_diagnostics_list = _nothing
+    get_statistics_list = get_statistics = get_diagnostics = _nothing
+
+
+def test_output_closes_the_file_it_creates(tmp_path):
+    """No rank has the checkpoint file open once Output is constructed.
+
+    A handle left to PETSc's deferred garbage collection is released at different times on
+    different ranks, and the last close of an HDF5 file is collective: runs on two ranks
+    deadlocked now and then in the first time step or after the run.
+    """
+    import h5py
+
+    from dimswe.output import Output
+
+    outfile = str(shared_tmp(tmp_path) / "sim")
+    output = Output([], {}, {}, {'output': {'outfile_name': outfile, 'output_aux_vars': False}},
+                    ModelWithoutVariables(), None)
+    assert output.chkpoint_name == outfile + ".h5"
+    open_files = [h5py.h5f.get_name(file_id).decode()
+                  for file_id in h5py.h5f.get_obj_ids(h5py.h5f.OBJ_ALL, h5py.h5f.OBJ_FILE)]
+    still_open = outfile + ".h5" in open_files
+    assert not COMM_WORLD.allreduce(still_open), f"{outfile}.h5 is still open"
 
 
 def test_truth_runs_of_one_batch_load_together(tmp_path):

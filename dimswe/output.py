@@ -51,7 +51,12 @@ class Output():
         self.coeff_sub = coeff_sub
 
         self.chkpoint_name = self.parameters['output']['outfile_name'] + '.h5'
-        CheckpointFile(self.chkpoint_name, 'w')
+        # Create the file (overwriting an existing one) and close it here, at the same point on every
+        # rank. Without the close, petsc4py leaves the HDF5 file open in parallel until PETSc's
+        # deferred garbage collection, which may release it at different times on different ranks. The
+        # last close of an HDF5 file is collective, so the file closed by output() could then be the
+        # last one on one rank only, and the run deadlocked there.
+        CheckpointFile(self.chkpoint_name, 'w').close()
 
         self.output_aux_vars = self.parameters['output']['output_aux_vars']
         self.plotoutfile = VTKFile(self.parameters['output']['outfile_name'] + '.pvd')
