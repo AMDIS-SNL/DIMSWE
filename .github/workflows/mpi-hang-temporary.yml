@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [red, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        copy: [1, 2, 3]
     container:
       image: firedrakeproject/firedrake:latest
       options: --user root --cap-add SYS_PTRACE --security-opt seccomp=unconfined
@@ -29,24 +29,7 @@ jobs:
         pip install pytest pyyaml jax py-spy
         (apt-get update && apt-get install -y gdb) > /tmp/apt.log 2>&1 || tail -3 /tmp/apt.log
         python3 -c "from firedrake.petsc import PETSc; print('PETSc', PETSc.Sys.getVersion())"; mpiexec --version | head -2
-    - if: matrix.copy == 'red'
-      run: |
-        git config --global --add safe.directory '*'
-        sed -i "s/'w').close()/'w')/" dimswe/output.py; grep -n "'w')" dimswe/output.py
-    - name: The regression test (must fail in the copy named red)
-      run: timeout 300 mpiexec -n 2 pytest tests/integration/test_parallel_features.py -k closes_the_file -m mpi -v
     - run: |
-        mpiexec -n 2 pytest tests/integration/test_elliptic_iterative_solvers.py tests/integration/test_optimizer_backends_mpi.py -m mpi -v -s > /tmp/out.log 2>&1 &
-        run=$!
-        last=-1; still=0
-        while kill -0 $run 2>/dev/null; do
-          sleep 15; size=$(stat -c %s /tmp/out.log)
-          if [ "$size" = "$last" ]; then still=$((still+1)); else still=0; fi
-          last=$size
-          if [ $still -ge 8 ]; then
-            echo "=== HANG"; tail -5 /tmp/out.log
-            for pid in $(pgrep -f "bin/pytest tests" ); do echo "=== rank pid $pid"; ps -o pid,stat,args -p $pid | tail -1 | cut -c1-120; py-spy dump --native --pid $pid 2>&1 | head -70; echo "--- gdb"; gdb -p $pid -batch -ex "bt 60" 2>/dev/null | grep "^#" | cut -c1-200; done
-            pkill -9 -f "bin/pytest tests"; exit 1
-          fi
-        done
-        tail -3 /tmp/out.log
+        python3 -c "import h5py; print(h5py.version.info); print(h5py.__file__)"
+        timeout 420 mpiexec -n 2 python3 repeat_output_temporary.py 150 > /tmp/out.log 2>&1 || echo "ended with $?"
+        grep -v "Linear\|KSP\|^output at\|Ended" /tmp/out.log | cut -c1-900 | tail -60
