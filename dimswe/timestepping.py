@@ -18,7 +18,8 @@ from .numpy_helpers import copy_function_values, global_array_from_flattened, se
 from .firedrake_compat import zero_function
 from ufl.algorithms import extract_coefficients, expand_derivatives
 from .profiling import region
-from .assembly import AffineSolver, PersistentAssembler, is_direct_solver, petsc_solver_parameters, shared_mass_solver
+from .assembly import (AffineSolver, OperatorRefreshingSolver, PersistentAssembler, is_direct_solver, petsc_solver_parameters,
+                       replace_operators_for_solver, shared_mass_solver)
 from .rk_tableaux import EXPLICIT_TABLEAUX
 
 def add_stage_substitution(mapping, key, value):
@@ -175,12 +176,17 @@ def create_linear_solver_from_residual(residual, var, trialvar, constant_jacobia
 
     The bilinear form a is ``derivative(residual, var, trialvar)`` and the linear form L is
     ``action(a, var) - residual``, so the solve finds the update to var that zeroes the
-    residual. bcs are (homogeneous) DirichletBCs imposed on var. Returns (solver, a, L).
+    residual. bcs are (homogeneous) DirichletBCs imposed on var. Learned operators in the residual are
+    replaced by value Functions, which the solver refreshes before every solve
+    (dimswe.assembly.OperatorRefreshingSolver). Returns (solver, a, L).
     """
+    residual, operator_values = replace_operators_for_solver(residual, var)
     a = derivative(residual, var, trialvar)
     L = action(a, var) - residual
     problem = LinearVariationalProblem(a, L, var, bcs=bcs, constant_jacobian=constant_jacobian)
     solver = LinearVariationalSolver(problem, solver_parameters=solver_parameters, options_prefix=options_prefix)
+    if operator_values is not None:
+        solver = OperatorRefreshingSolver(solver, [operator_values])
     return solver, a, L
 
 def extract_a_L_from_residual(residual, var, trialvar):
