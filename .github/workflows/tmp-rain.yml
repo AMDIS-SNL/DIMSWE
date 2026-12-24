@@ -1,0 +1,54 @@
+name: Temporary rain study
+on:
+  push:
+    branches: [ tmp-rain-study ]
+concurrency:
+  group: tmp-rain
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {model: lp, sizes: 50 100, limiters: "off on"}
+        - {model: cf, sizes: 50 100, limiters: "off on"}
+        - {model: h1, sizes: 50 100, limiters: "off on"}
+        - {model: lp, sizes: 200, limiters: "off"}
+        - {model: lp, sizes: 200, limiters: "on"}
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pyyaml jax
+    - name: Runs
+      shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"
+        mkdir -p results
+        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
+        set -o pipefail; status=0
+        for n in ${{ matrix.sizes }}; do for q in 0.005 0.05; do for limiter in ${{ matrix.limiters }}; do
+          mpiexec $F -n 4 python3 tmp_rain/run.py ${{ matrix.model }} $n $limiter $q results/${{ matrix.model }}_${n}_${limiter}_$q.npz 2>&1 | grep -v "Linear.*converged\|WARNING" || status=1
+        done; done; done
+        exit $status
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() }}
+      with:
+        name: results-${{ strategy.job-index }}
+        path: results/*.npz
+  compare:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v5
+      with: {path: all}
+    - run: pip install numpy && python3 tmp_rain/compare.py all
