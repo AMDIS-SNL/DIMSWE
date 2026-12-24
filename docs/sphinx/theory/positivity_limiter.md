@@ -198,7 +198,8 @@ and the DG0 field `<dens>_theta`.
 - `<dens>_limited_min` is non-negative with the Bernstein bound while the cell means are. With the point set,
   positivity holds at its points only, so it may be slightly negative.
 - With natural faces, `boundary_flux_<dens>` is the flux of $\Lambda(q)$, as in the right-hand side, so it equals the rate
-  of change of `total_<dens>`.
+  of change of `total_<dens>`. In entropy form the fluxes of `Eta` and `Qv` use their ratio-limited values
+  ({ref}`pl-ratio`) in the same way, with the local bounds of a step that starts at the state.
 
 Checks at setup: the boundary data of limited densities must be non-negative at the initial time (time-dependent data
 are not checked later), and the quadrature weights positive. A density whose largest value is below $10^3$ widths

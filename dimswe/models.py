@@ -905,6 +905,10 @@ class MetriplecticModel(AdvDensModel):
             parameters, bracket.limiter, [(var.name, var.space(self.spaces)) for var in limited_variables], ['model'],
             switches={var.name: bracket.limited_flux(var) for var in limited_variables},
             boundary_measure=self.boundary.measure if self.boundary is not None else None)
+        if bracket.ratio_limited and has_dynamics_statistics:
+            # the boundary fluxes of Eta and Qv use the values that the bracket transports
+            from .limiter_diagnostics import RatioLimitedValues
+            self.statistics.set_ratio_limiter(RatioLimitedValues(self.spaces, bracket))
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='projected',
                                           positivity_densities=positivity_densities, ratio_variables=ratio_variables)

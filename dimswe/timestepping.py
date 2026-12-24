@@ -275,6 +275,11 @@ class StepFields():
         trial, test = TrialFunction(self._spaces[k]), TestFunction(self._spaces[k])
         return trial, inner(trial, test)*self.dx
 
+    def equation(self, k):
+        """(mass form, right-hand side) of level k, a linear problem for functions[k] once the lower levels are solved."""
+        test = TestFunction(self._spaces[k])
+        return self.mass(k)[1], self._rhs(k, {name: test[c] for c, name in enumerate(self.levels[k])})
+
 
 class TimeStepper():
     """Base class for DIMSWE time integrators, holding shared state and coefficient variables.
