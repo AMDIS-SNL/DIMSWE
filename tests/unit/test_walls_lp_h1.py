@@ -21,7 +21,7 @@ from dimswe.metric_brackets import smallest_cell_size  # noqa: E402
 from dimswe.models import get_model  # noqa: E402
 from dimswe.optimize_common import taylor_test  # noqa: E402
 from dimswe.parameters import get_parameters  # noqa: E402
-from dimswe.thermoviscous import STIFFNESS_CONSTANTS, THERMOVISCOUSMETRIC  # noqa: E402
+from dimswe.thermoviscous import NO_SLIP_SHEAR, STIFFNESS_CONSTANTS, THERMOVISCOUSMETRIC  # noqa: E402
 from tests.dissipative_helpers import wall_constants  # noqa: E402
 from tests.gradient_helpers import (assert_repeatable, assert_taylor_convergence, build_model, flat, reduced_hessian_taylor_test,  # noqa: E402
                                     setup_problem)
@@ -244,12 +244,14 @@ def test_no_slip_walls_take_the_viscous_stress(kind):
 @pytest.mark.parametrize('kind, key, part, lumped', [('lp', 'lp', 'normal', False), ('lp', 'lp', 'full', False), ('h1', 'h1-lumped', 'tangential', True),
                                                      ('h1', 'h1', 'tangential', False)])
 def test_time_step_constants_at_walls(kind, key, part, lumped):
-    """The constants of the periodic meshes bound the largest eigenvalues between walls."""
+    """The constants of the periodic meshes bound the largest eigenvalues between walls, with the larger ones of shear for no slip."""
     mesh = UnitSquareMesh(4, 4, quadrilateral=True)
     values = wall_constants(kind, 2, mesh, smallest_cell_size(mesh), part, lumped)
     print(kind, part, lumped, values)
-    for largest, bound in zip(values, STIFFNESS_CONSTANTS[key, 2]):
-        assert largest <= bound * 1.001
+    shear, bulk, *_ = STIFFNESS_CONSTANTS[key, 2]
+    if part != 'normal':
+        shear = max(shear, NO_SLIP_SHEAR.get((key, 2), 0.0))
+    assert shear / 1.2 < values[0] <= shear and values[1] <= bulk * 1.001
 
 
 # ------------------------------------------------------------------------------------------------ derivatives

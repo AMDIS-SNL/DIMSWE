@@ -700,7 +700,8 @@ and the bulk channel the same with the trace of $y$, which is not 0 on LP only.
 
 Here one cell alone supplies the share of the cell integral, so its penalty is $w/\hat h$ instead of $w/4\hat h$ on each side, and completing the square works as
 before. Since $y[\mathcal H] = 0$, energy is exact: the walls do no work, and their friction becomes heat. Momentum along the walls is lost
-at the rate of the stress. The largest eigenvalue stays below that of the interior facets, so the time-step rule does not change.
+at the rate of the stress. On CF and LP the time-step rule hardly changes, because interior facets have the same kind of penalty; on H1, whose velocity
+has none, the largest eigenvalue of shear grows by up to a half ({ref}`cfg-thermoviscousmetric`).
 
 (metri-learned-transport)=
 ### Learned viscosities, diffusivities and couplings

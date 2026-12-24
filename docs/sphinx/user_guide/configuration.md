@@ -573,6 +573,8 @@ $\lambda_\max = \max(c_\nu \nu + c_\lambda \lambda,\; c_\kappa \kappa,\; c_D \ma
 On triangles $\Delta x$ is the leg of a right isosceles triangle of the area of the smallest cell, which is the spacing of a square mesh cut
 along one diagonal.
 
+No-slip walls raise $c_\nu$ on H1 to 98.5 / 348 with `lump_mass` and to 290 / 825 on triangles, by up to 4 % on LP and not on CF.
+
 So on H1 lumping allows a viscous step five to six times larger. The setup log reports the ratio, and a step beyond the limit warns with the substeps needed.
 
 | Key | Type | Default | Description |
