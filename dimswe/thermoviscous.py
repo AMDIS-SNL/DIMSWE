@@ -9,11 +9,15 @@ module holds its configuration and the checks that need no Firedrake:
   of the flux of a on channel b, dimswe.onsager) and ``a_cv``, ``a_rv``, ``a_cr`` (reactions driven by the viscous pressure);
 - which of them have an effect, so that a coefficient with an identically zero gradient is an error, not a surprise.
 
+Every coefficient is an entry of the block under its own name (``s_v_theta: 0.3``), which is how the optimization workflows
+address and store them.
+
 Every diagonal coefficient may take any value ``>= 0`` and every other one any real value: the bracket is then symmetric,
 positive semidefinite and conserves energy and water (dimswe.dissipative_forms).
 
 The bracket itself is ``dimswe.metric_brackets.ThermoViscousMetricBracket`` (CF and LP; ``model.metric_bracket:
-thermoviscousmetric``), on H1 ``ThermoViscousMetricPhysics``. ``diffusive_time_step`` is the stability rule of its explicit time stepping.
+thermoviscousmetric``), on H1 ``ThermoViscousMetricPhysics``. ``diffusive_time_step`` is the stability rule of its explicit
+time stepping.
 """
 import dataclasses
 import math
@@ -22,7 +26,7 @@ import warnings
 import numpy as np
 
 from .nondimensional import TRANSPORT_NUMBERS, read_transport_numbers
-from .onsager import BULK_REACTIONS, SLOPES
+from .onsager import BULK_REACTIONS, CHANNELS, SLOPES, transport_matrix
 from .rk_tableaux import EXPLICIT_TABLEAUX
 
 THERMOVISCOUSMETRIC = 'thermoviscousmetric'
@@ -46,7 +50,9 @@ _CARRIER = {**{'s_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in S
             **{'o_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in SLOPES if name in ACTIVE_SLOPES},
             **{name: 'lam' for name in BULK_COEFFS}}
 _BLOCK_KEYS = (DIAGONAL_COEFFS + tuple(TRANSPORT_NUMBERS)
-               + ('slopes', 'odd_slopes', 'bulk_coupling', 'coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
+               + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + ('coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
+#: slopes the closure has but no entropy of DIMSWE acts through
+_INERT_COEFFS = tuple(prefix + name for prefix in ('s_', 'o_') for name, _, _ in SLOPES if name not in ACTIVE_SLOPES)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -80,6 +86,22 @@ class ThermoviscousConfig:
             return self.active('nu')
         return self.values[name] != 0 or name in self.coeffs
 
+    def couplings(self, prefix):
+        """The names (without prefix) of the active couplings of a kind (``'s_'``, ``'o_'``, ``'a_'``) whose channel is on."""
+        return tuple(name[len(prefix):] for name, carrier in _CARRIER.items()
+                     if name.startswith(prefix) and self.active(name) and self.active(carrier))
+
+    @property
+    def coupled(self):
+        """True when any cross effect acts."""
+        return any(self.couplings(prefix) for prefix in ('s_', 'o_', 'a_'))
+
+    @property
+    def reads_vapour(self):
+        """True when the vapour force or affinity enters: diffusion of vapour, a slope of its flux, or a reaction with it."""
+        return self.active('D_v') or 'v_theta' in self.couplings('s_') + self.couplings('o_') or \
+            any('v' in BULK_REACTIONS[name] for name in self.couplings('a_'))
+
     @property
     def dissipates(self):
         """True when any process is on."""
@@ -91,7 +113,7 @@ class ThermoviscousConfig:
         return lower, np.full(len(self.coeffs), np.inf)
 
 
-def _number(block, key, default, where=THERMOVISCOUSMETRIC):
+def _number(block, key, default):
     """A finite number of the block (default when absent)."""
     value = block.get(key)
     if value is None:
@@ -101,29 +123,10 @@ def _number(block, key, default, where=THERMOVISCOUSMETRIC):
             raise TypeError
         value = float(value)
     except (TypeError, ValueError):
-        raise ValueError(where + '.' + key + ' must be a number, got ' + repr(value)) from None
+        raise ValueError(THERMOVISCOUSMETRIC + '.' + key + ' must be a number, got ' + repr(value)) from None
     if not math.isfinite(value):
-        raise ValueError(where + '.' + key + ' must be finite, got ' + repr(value))
+        raise ValueError(THERMOVISCOUSMETRIC + '.' + key + ' must be finite, got ' + repr(value))
     return value
-
-
-def _coupling_values(block, key, prefix, allowed, inert=()):
-    """The entries of a mapping such as ``slopes``, as ``{prefix + name: value}``.
-
-    Raises:
-        ValueError: not a mapping, an unknown name, or an inert one (with the reason).
-    """
-    entries = block.get(key) or {}
-    if not isinstance(entries, dict):
-        raise ValueError(THERMOVISCOUSMETRIC + '.' + key + ' must be a mapping, got ' + repr(entries))
-    for name in entries:
-        if name in inert:
-            raise ValueError(THERMOVISCOUSMETRIC + '.' + key + '.' + name + ' has no effect: the entropy does not depend on '
-                             'cloud and rain, so their gradients drive no flux (use D_c and D_r for their diffusion)')
-        if name not in allowed:
-            raise ValueError('unknown ' + THERMOVISCOUSMETRIC + '.' + key + ' entry ' + repr(name) + '; allowed: '
-                             + str(list(allowed)))
-    return {prefix + name: _number(entries, name, 0.0, THERMOVISCOUSMETRIC + '.' + key) for name in allowed}
 
 
 def _select_coeffs(block, values, bulk_tied):
@@ -159,12 +162,16 @@ def parse_thermoviscous_config(parameters, flow):
         ThermoviscousConfig.
 
     Raises:
-        ValueError: unknown or inert entries, values out of range, a coefficient given twice, a
-            coupling whose channel is switched off, or an optimized ``nu`` with ``Pr`` or ``Sc`` (relative to it).
+        ValueError: unknown or inert entries, values out of range, a coefficient given twice, an
+            optimized coupling whose channel is switched off, or an optimized ``nu`` with ``Pr`` or ``Sc`` (relative to it).
     """
     block = parameters.get(THERMOVISCOUSMETRIC) or {}
     if not isinstance(block, dict):
         raise ValueError(THERMOVISCOUSMETRIC + ' must be a mapping, got ' + repr(block))
+    inert = sorted(set(block) & set(_INERT_COEFFS))
+    if inert:
+        raise ValueError(THERMOVISCOUSMETRIC + '.' + inert[0] + ' has no effect: the entropy does not depend on cloud and rain, so '
+                         'their gradients drive no flux (use D_c and D_r for their diffusion)')
     unknown = sorted(set(block) - set(_BLOCK_KEYS))
     if unknown:
         raise ValueError('unknown ' + THERMOVISCOUSMETRIC + ' keys ' + str(unknown) + '; allowed: ' + str(list(_BLOCK_KEYS)))
@@ -181,10 +188,7 @@ def parse_thermoviscous_config(parameters, flow):
     negative = [name for name in DIAGONAL_COEFFS if values[name] < 0]
     if negative:
         raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(negative) + ' must be >= 0')
-    inert = tuple(name for name, _, _ in SLOPES if name not in ACTIVE_SLOPES)
-    values.update(_coupling_values(block, 'slopes', 's_', ACTIVE_SLOPES, inert))
-    values.update(_coupling_values(block, 'odd_slopes', 'o_', ACTIVE_SLOPES, inert))
-    values.update(_coupling_values(block, 'bulk_coupling', 'a_', tuple(BULK_REACTIONS)))
+    values.update({name: _number(block, name, 0.0) for name in SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS})
 
     coupling_scale = _number(block, 'coupling_scale', 0.01)
     if not coupling_scale > 0:
@@ -207,8 +211,12 @@ def parse_thermoviscous_config(parameters, flow):
                                  None if block.get('Re') is None else float(block['Re']))
     for name, carrier in _CARRIER.items():
         if config.active(name) and not config.active(carrier):
-            raise ValueError(THERMOVISCOUSMETRIC + ': ' + name + ' has no effect while ' + carrier + ' = 0, because it acts '
-                             'through that process; set ' + carrier + ' or optimize it too')
+            message = (THERMOVISCOUSMETRIC + ': ' + name + ' has no effect while ' + carrier + ' = 0, because it acts through '
+                       'that process')
+            if name in coeffs:
+                raise ValueError(message + '; set ' + carrier + ' or optimize it too')
+            # not an error: an optimization may end with the process switched off, and its result must run
+            warnings.warn(message, stacklevel=2)
     return config
 
 
@@ -234,9 +242,10 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
             raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(wet) + ' need a moist model (hamiltonian mtswe)')
     odd = [name for name in active if name in ODD_SLOPE_COEFFS]
     if odd and dim != 2:
-        raise ValueError(THERMOVISCOUSMETRIC + '.odd_slopes need a two-dimensional model')
+        raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(odd) + ' need a two-dimensional model')
     if odd and not rotation:
-        raise ValueError(THERMOVISCOUSMETRIC + '.odd_slopes are proportional to the Coriolis parameter, so they need rotation (finite Bu)')
+        raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(odd) + ' need rotation (finite Bu): odd transport is proportional to the '
+                         'Coriolis parameter')
     if family != 'Q':
         raise ValueError(THERMOVISCOUSMETRIC + ' supports family Q (intervals and quadrilaterals), not ' + str(family))
     if formulation in ('cf', 'lp') and order < 2:
@@ -308,12 +317,97 @@ class DiffusiveTimeStep:
                 + self.method + ' (' + str(self.substeps) + ' substeps)')
 
 
-def diffusive_time_step(parameters, config, formulation, order, cell_size, dt):
+def transport_stiffness(config, entropy, heat, water):
+    """The largest eigenvalue times Δx² of conduction and vapour diffusion with their cross effects.
+
+    Around rest (θ = 1, h = 1) the fluxes of heat and vapour are ``−𝔻 (∇θ, ∇q_v)`` with ``𝔻 = (K + iK') diag(−η_θθ, −η_vv)/h``.
+    Cloud and rain are carried along but drive nothing. With the constants ``c_κ`` and ``c_D`` of the two spaces the
+    operator is bounded by the largest eigenvalue of ``N^½ (K + iK') N^½``, ``N = diag(c_κ (−η_θθ), c_D (−η_vv))``. The
+    vapour content, which enters through ``η_vv`` and the species factor, is scanned up to 1.2 (in units of q0).
+
+    Args:
+        config: ThermoviscousConfig.
+        entropy: a MoistEntropy with numeric parameters (None: without cross effects).
+        heat, water: the constants of STIFFNESS_CONSTANTS.
+    """
+    values = config.values
+    slopes = {name: values['s_' + name] for name in config.couplings('s_')}
+    odd_slopes = {name: values['o_' + name] for name in config.couplings('o_')}
+    if entropy is None or not entropy.moist or not (slopes or odd_slopes):
+        return max(heat * values['kappa'], water * values['D_v'])
+    largest = 0.0
+    for qv in np.linspace(0.05, 1.2, 24):
+        curvature = -float(entropy.eta_thetatheta(1.0)), -float(entropy.eta_moist_qvqv(qv))
+        factor = {'v': qv / (qv + config.coupling_scale), 'c': 1.0, 'r': 1.0}
+        K, K_odd = transport_matrix({'theta': values['kappa'] / curvature[0], 'v': values['D_v'] / curvature[1]},
+                                    {name: value * factor[name[0]] for name, value in slopes.items()},
+                                    {name: value * factor[name[0]] for name, value in odd_slopes.items()})
+        root = np.sqrt([heat * curvature[0], water * curvature[1]])
+        largest = max(largest, np.linalg.eigvalsh(root[:, None] * (K + 1j * K_odd)[:2, :2] * root[None, :])[-1])
+    return float(largest)
+
+
+def bulk_stiffness(config, entropy, bulk, cell_size):
+    """The largest eigenvalue times Δx² of the bulk channel with the reactions coupled to it.
+
+    The channel is one square, ``λ h T (tr D + Σ a_ρ N_ρ)²``, so its norm is at most the sum of the parts:
+    ``(√(c_λ λ) + Δx √(λ T) Σ |a_ρ| √n_ρ)²``. Here ``n_ρ = −η_vv + (L/ϖ)² (−η_θθ)`` is the change of the affinity with
+    the water and the heat it converts (0 for ``cr``, whose affinity is 0), at rest (θ = h = 1, ϖ = 1/2), scanned over
+    the vapour content.
+
+    Args:
+        config, entropy: as transport_stiffness.
+        bulk: the constant ``c_λ``.
+        cell_size: Δx in model units.
+    """
+    lam = config.values['lam']
+    names = [name for name in config.couplings('a_') if 'v' in BULK_REACTIONS[name]]
+    if entropy is None or not entropy.moist or not names:
+        return bulk * lam
+    total, varpi, temperature = sum(abs(config.values['a_' + name]) for name in names), 0.5, float(entropy.temperature(0.5, 1.0))
+    affinity = max(qv / (qv + config.coupling_scale)
+                   * math.sqrt(-float(entropy.eta_moist_qvqv(qv)) - (float(entropy.L) / varpi) ** 2 * float(entropy.eta_thetatheta(1.0)))
+                   for qv in np.linspace(0.05, 1.2, 24))
+    return (math.sqrt(bulk * lam) + cell_size * math.sqrt(lam * temperature) * total * affinity) ** 2
+
+
+def coupling_report(config, entropy):
+    """Lines with the full matrices of the cross effects, for the setup log.
+
+    The coefficients are triangular factors, so a slope also adds to the diagonal: ``D_v`` is the diffusivity of vapour at
+    uniform temperature only when ``s_v_theta = 0``. The report gives what acts: the diffusivities ``𝔻`` in
+    ``J_a = −h Σ_b 𝔻_ab ∇b`` for ``b = θ, q_v`` at rest and saturation (θ = 1, q_v = 1), with the species present, and
+    ``a_ρ λ``, the rate of reaction ρ per unit of convergence ``−∇·u`` (negative ``a_cv``: convergence condenses).
+
+    Args:
+        config: ThermoviscousConfig.
+        entropy: a MoistEntropy with numeric parameters.
+    """
+    lines, values = [], config.values
+    slopes, odd_slopes = ({name: values[prefix + name] for name in config.couplings(prefix)} for prefix in ('s_', 'o_'))
+    if slopes or odd_slopes:
+        curvature = -float(entropy.eta_thetatheta(1.0)), -float(entropy.eta_moist_qvqv(1.0))
+        diagonal = {'theta': values['kappa'] / curvature[0], 'v': values['D_v'] / curvature[1]}
+        for label, matrix in zip(('diffusivities', 'rotation-odd diffusivities'), transport_matrix(diagonal, slopes, odd_slopes)):
+            if np.any(matrix):
+                rows = [a + ': ' + ', '.join(format(matrix[i, j] * curvature[j], '.3g') for j in range(2)) for i, a in enumerate(CHANNELS)]
+                lines.append(label + ' (c L; flux of each row down grad theta, grad q_v): ' + '; '.join(rows))
+    bulk = config.couplings('a_')
+    if bulk:
+        lines.append('reaction rates per unit of convergence (q0; cv: cloud to vapour, rv: rain to vapour, cr: cloud to rain): '
+                     + ', '.join(name + ' = ' + format(values['a_' + name] * values['lam'], '.3g') for name in bulk))
+    return lines
+
+
+def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, entropy=None):
     """The explicit stability rule of the ``thermoviscousmetric`` stage (plan section 6).
 
     ``dt_sub · λ_max ≤ β_R(method)`` with ``λ_max = C max(c_ν ν + c_λ λ, c_κ κ, c_D max(D_v, D_c, D_r))/Δx²``, the constants
     of STIFFNESS_CONSTANTS and β_R the method's limit on the negative real axis. The processes act on different
     variables at rest, so the largest one decides. The constants are those of square cells; Δx is the smallest cell.
+
+    Cross effects raise the eigenvalues (transport_stiffness, bulk_stiffness). Reactions coupled to the bulk viscosity act
+    on heat and water as well, so then the viscous and the diffusive parts are added.
 
     Args:
         parameters: the full cfg dict (its ``timestepping`` section).
@@ -322,6 +416,7 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt):
         order: spatial order.
         cell_size: Δx in model units.
         dt: the full time step.
+        entropy: the model's MoistEntropy with numeric parameters (needed with cross effects only).
 
     Returns:
         DiffusiveTimeStep, or None when the rule is not known: a method without tableau, an order without constants, no
@@ -335,9 +430,10 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt):
         return None
     shear, bulk, heat, water = constants
     values = config.values
-    viscous = shear * values['nu'] + bulk * values['lam']
-    diffusive = max(heat * values['kappa'], water * max(values[name] for name in ('D_v', 'D_c', 'D_r')))
-    rate = config.penalty * max(viscous, diffusive) / cell_size ** 2
+    viscous = shear * values['nu'] + bulk_stiffness(config, entropy, bulk, cell_size)
+    diffusive = max(transport_stiffness(config, entropy, heat, water), water * max(values['D_c'], values['D_r']))
+    total = viscous + diffusive if config.couplings('a_') else max(viscous, diffusive)
+    rate = config.penalty * total / cell_size ** 2
     return DiffusiveTimeStep(stage[0], stage[1], dt / stage[1] * rate, EXPLICIT_TABLEAUX[stage[0]].real_limit)
 
 

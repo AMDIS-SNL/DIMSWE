@@ -45,6 +45,8 @@ from tests.moist_helpers import bracket_of, direction, fill_moist_state, physics
 
 METRIC_CFG = 'tests/mtswe-cf-threewaymetric.cfg'
 PHYSICS_CFG = 'tests/mtswe-cf-physics.cfg'
+#: couplings between the reactions
+SLOPES = {'s_rv_cv': 0.6, 's_cr_cv': -2.0, 's_cr_rv': 1.5}
 H1_CFG = 'tests/mtswe-h1-threewaymetric.cfg'
 
 
@@ -62,11 +64,12 @@ def metric_parameters(bracket='cf', thermo_variable=None, **block):
 # structure
 # ---------------------------------------------------------------------------------------------
 
+@pytest.mark.parametrize('slopes', [{}, SLOPES], ids=['diagonal', 'coupled'])
 @pytest.mark.parametrize('bracket, form', [('cf', 'S'), ('lp', 'S'), ('cf', 'Eta'), ('lp', 'Eta')])
-def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form):
-    """(H, ·) = 0 and water to round-off; (S, S) = Σ ∫ Λ A² > 0 equals the entropy-production form."""
+def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form, slopes):
+    """(H, ·) = 0 and water to round-off; (S, S) = Σ ∫ Λ Z² > 0 equals the entropy-production form."""
     thermo = 'entropy' if form == 'Eta' else None
-    setup = build_model(parameters=metric_parameters(bracket, thermo, k_rv=16.0))
+    setup = build_model(parameters=metric_parameters(bracket, thermo, k_rv=16.0, **slopes))
     model = setup.model
     full, full_sub, full_split, xhats = state_with_aux(setup, ['threewaymetric'], form)
     metric = bracket_of(model)
@@ -87,6 +90,47 @@ def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form):
     assert production > 0
     expected = float(assemble(metric.entropy_production(full_split, setup.coeff_sub) * metric.physics_dx))
     assert production == pytest.approx(expected, rel=1e-10)
+
+
+@pytest.mark.parametrize('bracket, form', [('cf', 'S'), ('lp', 'Eta')])
+def test_coupled_reactions_run_in_the_ratio_of_the_slopes(bracket, form):
+    """With k_rv = k_r = 0 the rates are ``j_rv/j_cv = s χ_r χ_v`` and ``j_cr/j_cv = s χ_c χ_r``; without rain nothing is coupled.
+
+    A slope can reverse the force of cv. Then supersaturated air would evaporate cloud, and without cloud nothing may happen.
+    """
+    from dimswe.thermodynamics import condensate_factor
+    thermo = 'entropy' if form == 'Eta' else None
+    q = {'v': 1.02, 'c': 0.3, 'r': 0.1}
+
+    def fill(rain, cloud):
+        """A uniform supersaturated state (q_sat = 1), with the given rain and cloud."""
+        def fill_state(model, sub, thermo_variable):
+            """h = θ = 1 without topography."""
+            model.dynamics.hamiltonian.bottom_topography.assign(0.0)
+            entropy = model.dynamics.thermodynamics.entropy
+            for name, value in (('h', 1.0), ('S', 1.0), ('Eta', float(entropy.eta(1.0, q['v']))), ('Qv', q['v']), ('Qc', cloud), ('Qr', rain)):
+                if name in sub:
+                    sub[name].assign(value)
+        return fill_state
+
+    def totals(rain, cloud=q['c'], **slopes):
+        """The integrated tendencies of vapour, cloud and rain."""
+        setup = build_model(parameters=metric_parameters(bracket, thermo, k_rv=0.0, k_r=0.0, **slopes))
+        full, _, full_split, xhats = state_with_aux(setup, ['threewaymetric'], form, fill(rain, cloud))
+        rhs = flat(assemble(setup.model.rhs(full_split, setup.t0, setup.coeff_sub, xhats, terms=['threewaymetric'])))
+        return [-float(rhs @ direction(setup.model, {name: 1.0})) for name in ('Qv', 'Qc', 'Qr')]
+
+    slopes = {'s_rv_cv': 0.6, 's_cr_cv': -2.0}
+    factor = {a: condensate_factor(value, 0.01) for a, value in q.items()}
+    ratio = {'rv': 0.6 * factor['r'] * factor['v'], 'cr': -2.0 * factor['c'] * factor['r']}
+    vapour, cloud, rain = totals(q['r'], **slopes)
+    condensing = vapour / (1 + ratio['rv'])  # the rate of cv, negative here
+    assert condensing < 0
+    assert cloud == pytest.approx(-condensing * (1 + ratio['cr']), rel=1e-9)
+    assert rain == pytest.approx(condensing * (ratio['cr'] - ratio['rv']), rel=1e-9)
+    np.testing.assert_allclose(totals(0.0, **slopes), totals(0.0), rtol=1e-12, atol=1e-18)
+    assert totals(q['r'], s_rv_cv=-3.0)[1] < 0  # evaporates cloud
+    assert totals(q['r'], cloud=0.0, s_rv_cv=-3.0) == [0.0, 0.0, 0.0]
 
 
 @pytest.mark.parametrize('bracket', ['cf', 'lp'])
@@ -245,9 +289,10 @@ def away_from_kinks(setup):
     x['Qr'].interpolate(0.025 * h)
 
 
-def test_gradient_in_rates_and_threshold():
-    """Taylor test of the gradient in [k_cv, k_rv, k_r, q_p] through three steps (CF, buoyancy form)."""
-    parameters = metric_parameters('cf', treat_as_coeffs=True, k_rv=16.0)
+@pytest.mark.parametrize('slopes', [{}, SLOPES], ids=['diagonal', 'coupled'])
+def test_gradient_in_rates_and_threshold(slopes):
+    """Taylor test of the gradient in [k_cv, k_rv, k_r, q_p] and nonzero slopes through three steps (CF, buoyancy form)."""
+    parameters = metric_parameters('cf', treat_as_coeffs=True, k_rv=16.0, **slopes)
     setup = setup_problem(3, obs_steps=[1, 3], parameters=parameters, prepare=away_from_kinks)
     x = flat(setup.coeff) * 1.05
     scale = np.abs(x)
@@ -320,7 +365,9 @@ def test_threewaymetric_on_h1_is_a_forcing_term_with_its_entropy_aux():
 
 @pytest.mark.parametrize('block, match', [({'tau_cv': 0.01}, 'unknown'), ({'k_cv': -1.0}, '>= 0'),
                                           ({'switch': 'step'}, 'switch'), ({'networks': {'mobility': {'mode': 'x'}}}, 'residual or rates'),
-                                          ({'coeffs': ['L']}, 'coeffs')])
+                                          ({'coeffs': ['L']}, 'coeffs'), ({'s_cr_rv': 'large'}, 'could not convert'),
+                                          ({'s_rv_cv': float('inf')}, 'finite'), ({'coupling_scale': 0.0}, 'positive'),
+                                          ({'treat_as_coeffs': True, 'coeffs': ['s_cr_rv']}, 'k_rv = 0')])
 def test_config_errors(block, match):
     """Invalid threewaymetric blocks are rejected."""
     with pytest.raises(ValueError, match=match):
