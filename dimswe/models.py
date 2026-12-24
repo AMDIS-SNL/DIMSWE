@@ -872,7 +872,8 @@ class MetriplecticModel(AdvDensModel):
             raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
         bracket_classes = {THREEWAYMETRIC: ThreeWayMetricBracket, THERMOVISCOUSMETRIC: ThermoViscousMetricBracket}
         entropy = MoistEntropy(self.spaces, vars, thermodynamics) if metric_names else EmptyEntropy()
-        metric_brackets = [bracket_classes[name](parameters, self.spaces, vars, hamiltonian, thermodynamics, entropy, self.initcond)
+        metric_brackets = [bracket_classes[name](parameters, self.spaces, vars, hamiltonian, thermodynamics, entropy, self.initcond,
+                                                 **({'boundary': self.boundary} if name == THERMOVISCOUSMETRIC else {}))
                            for name in metric_names]
 
         self.has_dynamics_statistics=has_dynamics_statistics

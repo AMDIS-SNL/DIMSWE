@@ -6,6 +6,8 @@ along one diagonal, with the spacing of the squares as cell size (the legs of th
 4 × 4 and 6 × 6 meshes, which contain the fastest modes; `crossed` is the square cut along both diagonals, whose
 triangles have legs of 1/√2 of the spacing.
 
+Last, the constants of shear between no-slip walls, `WALL_SHEAR_CONSTANTS`, on squares and triangles.
+
 Run from the repository root:  python spikes/thermoviscous_metric/stiffness.py
 """
 import os
@@ -13,13 +15,22 @@ import sys
 
 sys.path.insert(0, os.getcwd())
 
-from firedrake import PeriodicRectangleMesh  # noqa: E402
+from firedrake import PeriodicRectangleMesh, UnitSquareMesh  # noqa: E402
 
-from tests.dissipative_helpers import stiffness_constants  # noqa: E402
+from tests.dissipative_helpers import stiffness_constants, wall_shear_constant  # noqa: E402
 
 
 def main():
-    """Print the constants of the triangles, and those of the quadrilaterals for comparison."""
+    """Print the constants of the walls, of the triangles, and those of the quadrilaterals for comparison."""
+    for order in (2, 3):
+        for n in (4, 6) if order == 2 else (3, 4):
+            print('walls cf', order, 'squares', n, format(wall_shear_constant('cf', order, UnitSquareMesh(n, n, quadrilateral=True), 1.0 / n), '.2f'), flush=True)
+            for kind in ('cf', 'cf-bdm'):
+                for diagonal, factor in (('left', 1.0), ('crossed', 0.5 ** 0.5)):
+                    value = wall_shear_constant(kind, order, UnitSquareMesh(n, n, diagonal=diagonal), factor / n)
+                    print('walls', kind, order, diagonal, n, format(value, '.2f'), flush=True)
+    if '--walls' in sys.argv:
+        return
     for kind in ('lp', 'cf', 'cf-bdm', 'h1'):
         for order in (2, 3):
             for label, n, factor, options in (('left', 4, 1.0, {}), ('left', 6, 1.0, {}), ('crossed', 4, 0.5 ** 0.5, {'diagonal': 'crossed'})):

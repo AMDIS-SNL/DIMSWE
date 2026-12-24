@@ -52,7 +52,7 @@ def total_entropy_density(thermodynamics, xn, coeff=None):
 PROJECTION_SOLVER = {'ksp_type': 'preonly', 'pc_type': 'lu'}
 
 
-def projected_derivatives(sources, xn, t, coeff=None):
+def projected_derivatives(sources, xn, t, coeff=None, bcs=None):
     """The projected functional derivatives a dissipative term reads, computed from a state.
 
     For each (functional, names) of ``sources`` (a Hamiltonian or an entropy and the names of its aux variables),
@@ -64,6 +64,7 @@ def projected_derivatives(sources, xn, t, coeff=None):
         xn: dict of state Functions.
         t: time (passed to the functional).
         coeff: coefficient dict (or None).
+        bcs: optional function of (name, space): the essential conditions of a derivative (CF walls).
 
     Returns:
         (state, solvers): xn extended with one Function per named derivative, and the solvers to call before use.
@@ -83,7 +84,7 @@ def projected_derivatives(sources, xn, t, coeff=None):
             lhs, rhs = expressions[name]
             lhs = ufl.replace(lhs, {unknowns[name]: TrialFunction(unknowns[name].function_space())})
             rhs, operator_values = replace_operators_for_solver(rhs, unknowns[name])
-            problem = LinearVariationalProblem(lhs, rhs, unknowns[name])
+            problem = LinearVariationalProblem(lhs, rhs, unknowns[name], bcs=bcs(name, unknowns[name].function_space()) if bcs else None)
             # direct: the affinity is a near-cancelling difference of these derivatives near saturation
             solver = LinearVariationalSolver(problem, solver_parameters=PROJECTION_SOLVER, options_prefix=name + 'stat')
             solvers.append(solver if operator_values is None else OperatorRefreshingSolver(solver, [operator_values]))
@@ -203,7 +204,7 @@ class AdvDensStatistics():
         (``production_processes``), gives the form of each one's part of ``(S, S)`` (``entropy_production_forms``) and
         the projected derivatives it reads (``derivative_sources``). The statistic projects those derivatives from the
         state at every statistics step, as the dynamics does, so it is the semi-discrete rate ``dS/dt`` of the brackets
-        (≥ 0; next to essential walls up to the projection of ``F``, whose wall condition only the dynamics imposes).
+        (≥ 0), with its wall condition on ``F`` (CF).
         With more than one process, each is recorded too, as ``entropy_production_<process>``. A term can also name
         derivatives whose smallest value over the domain is recorded, as ``<name>_min`` (``monitored_derivatives``), and
         expressions whose largest nodal value is, as ``<name>_max`` (``monitored_maxima``).
@@ -322,13 +323,19 @@ class AdvDensStatistics():
         self.monitored_functions = {}
         self.monitored_maxima = {}
         for term in self.dissipative_terms:
-            state, solvers = projected_derivatives(term.derivative_sources(), xn, t, coeff)
+            state, solvers = projected_derivatives(term.derivative_sources(), xn, t, coeff, self._wall_conditions)
             self.production_solvers += solvers
             self.production_forms.update(term.entropy_production_forms(state, coeff))
             self.monitored_functions.update({name: state[name] for name in self.monitored if name not in self.monitored_functions and name in state})
             for name, (expression, space) in (term.monitored_maxima(state, coeff) if hasattr(term, 'monitored_maxima') else {}).items():
                 self.monitored_maxima[name] = (expression, Function(space, name=name))
         self.positivity.create(xn)
+
+    def _wall_conditions(self, name, space):
+        """The essential conditions of a projected derivative: ``F . n = 0`` on the walls of CF, as in the dynamics; none for others."""
+        if self.boundary is None or not self.boundary.has_essential or name != self.vars.momentum.dfdx_name:
+            return []
+        return self.boundary.essential_bcs(space, 0)
 
     def compute_statistics(self, step, stat_step):
         """Evaluate all statistics integrals and store results at ``stat_step``.
