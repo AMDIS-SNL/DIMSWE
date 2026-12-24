@@ -4,7 +4,7 @@ on:
   push:
     branches: [ viscosity-comparison ]
 concurrency:
-  group: dissipation
+  group: dissipation-${{ github.run_id }}
   cancel-in-progress: false
 env:
   OMP_NUM_THREADS: "1"
@@ -20,34 +20,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - { case: "none", cells: 50, ranks: 1, extra: "" }
-        - { case: "hyperviscosity", cells: 50, ranks: 1, extra: "" }
-        - { case: "nu-1.7e-4", cells: 50, ranks: 1, extra: "" }
-        - { case: "nu-4e-5", cells: 50, ranks: 1, extra: "" }
-        - { case: "nu-1e-5", cells: 50, ranks: 1, extra: "" }
-        - { case: "smagorinsky-0.1", cells: 50, ranks: 1, extra: "" }
-        - { case: "smagorinsky-0.2", cells: 50, ranks: 1, extra: "" }
-        - { case: "smagorinsky-0.4", cells: 50, ranks: 1, extra: "" }
-        - { case: "smagorinsky-0.2", cells: 100, ranks: 4, extra: "--steps 40" }
-        - { case: "smagorinsky-0.2", cells: 200, ranks: 4, extra: "--steps 40" }
+        - { case: "none", cells: 100, ranks: 4, extra: "" }
+        - { case: "hyperviscosity", cells: 100, ranks: 4, extra: "" }
+        - { case: "nu-1.7e-4", cells: 100, ranks: 4, extra: "" }
+        - { case: "nu-4e-5", cells: 100, ranks: 4, extra: "" }
+        - { case: "smagorinsky-0.2", cells: 100, ranks: 4, extra: "" }
+        - { case: "smagorinsky-0.4", cells: 100, ranks: 4, extra: "" }
+        - { case: "hyperviscosity", cells: 200, ranks: 4, extra: "" }
+        - { case: "smagorinsky-0.2", cells: 200, ranks: 4, extra: "" }
     container: { image: "firedrakeproject/firedrake:latest", options: --user root }
     steps:
     - uses: actions/checkout@v5
     - run: |
         pip install pytest pyyaml
-        if mpiexec --version 2>&1 | grep -qi "open mpi"; then FLAGS="--allow-run-as-root --oversubscribe"; else FLAGS=""; fi
-        START=""; if [ ${{ matrix.ranks }} -gt 1 ]; then START="mpiexec $FLAGS -n ${{ matrix.ranks }}"; fi
+        START=""; if [ ${{ matrix.ranks }} -gt 1 ]; then START="mpiexec --allow-run-as-root --oversubscribe --bind-to none -n ${{ matrix.ranks }}"; fi
         $START python3 spikes/thermoviscous_metric/compare_dissipation.py run --case ${{ matrix.case }} --cells ${{ matrix.cells }} ${{ matrix.extra }}
     - uses: actions/upload-artifact@v7
       with: { name: "run-${{ matrix.case }}-${{ matrix.cells }}", path: runs, retention-days: 14 }
   compare:
     needs: run
+    permissions: { actions: read, contents: read }
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v5
     - uses: actions/download-artifact@v5
       with: { pattern: "run-*", path: runs, merge-multiple: true }
+    # the runs on 50 x 50 cells are from an earlier run of this workflow
+    - uses: actions/download-artifact@v5
+      with: { pattern: "run-*-50", path: runs, merge-multiple: true, run-id: 51674152819, github-token: "${{ github.token }}" }
     - run: |
         pip install "numpy>=2" matplotlib
         python3 spikes/thermoviscous_metric/compare_dissipation.py compare runs/*.npz

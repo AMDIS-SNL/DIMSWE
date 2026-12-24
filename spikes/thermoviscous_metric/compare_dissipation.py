@@ -50,8 +50,9 @@ def parameters_for(case, cells, steps=None):
         stages.insert(1, ('hyperviscosity', 'Euler', 1))
         forcing.insert(0, 'hyperviscosity')
     if len(block) > 1:
-        # before positivitylimiter; the limit of the explicit step scales with Δx²/dt, so finer meshes need more substeps
-        stages.insert(2, ('thermoviscousmetric', 'SSPRK33', max(1, math.ceil(refinement))))
+        # before positivitylimiter; the limit of the explicit step scales with Δx²/dt, so a constant viscosity needs more substeps on
+        # finer meshes, and an eddy viscosity, which scales with Δx², does not
+        stages.insert(2, ('thermoviscousmetric', 'SSPRK33', max(1, math.ceil(refinement)) if kind == 'nu' else 1))
         brackets.append('thermoviscousmetric')
     parameters['thermoviscousmetric'] = block
     parameters['model'].update(forcing_terms=forcing, metric_bracket=brackets)
