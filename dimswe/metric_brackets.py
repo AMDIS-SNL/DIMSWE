@@ -21,7 +21,7 @@ from .onsager import BULK_REACTIONS, species_factors
 from .operators import BracketBase, ForcingBase, FunctionalBase
 from .thermoviscous import (BULK_COEFFS, DIAGONAL_COEFFS, EDDY_COEFFS, EDDY_DIFFUSIVITIES, POSITIVE_COEFFS, THERMOVISCOUSMETRIC,
                             THERMOVISCOUS_COEFFS, check_thermoviscous_setup, coupling_report, diffusive_time_step, eddy_viscosity,
-                            lie_split_stage, parse_thermoviscous_config, rule_degree, warn_if_unstable)
+                            lie_split_stage, parse_thermoviscous_config, rule_degree, warn_if_unstable, water_limiter_advice)
 from .ufl_helpers import ufl_attribute
 
 class DissipativeMaxwell(BracketBase):
@@ -719,7 +719,7 @@ class ThermoViscousMetricBracket(BracketBase):
             lines.append(self.name + ': ' + str(self.time_step))
         if self.config.network is not None:
             lines.append(self.name + ': a network changes ' + ', '.join(self.config.network.outputs) + ' (the values above are the scalars)')
-        return lines
+        return lines + water_limiter_advice(self.parameters, self.config, self.thermo_variable != 'S')
 
     def flow_constants(self, flow):
         """What the bracket takes from the flow numbers of the initial condition: ``ν`` when ``Re`` gives it.

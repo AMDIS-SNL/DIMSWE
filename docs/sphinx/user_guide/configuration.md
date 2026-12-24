@@ -593,6 +593,23 @@ So on H1 lumping allows a viscous step five to six times larger. The setup log r
 | `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients. Viscosities, diffusivities and `C_s` have the bounds $[0, \infty)$, `Pr_t` and `Sc_t` $[0.05, \infty)$, slopes and couplings none. |
 | `coeffs` | list | the nonzero ones | The optimizable subset of the coefficients above; it may contain coefficients that are 0 (not `Pr_t`, `Sc_t`; and $\nu_t \propto C_s^2$ has no gradient at `C_s: 0`). |
 
+**Water at sharp edges.** Diffusion takes the edge of a cloud or of moist air below zero: about 1.5 % of the jump in cell means and 12 % at single
+points. A limiter of the state in its own `Euler` entry after this stage repairs it: `positivitylimiter` for cloud, rain and the vapour of
+buoyancy form, `ratiolimiter` for the vapour of entropy form. With one `Euler` step for this stage, the cell means then stay non-negative
+as well; `SSPRK33` leaves up to 0.3 %. For entropy form:
+
+```yaml
+model:
+  forcing_terms: [ratiolimiter, positivitylimiter]
+timestepping:
+  termlist: [[model], [thermoviscousmetric], [ratiolimiter], [positivitylimiter], [threewaymetric]]
+  timestepper_list: [SSPKG64, Euler, Euler, Euler, SSPRK33]
+  subcycle_list: [1, 1, 1, 1, 2]
+```
+
+The setup log says when a limiter is missing. `Euler` is stable up to $\beta_R = 2$ and of first order, like the splitting; where no water diffuses, `SSPRK33`
+keeps the energy more accurately.
+
 **What conduction does.** The heat flux follows the gradient of the temperature $T = \varpi/\eta_\theta$, which grows with the depth, not that of the
 buoyancy:
 
