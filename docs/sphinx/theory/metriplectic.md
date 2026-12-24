@@ -676,6 +676,17 @@ entropy.
 **Boundaries.** Boundary facets carry no term: walls are free-slip and closed to heat and water, and there is no viscous
 or diffusive flux through natural faces.
 
+(metri-learned-transport)=
+### Learned viscosities, diffusivities and couplings
+
+Since any diagonal coefficients $\ge 0$ and any slopes and couplings are admissible, all of them may be functions of
+the state, without a constraint to enforce. `networks.transport` ({ref}`cfg-thermoviscousmetric`) takes them from a network of the pointwise
+state $(h, \theta, q_v, q_c, q_r, q_\mathrm{sat}, b)$ and, optionally, of the invariants of the strain rate: $\nu \to \nu\,e^{N_\nu}$ (limited to
+a range, for the explicit time step) for the viscosities and diffusivities, $s \to s + s_0 N_s$ for the slopes and couplings. The form needs the coefficients on facets, and positivity needs
+their values there to be those in the cells. So the network is evaluated at the nodes of the discontinuous Gauss–Lobatto space of degree
+`order`, which are the quadrature points of both integrals ({py:class}`~dimswe.ml.point_spaces.NodalPointSpace`). Features that change
+sign under a reflection, such as the vorticity, are left out: the coefficients must not.
+
 (metri-forcing)=
 ## Forcing terms
 

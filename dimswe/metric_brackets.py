@@ -15,11 +15,12 @@ derivatives it reads (``derivative_sources``) to the statistics.
 """
 from .parameters import overall_solver_parameters
 from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
+from .network_config import parse_network_config
 from .nondimensional import transport_report
 from .onsager import BULK_REACTIONS, species_factors
 from .operators import BracketBase, ForcingBase, FunctionalBase
-from .thermoviscous import (BULK_COEFFS, DIAGONAL_COEFFS, THERMOVISCOUSMETRIC, check_thermoviscous_setup, coupling_report,
-                            diffusive_time_step, lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
+from .thermoviscous import (BULK_COEFFS, DIAGONAL_COEFFS, THERMOVISCOUSMETRIC, THERMOVISCOUS_COEFFS,
+                            check_thermoviscous_setup, coupling_report, diffusive_time_step, lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
 from .ufl_helpers import ufl_attribute
 
 class DissipativeMaxwell(BracketBase):
@@ -72,7 +73,7 @@ class ThreeWayMetricConfig:
         treat_as_coeffs: the rates and the threshold (or the subset ``coeffs``) are optimizable.
         coeffs: subset of ('k_cv', 'k_rv', 'k_r', 'q_p', 's_rv_cv', 's_cr_cv', 's_cr_rv'); empty: the first four and
             the nonzero slopes.
-        mobility: the learned mobility network (MobilityNetworkConfig) or None (analytic mobilities).
+        mobility: the learned mobility network (PointwiseNetworkConfig) or None (analytic mobilities).
     """
 
     k_cv: float = 100.0
@@ -103,52 +104,7 @@ class ThreeWayMetricConfig:
         return getattr(self, name) != 0 or name in self.coeff_names
 
 
-@dataclasses.dataclass(frozen=True)
-class MobilityNetworkConfig:
-    """``threewaymetric.networks.mobility``: the learned mobility factors (dimswe.ml.mobilities).
-
-    Attributes:
-        mode: 'residual' (factor exp(N), starts at the analytic mobility) or 'rates' (factor softplus(N)).
-        hidden: hidden-layer widths.
-        activation: MLP activation.
-        seed: seed of the weight initialization (when weights_file is None).
-        weights_file: .npz written by dimswe.ml.networks.save_params, or None.
-    """
-
-    mode: str = 'residual'
-    hidden: tuple = (16, 16)
-    activation: str = 'tanh'
-    seed: int = 0
-    weights_file: str = None
-
-
-_MOBILITY_KEYS = tuple(field.name for field in dataclasses.fields(MobilityNetworkConfig))
 _TWM_KEYS = tuple(field.name for field in dataclasses.fields(ThreeWayMetricConfig) if field.name != 'mobility') + ('networks',)
-
-
-def parse_mobility_network(networks):
-    """Parse ``threewaymetric.networks`` ({mobility: {...}} or empty) into a MobilityNetworkConfig or None."""
-    networks = dict(networks or {})
-    unknown = sorted(set(networks) - {'mobility'})
-    if unknown:
-        raise ValueError(THREEWAYMETRIC + ".networks has unknown entries " + str(unknown) + "; allowed: ['mobility']")
-    block = networks.get('mobility')
-    if block is None:
-        return None
-    block = dict(block)
-    unknown = sorted(set(block) - set(_MOBILITY_KEYS))
-    if unknown:
-        raise ValueError("unknown " + THREEWAYMETRIC + ".networks.mobility keys " + str(unknown) + "; allowed: "
-                         + str(list(_MOBILITY_KEYS)))
-    if block.get('mode', 'residual') not in ('residual', 'rates'):
-        raise ValueError(THREEWAYMETRIC + ".networks.mobility.mode must be residual or rates, got " + repr(block['mode']))
-    if 'hidden' in block:
-        block['hidden'] = tuple(int(width) for width in block['hidden'])
-        if not block['hidden'] or min(block['hidden']) < 1:
-            raise ValueError(THREEWAYMETRIC + ".networks.mobility.hidden must be a nonempty list of positive widths")
-    if 'seed' in block:
-        block['seed'] = int(block['seed'])
-    return MobilityNetworkConfig(**block)
 
 
 def parse_threewaymetric_config(parameters):
@@ -179,7 +135,7 @@ def parse_threewaymetric_config(parameters):
                 raise ValueError(THREEWAYMETRIC + "." + name + " must be positive")
     if block.get('switch', 'rational') not in SWITCHES:
         raise ValueError(THREEWAYMETRIC + ".switch must be one of " + str(SWITCHES) + ", got " + repr(block['switch']))
-    block['mobility'] = parse_mobility_network(block.pop('networks', None))
+    block['mobility'] = parse_network_config(THREEWAYMETRIC, 'mobility', block.pop('networks', None))
     block['treat_as_coeffs'] = bool(block.get('treat_as_coeffs', False))
     block['coeffs'] = tuple(block.get('coeffs') or ())
     allowed = THREEWAYMETRIC_COEFFS + tuple(REACTION_SLOPES)
@@ -608,6 +564,9 @@ class ThermoViscousMetricBracket(BracketBase):
     - ``a_ρ`` couples the reactions ``cv``, ``rv``, ``cr`` to the viscous pressure ``p = λ h (−∇·u + T Σ a_ρ A_ρ)``: the
       reaction runs at the rate ``a_ρ p``. With ``a_cv < 0`` convergence condenses.
 
+    With ``networks.transport`` the coefficients are functions of the state (``coefficients``), learned by a network. Everything above
+    holds for any weights.
+
     On H1 it is ThermoViscousMetricPhysics. It works for ``tswe`` (viscosity and conduction) and ``mtswe``, in buoyancy and
     entropy form (the same operator in two sets of variables) and with a learned Hamiltonian, whose discrete derivatives it reads. Like every division by
     a discrete energy derivative, it needs ``B_S > 0`` (``B_Eta > 0``), so ``h > 0``.
@@ -658,6 +617,7 @@ class ThermoViscousMetricBracket(BracketBase):
         carried = {name[0] for name in slopes} | {a for name in config.couplings('a_') for a in BULK_REACTIONS[name]}
         self.species = tuple(a for a in ('v', 'c', 'r') if a in carried or (a == 'v' and config.active('D_v')))
         self.time_step = None
+        self.network = None
         if spaces is not None:
             from firedrake import FacetNormal, FunctionSpace
             from .dissipative_forms import bracket_measures
@@ -668,8 +628,30 @@ class ThermoViscousMetricBracket(BracketBase):
             self.normal = FacetNormal(mesh)
             self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
             self.cell_size = smallest_cell_size(mesh)
+            if config.network is not None:
+                self._build_network(mesh)
             if parameters['timestepping'].get('dt_type', 'direct') == 'direct':
                 self.set_timestep(parameters['timestepping'].get('dt'))
+
+    def _build_network(self, mesh):
+        """The network of the learned coefficients (Firedrake main), its weights and its operator.
+
+        It is evaluated at the nodes of the discontinuous Gauss–Lobatto space, which are the quadrature points of the bracket in
+        the cells and on the facets. So the weights of the form are positive where the argument for its sign needs them.
+        """
+        from .ml.compat import check_learned_components_support
+        check_learned_components_support()
+        from .ml.networks import load_params
+        from .ml.point_spaces import nodal_point_space
+        from .ml.pointwise_operator import network_operator
+        from .ml.transport_coefficients import transport_network
+        from .ml.weights import set_weights, weights_function
+        config = self.config.network
+        self.network = transport_network(config, self.moist)
+        self.weights = weights_function(mesh, self.network.n_params, name=self.name + '_transport_weights')
+        set_weights(self.weights, self.network.init_params(config.seed) if config.weights_file is None
+                    else load_params(config.weights_file, self.network))
+        self.network_outputs = network_operator(self.network, nodal_point_space(mesh, self.order), name='transport')
 
     #: names of the derivatives that do not jump between cells (dimswe.dissipative_forms.FunctionalDerivatives)
     continuous = frozenset()
@@ -694,7 +676,8 @@ class ThermoViscousMetricBracket(BracketBase):
         """
         self.time_step = diffusive_time_step(self.parameters, self.config, self.stiffness_key, self.order, self.cell_size, dt,
                                              self.thermodynamics.entropy)
-        warn_if_unstable(self.time_step)
+        network = self.config.network
+        warn_if_unstable(self.time_step, network.max_factor if network is not None and network.bounded else None)
 
     def setup_report(self):
         """Lines for the setup log: the coefficients, their numbers and the time-step ratio."""
@@ -702,6 +685,8 @@ class ThermoViscousMetricBracket(BracketBase):
         lines = transport_report(self.flow, values, self.cell_size) + coupling_report(self.config, self.thermodynamics.entropy)
         if self.time_step is not None:
             lines.append(self.name + ': ' + str(self.time_step))
+        if self.config.network is not None:
+            lines.append(self.name + ': a network changes ' + ', '.join(self.config.network.outputs) + ' (the values above are the scalars)')
         return lines
 
     def flow_constants(self, flow):
@@ -718,6 +703,22 @@ class ThermoViscousMetricBracket(BracketBase):
         """
         viscosity = self.config.flow_viscosity(flow)
         return {} if viscosity is None else {self.name + '.nu (from Re)': viscosity}
+
+    # --- network weights ------------------------------------------------------------------
+
+    def get_network_weights(self):
+        """The weights of the learned coefficients (none without a network)."""
+        return [('transport', self.weights)] if self.network is not None else []
+
+    def get_networks(self):
+        """``{'transport': network}`` (empty without a network)."""
+        return {'transport': self.network} if self.network is not None else {}
+
+    def save_weights(self, path):
+        """Save the weights with the network configuration (dimswe.ml.networks.save_params)."""
+        from .ml.networks import save_params
+        from .ml.weights import get_weights
+        save_params(path, self.network, get_weights(self.weights))
 
     # --- aux variables it reads -----------------------------------------------------------
 
@@ -770,13 +771,15 @@ class ThermoViscousMetricBracket(BracketBase):
 
         Where one is 0: a small diffusivity, a slope of 1, and the ``a`` that converts one unit of q0 per unit of convergence.
         """
-        def default(name):
-            """The scale of a coefficient that starts at 0."""
-            if name in DIAGONAL_COEFFS:
-                return _SMALL_DIFFUSIVITY
-            return 1.0 / (self.config.values['lam'] or _SMALL_DIFFUSIVITY) if name in BULK_COEFFS else 1.0
+        return np.array([self._scale(name) for name in self.coeff_names])
 
-        return np.array([abs(self.config.values[name]) or default(name) for name in self.coeff_names])
+    def _scale(self, name):
+        """The size of a coefficient: its configured value, or a default where that is 0."""
+        if self.config.values[name] != 0:
+            return abs(self.config.values[name])
+        if name in DIAGONAL_COEFFS:
+            return _SMALL_DIFFUSIVITY
+        return 1.0 / (self.config.values['lam'] or _SMALL_DIFFUSIVITY) if name in BULK_COEFFS else 1.0
 
     def _coefficient(self, name, coeff):
         """A coefficient: its Function when optimizable, else the block's value (a tied λ is ``2ν``)."""
@@ -785,6 +788,50 @@ class ThermoViscousMetricBracket(BracketBase):
         if name in self.coeff_names and coeff:
             return coeff[name]
         return self.config.values[name]
+
+    def coefficients(self, xvars, coeff):
+        """``{name: value}`` of every coefficient at a state: the scalars, changed by the network where there is one.
+
+        The network multiplies viscosities and diffusivities by a positive factor and adds to slopes and couplings
+        (dimswe.ml.transport_coefficients). A tied λ follows the learned ν.
+        """
+        tied = self.config.bulk_tied
+        values = {name: self._coefficient(name, coeff) for name in THERMOVISCOUS_COEFFS if not (tied and name == 'lam')}
+        if self.network is not None:
+            from firedrake import exp, ln, tanh
+            outputs = self.network_outputs(*self.network_features(xvars, coeff), self.weights)
+            for i, name in enumerate(self.config.network.outputs):
+                if name not in DIAGONAL_COEFFS:
+                    values[name] = values[name] + self._scale(name) * outputs[i]
+                elif self.config.network.mode == 'rates':
+                    values[name] = values[name] * ln(1.0 + exp(outputs[i]))
+                else:
+                    # between 1/max_factor and max_factor, and exp(N) for small N
+                    limit = math.log(self.config.network.max_factor)
+                    values[name] = values[name] * exp(limit * tanh(outputs[i] / limit))
+        if tied:
+            values['lam'] = 2.0 * values['nu']
+        return values
+
+    def network_features(self, xvars, coeff):
+        """The inputs of the network (dimswe.ml.transport_coefficients), as pointwise expressions of the state.
+
+        They use the pointwise ``ϖ = h/2 + b``, so the same state has the same coefficients in both thermodynamic forms.
+        """
+        from firedrake import inner, ln
+        from .dissipative_forms import strain_rate, trace
+        entropy = self.thermodynamics.entropy_for(coeff)
+        h, b = xvars['h'], self.hamiltonian.bottom_topography
+        qv = xvars['Qv'] / h if self.moist else None
+        theta = xvars['S'] / h if self.thermo_variable == 'S' else entropy.vartheta(xvars['Eta'] / h, qv)
+        features = [h - 1.0, theta - 1.0]
+        if self.moist:
+            features += [qv, xvars['Qc'] / h, xvars['Qr'] / h, entropy.qsat(theta, h / 2.0 + b) - qv]
+        features.append(b)
+        if self.config.network.strain_features:
+            strain = strain_rate(self._velocity(xvars[self.velocity_derivative], h))
+            features += [ln(1.0 + inner(strain, strain)), ln(1.0 + trace(strain) ** 2)]
+        return features
 
     # --- the bracket ----------------------------------------------------------------------
 
@@ -812,6 +859,10 @@ class ThermoViscousMetricBracket(BracketBase):
 
     def channels(self, xvars, coeff):
         """The Channel list at a state (with its aux values): only the processes that are on."""
+        return self._channels(xvars, coeff, self.coefficients(xvars, coeff))
+
+    def _channels(self, xvars, coeff, values):
+        """As ``channels``, for given values of the coefficients (``coefficients``)."""
         from .dissipative_forms import ThermoviscousForces
         from .onsager import heat_mobility, limited_bulk_coupling, limited_slopes, vapour_mobility
         entropy = self.thermodynamics.entropy_for(coeff)
@@ -834,15 +885,15 @@ class ThermoViscousMetricBracket(BracketBase):
         if self.config.coupled:
             # cross fluxes and coupled rates vanish with the water they carry
             factors = species_factors({a: xvars['Q' + a] / h for a in ('v', 'c', 'r')}, self.config.coupling_scale)
-        bulk = limited_bulk_coupling({name: self._coefficient('a_' + name, coeff) for name in couplings('a_')}, factors)
-        channels = forces.viscous_channels(2.0 * self._coefficient('nu', coeff) * h * temperature if on('nu') else None,
-                                           self._coefficient('lam', coeff) * h * temperature if on('lam') else None, bulk)
+        bulk = limited_bulk_coupling({name: values['a_' + name] for name in couplings('a_')}, factors)
+        channels = forces.viscous_channels(2.0 * values['nu'] * h * temperature if on('nu') else None,
+                                           values['lam'] * h * temperature if on('lam') else None, bulk)
         diagonal = {}
         if on('kappa'):
-            diagonal['theta'] = heat_mobility(entropy, h, theta, self._coefficient('kappa', coeff))
+            diagonal['theta'] = heat_mobility(entropy, h, theta, values['kappa'])
         if on('D_v'):
-            diagonal['v'] = vapour_mobility(entropy, h, qv, self._coefficient('D_v', coeff))
-        slopes, odd_slopes = (limited_slopes({name: self._coefficient(prefix + name, coeff) for name in couplings(prefix)}, factors)
+            diagonal['v'] = vapour_mobility(entropy, h, qv, values['D_v'])
+        slopes, odd_slopes = (limited_slopes({name: values[prefix + name] for name in couplings(prefix)}, factors)
                               for prefix in ('s_', 'o_'))
         return channels + forces.transport_channels(diagonal, slopes, odd_slopes)
 
@@ -851,13 +902,14 @@ class ThermoViscousMetricBracket(BracketBase):
         from .dissipative_forms import dissipative_form, neutral_diffusion_form
         # with every coefficient 0 the stage needs a form that changes nothing
         form = 0 if self.config.dissipates else _zero_form(xvars['h'], xhats['h'], self.measures.dx)
+        values = self.coefficients(xvars, coeff) if self.config.dissipates else {}
         if self.dissipative:
             tests = {name: xhats[name] for name in (self.velocity_name, self.thermo_variable) + tuple('Q' + a for a in self.species)}
-            form = form - dissipative_form(self.channels(xvars, coeff), self._slot(tests, xvars['h']), self._entropy_slot(xvars),
+            form = form - dissipative_form(self._channels(xvars, coeff, values), self._slot(tests, xvars['h']), self._entropy_slot(xvars),
                                            self.measures, self.config.penalty)
         for name, density in (('D_c', 'Qc'), ('D_r', 'Qr')):
             if self.config.active(name):
-                form = form + neutral_diffusion_form(xhats[density], xvars[density], xvars['h'], self._coefficient(name, coeff),
+                form = form + neutral_diffusion_form(xhats[density], xvars[density], xvars['h'], values[name],
                                                      self.normal, self.measures, self.config.penalty)
         return form
 

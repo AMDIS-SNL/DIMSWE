@@ -513,13 +513,13 @@ projected derivatives as the dynamics, next to `total_entropy`. Unknown keys are
 | `k_r` | float | `0.15` | Autoconversion rate ($c/L$). |
 | `q_p` | float | `0.05` | Autoconversion threshold ($q_0$). |
 | `s_rv_cv`, `s_cr_cv`, `s_cr_rv` | float | `0` | Couplings between the reactions (any real number): what drives condensation (`cv`) also runs rain evaporation (`rv`) and autoconversion (`cr`) in these ratios, and what drives rain evaporation runs autoconversion. |
-| `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ of both species of a coupled reaction: the coupling stops where one is missing. |
+| `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ of both species of a coupled reaction: the coupling stops where one is missing. The species a coupled reaction consumes is emptied at a relative rate of up to $\lvert s\rvert k \lvert q_\mathrm{sat} - q_v\rvert/q_s$. The time-step check does not include this, because it depends on the state; far from saturation use more substeps. |
 | `switch` | string | `rational` | Condensate factor of the mobility switch: `rational` ($q_x/(q_x + s)$) or `tanh` ($\tanh(q_x/s)$). Both vanish without condensate, so evaporation stops with the cloud. |
 | `switch_scale` | float | `5e-5` | $q_\varepsilon$ ($q_0$): width of the condensing weight and floor of the condensate scale $s$. |
 | `switch_relative` | float | `1` | $\kappa \ge 0$: condensate scale $s = \kappa (q_\mathrm{sat} - q_v)_+ + q_\varepsilon$, with $q_\mathrm{sat} - q_v$ from the discrete affinity. A cloud thinner than $\kappa\Delta$ evaporates with e-folding time $\kappa/k_{cv}$; this bounds the stiffness. $\kappa = 0$ is a fixed scale, whose stiffness $k\Delta/q_\varepsilon$ needs very small steps. |
 | `quadrature_degree` | int | $2r+2$ | Degree of the single quadrature rule of all terms (ignored with `lump_mass: true`). |
 | `treat_as_coeffs` | bool | `false` | `k_cv`, `k_rv`, `k_r`, `q_p` and the nonzero slopes (or the subset `coeffs`) are model coefficients, with bounds $[0, \infty)$ (none for the slopes) and optimizer scales 100, 16, 0.15, 0.05 (1 for the slopes). |
-| `coeffs` | list | all | The optimizable subset. |
+| `coeffs` | list | all, without slopes that are 0 | The optimizable subset. |
 | `networks` | mapping | none | `{mobility: {...}}`: a learned mobility factor (below); without it the mobilities are analytic. |
 
 `networks.mobility` multiplies each reaction's mobility by a positive learned factor,
@@ -584,7 +584,21 @@ per unit of convergence. Cross effects raise the largest eigenvalue: the time-st
 full matrix, and with `a_*` the sum of the viscous and diffusive parts. A coupling whose viscosity or diffusivity is 0 does nothing; this
 gives a warning, and an error when the coupling is optimized.
 
-The key `networks` is read and checked, but the models do not implement it yet and raise an error. The statistic `entropy_production` is the total over all metric
+**Learned coefficients.** `networks.transport` makes coefficients functions of the state, from one network with an output per coefficient
+(see {ref}`metri-learned-transport`). It multiplies viscosities and diffusivities by a positive factor and adds to slopes and couplings,
+so energy, water and the second law hold for any weights. The weights are trained with the coefficients ({doc}`workflows`: the
+learned block is `thermoviscousmetric`).  Needs Firedrake main with JAX
+({doc}`../install_firedrake_main`).
+
+| `networks.transport` key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `outputs` | list | every coefficient that is on | The coefficients to learn, any of those above. Viscosities and diffusivities need a positive value in the block, slopes and couplings may start at 0. Without `lam` in the list the bulk viscosity follows $\nu$ as before. |
+| `mode` | string | `residual` | `residual`: the factor is $\exp(\mathrm{NN}_\theta)$, limited by `max_factor`, and the last layer starts at zero, so the bracket starts at the scalar coefficients. `rates`: the factor is $\mathrm{softplus}(\mathrm{NN}_\theta)$. |
+| `max_factor` | float | `10` | $r > 1$: in residual mode the factors stay between $1/r$ and $r$. An optimizer's trial steps can otherwise raise a viscosity beyond the stability limit of the explicit step, and the run breaks off. The model warns when the time step is not stable for $r$ times the scalar values, and names an $r$ that is. Learned slopes and couplings are not limited, and the check uses their scalar values; if they grow in training and a run breaks off, use more substeps or `weight_decay`. |
+| `strain_features` | bool | `false` | The invariants $\ln(1 + \lvert D\rvert^2)$ and $\ln(1 + (\nabla\cdot u)^2)$ of the strain rate are inputs too (needs viscosity). |
+| `hidden`, `activation`, `seed`, `weights_file` | | | As for `threewaymetric.networks.mobility`. |
+
+The statistic `entropy_production` is the total over all metric
 brackets; with more than one process, `entropy_production_shear`, `_bulk`, `_heat`, `_water` and `_phase_change` record
 the parts, each $\ge 0$.
 
