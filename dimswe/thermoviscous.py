@@ -6,14 +6,15 @@ module holds its configuration and the checks that need no Firedrake:
 
 - the coefficients, all optimizable: ``nu``, ``lam`` (viscosities), ``kappa``, ``D_v`` (diffusivities of buoyancy and
   vapour), ``D_c``, ``D_r`` (neutral diffusion of cloud and rain), ``s_a_b`` and ``o_a_b`` (even and rotation-odd slopes
-  of the flux of a on channel b, dimswe.onsager) and ``a_cv``, ``a_rv``, ``a_cr`` (reactions driven by the viscous pressure);
+  of the flux of a on channel b, dimswe.onsager), ``a_cv``, ``a_rv``, ``a_cr`` (reactions driven by the viscous pressure), and
+  ``C_s``, ``Pr_t``, ``Sc_t`` (a viscosity that grows with the strain rate, eddy_viscosity, and the diffusivities that go with it);
 - which of them have an effect, so that a coefficient with an identically zero gradient is an error, not a surprise.
 
 Every coefficient is an entry of the block under its own name (``s_v_theta: 0.3``), which is how the optimization workflows
 address and store them.
 
-Every diagonal coefficient may take any value ``>= 0`` and every other one any real value: the bracket is then symmetric,
-positive semidefinite and conserves energy and water (dimswe.dissipative_forms).
+Every diagonal coefficient may take any value ``>= 0``, at each point another one, and every slope or coupling any real value:
+the bracket is then symmetric, positive semidefinite and conserves energy and water (dimswe.dissipative_forms).
 
 The bracket itself is ``dimswe.metric_brackets.ThermoViscousMetricBracket`` (CF and LP; ``model.metric_bracket:
 thermoviscousmetric``), on H1 ``ThermoViscousMetricPhysics``. ``diffusive_time_step`` is the stability rule of its explicit
@@ -40,18 +41,28 @@ ACTIVE_SLOPES = tuple(name for name, _, channel in SLOPES if channel in ('theta'
 SLOPE_COEFFS = tuple('s_' + name for name in ACTIVE_SLOPES)
 ODD_SLOPE_COEFFS = tuple('o_' + name for name in ACTIVE_SLOPES)
 BULK_COEFFS = tuple('a_' + name for name in BULK_REACTIONS)
+#: the Smagorinsky constant and the turbulent Prandtl and Schmidt numbers (0 stands for "not given": no eddy diffusivity)
+EDDY_COEFFS = ('C_s', 'Pr_t', 'Sc_t')
+#: coefficients a network multiplies by a positive factor (it adds to the others)
+POSITIVE_COEFFS = DIAGONAL_COEFFS + EDDY_COEFFS
 #: every optimizable coefficient, in parameter order
-THERMOVISCOUS_COEFFS = DIAGONAL_COEFFS + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS
+THERMOVISCOUS_COEFFS = DIAGONAL_COEFFS + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS
+#: the diffusivities that follow the eddy viscosity, by the number that gives them
+EDDY_DIFFUSIVITIES = {'Pr_t': ('kappa',), 'Sc_t': ('D_v', 'D_c', 'D_r')}
+#: lower bound of an optimized turbulent Prandtl or Schmidt number, which the eddy viscosity is divided by
+SMALLEST_TURBULENT_NUMBER = 0.05
+#: the strain rate (c/L) below which the eddy viscosity vanishes quadratically instead of linearly (eddy_viscosity)
+SMOOTH_STRAIN = 1e-3
 
 #: coefficients of the dry model
-_DRY_COEFFS = ('nu', 'lam', 'kappa')
+_DRY_COEFFS = ('nu', 'lam', 'kappa', 'C_s', 'Pr_t')
 #: the diagonal coefficient of the channel each slope or coupling acts through (no effect when it is zero)
 _CHANNEL_DIAGONAL = {'theta': 'kappa', 'v': 'D_v'}
 _CARRIER = {**{'s_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in SLOPES if name in ACTIVE_SLOPES},
             **{'o_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in SLOPES if name in ACTIVE_SLOPES},
             **{name: 'lam' for name in BULK_COEFFS}}
 _BLOCK_KEYS = (DIAGONAL_COEFFS + tuple(TRANSPORT_NUMBERS)
-               + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + ('coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
+               + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS + ('coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
 #: slopes the closure has but no entropy of DIMSWE acts through
 _INERT_COEFFS = tuple(prefix + name for prefix in ('s_', 'o_') for name, _, _ in SLOPES if name not in ACTIVE_SLOPES)
 
@@ -78,15 +89,21 @@ class TransportNetworkConfig(PointwiseNetworkConfig):
         """True when the factors are bounded (``max_factor``)."""
         return self.mode == 'residual'
 
+    @property
+    def power(self):
+        """The power of a factor that a viscosity may change by: 2 when ``C_s``, which enters squared, is learned."""
+        return 2 if 'C_s' in self.outputs else 1
+
 
 @dataclasses.dataclass(frozen=True)
 class ThermoviscousConfig:
     """The parsed ``thermoviscousmetric`` block, in model units.
 
     Attributes:
-        values: ``{coefficient: value}`` for every name of THERMOVISCOUS_COEFFS (``lam`` resolved to ``2 nu`` when tied).
+        values: ``{coefficient: value}`` for every name of THERMOVISCOUS_COEFFS (``lam`` resolved to ``2 nu`` when tied;
+            ``Pr_t``, ``Sc_t``: 0 when not given).
         bulk_tied: ``lam`` was not given: ``λ = 2 ν`` (an isotropic three-dimensional parent), also while ``nu`` is
-            optimized.
+            optimized, and with the eddy viscosity in ν.
         coupling_scale: ``q_s`` of the factors ``q/(q + q_s)`` that switch couplings off with the water they act on.
         penalty: ``C >= 1`` of the interior-penalty form.
         coeffs: the optimizable coefficients, in parameter order (empty: none).
@@ -106,11 +123,37 @@ class ThermoviscousConfig:
         """The viscosity that ``Re`` gives for a flow (FlowNumbers; ``Fr`` may be symbolic), or None without ``Re``."""
         return None if self.reynolds is None else flow.Fr * flow.flow_length / self.reynolds
 
+    def _given(self, name):
+        """True when a coefficient is nonzero, optimizable or changed by the network."""
+        return self.values[name] != 0 or name in self.coeffs or (self.network is not None and name in self.network.outputs)
+
+    @property
+    def eddy(self):
+        """True with an eddy viscosity (``C_s``)."""
+        return self._given('C_s')
+
     def active(self, name):
-        """True when a coefficient takes part in the forms: it is nonzero, optimizable or changed by the network."""
+        """True when a coefficient, or the process it belongs to, takes part in the forms.
+
+        That is when it is nonzero, optimizable or changed by the network, and for a viscosity or diffusivity also when it has
+        an eddy part.
+        """
         if name == 'lam' and self.bulk_tied:
             return self.active('nu')
-        return self.values[name] != 0 or name in self.coeffs or (self.network is not None and name in self.network.outputs)
+        if self.eddy and (name == 'nu' or any(name in names and self._given(number) for number, names in EDDY_DIFFUSIVITIES.items())):
+            return True
+        return self._given(name)
+
+    def with_eddy_viscosity(self, viscosity):
+        """The config with a constant eddy viscosity added to ``ν`` and its shares to the diffusivities (for estimates)."""
+        values = dict(self.values)
+        values['nu'] += viscosity
+        for number, names in EDDY_DIFFUSIVITIES.items():
+            if values[number]:
+                values.update({name: values[name] + viscosity / values[number] for name in names})
+        if self.bulk_tied:
+            values['lam'] = 2.0 * values['nu']
+        return dataclasses.replace(self, values=values)
 
     def couplings(self, prefix):
         """The names (without prefix) of the active couplings of a kind (``'s_'``, ``'o_'``, ``'a_'``) whose channel is on."""
@@ -134,9 +177,29 @@ class ThermoviscousConfig:
         return any(self.active(name) for name in DIAGONAL_COEFFS)
 
     def bounds(self):
-        """(lower, upper) bounds of ``coeffs``: ``[0, ∞)`` for the diagonal ones, none for the others."""
-        lower = np.array([0.0 if name in DIAGONAL_COEFFS else -np.inf for name in self.coeffs])
+        """(lower, upper) bounds of ``coeffs``: ``[0, ∞)`` for the diagonal ones and ``C_s``, ``[0.05, ∞)`` for the turbulent
+        numbers, none for the others."""
+        lowest = {**dict.fromkeys(DIAGONAL_COEFFS + ('C_s',), 0.0), **dict.fromkeys(EDDY_DIFFUSIVITIES, SMALLEST_TURBULENT_NUMBER)}
+        lower = np.array([lowest.get(name, -np.inf) for name in self.coeffs])
         return lower, np.full(len(self.coeffs), np.inf)
+
+
+def eddy_viscosity(constant, width_squared, strain_squared, sqrt=math.sqrt):
+    """Smagorinsky's viscosity ``ν_t = (C_s Δ)² S``, smooth at rest.
+
+    ``S² = 2 D:D − (tr D)²``. In two dimensions this is ``2 |D'|²`` of the traceless strain rate, the squared deformation rate
+    ``(∂_x u − ∂_y v)² + (∂_y u + ∂_x v)²``, so pure convergence has no eddy viscosity. In one dimension ``S = |∂_x u|``.
+    The square root is not differentiable at rest, so ``S`` is replaced by ``√(S² + s0²) − s0`` with s0 = SMOOTH_STRAIN, which
+    is smaller by at most s0.
+
+    Args:
+        constant: ``C_s``.
+        width_squared: ``Δ²``, the squared spacing of the nodes.
+        strain_squared: ``S²``.
+        sqrt: the square root for the type of the arguments (ufl.sqrt for expressions).
+    """
+    # x/(√(x + s²) + s) = √(x + s²) − s, without the cancellation
+    return constant ** 2 * width_squared * strain_squared / (sqrt(strain_squared + SMOOTH_STRAIN ** 2) + SMOOTH_STRAIN)
 
 
 def _number(block, key, default, where=THERMOVISCOUSMETRIC):
@@ -196,15 +259,15 @@ def _resolve_network(network, values, bulk_tied):
     # a tied λ follows ν, so it is an output of its own only when it is listed
     outputs = tuple(name for name in THERMOVISCOUS_COEFFS
                     if (name in outputs if outputs else values[name] != 0 and not (name == 'lam' and bulk_tied)))
-    zero = [name for name in outputs if name in DIAGONAL_COEFFS and values[name] == 0]
+    zero = [name for name in outputs if name in POSITIVE_COEFFS and values[name] == 0]
     if zero:
         raise ValueError(where + ' multiplies ' + ', '.join(zero) + ', so the value in the cfg must be positive')
     if not outputs:
         raise ValueError(where + ': every coefficient is 0, so there is nothing to learn')
     if not isinstance(network.strain_features, bool):
         raise ValueError(where + '.strain_features must be true or false, got ' + repr(network.strain_features))
-    if network.strain_features and values['nu'] == 0 and values['lam'] == 0:
-        raise ValueError(where + '.strain_features need viscosity (nu or lam), without which the bracket does not read the velocity')
+    if network.strain_features and values['nu'] == 0 and values['lam'] == 0 and values['C_s'] == 0:
+        raise ValueError(where + '.strain_features need viscosity (nu, lam or C_s), without which the bracket does not read the velocity')
     max_factor = _number({'max_factor': network.max_factor}, 'max_factor', None, where)
     if not max_factor > 1:
         raise ValueError(where + '.max_factor must be > 1, got ' + repr(max_factor))
@@ -244,7 +307,13 @@ def parse_thermoviscous_config(parameters, flow):
     negative = [name for name in DIAGONAL_COEFFS if values[name] < 0]
     if negative:
         raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(negative) + ' must be >= 0')
-    values.update({name: _number(block, name, 0.0) for name in SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS})
+    values.update({name: _number(block, name, 0.0) for name in SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS})
+    if values['C_s'] < 0:
+        raise ValueError(THERMOVISCOUSMETRIC + '.C_s must be >= 0, got ' + repr(values['C_s']))
+    for name in EDDY_DIFFUSIVITIES:
+        if block.get(name) is not None and not values[name] > 0:
+            raise ValueError(THERMOVISCOUSMETRIC + '.' + name + ' must be positive (leave it out for no eddy diffusivity), got '
+                             + repr(values[name]))
 
     coupling_scale = _number(block, 'coupling_scale', 0.01)
     if not coupling_scale > 0:
@@ -254,6 +323,9 @@ def parse_thermoviscous_config(parameters, flow):
         raise ValueError(THERMOVISCOUSMETRIC + '.penalty must be >= 1, or entropy production can become negative; got ' + repr(penalty))
 
     coeffs = _select_coeffs(block, values, bulk_tied)
+    missing = [name for name in EDDY_DIFFUSIVITIES if name in coeffs and not values[name]]
+    if missing:
+        raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(missing) + ' cannot be optimized without a value to start from')
     network = _resolve_network(network, values, bulk_tied)
     if 'lam' in coeffs or (network is not None and 'lam' in network.outputs):
         bulk_tied = False  # optimized on its own, starting from 2 ν unless given
@@ -266,7 +338,11 @@ def parse_thermoviscous_config(parameters, flow):
                                         for number in relative) + ' instead')
     config = ThermoviscousConfig(values, bulk_tied, coupling_scale, penalty, coeffs,
                                  None if block.get('Re') is None else float(block['Re']), network)
-    for name, carrier in _CARRIER.items():
+    if 'C_s' in coeffs and values['C_s'] == 0:
+        # not an error: an optimization may end there, and its result must run
+        warnings.warn(THERMOVISCOUSMETRIC + ': the eddy viscosity is proportional to the square of C_s, so its gradient is 0 at C_s = 0; '
+                      'start an optimization from a positive value', stacklevel=2)
+    for name, carrier in {**_CARRIER, **dict.fromkeys(EDDY_DIFFUSIVITIES, 'C_s')}.items():
         if config.active(name) and not config.active(carrier):
             message = (THERMOVISCOUSMETRIC + ': ' + name + ' has no effect while ' + carrier + ' = 0, because it acts through '
                        'that process')
@@ -549,18 +625,19 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
     return DiffusiveTimeStep(stage[0], stage[1], dt / stage[1] * rate, EXPLICIT_TABLEAUX[stage[0]].real_limit)
 
 
-def warn_if_unstable(step, max_factor=None):
+def warn_if_unstable(step, max_factor=None, power=1):
     """Warn when a DiffusiveTimeStep (or None) exceeds its limit, naming the substeps needed.
 
     Args:
         step: the DiffusiveTimeStep of the scalar coefficients.
         max_factor: the largest factor a network may multiply them by (None: no network, or an unbounded one).
+        power: the power of that factor in the viscosity (TransportNetworkConfig.power).
     """
     if step is not None and step.ratio > 1:
         warnings.warn(THERMOVISCOUSMETRIC + ': the time step is too large for the diffusive terms: ' + str(step)
                       + '; use at least ' + str(step.needed_substeps) + ' substeps', stacklevel=2)
-    elif step is not None and max_factor is not None and step.ratio * max_factor > 1:
+    elif step is not None and max_factor is not None and step.ratio * max_factor ** power > 1:
         warnings.warn(THERMOVISCOUSMETRIC + ': the time step is stable for the coefficients of the cfg, but not for all that the '
                       'network can make of them: ' + str(step) + '; use networks.transport.max_factor <= '
-                      + format(math.floor(10.0 / step.ratio) / 10.0, '.3g') + ' or at least '
-                      + str(math.ceil(step.substeps * step.ratio * max_factor)) + ' substeps', stacklevel=2)
+                      + format(math.floor(10.0 * step.ratio ** (-1.0 / power)) / 10.0, '.3g') + ' or at least '
+                      + str(math.ceil(step.substeps * step.ratio * max_factor ** power)) + ' substeps', stacklevel=2)

@@ -7,8 +7,8 @@ import pytest
 from dimswe.nondimensional import FlowNumbers, read_transport_numbers, transport_report
 from dimswe.onsager import transport_matrix
 from dimswe.thermodynamics import DimsweEntropy, IdealGasEntropy
-from dimswe.thermoviscous import (STIFFNESS_CONSTANTS, THERMOVISCOUS_COEFFS, bulk_stiffness, check_thermoviscous_setup, coupling_report,
-                                  diffusive_time_step, lie_split_stage, parse_thermoviscous_config, rule_degree,
+from dimswe.thermoviscous import (SMOOTH_STRAIN, STIFFNESS_CONSTANTS, THERMOVISCOUS_COEFFS, bulk_stiffness, check_thermoviscous_setup, coupling_report,
+                                  diffusive_time_step, eddy_viscosity, lie_split_stage, parse_thermoviscous_config, rule_degree,
                                   transport_stiffness, warn_if_unstable, water_limiter_advice)
 
 FLOW = FlowNumbers(Bu=13.8, Ro=0.84, Fr=0.226, flow_length=0.075)
@@ -143,12 +143,59 @@ def test_bad_network_entries_are_rejected(block, message):
         parse(**block)
 
 
+# ------------------------------------------------------------------------------------------- eddy viscosity
+def test_the_eddy_viscosity_is_smagorinskys_away_from_rest():
+    assert eddy_viscosity(0.2, 0.01, 4.0) == pytest.approx(0.2 ** 2 * 0.01 * 2.0, rel=1e-3)
+    assert eddy_viscosity(0.2, 0.01, 0.0) == 0.0
+    small = 1e-3 * SMOOTH_STRAIN
+    assert eddy_viscosity(1.0, 1.0, small ** 2) == pytest.approx(small ** 2 / (2 * SMOOTH_STRAIN), rel=1e-6)
+
+
+def test_the_eddy_viscosity_switches_on_what_it_feeds():
+    config = parse(C_s=0.2)
+    assert config.eddy and [name for name in THERMOVISCOUS_COEFFS if config.active(name)] == ['nu', 'lam', 'C_s']
+    assert parse(C_s=0.2, lam=0.0).active('lam') is False
+    config = parse(C_s=0.2, Pr_t=1.0, Sc_t=0.7, s_v_theta=0.5)
+    assert all(config.active(name) for name in ('kappa', 'D_v', 'D_c', 'D_r')) and config.couplings('s_') == ('v_theta',)
+    assert config.dissipates and config.reads_vapour
+    assert not parse(nu=1e-4).eddy and parse(nu=1e-4).values['C_s'] == 0.0
+
+
+def test_the_constants_of_the_eddy_viscosity_are_coefficients():
+    config = parse(nu=1e-4, C_s=0.2, Pr_t=1.0, treat_as_coeffs=True)
+    assert config.coeffs == ('nu', 'C_s', 'Pr_t')
+    lower, upper = config.bounds()
+    assert list(lower) == [0.0, 0.0, 0.05] and np.all(np.isinf(upper))
+    with pytest.warns(UserWarning, match='gradient is 0'):
+        parse(nu=1e-4, treat_as_coeffs=True, coeffs=['C_s'])
+    with pytest.warns(UserWarning, match='Pr_t has no effect while C_s = 0'):
+        parse(nu=1e-4, Pr_t=1.0)
+
+
+@pytest.mark.parametrize('block, message', [
+    ({'C_s': -0.1}, 'C_s must be >= 0'), ({'C_s': 0.1, 'Pr_t': 0.0}, 'Pr_t must be positive'), ({'C_s': 0.1, 'Sc_t': -1}, 'Sc_t must be positive'),
+    ({'C_s': 0.1, 'treat_as_coeffs': True, 'coeffs': ['Sc_t']}, 'without a value to start from'), ({'C_s': 'strong'}, 'must be a number'),
+    ({'nu': 1e-4, 'networks': network(outputs=['C_s'])}, 'multiplies C_s'),
+])
+def test_bad_eddy_constants_are_rejected(block, message):
+    with pytest.raises(ValueError, match=message):
+        parse(**block)
+
+
+def test_a_constant_eddy_viscosity_adds_to_every_coefficient_it_feeds():
+    config = parse(nu=1e-3, kappa=2e-3, C_s=0.2, Pr_t=0.5, Sc_t=2.0).with_eddy_viscosity(1e-3)
+    assert {name: config.values[name] for name in ('nu', 'lam', 'kappa', 'D_v', 'D_c', 'D_r')} == pytest.approx(
+        {'nu': 2e-3, 'lam': 4e-3, 'kappa': 4e-3, 'D_v': 5e-4, 'D_c': 5e-4, 'D_r': 5e-4})
+    fixed = parse(nu=1e-3, lam=1e-3, C_s=0.2).with_eddy_viscosity(1e-3).values
+    assert fixed['lam'] == 1e-3 and fixed['kappa'] == 0.0
+
+
 SETUP = dict(moist=True, dim=2, rotation=True, formulation='lp', order=2)
 
 
 @pytest.mark.parametrize('block, change, message', [
     ({'nu': 1e-4, 'D_v': 1e-4}, {'moist': False}, 'moist model'), ({'D_c': 1e-4}, {'moist': False}, 'moist model'),
-    ({'kappa': 1e-4, 'o_v_theta': 0.1}, {'dim': 1}, 'two-dimensional'),
+    ({'C_s': 0.1, 'Sc_t': 1.0}, {'moist': False}, 'moist model'), ({'kappa': 1e-4, 'o_v_theta': 0.1}, {'dim': 1}, 'two-dimensional'),
     ({'kappa': 1e-4, 'o_v_theta': 0.1}, {'rotation': False}, 'Coriolis'),
     ({'nu': 1e-4}, {'order': 1}, 'order >= 2'), ({'nu': 1e-4}, {'order': 1, 'formulation': 'cf'}, 'order >= 2'),
     ({'nu': 1e-4}, {'family': 'S'}, 'families Q, P- and P[+]'),
@@ -219,6 +266,8 @@ def test_the_log_names_the_limiter_that_diffusing_water_needs():
     assert '[positivitylimiter]' in advice('Euler', ['ratiolimiter'], False, D_v=1e-4)
     assert 'one Euler step' in advice('SSPRK33', both, True, D_v=1e-4) and 'one Euler step' in advice('Euler', both, True, 2, D_v=1e-4)
     assert advice('Euler', both, True, D_v=1e-4, D_c=1e-4) == '' and advice('SSPRK33', [], True, nu=1e-4) == ''
+    # water that diffuses only with the eddy viscosity counts as well
+    assert '[ratiolimiter], [positivitylimiter]' in advice('Euler', [], True, C_s=0.1, Sc_t=0.7) and advice('Euler', [], True, C_s=0.1) == ''
 
 
 # ------------------------------------------------------------------------- cross effects in the time step and the report
@@ -273,6 +322,9 @@ def test_a_network_that_could_exceed_the_time_step_warns():
     warn_if_unstable(step, 3.0)
     with pytest.warns(UserWarning, match='max_factor <= 3.8 or at least 3 substeps'):
         warn_if_unstable(step, 10.0)
+    with pytest.warns(UserWarning, match='max_factor <= 1.9 or at least 26 substeps'):  # a learned C_s enters squared
+        warn_if_unstable(step, 10.0, 2)
+    assert parse(C_s=0.1, networks=network()).network.power == 2 and parse(nu=1e-4, networks=network()).network.power == 1
 
 
 @pytest.mark.parametrize('parameters, order, dt', [(stepping('Implicit'), 2, 0.1), (stepping(), 5, 0.1), (stepping(), 2, None),

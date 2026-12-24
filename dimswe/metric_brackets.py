@@ -19,9 +19,9 @@ from .network_config import parse_network_config
 from .nondimensional import transport_report
 from .onsager import BULK_REACTIONS, species_factors
 from .operators import BracketBase, ForcingBase, FunctionalBase
-from .thermoviscous import (BULK_COEFFS, DIAGONAL_COEFFS, THERMOVISCOUSMETRIC, THERMOVISCOUS_COEFFS,
-                            check_thermoviscous_setup, coupling_report, diffusive_time_step, lie_split_stage,
-                            parse_thermoviscous_config, rule_degree, warn_if_unstable, water_limiter_advice)
+from .thermoviscous import (BULK_COEFFS, DIAGONAL_COEFFS, EDDY_COEFFS, EDDY_DIFFUSIVITIES, POSITIVE_COEFFS, THERMOVISCOUSMETRIC,
+                            THERMOVISCOUS_COEFFS, check_thermoviscous_setup, coupling_report, diffusive_time_step, eddy_viscosity,
+                            lie_split_stage, parse_thermoviscous_config, rule_degree, warn_if_unstable, water_limiter_advice)
 from .ufl_helpers import ufl_attribute
 
 class DissipativeMaxwell(BracketBase):
@@ -565,6 +565,10 @@ class ThermoViscousMetricBracket(BracketBase):
     - ``a_ρ`` couples the reactions ``cv``, ``rv``, ``cr`` to the viscous pressure ``p = λ h (−∇·u + T Σ a_ρ A_ρ)``: the
       reaction runs at the rate ``a_ρ p``. With ``a_cv < 0`` convergence condenses.
 
+    With ``C_s`` the viscosity has a part that grows with the strain rate, ``ν_t = (C_s Δ)² S`` (Smagorinsky,
+    dimswe.thermoviscous.eddy_viscosity), with Δ the spacing of the nodes, and with ``Pr_t`` and ``Sc_t`` the diffusivities
+    of buoyancy and of the three kinds of water get ``ν_t/Pr_t`` and ``ν_t/Sc_t``.
+
     With ``networks.transport`` the coefficients are functions of the state (``coefficients``), learned by a network. Everything above
     holds for any weights.
 
@@ -631,6 +635,8 @@ class ThermoViscousMetricBracket(BracketBase):
             self.normal = FacetNormal(mesh)
             self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
             self.cell_size = smallest_cell_size(mesh)
+            # Δ² of the eddy viscosity: the squared spacing of the nodes in each cell
+            self.width_squared = node_spacing_squared(mesh, self.degree) if config.eddy else None
             if config.network is not None:
                 self._build_network(mesh)
             if parameters['timestepping'].get('dt_type', 'direct') == 'direct':
@@ -682,15 +688,33 @@ class ThermoViscousMetricBracket(BracketBase):
 
         The model calls it again when ``dt_type: cfl`` has computed the step.
         """
-        self.time_step = diffusive_time_step(self.parameters, self.config, self.stiffness_key, self.degree, self.cell_size, dt,
+        config = self.config.with_eddy_viscosity(self.typical_eddy_viscosity())
+        self.time_step = diffusive_time_step(self.parameters, config, self.stiffness_key, self.degree, self.cell_size, dt,
                                              self.thermodynamics.entropy)
         network = self.config.network
-        warn_if_unstable(self.time_step, network.max_factor if network is not None and network.bounded else None)
+        warn_if_unstable(self.time_step, *((network.max_factor, network.power) if network is not None and network.bounded else ()))
+
+    def typical_eddy_viscosity(self):
+        """``(C_s Δ)² S`` for the smallest cell and the strain rate ``Fr/ℓ*`` of the initial flow (0 without a velocity scale).
+
+        The time-step check uses it. The strain rate changes during a run: the statistic ``eddy_viscosity_max`` records the largest value.
+        """
+        Fr = getattr(self.flow, 'Fr', None)
+        if not self.config.values['C_s'] or not isinstance(Fr, (int, float)):
+            return 0.0
+        return eddy_viscosity(self.config.values['C_s'], (self.cell_size / self.degree) ** 2, (Fr / self.flow.flow_length) ** 2)
 
     def setup_report(self):
         """Lines for the setup log: the coefficients, their numbers and the time-step ratio."""
         values = {name: self.config.values[name] for name in DIAGONAL_COEFFS if self.config.active(name)}
+        if self.config.eddy:
+            # without the constant part a coefficient that only has an eddy part is not listed
+            values = {name: value for name, value in values.items() if value}
         lines = transport_report(self.flow, values, self.cell_size) + coupling_report(self.config, self.thermodynamics.entropy)
+        if self.config.eddy:
+            numbers = [name + ' = ' + format(self.config.values[name], '.4g') for name in EDDY_COEFFS if self.config.values[name]]
+            lines.append('eddy viscosity (C_s Delta)^2 S: ' + ', '.join(numbers) + '; ' + format(self.typical_eddy_viscosity(), '.3g')
+                         + ' c L at the strain rate Fr/l* of the initial flow')
         if self.time_step is not None:
             lines.append(self.name + ': ' + str(self.time_step))
         if self.config.network is not None:
@@ -771,7 +795,7 @@ class ThermoViscousMetricBracket(BracketBase):
             coeff[name].assign(self.config.values[name] if value is None else float(value))
 
     def get_coeff_bounds(self):
-        """``[0, ∞)`` for viscosities and diffusivities, none for slopes and couplings."""
+        """``[0, ∞)`` for viscosities, diffusivities and ``C_s``, ``[0.05, ∞)`` for ``Pr_t``, ``Sc_t``, none for slopes and couplings."""
         return self.config.bounds()
 
     def get_coeff_scaling_factors(self):
@@ -787,6 +811,8 @@ class ThermoViscousMetricBracket(BracketBase):
             return abs(self.config.values[name])
         if name in DIAGONAL_COEFFS:
             return _SMALL_DIFFUSIVITY
+        if name == 'C_s':
+            return 0.1
         return 1.0 / (self.config.values['lam'] or _SMALL_DIFFUSIVITY) if name in BULK_COEFFS else 1.0
 
     def _coefficient(self, name, coeff):
@@ -800,8 +826,9 @@ class ThermoViscousMetricBracket(BracketBase):
     def coefficients(self, xvars, coeff):
         """``{name: value}`` of every coefficient at a state: the scalars, changed by the network where there is one.
 
-        The network multiplies viscosities and diffusivities by a positive factor and adds to slopes and couplings
-        (dimswe.ml.transport_coefficients). A tied λ follows the learned ν.
+        The network multiplies viscosities, diffusivities and ``C_s``, ``Pr_t``, ``Sc_t`` by a positive factor and adds to slopes and
+        couplings (dimswe.ml.transport_coefficients). The viscosity and the diffusivities are returned with their eddy parts,
+        and a tied λ follows the whole ν.
         """
         tied = self.config.bulk_tied
         values = {name: self._coefficient(name, coeff) for name in THERMOVISCOUS_COEFFS if not (tied and name == 'lam')}
@@ -809,7 +836,7 @@ class ThermoViscousMetricBracket(BracketBase):
             from firedrake import exp, ln, tanh
             outputs = self.network_outputs(*self.network_features(xvars, coeff), self.weights)
             for i, name in enumerate(self.config.network.outputs):
-                if name not in DIAGONAL_COEFFS:
+                if name not in POSITIVE_COEFFS:
                     values[name] = values[name] + self._scale(name) * outputs[i]
                 elif self.config.network.mode == 'rates':
                     values[name] = values[name] * ln(1.0 + exp(outputs[i]))
@@ -817,9 +844,25 @@ class ThermoViscousMetricBracket(BracketBase):
                     # between 1/max_factor and max_factor, and exp(N) for small N
                     limit = math.log(self.config.network.max_factor)
                     values[name] = values[name] * exp(limit * tanh(outputs[i] / limit))
+        if self.config.eddy:
+            eddy = self.eddy_viscosity(xvars, values['C_s'])
+            values['nu'] = values['nu'] + eddy
+            for number, names in EDDY_DIFFUSIVITIES.items():
+                if self.config.active(number):
+                    values.update({name: values[name] + eddy / values[number] for name in names})
         if tied:
             values['lam'] = 2.0 * values['nu']
         return values
+
+    def eddy_viscosity(self, xvars, constant):
+        """``ν_t = (C_s Δ)² S`` at a state, from the discrete velocity inside each cell (dimswe.thermoviscous.eddy_viscosity).
+
+        On a facet each side has its own value. The jump of the velocity between cells does not enter S.
+        """
+        from firedrake import inner, sqrt
+        from .dissipative_forms import strain_rate, trace
+        strain = strain_rate(self._velocity(xvars[self.velocity_derivative], xvars['h']))
+        return eddy_viscosity(constant, self.width_squared, 2.0 * inner(strain, strain) - trace(strain) ** 2, sqrt)
 
     def network_features(self, xvars, coeff):
         """The inputs of the network (dimswe.ml.transport_coefficients), as pointwise expressions of the state.
@@ -936,6 +979,21 @@ class ThermoViscousMetricBracket(BracketBase):
         there, but the stress would then accelerate the shear.
         """
         return ('dSdS',) if self.viscous and self.thermo_variable == 'S' else ()
+
+    def monitored_maxima(self, xvars, coeff):
+        """``{'eddy_viscosity': (expression, space)}`` with ``C_s``: the statistics record its largest value at the space's nodes.
+
+        The space is the discontinuous one of the bracket's degree, with nodes on the edges of the cells. With a learned ``C_s`` it is the value of the scalar.
+        """
+        if not self.config.eddy:
+            return {}
+        from firedrake import FunctionSpace
+        return {'eddy_viscosity': (self.eddy_viscosity(xvars, self._coefficient('C_s', coeff)),
+                                   FunctionSpace(self.spaces.mesh, 'DG', self.degree, variant='equispaced'))}
+
+    def monitored_maxima_names(self):
+        """The names of ``monitored_maxima``."""
+        return ('eddy_viscosity',) if self.config.eddy else ()
 
     def entropy_production_forms(self, xvars, coeff):
         """``{process: form}``: each channel's part of ``(S, S)``, facet terms included (each one >= 0).
@@ -1055,6 +1113,20 @@ def _zero_form(depth, test, dx):
     """A form that assembles to zero. It contains the state, so its derivatives in the state are forms too."""
     from firedrake import Constant
     return Constant(0.0) * depth * test * dx
+
+
+def node_spacing_squared(mesh, degree):
+    """``Δ²`` in each cell, a DG0 Function: the squared spacing of the nodes of polynomials of a degree.
+
+    ``Δ = (cell volume)^(1/dimension)/degree``, on triangles the leg of a right isosceles triangle of the cell's volume over the degree
+    (as in smallest_cell_size).
+    """
+    from firedrake import CellVolume, Function, FunctionSpace
+    triangles = ufl_attribute(mesh.ufl_cell(), 'cellname') == 'triangle'
+    squared = Function(FunctionSpace(mesh, 'DG', 0), name='node_spacing_squared').interpolate(CellVolume(mesh))
+    data = squared.dat.data
+    data[...] = ((2.0 if triangles else 1.0) * data) ** (2.0 / ufl_attribute(mesh, 'topological_dimension')) / degree ** 2
+    return squared
 
 
 def smallest_cell_size(mesh):
