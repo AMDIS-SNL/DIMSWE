@@ -1,0 +1,34 @@
+name: Temporary learned runs
+on:
+  push:
+    branches: [ tmp-learned-runs ]
+concurrency:
+  group: tmp-learned
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        cfg: [mtswe-cf-entropy-nn, mtswe-cf-nnphysics, mtswe-h1-nn, tswe-nn]
+    container:
+      image: firedrakeproject/firedrake-vanilla-default:dev-main
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pyyaml jax
+    - name: Run
+      shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"
+        python3 -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
+        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
+        set -o pipefail
+        mpiexec $F -n 4 python3 tmp_learned/run.py ${{ matrix.cfg }}.cfg 2>&1 | grep -v "Linear.*converged" && exit 0
+        echo "PARALLEL RUN FAILED; one process"
+        python3 tmp_learned/run.py ${{ matrix.cfg }}.cfg 2>&1 | grep -v "Linear.*converged"
