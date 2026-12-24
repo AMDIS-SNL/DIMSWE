@@ -928,6 +928,15 @@ class ThermoViscousMetricBracket(BracketBase):
         return tuple(process for process, name in (('shear', 'nu'), ('bulk', 'lam'), ('heat', 'kappa'), ('water', 'D_v'))
                      if self.config.active(name))
 
+    def monitored_derivatives(self):
+        """``('dSdS',)`` with viscosity in buoyancy form: the statistics record its smallest value.
+
+        The discrete viscous stress is ``(dSdS/η_θ) h (2 ν D + λ (∇·u) I)`` with ``dSdS = P(η_θ)``. The projection of the positive
+        ``η_θ`` could become negative where the buoyancy is badly under-resolved. Entropy production is non-negative even
+        there, but the stress would then accelerate the shear.
+        """
+        return ('dSdS',) if self.viscous and self.thermo_variable == 'S' else ()
+
     def entropy_production_forms(self, xvars, coeff):
         """``{process: form}``: each channel's part of ``(S, S)``, facet terms included (each one >= 0).
 
