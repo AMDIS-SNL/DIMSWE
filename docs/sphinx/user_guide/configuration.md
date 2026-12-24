@@ -518,11 +518,13 @@ projected derivatives as the dynamics, next to `total_entropy`. Unknown keys are
 | `k_rv` | float | `0` | Rain-evaporation rate ($c/L$); 0 switches it off. |
 | `k_r` | float | `0.15` | Autoconversion rate ($c/L$). |
 | `q_p` | float | `0.05` | Autoconversion threshold ($q_0$). |
+| `s_rv_cv`, `s_cr_cv`, `s_cr_rv` | float | `0` | Couplings between the reactions (any real number): what drives condensation (`cv`) also runs rain evaporation (`rv`) and autoconversion (`cr`) in these ratios, and what drives rain evaporation runs autoconversion. |
+| `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ of both species of a coupled reaction: the coupling stops where one is missing. |
 | `switch` | string | `rational` | Condensate factor of the mobility switch: `rational` ($q_x/(q_x + s)$) or `tanh` ($\tanh(q_x/s)$). Both vanish without condensate, so evaporation stops with the cloud. |
 | `switch_scale` | float | `5e-5` | $q_\varepsilon$ ($q_0$): width of the condensing weight and floor of the condensate scale $s$. |
 | `switch_relative` | float | `1` | $\kappa \ge 0$: condensate scale $s = \kappa (q_\mathrm{sat} - q_v)_+ + q_\varepsilon$, with $q_\mathrm{sat} - q_v$ from the discrete affinity. A cloud thinner than $\kappa\Delta$ evaporates with e-folding time $\kappa/k_{cv}$; this bounds the stiffness. $\kappa = 0$ is a fixed scale, whose stiffness $k\Delta/q_\varepsilon$ needs very small steps. |
 | `quadrature_degree` | int | $2r+2$ | Degree of the single quadrature rule of all terms (ignored with `lump_mass: true`). |
-| `treat_as_coeffs` | bool | `false` | `k_cv`, `k_rv`, `k_r` and `q_p` (or the subset `coeffs`) are model coefficients, with bounds $[0, \infty)$ and optimizer scales 100, 16, 0.15 and 0.05. |
+| `treat_as_coeffs` | bool | `false` | `k_cv`, `k_rv`, `k_r`, `q_p` and the nonzero slopes (or the subset `coeffs`) are model coefficients, with bounds $[0, \infty)$ (none for the slopes) and optimizer scales 100, 16, 0.15, 0.05 (1 for the slopes). |
 | `coeffs` | list | all | The optimizable subset. |
 | `networks` | mapping | none | `{mobility: {...}}`: a learned mobility factor (below); without it the mobilities are analytic. |
 
@@ -545,10 +547,10 @@ quadrature points, which become its measure. Needs Firedrake main with JAX ({doc
 ## `thermoviscousmetric`
 
 The metric bracket of `model.metric_bracket: thermoviscousmetric`: viscosity, heat conduction and vapour diffusion of the
-CF and LP models in buoyancy or entropy form and of the H1 model (buoyancy form), for `tswe` (viscosity and conduction) and `mtswe`, plus a neutral
+CF and LP models in buoyancy or entropy form and of the H1 model (buoyancy form), for `tswe` (viscosity and conduction) and `mtswe`, the cross effects between them and with the reactions, and a neutral
 diffusion of cloud and rain (see {ref}`metri-thermoviscousmetric`). Before time discretization it conserves energy, total
-water and, on LP, momentum to round-off, and never decreases the entropy, for any coefficients $\ge 0$. It needs
-`family: Q` and, on CF and LP, `order` $\ge 2$. All coefficients have the unit $cL$ of a diffusivity.
+water and, on LP, momentum to round-off, and never decreases the entropy, for any viscosities and diffusivities $\ge 0$ and any slopes and couplings. It needs
+`family: Q` and, on CF and LP, `order` $\ge 2$. Viscosities and diffusivities have the unit $cL$.
 
 List it in its own `LieSplit` stage, before `positivitylimiter` where that is used:
 `termlist: [[model], [thermoviscousmetric], [positivitylimiter], [threewaymetric]]` (an example is
@@ -573,12 +575,22 @@ So on H1 lumping allows a viscous step five to six times larger. The setup log r
 | `kappa` or `Pr` | float | `0` | Diffusivity $\kappa$ of buoyancy, or $\mathrm{Pr} = \nu/\kappa$. Conduction acts on the temperature $\varpi/\eta_\theta$, which contains the depth, so it moves a lake at rest over topography. |
 | `D_v` or `Sc` | float | `0` | Diffusivity of vapour, or $\mathrm{Sc} = \nu/D_v$ (`mtswe`). `Pr` and `Sc` are relative to $\nu$, so they raise when `nu` is an optimized coefficient; give `kappa` and `D_v` then. |
 | `D_c`, `D_r` | float | `0` | Neutral diffusion of cloud and rain (`mtswe`). |
+| `s_v_theta`, `s_c_theta`, `s_r_theta` | float | `0` | Slopes (any real number, unit $q_0$ per unit of $\theta$; `mtswe`): the heat flux of conduction carries vapour, cloud or rain in this ratio. By symmetry the vapour gradient then also drives heat. They act through `kappa`. |
+| `s_c_v`, `s_r_v` | float | `0` | The vapour flux of diffusion carries cloud or rain in this ratio. They act through `D_v`. |
+| `o_v_theta`, `o_c_theta`, `o_r_theta`, `o_c_v`, `o_r_v` | float | `0` | The rotation-odd partner of each slope: the same flux, turned by a right angle. In two dimensions with rotation only. Odd transport is proportional to the Coriolis parameter; give the values at the Coriolis parameter of the run. |
+| `a_cv`, `a_rv`, `a_cr` | float | `0` | Reactions driven by the viscous pressure (unit $q_0/(cL)$): cloud to vapour, rain to vapour, cloud to rain. The rate per unit of convergence is $a\lambda$, so a negative `a_cv` makes convergence condense. They act through `lam`. |
+| `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ that switch a cross effect off with the water it moves. |
 | `penalty` | float | `1` | Interior-penalty factor $C \ge 1$. Larger values only reduce the stable time step. |
-| `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients, bounds $[0, \infty)$. |
-| `coeffs` | list | the nonzero ones | The optimizable subset of `nu`, `lam`, `kappa`, `D_v`, `D_c`, `D_r`; it may contain coefficients that are 0. |
+| `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients. Viscosities and diffusivities have the bounds $[0, \infty)$, slopes and couplings none. |
+| `coeffs` | list | the nonzero ones | The optimizable subset of the coefficients above; it may contain coefficients that are 0. |
 
-The keys `slopes`, `odd_slopes`, `bulk_coupling` and `coupling_scale` (cross effects between the processes) and `networks`
-are read and checked, but the models do not implement them yet and raise an error. The statistic `entropy_production` is the total over all metric
+**Cross effects.** The viscosities and diffusivities are what remains without coupling: a slope also adds to the coefficient of the
+species it moves, so with `s_v_theta` vapour diffuses faster than `D_v`. The setup log prints the full matrices and the reaction rates
+per unit of convergence. Cross effects raise the largest eigenvalue: the time-step check then uses the largest eigenvalue of the
+full matrix, and with `a_*` the sum of the viscous and diffusive parts. A coupling whose viscosity or diffusivity is 0 does nothing; this
+gives a warning, and an error when the coupling is optimized.
+
+The key `networks` is read and checked, but the models do not implement it yet and raise an error. The statistic `entropy_production` is the total over all metric
 brackets; with more than one process, `entropy_production_shear`, `_bulk`, `_heat`, `_water` and `_phase_change` record
 the parts, each $\ge 0$.
 

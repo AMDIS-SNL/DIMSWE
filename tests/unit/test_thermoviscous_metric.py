@@ -1,5 +1,5 @@
 """Firedrake tests of the metric bracket ``thermoviscousmetric`` in the CF, LP and H1 models
-(plans/thermoviscous-metric-plan.md, phases 2 and 3).
+(plans/thermoviscous-metric-plan.md, phases 2 to 4).
 
 - structure at a model state, with the aux variables solved as the dynamics solves them (buoyancy and entropy form,
   moist and dry): energy, total water and, on LP, momentum to round-off; entropy production positive in every process
@@ -7,6 +7,8 @@
 - the tendencies converge to the strong form of the equations, the same one in both thermodynamic forms;
 - equilibria: rest with uniform temperature; a lake over topography, which conduction moves and viscosity does not;
 - walls; the stage step; the statistics; both metric brackets in one run;
+- cross effects: the same structure, strong form and derivatives with every coupling on; none where the water is missing;
+  condensation driven by convergence; their part in the time-step rule and the setup report;
 - on H1: the projected mass flux ``F_v`` that energy needs, and the entropy derivatives both brackets share;
 - the largest eigenvalues behind the time-step rule;
 - gradients and Hessian-vector products in the coefficients and the initial state;
@@ -35,6 +37,9 @@ from tests.moist_helpers import direction, physics_integrator, state_with_aux  #
 
 CFG = 'tests/mtswe-lp-thermoviscous.cfg'
 TERMS = [THERMOVISCOUSMETRIC]
+#: every cross effect, of a size that changes the tendencies
+COUPLINGS = {'s_v_theta': 2.0, 's_c_theta': -1.5, 's_r_theta': 1.0, 's_c_v': 0.5, 's_r_v': -0.7, 'o_v_theta': 1.0, 'o_c_theta': 0.8,
+             'o_r_theta': -0.6, 'o_c_v': 0.4, 'o_r_v': 0.3, 'a_cv': -60.0, 'a_rv': 30.0, 'a_cr': 40.0}
 COEFFICIENTS = {'nu': 2.0e-3, 'lam': 1.0e-3, 'kappa': 1.5e-3, 'D_v': 1.0e-3}
 
 
@@ -83,16 +88,43 @@ class SmoothState:
         """The strong form of the dissipative tendencies, for the coefficients c (a dict, missing: 0).
 
         ``∂t m = ∇·τ``, ``∂t v = (∇·τ)/h``, ``∂t S = [τ:∇u − ∇·(ϖ J_θ)]/ϖ``, ``∂t Q_v = −∇·J_v`` and, for the entropy
-        density at fixed h, ``∂t Eta = η_θ ∂t S + η_{q_v} ∂t Q_v``.
+        density at fixed h, ``∂t Eta = η_θ ∂t S + η_{q_v} ∂t Q_v``. With the cross effects the fluxes carry each other and
+        the reactions run with the viscous pressure p at the rates ``a_ρ p``, releasing latent heat.
         """
-        c = {name: c.get(name, 0.0) for name in ('nu', 'lam', 'kappa', 'D_v', 'D_c', 'D_r')}
+        c = {name: c.get(name, 0.0) for name in ('nu', 'lam', 'kappa', 'D_v', 'D_c', 'D_r', *COUPLINGS)}
         entropy, h, theta, varpi = self.entropy, self.h, self.theta, self.varpi
+        chi = {a: self.q['Q' + a] / (self.q['Q' + a] + 0.01) for a in 'vcr'}  # the default coupling_scale
         strain = sym(grad(self.u))
-        stress = h * (2 * c['nu'] * strain + c['lam'] * tr(strain) * Identity(2))
+        temperature = varpi / entropy.eta_theta(theta)
+        affinity = {'cv': 0.0, 'rv': 0.0, 'cr': 0.0}
+        if entropy.moist:
+            affinity['cv'] = affinity['rv'] = entropy.eta_q('Qv', self.q['Qv']) + entropy.L / temperature
+        a = {'cv': c['a_cv'] * chi['c'] * chi['v'], 'rv': c['a_rv'] * chi['r'] * chi['v'], 'cr': c['a_cr'] * chi['c'] * chi['r']}
+        pressure = c['lam'] * h * (-tr(strain) + temperature * sum(a[name] * affinity[name] for name in a))
+        stress = 2 * c['nu'] * h * strain - pressure * Identity(2)
+
+        def carried(name, flux):
+            """The flux of a species that a slope and its odd partner derive from a channel's flux: ``χ (s + o J_⊥) flux``."""
+            return chi[name[0]] * (c['s_' + name] * flux + c['o_' + name] * as_vector([-flux[1], flux[0]]))
+
+        def driving(name, force):
+            """The part of a channel's force from the force of a carried species: ``χ (s + o J_⊥ᵀ) force``."""
+            return chi[name[0]] * (c['s_' + name] * force + c['o_' + name] * as_vector([force[1], -force[0]]))
+
         ratio = entropy.eta_theta(theta) / entropy.eta_thetatheta(theta)
         heat_flux = -h * c['kappa'] * (grad(theta) - ratio * grad(ln(varpi)))
-        out = {'m': div(stress), 'v': div(stress) / h, 'S': (inner(stress, strain) - div(varpi * heat_flux)) / varpi}
-        out.update({'Q' + s: div(h * c['D_' + s] * grad(self.q['Q' + s])) for s in ('v', 'c', 'r')})
+        vapour_flux = -h * c['D_v'] * grad(self.q['Qv'])
+        if entropy.moist:
+            mobility = h * c['kappa'] / (-entropy.eta_thetatheta(theta))
+            heat_flux = heat_flux + mobility * driving('v_theta', grad(entropy.eta_q('Qv', self.q['Qv'])))
+        fluxes = {'v': vapour_flux + carried('v_theta', heat_flux)}
+        fluxes.update({name: -h * c['D_' + name] * grad(self.q['Q' + name]) + carried(name + '_theta', heat_flux)
+                       + carried(name + '_v', vapour_flux) for name in 'cr'})
+        rates = {name: a[name] * pressure for name in a}
+        latent = (rates['cv'] + rates['rv']) * entropy.L if entropy.moist else 0.0
+        out = {'m': div(stress), 'v': div(stress) / h, 'S': (inner(stress, strain) - div(varpi * heat_flux) + latent) / varpi}
+        sources = {'v': rates['cv'] + rates['rv'], 'c': -rates['cv'] - rates['cr'], 'r': rates['cr'] - rates['rv']}
+        out.update({'Q' + name: sources[name] - div(fluxes[name]) for name in 'vcr'})
         out['Eta'] = entropy.eta_theta(theta) * out['S']
         if entropy.moist:
             out['Eta'] = out['Eta'] + entropy.eta_q('Qv', self.q['Qv']) * out['Qv']
@@ -158,12 +190,19 @@ def assert_annihilated(rhs, vector, name, tolerance=1e-12):
 
 
 # ------------------------------------------------------------------------------------------ structure
+@pytest.mark.parametrize('coupled', [False, True])
 @pytest.mark.parametrize('bracket, form, moist', [('lp', 'S', True), ('cf', 'S', True), ('lp', 'Eta', True), ('cf', 'Eta', True),
                                                   ('cf', 'S', False), pytest.param('lp', 'Eta', False, marks=pytest.mark.slow),
                                                   ('h1', 'S', True), pytest.param('h1', 'S', False, marks=pytest.mark.slow)])
-def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form, moist):
-    """``(H, ·) = 0``, water and LP momentum to round-off; ``(S, S)`` positive by process and equal to its forms."""
-    setup = build_model(parameters=parameters_for(bracket, form, moist))
+def test_bracket_conserves_energy_and_water_and_produces_entropy(bracket, form, moist, coupled):
+    """``(H, ·) = 0``, water and LP momentum to round-off; ``(S, S)`` positive by process and equal to its forms.
+
+    coupled: with every cross effect, ten times larger than elsewhere (the dry model has none).
+    """
+    if coupled and not moist:
+        pytest.skip('every cross effect needs water')
+    block = dict(COEFFICIENTS, **{name: 10 * value for name, value in COUPLINGS.items()}) if coupled else {}
+    setup = build_model(parameters=parameters_for(bracket, form, moist, **block))
     model, metric = setup.model, metric_term(setup.model)
     rhs, _, full_sub, full_split = assembled(setup, form)
     energy, entropy = functional_derivatives(model, full_sub, form)
@@ -258,13 +297,14 @@ def test_h1_solves_only_what_it_reads():
 
 
 # -------------------------------------------------------------------------------------- continuous limit
+@pytest.mark.parametrize('coupled', [False, True])
 @pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('cf', 'S'), ('cf', 'Eta'), ('h1', 'S'), pytest.param('lp', 'Eta', marks=pytest.mark.slow)])
-def test_tendencies_converge_to_the_strong_form(bracket, form):
+def test_tendencies_converge_to_the_strong_form(bracket, form, coupled):
     """``⟨φ, ẋ⟩`` for smooth φ, variable by variable, against the strong form at order >= 1.7.
 
     Both thermodynamic forms are compared with one strong form, so they are the same bracket.
     """
-    block = dict(COEFFICIENTS, D_c=2.0e-3, D_r=1.0e-3)
+    block = dict(COEFFICIENTS, D_c=2.0e-3, D_r=1.0e-3, **(COUPLINGS if coupled else {}))
     names = ['m' if bracket == 'lp' else 'v', form, 'Qv', 'Qc', 'Qr']
     errors = []
     for n in ((4, 8) if bracket == 'h1' else (6, 12)):
@@ -288,6 +328,110 @@ def test_tendencies_converge_to_the_strong_form(bracket, form):
     assert np.all(errors[1] < 0.05), errors
     # the combined rate: single functionals can be accurate by cancellation on the coarse mesh
     assert np.log2(np.linalg.norm(errors[0]) / np.linalg.norm(errors[1])) > 1.7, errors
+
+
+# ------------------------------------------------------------------------------------------ cross effects
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('cf', 'Eta'), ('h1', 'S')])
+def test_couplings_vanish_with_the_water_they_move(bracket, form):
+    """Without cloud and rain, no cross flux or coupled rate touches them, and the vapour does not react."""
+    def fill(model, sub, thermo_variable):
+        """The rough state without condensate."""
+        fill_rough(model, sub, thermo_variable)
+        sub['Qc'].assign(0.0)
+        sub['Qr'].assign(0.0)
+
+    alone = {name: value for name, value in COUPLINGS.items() if name in ('s_v_theta', 'o_v_theta')}
+    results = []
+    for couplings in (alone, COUPLINGS):
+        setup = build_model(parameters=parameters_for(bracket, form, **COEFFICIENTS, **couplings))
+        results.append(assembled(setup, form, fill)[0])
+    condensate = direction(setup.model, {'Qc': 1.0, 'Qr': 1.0}) != 0
+    assert np.all(results[1][condensate] == 0)
+    np.testing.assert_allclose(results[1], results[0], rtol=0, atol=1e-14 * np.abs(results[0]).max())
+
+
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S')])
+def test_convergence_condenses_with_a_negative_coupling(bracket, form):
+    """In saturated uniform air the coupled rate is ``a_cv χ_c χ_v λ h (−∇·u)``: cloud grows where the flow converges."""
+    lam, a_cv, q_c = 1e-3, -100.0, 0.2
+
+    def fill(model, sub, thermo_variable):
+        """Uniform saturated air (h = θ = 1, q_v = q_sat = 1) with cloud, in a divergent flow."""
+        x, y = (2 * pi * X for X in SpatialCoordinate(model.mesh))
+        model.dynamics.hamiltonian.bottom_topography.assign(0.0)
+        for name, value in (('h', 1.0), ('S', 1.0), ('Qv', 1.0), ('Qc', q_c), ('Qr', 0.0)):
+            sub[name].assign(value)
+        sub['m' if bracket == 'lp' else 'v'].project(0.1 * as_vector([sin(x), sin(y)]))
+
+    setup = build_model(parameters=parameters_for(bracket, form, nu=0.0, lam=lam, a_cv=a_cv))
+    model = setup.model
+    rhs, *_ = assembled(setup, form, fill)
+    x, y = (2 * pi * X for X in SpatialCoordinate(model.mesh))
+    convergence = -0.1 * 2 * pi * (cos(x) + cos(y))
+    test, test_sub, _ = model.get_x_var('test')
+    test_sub['Qc'].project(convergence)
+    growth = -float(rhs @ flat(test))
+    factors = q_c / (q_c + 0.01) * 1.0 / (1.0 + 0.01)
+    expected = -a_cv * lam * factors * float(assemble(convergence ** 2 * dx(degree=8)))
+    assert growth > 0 and growth == pytest.approx(expected, rel=2e-2)
+
+
+@pytest.mark.parametrize('formulation, order', [('lp', 2), ('cf', 2), ('h1-lumped', 3)])
+@pytest.mark.parametrize('block', [{'kappa': 1e-3, 'D_v': 1e-3, 's_v_theta': 40.0, 'o_v_theta': 30.0}, {'nu': 0.0, 'lam': 1e-3, 'a_cv': -500.0},
+                                   {'nu': 1e-3, 'kappa': 2e-3, 'D_v': 1e-3, 's_v_theta': 30.0, 'a_cv': -300.0, 'a_rv': 100.0}])
+def test_time_step_rule_bounds_the_coupled_operator(formulation, order, block):
+    """The eigenvalues of the bracket linearized at rest are below the rule's, which is not more than three times too large."""
+    from scipy.linalg import eigvals
+    from dimswe.nondimensional import FlowNumbers
+    from dimswe.onsager import heat_mobility, limited_bulk_coupling, limited_slopes, species_factors, vapour_mobility
+    from dimswe.thermodynamics import DimsweEntropy
+    from dimswe.thermoviscous import diffusive_time_step, parse_thermoviscous_config
+    entropy, n, qv = DimsweEntropy(g=1.0, q0=1.0, H0=1.0, L=0.01, alpha=20.0), 4, 1.0
+    config = parse_thermoviscous_config({THERMOVISCOUSMETRIC: block}, FlowNumbers(Bu=1.0, Ro=None, Fr=None, flow_length=1.0))
+    mesh = PeriodicRectangleMesh(n, n, 1.0, 1.0, quadrilateral=True)
+    thermal = FunctionSpace(mesh, 'CG', order) if formulation.startswith('h1') else FunctionSpace(mesh, 'DG', order - 1)
+    water = FunctionSpace(mesh, 'DG', 1) if formulation.startswith('h1') else thermal
+    velocity = {'lp': lambda: VectorFunctionSpace(mesh, 'DG', order - 1), 'cf': lambda: FunctionSpace(mesh, 'RTCF', order),
+                'h1-lumped': lambda: VectorFunctionSpace(mesh, 'CG', order)}[formulation]()
+    space = MixedFunctionSpace([velocity, thermal, water])
+    continuous = frozenset(('velocity', 'thermal')) if formulation.startswith('h1') else frozenset()
+    one = 1.0 + 0.0 * SpatialCoordinate(mesh)[0]
+    # rest with h = θ = 1: ϖ = 1/2, T = ϖ/η_θ; cloud and rain present
+    T, values = 0.5 / float(entropy.eta_theta(1.0)), config.values
+    factors = species_factors({'v': qv, 'c': 1e6, 'r': 1e6}, config.coupling_scale)
+    forces = ThermoviscousForces(FunctionalDerivatives(thermal=0.5 * one, species={'v': -0.01}), FacetNormal(mesh), uniform=('v', 'c', 'r'))
+    bulk = limited_bulk_coupling({name: values['a_' + name] * one for name in config.couplings('a_')}, factors)
+    slopes, odd_slopes = (limited_slopes({name: values[prefix + name] * one for name in config.couplings(prefix)}, factors) for prefix in ('s_', 'o_'))
+    diagonal = {'theta': heat_mobility(entropy, one, 1.0, values['kappa']) if values['kappa'] else None,
+                'v': vapour_mobility(entropy, one, qv, values['D_v']) if values['D_v'] else None}
+    channels = forces.viscous_channels(2 * values['nu'] * T * one if values['nu'] else None, values['lam'] * T * one if values['lam'] else None, bulk)
+    channels = channels + forces.transport_channels(diagonal, slopes, odd_slopes)
+    test, trial = split(TestFunction(space)), split(TrialFunction(space))
+    F = FunctionalDerivatives(test[0], test[1], {'v': test[2]}, continuous)
+    # the linearized entropy derivatives; −R ∇u of the strain, with R = 1/T, is written as a velocity
+    G = FunctionalDerivatives(-trial[0] / T, float(entropy.eta_thetatheta(1.0)) * trial[1],
+                              {'v': float(entropy.eta_moist_qvqv(qv)) * trial[2]}, continuous)
+    measures = bracket_measures(mesh, order)
+
+    def matrix(form):
+        """Dense matrix of a bilinear form."""
+        return np.array(assemble(form, mat_type='aij').petscmat.convert('dense').getDenseArray())
+
+    mass = matrix(inner(TestFunction(space), TrialFunction(space)) * (measures.dx if formulation == 'h1-lumped' else dx))
+    decay = np.linalg.solve(mass, -matrix(dissipative_form(channels, F, G, measures)))
+    largest = eigvals(decay).real.max()
+    assert eigvals(decay).real.min() > -1e-9 * largest
+    stage = {'timestepping': {'method': 'LieSplit', 'termlist': [TERMS], 'timestepper_list': ['SSPRK33']}}
+    rate = diffusive_time_step(stage, config, formulation, order, 1.0 / n, 1.0, entropy).product
+    print(formulation, block, largest / rate)
+    assert rate / 3 < largest <= rate * (1 + 1e-9)
+
+
+def test_setup_report_gives_the_full_matrices():
+    """The log of a coupled model has the matrices, the reaction rates and the time-step ratio."""
+    model = get_model(parameters_for('lp', **COEFFICIENTS, **COUPLINGS), EmptyLogger(), has_dynamics_statistics=False)
+    report = '\n'.join(model.term_reports())
+    assert 'flux of each row' in report and 'rotation-odd' in report and 'cv = -0.06' in report and 'lambda_max' in report
 
 
 # --------------------------------------------------------------------------------------------- equilibria
@@ -524,19 +668,19 @@ def test_time_step_constants_are_the_largest_eigenvalues(formulation, order):
 
 
 # --------------------------------------------------------------------------------------------- derivatives
-def optimization(bracket, form='S'):
-    """An adjoint problem of three steps of the bracket's stage with optimizable ν, κ, D_v and D_c (λ tied to ν).
+def optimization(bracket, form='S', **couplings):
+    """An adjoint problem of three steps of the bracket's stage with optimizable ν, κ, D_v, D_c (λ tied to ν) and couplings.
 
     The 'model' stage is left out: its derivatives have their own tests, and compiling them takes most of the time.
     """
-    parameters = parameters_for(bracket, form, nu=2e-3, kappa=1.5e-3, D_v=1e-3, D_c=1e-3, treat_as_coeffs=True)
+    parameters = parameters_for(bracket, form, nu=2e-3, kappa=1.5e-3, D_v=1e-3, D_c=1e-3, treat_as_coeffs=True, **couplings)
     parameters['timestepping'].update(termlist=[TERMS], timestepper_list=['SSPRK33'], subcycle_list=[1])
     variable = 'Eta' if form == 'Eta' else 'S'
     return setup_problem(3, obs_steps=[1, 3], parameters=parameters,
                          prepare=lambda setup: fill_smooth(setup.model, setup.x0_sub, variable))
 
 
-@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S'), pytest.param('cf', 'Eta', marks=pytest.mark.slow)])
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S')])
 def test_gradient_in_the_coefficients(bracket, form):
     """Taylor test of the gradient in [nu, kappa, D_v, D_c] with the model's own scales."""
     setup = optimization(bracket, form)
@@ -553,6 +697,25 @@ def test_gradient_in_the_coefficients(bracket, form):
     _, remainders, rates = assert_repeatable(run_test)
     print(remainders, rates)
     assert_taylor_convergence(rates)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S'), ('cf', 'Eta')])
+def test_gradient_in_the_couplings(bracket, form):
+    """Taylor tests in one coupling of each kind, of any sign, and in the diagonal coefficients with the couplings on.
+
+    Two directions: in a mixture the second-order terms can nearly cancel, and the rates are then above 2.
+    """
+    couplings = {'s_v_theta': 2.0, 's_c_v': -0.5, 'o_c_theta': 0.8, 'a_cv': -60.0}
+    setup = optimization(bracket, form, **couplings)
+    assert setup.model.get_coeff_list() == ['nu', 'kappa', 'D_v', 'D_c'] + list(couplings)
+    x, scale = 1.2 * flat(setup.coeff), setup.model.get_coeff_scaling_factors()
+    np.testing.assert_allclose(np.abs(x) / scale, 1.2)
+    problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale)
+    for vector in ([0.0] * 4 + [1.0, -0.7, 0.8, 0.6], list(np.random.default_rng(3).standard_normal(4)) + [0.0] * 4):
+        _, remainders, rates = reduced_taylor_test(problem, np.array(vector), eps_list=list(5e-2 * 0.5 ** np.arange(6)))
+        print(remainders, rates)
+        assert_taylor_convergence(rates)
 
 
 def test_gradient_without_auxiliary_variables():
@@ -614,8 +777,7 @@ def _change(parameters, change):
 @pytest.mark.parametrize('change, message', [
     ({'timestepping.termlist': [['model'], ['model']]}, 'no entry of timestepping.termlist'),
     ({'spatial-discretization.order': 1}, 'order >= 2'),
-    ({'thermoviscousmetric.slopes': {'v_theta': 0.1}}, 'Phase 4'),
-    ({'thermoviscousmetric.bulk_coupling': {'cv': 0.1}}, 'Phase 4'),
+    ({'thermoviscousmetric.s_r_c': 0.1}, 'no effect'),
     ({'model.hamiltonian': 'tswe'}, 'moist model'),
 ])
 def test_unsupported_models_are_rejected(change, message):
