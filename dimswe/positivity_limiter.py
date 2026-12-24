@@ -59,6 +59,7 @@ KINDS = ('smooth', 'exact')
 FLUXES = ('llf', 'sign')
 ACTIVE_FLUXES = ('smooth', 'sign')
 EXTRA_POINTS = ('volume',)
+RATIO_BOUNDS = ('relaxed', 'strict', 'none')
 
 
 # ---------------------------------------------------------------------------------------------
@@ -185,6 +186,11 @@ class LimiterConfig:
         extra_points: zhang-shu only; ['volume'] adds the cell quadrature points to the bound.
         initial_condition: limit the projected initial state once (InitialStateLimiter), so that it is
             non-negative where the bound applies before the first step. Default True.
+        ratio_bounds: entropy form of CF/LP only (dimswe.ratio_limiter): Eta and Qv are limited by local bounds
+            of Eta/h and Qv/h: 'relaxed' (default, smooth extrema are kept), 'strict' or 'none' (Eta is
+            not limited, and Qv by its positivity).
+        ratio_limits: optional fixed limits of the ratios on top of the local bounds, {Eta: [lo, hi], Qv: [lo, hi]}.
+            They need runs without entropy or moisture sources.
     """
     densities: Union[str, List[str]] = DEFAULT_DENSITIES
     bound: str = 'bernstein'
@@ -196,6 +202,8 @@ class LimiterConfig:
     active_flux: str = 'smooth'
     extra_points: List[str] = field(default_factory=list)
     initial_condition: bool = True
+    ratio_bounds: str = 'relaxed'
+    ratio_limits: Dict[str, List[float]] = field(default_factory=dict)
 
     def __post_init__(self):
         """Validate every setting; errors name the key and the allowed values."""
@@ -204,7 +212,8 @@ class LimiterConfig:
                                              and all(isinstance(d, str) for d in self.densities))):
             raise ValueError(prefix + "densities must be 'auto' or a list of density names, got " + repr(self.densities))
         for key, value, allowed in (('bound', self.bound, BOUNDS), ('kind', self.kind, KINDS),
-                                    ('flux', self.flux, FLUXES), ('active_flux', self.active_flux, ACTIVE_FLUXES)):
+                                    ('flux', self.flux, FLUXES), ('active_flux', self.active_flux, ACTIVE_FLUXES),
+                                    ('ratio_bounds', self.ratio_bounds, RATIO_BOUNDS)):
             if value not in allowed:
                 raise ValueError(prefix + f'{key} must be one of {list(allowed)}, got {value!r}')
         widths = self.width.values() if isinstance(self.width, dict) else [self.width]
@@ -223,6 +232,10 @@ class LimiterConfig:
             raise ValueError(prefix + f'extra_points must be a list of {list(EXTRA_POINTS)}, got {self.extra_points!r}')
         if not isinstance(self.initial_condition, bool):
             raise ValueError(prefix + f'initial_condition must be true or false, got {self.initial_condition!r}')
+        if not isinstance(self.ratio_limits, dict) or not set(self.ratio_limits) <= {'Eta', 'Qv'} \
+                or any(not isinstance(pair, (list, tuple)) or len(pair) != 2 or not pair[0] < pair[1]
+                       for pair in self.ratio_limits.values()):
+            raise ValueError(prefix + f'ratio_limits must map Eta or Qv to [lower, upper], got {self.ratio_limits!r}')
         if self.extra_points and self.bound != 'zhang-shu':
             raise ValueError(prefix + "extra_points only applies to bound: zhang-shu")
         if self.kind == 'exact' and self.bound != 'bernstein':
@@ -514,7 +527,7 @@ def limited_flux_switch(config, width):
     return UpwindSwitch(1.0, 'llf', width) if config.flux == 'llf' else UpwindSwitch(1.0, 'sign')
 
 
-def check_active_densities(config, limited, active):
+def check_active_densities(config, limited, active, ratio_limited=()):
     """Raise unless the active densities are limited together, with one width (plan sections 3.4, 4.10).
 
     The lake at rest stays exactly balanced only when h and S (or every active density) are limited
@@ -525,11 +538,14 @@ def check_active_densities(config, limited, active):
         config: the LimiterConfig.
         limited: the limited densities.
         active: the eligible active densities of the model.
+        ratio_limited: the active densities limited by their ratio to h (dimswe.ratio_limiter). They must be
+            limited together with the others, but their widths are free: A = phi0 h gives A_L = phi0 h_L for any width.
     """
     chosen = [name for name in active if name in limited]
     if chosen and len(chosen) != len(active):
         raise ValueError('spatial-discretization.positivity_limiter.densities: the active densities ' + str(list(active))
                          + ' must be limited together (the lake at rest stays balanced only then); got ' + str(chosen))
+    chosen = [name for name in chosen if name not in ratio_limited]
     widths = {config.width_for(name) for name in chosen}
     if len(widths) > 1:
         raise ValueError('spatial-discretization.positivity_limiter.width: the active densities ' + str(chosen)
@@ -806,23 +822,24 @@ class InitialStateLimiter:
         return second
 
 
-def check_positivity_limiter_entry(parameters):
+def check_positivity_limiter_entry(parameters, term='positivitylimiter'):
     """Raise unless every LieSplit entry with 'positivitylimiter' is Euler with one substep, alone.
 
-    With dt/s substeps or another method the update would not be x -> Lambda(x).
+    With dt/s substeps or another method the update would not be x -> Lambda(x). term: another term that is
+    a map of the state in the same way ('ratiolimiter').
     """
     timestepping = parameters.get('timestepping', {})
     if timestepping.get('method') != 'LieSplit':
-        raise ValueError("the forcing term positivitylimiter needs timestepping.method: LieSplit, with its own "
-                         "entry: Euler, one substep, termlist [positivitylimiter]")
+        raise ValueError(f"the forcing term {term} needs timestepping.method: LieSplit, with its own "
+                         f"entry: Euler, one substep, termlist [{term}]")
     subcycles = timestepping.get('subcycle_list') or [1] * len(timestepping.get('termlist', []))
     found = False
     for name, terms, subcycle in zip(timestepping.get('timestepper_list', []), timestepping.get('termlist', []), subcycles):
         terms = terms if isinstance(terms, (list, tuple)) else [terms]
-        if 'positivitylimiter' in terms:
+        if term in terms:
             found = True
             if name != 'Euler' or int(subcycle) != 1 or len(terms) != 1:
-                raise ValueError("the forcing term positivitylimiter must have its own LieSplit entry with Euler and "
-                                 f"one substep (termlist [positivitylimiter]); got {name!r}, {terms}, {subcycle} substeps")
+                raise ValueError(f"the forcing term {term} must have its own LieSplit entry with Euler and "
+                                 f"one substep (termlist [{term}]); got {name!r}, {terms}, {subcycle} substeps")
     if not found:
-        raise ValueError("model.forcing_terms lists positivitylimiter, but no LieSplit entry advances it")
+        raise ValueError(f"model.forcing_terms lists {term}, but no LieSplit entry advances it")

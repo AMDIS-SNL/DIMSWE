@@ -129,7 +129,7 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other mo
 | `thermo_variable` | string | `buoyancy` | `tswe`, `mtswe`: the prognostic thermodynamic density, `buoyancy` ($S = h\theta$) or `entropy` ($\eta$-density `Eta` $= h\eta(\theta, q_v)$; `metriplectic` only, analytic Hamiltonians only). The other density is a diagnostic. In entropy form $Q_v$ is an active density of the Poisson bracket. Initial conditions may supply either density; the prognostic one is computed when missing. |
 | `metric_bracket` | string or list | `none` | The metric brackets, one name or a list: `threewaymetric` (`mtswe`; `metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form), the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics` or `neuralthreewayphysics`); `thermoviscousmetric` (`tswe` and `mtswe` on `metriplectic` CF/LP, and `advdens-cf-h1`; nondimensional runs), viscosity, conduction and diffusion ({ref}`cfg-thermoviscousmetric`). Each is selected by its name in `timestepping.termlist` (they are not part of `model`). |
 | `entropy` | string | `dimswe` | `tswe`, `mtswe`: the entropy $\eta(\theta, q_v)$, `dimswe` (reproduces DIMSWE's saturation curve, {ref}`cfg-thermodynamics`) or `idealgas`. |
-| `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers, with the positivity limiter where it is on; H1 formulation), `positivitylimiter` (the positivity limiter applied to the state, {ref}`cfg-positivity-limiter`). Each needs its block below. |
+| `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers, with the positivity limiter where it is on; H1 formulation), `positivitylimiter` (the positivity limiter applied to the state, {ref}`cfg-positivity-limiter`), `ratiolimiter` (entropy form of CF/LP: bounds on `Eta/h` and `Qv/h` of the state, {ref}`pl-ratio`). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
 | `dg_tracer_names` | list of strings | *required* (time-dependent) | Names of additional DG tracers (H1 formulation; use `[]` otherwise), with entries in `initial-conditions.dg_tracer_init_conds`. |
 | `tracer_degrees` | mapping | `{}` | CF/LP only. Form degree `k` (0 to the dimension) of tracers in `tracer_names`; tracers not listed are densities (degree = dimension, DG). Other degrees live in the conforming space of `k`-forms: CG for 0-forms, H(div) or H(curl) for 2D 1-forms, H(curl)/H(div) for 3D 1-/2-forms. 0-forms are transported by centred Galerkin advection (no upwinding). Non-density tracers get an `l2norm_<name>` statistic instead of `total_<name>` and positivity. Rejected by `advdens-cf-h1`. |
@@ -230,7 +230,7 @@ an SSP replacement (`SSPKG64` for `RK4`) and `densities: []`. The eligible densi
   `[[model], [positivitylimiter]]`;
 - H1 (`advdens-cf-h1`): the DG tracers (`Qv`, `Qc`, `Qr`, `model.dg_tracer_names`), transported by
   `dg1limiter` (which must then be SSP, as the default `SSPRK43` is);
-- CF and LP: every density except `Eta`. The active densities (`h`, `S`) are limited together, with
+- CF and LP: every density; in entropy form `Eta` and `Qv` by bounds on their ratios to `h` (`ratio_bounds`). The active densities (`h`, `S`) are limited together, with
   one width, so the lake at rest stays balanced. Inactive densities get the smooth local
   Lax–Friedrichs flux; active ones keep a trace-form flux in both their transport and their diamond
   term, so the energy still cancels exactly (`active_flux`). The model integrator must be SSP, for
@@ -238,6 +238,10 @@ an SSP replacement (`SSPKG64` for `RK4`) and `densities: []`. The eligible densi
 
 The settings are pure numbers in model units, so one default width serves every density. The example cfgs of the CF and LP models
 use `SSPKG64` for this reason, and a `positivitylimiter` step after the model step when the model is moist.
+
+`ratiolimiter` (model.forcing_terms) limits `Eta` and `Qv` of the state after the transport and returns the released energy
+as heat ({ref}`pl-ratio`). It needs its own `LieSplit` entry, `Euler` with one substep, right after the model's. Runs in entropy form should
+have it; the setup log says so when it is missing.
 
 **Checks and diagnostics.** With natural faces, the boundary data of limited densities must be non-negative (otherwise
 leave the density out, or use `model.boundary_data: homogeneous`). The run writes the activity of the limiter and the
@@ -259,6 +263,8 @@ energy).
 | `flux` | string | `llf` | The facet flux of limited densities: `llf` (smooth local Lax–Friedrichs, monotone and differentiable) or `sign` (exact upwinding). |
 | `active_flux` | string | `smooth` | CF/LP active densities: `smooth` (the switch of `upwind_switch`, differentiable, positivity up to a small defect where the normal velocity is below `upwind_width`) or `sign` (exact upwinding, exactly positive, not differentiable where the normal velocity vanishes). |
 | `extra_points` | list | `[]` | `zhang-shu` only: `[volume]` adds the cell quadrature points to the bound. |
+| `ratio_bounds` | string | `relaxed` | Entropy form of CF/LP: local bounds of `Eta/h` and `Qv/h` ({ref}`pl-ratio`). `relaxed` keeps smooth extrema, `strict` allows no new extrema, `none` limits `Qv` by positivity and `Eta` not at all. Needs `bound: bernstein` and `kind: smooth`. |
+| `ratio_limits` | mapping | none | Fixed limits on top of the local bounds, for example `{Eta: [0, 0.05]}`. Only for runs without entropy or moisture sources. |
 | `initial_condition` | bool | `true` | Limit the projected initial state once, so it is non-negative where the bound applies already at step 0. The IC-parameter optimization (`ic-params`) maps its parameters through the same limiter, with exact first and second derivatives. The `ics` / `ic-field` targets optimize the initial state itself and are not limited. |
 
 (cfg-timestepping)=

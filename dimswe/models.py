@@ -37,6 +37,7 @@ from .metric_brackets import (THERMOVISCOUSMETRIC, THREEWAYMETRIC, ThermoViscous
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
+from .ratio_limiter import RatioLimiter, check_ratio_limiter_entry
 from .positivity_limiter import (LimiterConfig, PositivityLimiter, check_positivity_limiter_entry,
                                  limiter_report, shallow_water_limiter)
 from .metriplectic_bcs import build_boundary_data
@@ -129,7 +130,7 @@ def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, 
 
 
 def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None, derivatives='projected',
-                      positivity_densities=None):
+                      positivity_densities=None, ratio_variables=None):
     """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
 
     Supported names are ``'hyperviscosity'``, ``'threewayphysics'``, ``'neuralthreewayphysics'``
@@ -149,6 +150,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
             (H1: the pointwise ``h/2 + b``, which is the discrete derivative there).
         positivity_densities: the densities ``positivitylimiter`` limits, as (name, space) pairs: the limited
             DG tracers (H1) or the limited inactive densities (CF/LP). It needs at least one.
+        ratio_variables: {name: FormVariable} of h and the densities ``ratiolimiter`` limits (CF/LP entropy form).
 
     Returns:
         List of ``ForcingBase`` instances in the order given by ``model.forcing_terms``.
@@ -173,6 +175,17 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
             check_positivity_limiter_entry(parameters)
             config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
             forcing_terms.append(PositivityLimiter(parameters, spaces, list(positivity_densities), config))
+        elif forcing_term == 'ratiolimiter':
+            if not ratio_variables:
+                raise ValueError("model.forcing_terms lists ratiolimiter, but no density is limited by its ratio to h: it "
+                                 "limits Eta and Qv of the CF/LP models in entropy form (model.thermo_variable: entropy, "
+                                 "spatial-discretization.positivity_limiter.ratio_bounds)")
+            check_ratio_limiter_entry(parameters)
+            config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
+            # a learned energy has no closed-form derivatives in the entropy: the released energy is not returned
+            analytic = not split_hamiltonian_name(parameters['model']['hamiltonian'])[1]
+            forcing_terms.append(RatioLimiter(parameters, spaces, ratio_variables, config,
+                                              hamiltonian=hamiltonian if analytic else None))
         else:
             raise ValueError("forcing term " + forcing_term + " is unknown")
     return forcing_terms
@@ -365,6 +378,14 @@ class Model():
     def get_aux_var_list(self, terms='all'):
         """Return the combined list of all auxiliary variable names."""
         return self.dynamics.get_aux_var_list(terms=terms)
+
+    def get_step_field_levels(self, terms='all'):
+        """The step fields of the selected terms, as levels of names (dimswe.timestepping.StepFields; none by default)."""
+        return getattr(self.dynamics, 'get_step_field_levels', lambda terms: [])(terms)
+
+    def compute_step_field_expressions(self, level, x, t, coeff, hats, terms='all'):
+        """{name: right-hand side form} of one level of the step fields (dimswe.timestepping.StepFields)."""
+        return self.dynamics.compute_step_field_expressions(level, x, t, coeff, hats, terms=terms)
 
     def set_coeffs(self, parameters, coeff_sub):
         """Set coefficient values from parameters into the coefficient Functions."""
@@ -871,6 +892,14 @@ class MetriplecticModel(AdvDensModel):
         positivity_densities = [(var.name, var.space(self.spaces)) for var in bracket.inactive
                                 if var.name in bracket.limited]
         logger.output(limiter_report(bracket.limiter, bracket.limited), 1)
+        ratio_variables = None
+        if bracket.ratio_limited:
+            ratio_variables = {var.name: var for var in bracket.active if var.name in ['h'] + bracket.ratio_limited}
+            missing = 'ratiolimiter' not in parameters['model']['forcing_terms']
+            logger.output('ratio limiter: ' + ', '.join(name + '/h' for name in bracket.ratio_limited)
+                          + ' (' + bracket.limiter.ratio_bounds + ' local bounds)'
+                          + ('; the state itself is not limited: add ratiolimiter to model.forcing_terms, as an Euler '
+                             'LieSplit entry after the model' if missing else ''), 1)
         limited_variables = [var for var in bracket.active + bracket.inactive if var.name in bracket.limited]
         self._attach_limiter_diagnostics(
             parameters, bracket.limiter, [(var.name, var.space(self.spaces)) for var in limited_variables], ['model'],
@@ -878,7 +907,7 @@ class MetriplecticModel(AdvDensModel):
             boundary_measure=self.boundary.measure if self.boundary is not None else None)
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='projected',
-                                          positivity_densities=positivity_densities)
+                                          positivity_densities=positivity_densities, ratio_variables=ratio_variables)
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets,
                                              hamiltonian, entropy, forcing_terms, logger, thermodynamics=thermodynamics)
         # Essential walls (CF only, TODO-diff-forms step 8): v . n = 0 on the x space and

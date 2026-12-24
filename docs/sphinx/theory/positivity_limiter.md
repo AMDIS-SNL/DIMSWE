@@ -11,7 +11,8 @@ undershoots next to steep gradients, and the cell means can follow. The limiter 
 is written in pure UFL, plus one level of aux variables, so the adjoint, tangent-linear and second-order adjoint
 steps differentiate it exactly. It is configured by `spatial-discretization.positivity_limiter`
 ({ref}`cfg-positivity-limiter`). It applies to the densities of the advection model, the DG tracers of the H1
-model and the densities of the CF and LP models (except `Eta`).
+model and the densities of the CF and LP models (`Eta` and, in entropy form, `Qv` by other bounds, see
+{ref}`pl-ratio`).
 
 (pl-scaling)=
 ## Scaling towards the cell mean
@@ -143,6 +144,38 @@ normal component ($\{u\}\cdot n$ in LP, $\{F\}/\{\rho\}\cdot n$ in CF), so that 
     $\Lambda'[d] = D\Lambda[(d, A'd)]$ and
     $\Lambda''[d_1, d_2] = D^2\Lambda[(d_1, A'd_1), (d_2, A'd_2)] + D_A\Lambda[A''[d_1, d_2]]$, where $A$ are the bound aux.
 
+(pl-ratio)=
+## Entropy form: bounds on $\eta$ and $q_v$
+
+The transport carries $\eta = \mathtt{Eta}/h$ and $q_v = Q_v/h$ with the flow, so it should not create new extrema of them. In
+entropy form ({py:mod}`dimswe.ratio_limiter`) a density $A = h\varphi$ with mean ratio $\bar\varphi = \bar A/\bar h$ is transported as
+
+$$A_L = \bar\varphi\,\Lambda(h) + \theta\,(A - \bar\varphi h), \qquad \theta = \frac{1}{1 + N}, \qquad
+N \approx \max_j \frac{(\text{violation of a bound by coefficient } j)}{(\text{room of the mean to that bound})}.$$
+
+- $A_L$ keeps the cell mean and satisfies $\varphi_{\min}\Lambda(h) \le A_L \le \varphi_{\max}\Lambda(h)$ on the whole cell. In cells that satisfy
+  their bounds $\theta = 1$ up to $O(\delta^2)$.
+- For $A = \varphi_0 h$, $A_L = \varphi_0\Lambda(h)$ exactly, so the lake at rest stays balanced for any width. A shift of the entropy's datum
+  changes nothing.
+- $A_L$ enters the transport and the diamond term with the same trace, so the energy still cancels exactly.
+
+**Local bounds** come from the cell means at the start of the step: the extrema of $\bar\varphi$ over the cells within two
+facets. They are step fields: computed once per step, frozen over its stages, and differentiated exactly by the
+adjoint, tangent and second-order steps ({py:class}`dimswe.timestepping.StepFields`).
+
+- `ratio_bounds: relaxed` (default) widens them by the local curvature of $\bar\varphi$ where its sign is the same within two
+  facets. Smooth data are then transported as without a limiter. At jumps the means can overshoot by a few percent, so this
+  is not a strict maximum principle.
+- `ratio_bounds: strict` does not widen them. No new extrema appear (up to the width), but smooth extrema are clipped.
+- `ratio_limits` adds fixed limits. Use them only without entropy or moisture sources.
+- $q_v \ge 0$ holds in every case.
+
+**The state.** The transport sees only $A_L$, so at jumps the state's values within a cell would drift far from the bounds. The
+forcing term `ratiolimiter` limits the state itself after the transport. This mixes $\varphi$ within a cell, which
+releases energy, since the energy per mass is convex in $(\eta, q_v)$. The energy is returned to the cell as heat, a uniform
+increase of $\eta$. So every cell keeps its $h$, $Q_v$ and energy, and entropy grows by mixing. (Where $h$ varies within a cell, single
+cells can lose a very small amount of entropy.) With a learned Hamiltonian the energy is not returned.
+
 (pl-diagnostics)=
 ## Diagnostics
 
@@ -178,8 +211,8 @@ gives a warning, since it would be limited nearly everywhere.
   thermal shallow-water models are of that order in their units ({doc}`shallow_water_scaling`).
 - **Lake at rest:** the same width for $h$ and $S$ keeps the lake at rest exactly balanced, since $\Lambda$ is
   homogeneous and the rest-state buoyancy is 1 in model units.
-- **`Eta`:** never limited, because an entropy's datum is arbitrary. Bounds on the specific entropy are planned
-  separately.
+- **`Eta`:** never positivity-limited, because an entropy's datum is arbitrary. The entropy form limits it, and `Qv`,
+  by bounds on their ratios to $h$ ({ref}`pl-ratio`).
 - **Out of scope:** CG transport, wetting and drying, and limiting the momentum or lower-degree forms.
 
 References: X. Zhang and C.-W. Shu, *J. Comput. Phys.* 229 (2010) 3091–3120 and 8918–8934; X. Zhang, Y. Xia and

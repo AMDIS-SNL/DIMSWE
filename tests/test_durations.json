@@ -114,6 +114,7 @@
  "tests/unit/test_positivity_limiter.py": 14.3,
  "tests/unit/test_positivity_limiter_derivatives.py": 250.0,
  "tests/unit/test_profiling.py": 0,
+ "tests/unit/test_ratio_limiter.py": 659.4,
  "tests/unit/test_reduced_problem_hvp.py": 0,
  "tests/unit/test_rk_tableaux.py": 1.1,
  "tests/unit/test_shallow_water_positivity_limiter.py": 300.0,

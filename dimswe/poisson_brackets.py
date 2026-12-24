@@ -32,8 +32,9 @@ from .dg_forms import (BoundaryTrace, UpwindSwitch, cellwise_weak_d, exterior_fa
                        normal_component, shallow_water_upwind_switch, upwind_trace)
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
-from .positivity_limiter import (check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
+from .positivity_limiter import (LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
                                  make_bound, shallow_water_limiter)
+from .ratio_limiter import RATIO_DENSITIES, TransportRatioLimiter, check_ratio_limiter_config
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 # The velocity and momentum components are grad-curl 1-form proxies; the variable spaces use the
 # curl-div complex (both conventions are defined in dimswe.variables).
@@ -99,6 +100,11 @@ class AdvectedQuantitiesBracket(PoissonBracket):
     cancels exactly. Both decide the upwind side on the transport velocity's own facet normal component
     (avg(u) . n for LP, avg(F) / avg(rho) . n for CF), so that the flux is monotone where it can be.
     Unlimited quantities keep today's forms.
+
+    Entropy form (plans/entropy-bounds-limiter-plan.md): Eta and Qv are limited by local bounds of their ratios to h
+    (``positivity_limiter.ratio_bounds``, dimswe.ratio_limiter) instead of positivity. ``limited`` lists the
+    positivity-limited densities, ``ratio_limited`` the others. Their limited values enter both terms like those of h, so
+    the energy still cancels; the bounds are step fields (step_field_levels).
     """
 
     def __init__(self, spaces, vars, parameters, boundary=None):
@@ -120,11 +126,19 @@ class AdvectedQuantitiesBracket(PoissonBracket):
                              "also upwind lower-degree forms and diamond terms; the positivity limiter chooses llf for "
                              "the limited inactive densities itself (positivity_limiter.flux)")
         # positivity limiter of the densities (plan section 3)
-        eligible = [var.name for var in self.active + self.inactive if var.is_density and var.name != 'Eta']
-        self.limiter, self.limited = shallow_water_limiter(parameters, eligible)
-        check_active_densities(self.limiter, self.limited,
-                               [var.name for var in self.active if var.name in eligible])
-        check_ssp_integrators(parameters, ['model'], self.limited)
+        densities = [var.name for var in self.active + self.inactive if var.is_density]
+        entropy_form = 'Eta' in [var.name for var in self.active]
+        ratios = entropy_form and LimiterConfig.from_parameters(parameters.get('spatial-discretization')).ratio_bounds != 'none'
+        eligible = [name for name in densities if ratios or name != 'Eta']
+        self.limiter, chosen = shallow_water_limiter(parameters, eligible)
+        self.ratio_limited = [name for name in chosen if ratios and name in RATIO_DENSITIES]
+        self.limited = [name for name in chosen if name not in self.ratio_limited]
+        check_active_densities(self.limiter, chosen, [var.name for var in self.active if var.name in eligible],
+                               ratio_limited=self.ratio_limited)
+        if self.ratio_limited:
+            check_ratio_limiter_config(self.limiter)
+        check_ssp_integrators(parameters, ['model'], chosen)
+        self.ratio_limiter = None
         # inactive limited densities: llf (or sign); active ones: the smooth switch of the bracket (or sign)
         self.limited_switch = limited_flux_switch(self.limiter, self.alpha_s.width)
         self.active_switch = self.alpha_s if self.limiter.active_flux == 'smooth' else UpwindSwitch(1.0, 'sign')
@@ -146,19 +160,46 @@ class AdvectedQuantitiesBracket(PoissonBracket):
                                                        self.limiter)
             if self.bounds and boundary is not None and boundary.has_natural and not boundary.homogeneous:
                 data = boundary.initial_values(Constant(0.0))
-                check_boundary_data({name: data[name] for name in self.bounds}, boundary.measure)
+                nonnegative = list(self.bounds) + [name for name in self.ratio_limited if name == 'Qv']
+                check_boundary_data({name: data[name] for name in nonnegative}, boundary.measure)
+            if self.ratio_limited:
+                self.ratio_limiter = TransportRatioLimiter(
+                    spaces, {var.name: var for var in self.active if var.name in self.ratio_limited}, self.limiter, self.bounds['h'])
 
     def limited_flux(self, var):
         """The UpwindSwitch of a limited density: the bracket's trace (active) or the monotone flux (inactive)."""
         return self.active_switch if var.role == 'active' else self.limited_switch
 
+    def _aux_bounds(self):
+        """{density: bound} of every density whose bound values are aux variables of the stages."""
+        return self.bounds if self.ratio_limiter is None else {**self.bounds, **self.ratio_limiter.aux_bounds()}
+
+    def initial_bounds(self):
+        """The bounds of the densities whose initial state is made non-negative (Qv in entropy form as well)."""
+        bounds = dict(self.bounds)
+        if self.ratio_limiter is not None and 'Qv' in self.ratio_limiter.aux_bounds():
+            bounds['Qv'] = self.ratio_limiter.aux_bounds()['Qv']
+        return bounds
+
+    def step_field_levels(self):
+        """The step fields of the ratio limiter (dimswe.timestepping.StepFields), level by level."""
+        return [] if self.ratio_limiter is None else self.ratio_limiter.step_field_levels()
+
+    def step_field_expressions(self, level, x, t, coeff, hats):
+        """{name: right-hand side} of a level of the step fields. The boundary data count as neighbours."""
+        state = self.boundary_state(x, t)
+        boundary = None
+        if state is not None and not state.homogeneous:
+            boundary = (state.measure, {name: state.state[name] / state.state['h'] for name in self.ratio_limited})
+        return self.ratio_limiter.step_field_expressions(level, x, hats, boundary)
+
     def limiter_aux_names(self):
         """The bound aux variables of the limited densities."""
-        return [name for bound in self.bounds.values() for name in bound.aux_names]
+        return [name for bound in self._aux_bounds().values() for name in bound.aux_names]
 
     def limiter_aux_spaces(self):
         """The spaces of the bound aux variables, in limiter_aux_names order."""
-        return [space for bound in self.bounds.values() for space in bound.aux_spaces]
+        return [space for bound in self._aux_bounds().values() for space in bound.aux_spaces]
 
     def get_aux_vars_list(self):
         """The bracket's aux variables: the bound aux of the limited densities."""
@@ -170,7 +211,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
 
     def compute_q_expressions(self, xvars, t, coeff, xhats, expressions):
         """Add the bound aux equations of the limited densities (right-hand sides depend only on the state)."""
-        for name, bound in self.bounds.items():
+        for name, bound in self._aux_bounds().items():
             expressions.update(bound.aux_expressions(xvars[name], xhats, xvars))
 
     def check_dimension(self):
@@ -248,7 +289,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             skip = self.skip_cell_terms(var)
             a = xvars[var.name]
             trace = None if boundary_state is None else boundary_state.trace(var.name)
-            if var.name in self.bounds:
+            if var.name in self.bounds or var.name in self.ratio_limited:
                 terms += self._limited_terms(var, xvars, xhats, velocity, test_velocity, trace, skip)
                 continue
             terms.append(lie_derivative(var.form, velocity, a, xhats[var.name], self.alpha_s, self.n,
@@ -275,7 +316,10 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         Natural faces: the LLF boundary flux with the data (inactive), the boundary trace of the limited
         interior value (active). Densities have no wall terms.
         """
-        a = self.bounds[var.name].limited(xvars[var.name], xvars)
+        if var.name in self.ratio_limited:
+            a = self.ratio_limiter.limited(var.name, xvars)
+        else:
+            a = self.bounds[var.name].limited(xvars[var.name], xvars)
         un = normal_component(velocity.facet, self.n('+'))
         switch = self.limited_flux(var)
         terms = [lie_derivative(var.form, velocity, a, xhats[var.name], switch, self.n, self.dx, self.dS,
