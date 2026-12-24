@@ -24,13 +24,23 @@ def open_objects():
 
 
 def report(where):
-    """Say what is open on this rank, and what refers to it."""
+    """Say what is open on this rank, and what refers to it, without a garbage collection in between."""
+    gc.disable()
+    try:
+        _report(where)
+    finally:
+        gc.enable()
+
+
+def _report(where):
+    """The report itself."""
     objects = open_objects()
     if not any(objects.values()):
-        say('clean after', where, 'collections', collections)
+        say('clean after', where, 'collections', collections, closes[-1:])
         return
     names = [f.get_name(i).decode() for i in f.get_obj_ids(f.OBJ_ALL, f.OBJ_FILE)]
     say('OPEN after', where, objects, names, 'collections', collections)
+    say('   gc.is_tracked(FileID)', [gc.is_tracked(i) for i in f.get_obj_ids(f.OBJ_ALL, f.OBJ_FILE)], 'last closes', closes[-3:])
     for o in gc.get_objects():
         if isinstance(o, (h5py.File, h5py.Group, h5py.Dataset, h5py.AttributeManager, h5py.h5g.GroupID, f.FileID,
                           h5py.h5d.DatasetID, CheckpointFile)):
@@ -45,6 +55,29 @@ def count(phase, info):
         collections[info['generation']] += 1
 
 
+closes = []
+
+
+def close(self):
+    """CheckpointFile.close, recording the reference counts of the viewer and of the file identifier."""
+    fid = self.h5pyfile.id
+    number, before = fid.id, collections[:]
+    counts = [self.viewer.getRefCount(), h5py.h5i.get_ref(fid)]
+    del fid
+    self._h5pyfile.flush()
+    del self._h5pyfile
+
+    def refs():
+        """References to the file identifier; 0 if it is closed."""
+        found = [h5py.h5i.get_ref(i) - 1 for i in f.get_obj_ids(f.OBJ_ALL, f.OBJ_FILE) if i.id == number]
+        return found[0] if found else 0
+    counts.append(refs())
+    self.viewer.destroy()
+    counts.append(refs())
+    closes.append((number, 'viewer refs, id refs before, after del, after destroy', counts, before, collections[:]))
+
+
+CheckpointFile.close = close
 gc.callbacks.append(count)
 original = output_module.Output.output
 original_init = output_module.Output.__init__
