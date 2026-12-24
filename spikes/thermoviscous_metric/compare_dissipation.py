@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import os
+import resource
 import sys
 
 import numpy as np
@@ -121,6 +122,12 @@ def run(args):
     parameters = parameters_for(args.case, args.cells, args.steps)
     directory = COMM_WORLD.bcast(tempfile.mkdtemp() if COMM_WORLD.rank == 0 else None)
     parameters['output']['outfile_name'] = os.path.join(directory, 'sim')
+    if args.cells > 100:
+        # every stage has its own assembled mass matrix, too much for 16 GB on the finest mesh; they are diagonal (lump_mass)
+        # or cellwise, and CG with Jacobi does not need them assembled
+        from dimswe.parameters import overall_solver_parameters
+        for name in ('erkstage-f', 'erkstage-aux'):
+            overall_solver_parameters[name] = {'mat_type': 'matfree', 'ksp_type': 'cg', 'pc_type': 'jacobi'}
     snapshots, times, holder = [], [], {}
     started = time.time()
 
@@ -134,7 +141,9 @@ def run(args):
             snapshots.append(fields)
             times.append(float(t))
         if COMM_WORLD.rank == 0:
-            print(f"{args.case} {args.cells}: step {step}, t = {float(t):.3f}, {time.time() - started:.0f} s, ok = {good}", flush=True)
+            memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
+            print(f"{args.case} {args.cells}: step {step}, t = {float(t):.3f}, {time.time() - started:.0f} s, ok = {good}, "
+                  f"{memory:.1f} GB on rank 0", flush=True)
         if not good:
             raise Stop
 

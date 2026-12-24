@@ -20,12 +20,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - { case: "none", cells: 100, ranks: 4, extra: "" }
-        - { case: "hyperviscosity", cells: 100, ranks: 4, extra: "" }
-        - { case: "nu-1.7e-4", cells: 100, ranks: 4, extra: "" }
-        - { case: "nu-4e-5", cells: 100, ranks: 4, extra: "" }
-        - { case: "smagorinsky-0.2", cells: 100, ranks: 4, extra: "" }
-        - { case: "smagorinsky-0.4", cells: 100, ranks: 4, extra: "" }
         - { case: "hyperviscosity", cells: 200, ranks: 4, extra: "" }
         - { case: "smagorinsky-0.2", cells: 200, ranks: 4, extra: "" }
     container: { image: "firedrakeproject/firedrake:latest", options: --user root }
@@ -46,9 +40,11 @@ jobs:
     - uses: actions/checkout@v5
     - uses: actions/download-artifact@v5
       with: { pattern: "run-*", path: runs, merge-multiple: true }
-    # the runs on 50 x 50 cells are from an earlier run of this workflow
+    # the runs on the coarser meshes are from earlier runs of this workflow
     - uses: actions/download-artifact@v5
       with: { pattern: "run-*-50", path: runs, merge-multiple: true, run-id: 51674152819, github-token: "${{ github.token }}" }
+    - uses: actions/download-artifact@v5
+      with: { pattern: "run-*-100", path: runs, merge-multiple: true, run-id: 51681690852, github-token: "${{ github.token }}" }
     - run: |
         pip install "numpy>=2" matplotlib
         python3 spikes/thermoviscous_metric/compare_dissipation.py compare runs/*.npz
