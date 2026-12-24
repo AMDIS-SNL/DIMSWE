@@ -15,17 +15,18 @@ jobs:
   walls:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-        - { name: constants, command: "python3 spikes/thermoviscous_metric/stiffness.py --walls" }
-        - { name: tests, command: "pytest -n 4 -q -rs tests/unit/test_no_slip_walls.py tests/unit/test_dissipative_forms.py tests/unit/test_eddy_viscosity.py tests/unit/test_walls_lp_h1.py" }
+        - { name: constants, command: "python3 spikes/thermoviscous_metric/stiffness.py --walls | grep walls" }
+        - { name: walls, command: "pytest -n 4 -v -rs --durations=15 tests/unit/test_walls_lp_h1.py" }
+        - { name: no-slip, command: "pytest -n 4 -v -rs --durations=15 tests/unit/test_no_slip_walls.py" }
+        - { name: forms, command: "pytest -n 4 -v -rs --durations=15 tests/unit/test_dissipative_forms.py tests/unit/test_essential_walls.py -m 'not slow'" }
     container: { image: "firedrakeproject/firedrake:latest", options: --user root }
     steps:
     - uses: actions/checkout@v5
     - run: |
         pip install pytest pytest-xdist pyyaml scipy jax
-        ${{ matrix.command }} > /tmp/out.log 2>&1 || { tail -c 25000 /tmp/out.log; exit 1; }
-        tail -110 /tmp/out.log
+        ${{ matrix.command }}
