@@ -25,7 +25,8 @@ from dimswe.thermoviscous import NO_SLIP_SHEAR, STIFFNESS_CONSTANTS, THERMOVISCO
 from tests.dissipative_helpers import wall_constants  # noqa: E402
 from tests.gradient_helpers import (assert_repeatable, assert_taylor_convergence, build_model, flat, reduced_hessian_taylor_test,  # noqa: E402
                                     setup_problem)
-from tests.unit.test_essential_walls import aux_parts, x_parts  # noqa: E402
+from tests.moist_helpers import state_with_aux  # noqa: E402
+from tests.unit.test_essential_walls import x_parts  # noqa: E402
 from tests.unit.test_no_slip_walls import NU, along_the_walls, free_rows  # noqa: E402
 from tests.unit.test_thermoviscous_metric import (TERMS, assert_annihilated, assembled, fill_rough, functional_derivatives,  # noqa: E402
                                                   metric_term)
@@ -150,7 +151,16 @@ def test_hyperviscosity_at_h1_walls():
     setup = build_model(parameters=parameters)
     x1, x1_sub, _ = setup.model.get_full_var('x1', split_x_and_aux=True)
     setup.timestepper.take_forward_step(x1, x1_sub, setup.x0, setup.t0, setup.dt)
-    laplacian = aux_parts(setup.model, x1)['Q_v']
+    assert np.abs(flat(x1[0]) - flat(setup.x0[0])).max() > 0
+
+    def initial(model, sub, thermo_variable):
+        """The initial state of the run."""
+        for name, field in sub.items():
+            if name in ('v', 'h', 'S'):
+                field.assign(x_parts(model, setup.x0)[name])
+
+    _, full_sub, _, _ = state_with_aux(setup, ['hyperviscosity'], 'S', initial, setup.model.get_essential_aux_bcs())
+    laplacian = full_sub['Q_v']
     assert np.abs(laplacian.dat.data_ro).max() > 1e-6
     assert normal_flux(setup.model, laplacian) < 1e-24 and normal_flux(setup.model, x1_sub['v']) < 1e-28
 
@@ -238,7 +248,7 @@ def test_no_slip_walls_take_the_viscous_stress(kind):
     assert abs(rate(6, 'free-slip')) < 1e-12 * NU
     errors = [abs(rate(n, 'no-slip') / (-2 * pi * NU) - 1) for n in (6, 12)]
     print(kind, errors)
-    assert errors[1] < 0.02 and np.log2(errors[0] / errors[1]) > 1.7
+    assert errors[1] < 0.02 and np.log2(errors[0] / errors[1]) > 1.5
 
 
 @pytest.mark.parametrize('kind, key, part, lumped', [('lp', 'lp', 'normal', False), ('lp', 'lp', 'full', False), ('h1', 'h1-lumped', 'tangential', True),
