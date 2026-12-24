@@ -5,8 +5,11 @@ import numpy as np
 import pytest
 
 from dimswe.nondimensional import FlowNumbers, read_transport_numbers, transport_report
-from dimswe.thermoviscous import (STIFFNESS_CONSTANTS, THERMOVISCOUS_COEFFS, check_thermoviscous_setup, diffusive_time_step,
-                                  lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
+from dimswe.onsager import transport_matrix
+from dimswe.thermodynamics import DimsweEntropy, IdealGasEntropy
+from dimswe.thermoviscous import (STIFFNESS_CONSTANTS, THERMOVISCOUS_COEFFS, bulk_stiffness, check_thermoviscous_setup, coupling_report,
+                                  diffusive_time_step, lie_split_stage, parse_thermoviscous_config, transport_stiffness,
+                                  warn_if_unstable)
 
 FLOW = FlowNumbers(Bu=13.8, Ro=0.84, Fr=0.226, flow_length=0.075)
 REST = FlowNumbers(Bu=31.1, Ro=None, Fr=None, flow_length=0.05)
@@ -58,7 +61,7 @@ def test_bulk_viscosity_is_tied_to_the_shear_viscosity():
 
 
 def test_empty_coeffs_select_the_nonzero_entries():
-    config = parse(nu=1e-4, kappa=1e-5, slopes={'v_theta': 0.3}, treat_as_coeffs=True)
+    config = parse(nu=1e-4, kappa=1e-5, s_v_theta=0.3, treat_as_coeffs=True)
     assert config.coeffs == ('nu', 'kappa', 's_v_theta') and config.bulk_tied
     lower, upper = config.bounds()
     np.testing.assert_array_equal(lower, [0, 0, -np.inf])
@@ -73,11 +76,9 @@ def test_listed_coeffs_may_start_at_zero_and_untie_the_bulk_viscosity():
 
 
 @pytest.mark.parametrize('block, message', [
-    ({'viscosity': 1.0}, 'unknown'), ({'slopes': {'theta_v': 1.0}}, 'unknown'), ({'slopes': {'r_c': 1.0}}, 'no effect'),
-    ({'bulk_coupling': {'vc': 1.0}, 'nu': 1.0}, 'unknown'), ({'slopes': [1.0]}, 'mapping'),
+    ({'viscosity': 1.0}, 'unknown'), ({'s_theta_v': 1.0}, 'unknown'), ({'s_r_c': 1.0}, 'no effect'), ({'o_r_c': 1.0}, 'no effect'),
+    ({'a_vc': 1.0, 'nu': 1.0}, 'unknown'), ({'s_v_theta': 'large', 'kappa': 1.0}, 'must be a number'),
     ({'nu': -1e-4}, '>= 0'), ({'D_c': -1e-4}, '>= 0'), ({'lam': -1e-4}, '>= 0'), ({'D_r': math.nan}, 'finite'),
-    ({'slopes': {'v_theta': 0.1}}, 'kappa = 0'), ({'slopes': {'c_v': 0.1}, 'kappa': 1e-4}, 'D_v = 0'),
-    ({'bulk_coupling': {'cv': 1.0}, 'kappa': 1e-4}, 'lam = 0'), ({'bulk_coupling': {'cv': 1.0}, 'nu': 1e-4, 'lam': 0}, 'lam = 0'),
     ({'penalty': 0.5}, 'penalty'), ({'coupling_scale': 0}, 'positive'), ({'treat_as_coeffs': 'yes'}, 'true or false'),
     ({'treat_as_coeffs': True}, 'every coefficient is 0'), ({'treat_as_coeffs': True, 'coeffs': ['s_r_c']}, 'may contain'),
     ({'treat_as_coeffs': True, 'coeffs': ['s_v_theta']}, 'kappa = 0'), ({'networks': {'transport': {}, 'x': {'mode': 1}}}, 'Phase 5'),
@@ -87,13 +88,35 @@ def test_bad_blocks_are_rejected(block, message):
         parse(**block)
 
 
+@pytest.mark.parametrize('block, carrier', [({'s_v_theta': 0.1}, 'kappa'), ({'s_c_v': 0.1, 'kappa': 1e-4}, 'D_v'),
+                                            ({'a_cv': 1.0, 'kappa': 1e-4}, 'lam'), ({'o_r_theta': 0.1, 'nu': 1e-4}, 'kappa'),
+                                            ({'a_cv': 1.0, 'nu': 1e-4, 'lam': 0}, 'lam')])
+def test_couplings_without_their_channel_are_off_with_a_warning(block, carrier):
+    """An optimization may end with kappa = 0 and a slope: its result must run. Optimizing such a slope is an error."""
+    with pytest.warns(UserWarning, match='no effect while ' + carrier + ' = 0'):
+        config = parse(**block)
+    assert not config.coupled and not config.reads_vapour
+    name = next(iter(block))
+    with pytest.raises(ValueError, match='no effect while ' + carrier + ' = 0'):
+        parse(**block, treat_as_coeffs=True, coeffs=[name])
+    assert parse(**block, treat_as_coeffs=True, coeffs=[name, carrier]).coupled
+
+
+def test_the_couplings_that_act_and_what_they_read():
+    config = parse(kappa=1e-4, s_c_theta=1.0, o_r_theta=2.0, s_c_v=0.0)
+    assert config.couplings('s_') == ('c_theta',) and config.couplings('o_') == ('r_theta',) and config.couplings('a_') == ()
+    assert config.coupled and not config.reads_vapour
+    assert parse(kappa=1e-4, o_v_theta=1.0).reads_vapour and parse(nu=1e-4, a_rv=1.0).reads_vapour
+    assert not parse(nu=1e-4, a_cr=1.0).reads_vapour  # its affinity is 0
+
+
 SETUP = dict(moist=True, dim=2, rotation=True, formulation='lp', order=2)
 
 
 @pytest.mark.parametrize('block, change, message', [
     ({'nu': 1e-4, 'D_v': 1e-4}, {'moist': False}, 'moist model'), ({'D_c': 1e-4}, {'moist': False}, 'moist model'),
-    ({'kappa': 1e-4, 'odd_slopes': {'v_theta': 0.1}}, {'dim': 1}, 'two-dimensional'),
-    ({'kappa': 1e-4, 'odd_slopes': {'v_theta': 0.1}}, {'rotation': False}, 'Coriolis'),
+    ({'kappa': 1e-4, 'o_v_theta': 0.1}, {'dim': 1}, 'two-dimensional'),
+    ({'kappa': 1e-4, 'o_v_theta': 0.1}, {'rotation': False}, 'Coriolis'),
     ({'nu': 1e-4}, {'order': 1}, 'order >= 2'), ({'nu': 1e-4}, {'order': 1, 'formulation': 'cf'}, 'order >= 2'),
     ({'nu': 1e-4}, {'family': 'P-'}, 'family Q'),
 ])
@@ -104,8 +127,7 @@ def test_setup_errors(block, change, message):
 
 
 def test_admissible_setups_pass():
-    everything = parse(nu=1e-4, kappa=1e-4, D_v=1e-4, D_c=1e-5, slopes={'v_theta': 0.1, 'r_v': -3.0}, odd_slopes={'c_theta': 1.0},
-                       bulk_coupling={'cv': -10.0, 'cr': 1.0})
+    everything = parse(nu=1e-4, kappa=1e-4, D_v=1e-4, D_c=1e-5, s_v_theta=0.1, s_r_v=-3.0, o_c_theta=1.0, a_cv=-10.0, a_cr=1.0)
     check_thermoviscous_setup(everything, **SETUP)
     check_thermoviscous_setup(parse(nu=1e-4, kappa=1e-4), moist=False, dim=1, rotation=False, formulation='h1', order=1)
 
@@ -143,6 +165,51 @@ def test_diffusive_time_step_takes_the_fastest_process():
     assert large.ratio > 1 and diffusive_time_step(stepping(substeps=large.needed_substeps), config, 'lp', 2, 0.1, 0.4).ratio <= 1
     with pytest.warns(UserWarning, match='use at least ' + str(large.needed_substeps)):
         warn_if_unstable(large)
+
+
+# ------------------------------------------------------------------------- cross effects in the time step and the report
+ENTROPIES = [DimsweEntropy(g=1.0, q0=1.0, H0=1.0, L=0.01, alpha=20.0), IdealGasEntropy(c=1.0, R_v=0.01, q_star=0.05, L=0.01)]
+
+
+def test_stiffness_without_cross_effects_is_the_largest_diffusivity():
+    config = parse(nu=1e-3, kappa=2e-3, D_v=1e-3)
+    for entropy in ENTROPIES:
+        assert transport_stiffness(config, entropy, 100.0, 300.0) == pytest.approx(0.3)
+        assert bulk_stiffness(config, entropy, 50.0, 0.1) == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize('entropy', ENTROPIES)
+def test_slopes_raise_the_stiffness_to_that_of_the_full_matrix(entropy):
+    """Against the eigenvalues of ``𝔻 = (K + iK') diag(−η_θθ, −η_vv)``, with one constant for both processes."""
+    config = parse(kappa=1e-3, D_v=2e-3, s_v_theta=30.0, o_v_theta=-20.0, s_c_v=50.0)
+    largest = []
+    for qv in np.linspace(0.05, 1.2, 24):
+        curvature = [-entropy.eta_thetatheta(1.0), -float(entropy.eta_moist_qvqv(qv))]
+        factor = qv / (qv + 0.01)
+        K, K_odd = transport_matrix({'theta': 1e-3 / curvature[0], 'v': 2e-3 / curvature[1]}, {'v_theta': 30.0 * factor},
+                                    {'v_theta': -20.0 * factor})
+        largest.append(np.linalg.eigvals((K + 1j * K_odd)[:2, :2] * curvature).real.max())
+    assert transport_stiffness(config, entropy, 120.0, 120.0) == pytest.approx(120.0 * max(largest), rel=1e-10)
+    assert max(largest) > 2.1e-3
+    step = diffusive_time_step(stepping(), config, 'lp', 2, 0.1, 0.01, entropy)
+    assert step.product == pytest.approx(0.005 * 120.0 * max(largest) / 0.01, rel=1e-10)
+
+
+@pytest.mark.parametrize('entropy', ENTROPIES)
+def test_coupled_reactions_raise_the_stiffness(entropy):
+    plain, coupled = parse(nu=0.0, lam=1e-3), parse(nu=0.0, lam=1e-3, a_cv=-200.0)
+    stiffness = [bulk_stiffness(config, entropy, 72.0, 0.02) for config in (plain, coupled)]
+    assert stiffness[0] == pytest.approx(0.072) and stiffness[1] > stiffness[0]
+    assert bulk_stiffness(parse(nu=0.0, lam=1e-3, a_cr=-200.0), entropy, 72.0, 0.02) == stiffness[0]  # c → r has no affinity
+
+
+def test_the_report_gives_the_full_matrices():
+    entropy = ENTROPIES[0]
+    lines = coupling_report(parse(nu=1e-3, kappa=1e-3, D_v=2e-3, s_v_theta=0.5, o_c_v=2.0, a_cv=-100.0), entropy)
+    assert len(lines) == 3 and 'rotation-odd' in lines[1] and 'cv = -0.2' in lines[2]
+    # J_v = s J_θ − h D_v ∇q_v: the first entry of the vapour row is the slope times kappa
+    assert 'v: 0.0005, ' in lines[0] and 'theta: 0.001, ' in lines[0]
+    assert coupling_report(parse(nu=1e-3, kappa=1e-3), entropy) == []
 
 
 @pytest.mark.parametrize('parameters, order, dt', [(stepping('Implicit'), 2, 0.1), (stepping(), 5, 0.1), (stepping(), 2, None),

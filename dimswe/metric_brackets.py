@@ -16,8 +16,9 @@ derivatives it reads (``derivative_sources``) to the statistics.
 from .parameters import overall_solver_parameters
 from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
 from .nondimensional import transport_report
+from .onsager import BULK_REACTIONS, species_factors
 from .operators import BracketBase, ForcingBase, FunctionalBase
-from .thermoviscous import (DIAGONAL_COEFFS, THERMOVISCOUSMETRIC, THERMOVISCOUS_COEFFS, check_thermoviscous_setup,
+from .thermoviscous import (BULK_COEFFS, DIAGONAL_COEFFS, THERMOVISCOUSMETRIC, check_thermoviscous_setup, coupling_report,
                             diffusive_time_step, lie_split_stage, parse_thermoviscous_config, warn_if_unstable)
 from .ufl_helpers import ufl_attribute
 
@@ -42,7 +43,9 @@ import numpy as np
 THREEWAYMETRIC = 'threewaymetric'
 #: optimizable coefficients (the block's keys), their scales for the optimizer
 THREEWAYMETRIC_COEFFS = ('k_cv', 'k_rv', 'k_r', 'q_p')
-_TWM_SCALES = {'k_cv': 100.0, 'k_rv': 16.0, 'k_r': 0.15, 'q_p': 0.05}
+_TWM_SCALES = {'k_cv': 100.0, 'k_rv': 16.0, 'k_r': 0.15, 'q_p': 0.05, 's_rv_cv': 1.0, 's_cr_cv': 1.0, 's_cr_rv': 1.0}
+#: slopes ``s_a_b``: reaction a runs with the driven flux of reaction b in this ratio (a later than b in cv, rv, cr)
+REACTION_SLOPES = {'s_rv_cv': ('rv', 'cv'), 's_cr_cv': ('cr', 'cv'), 's_cr_rv': ('cr', 'rv')}
 #: largest k dt (relaxation rate times substep) of the explicit methods: min(real-axis limit, linear
 #: positivity limit), Phase 0 results (plans/metriplectic-moist-tswe-phase0-results.md)
 STIFFNESS_LIMITS = {'Euler': 1.0, 'SSPRK33': 1.6, 'RK4': 2.78, 'SSPRK63': 7.2, 'SSPRK104': 9.38}
@@ -59,12 +62,16 @@ class ThreeWayMetricConfig:
         k_rv: rain-evaporation rate (c/L; 0 switches it off).
         k_r: autoconversion rate (c/L).
         q_p: autoconversion threshold (q0).
+        s_rv_cv, s_cr_cv, s_cr_rv: coupling between the reactions (any real number; 0: none). The affinity of cv then also
+            drives rv and cr, and that of rv drives cr, in these ratios (see ThreeWayMetricBracket).
+        coupling_scale: q_s (q0) of the factors q/(q + q_s) that switch a coupled reaction off with the water it needs.
         switch: condensate factor, 'rational' or 'tanh'.
         switch_scale: q_eps (q0) of the mobility switch (width of the condensing weight, floor of the condensate scale).
         switch_relative: κ >= 0 of the relative condensate scale κ (q_sat − q_v)_+ + q_eps.
         quadrature_degree: degree of the single physics measure (None: 2 * order + 2).
         treat_as_coeffs: the rates and the threshold (or the subset ``coeffs``) are optimizable.
-        coeffs: subset of ('k_cv', 'k_rv', 'k_r', 'q_p'); empty: all.
+        coeffs: subset of ('k_cv', 'k_rv', 'k_r', 'q_p', 's_rv_cv', 's_cr_cv', 's_cr_rv'); empty: the first four and
+            the nonzero slopes.
         mobility: the learned mobility network (MobilityNetworkConfig) or None (analytic mobilities).
     """
 
@@ -72,6 +79,10 @@ class ThreeWayMetricConfig:
     k_rv: float = 0.0
     k_r: float = 0.15
     q_p: float = 0.05
+    s_rv_cv: float = 0.0
+    s_cr_cv: float = 0.0
+    s_cr_rv: float = 0.0
+    coupling_scale: float = 0.01
     switch: str = 'rational'
     switch_scale: float = 5e-5
     switch_relative: float = 1.0
@@ -79,6 +90,17 @@ class ThreeWayMetricConfig:
     treat_as_coeffs: bool = False
     coeffs: tuple = ()
     mobility: object = None
+
+    @property
+    def coeff_names(self):
+        """The optimizable coefficients, in parameter order (empty without ``treat_as_coeffs``)."""
+        if not self.treat_as_coeffs:
+            return ()
+        return self.coeffs or THREEWAYMETRIC_COEFFS + tuple(name for name in REACTION_SLOPES if getattr(self, name) != 0)
+
+    def active(self, name):
+        """True when a rate or slope takes part in the forms: it is nonzero or optimizable."""
+        return getattr(self, name) != 0 or name in self.coeff_names
 
 
 @dataclasses.dataclass(frozen=True)
@@ -145,29 +167,42 @@ def parse_threewaymetric_config(parameters):
             block[name] = float(block[name])
             if not (math.isfinite(block[name]) and block[name] >= 0):
                 raise ValueError(THREEWAYMETRIC + "." + name + " must be >= 0, got " + repr(block[name]))
-    if 'switch_scale' in block:
-        block['switch_scale'] = float(block['switch_scale'])
-        if not block['switch_scale'] > 0:
-            raise ValueError(THREEWAYMETRIC + ".switch_scale must be positive")
+    for name in REACTION_SLOPES:
+        if name in block:
+            block[name] = float(block[name])
+            if not math.isfinite(block[name]):
+                raise ValueError(THREEWAYMETRIC + "." + name + " must be finite, got " + repr(block[name]))
+    for name in ('switch_scale', 'coupling_scale'):
+        if name in block:
+            block[name] = float(block[name])
+            if not block[name] > 0:
+                raise ValueError(THREEWAYMETRIC + "." + name + " must be positive")
     if block.get('switch', 'rational') not in SWITCHES:
         raise ValueError(THREEWAYMETRIC + ".switch must be one of " + str(SWITCHES) + ", got " + repr(block['switch']))
     block['mobility'] = parse_mobility_network(block.pop('networks', None))
     block['treat_as_coeffs'] = bool(block.get('treat_as_coeffs', False))
     block['coeffs'] = tuple(block.get('coeffs') or ())
-    bad = [name for name in block['coeffs'] if name not in THREEWAYMETRIC_COEFFS]
+    allowed = THREEWAYMETRIC_COEFFS + tuple(REACTION_SLOPES)
+    bad = [name for name in block['coeffs'] if name not in allowed]
     if bad:
-        raise ValueError(THREEWAYMETRIC + ".coeffs may contain " + str(list(THREEWAYMETRIC_COEFFS)) + ", got " + str(bad))
+        raise ValueError(THREEWAYMETRIC + ".coeffs may contain " + str(list(allowed)) + ", got " + str(bad))
     if block.get('quadrature_degree') is not None:
         block['quadrature_degree'] = int(block['quadrature_degree'])
-    return ThreeWayMetricConfig(**block)
+    config = ThreeWayMetricConfig(**block)
+    for name, (_, driving) in REACTION_SLOPES.items():
+        if name in config.coeff_names and not config.active('k_' + driving):
+            raise ValueError(THREEWAYMETRIC + ": " + name + " has no effect while k_" + driving + " = 0, because it acts through "
+                             "that reaction; set k_" + driving + " or optimize it too")
+    return config
 
 
 def stiffness_check(parameters, config, entropy, H0, g, name=THREEWAYMETRIC):
     """Warn when the stage that integrates ``threewaymetric`` exceeds the Phase 0 time-step rule.
 
     The rule is ``k dt_sub · max(16/(9γ), 1/κ) ≤ z_max(method)``, with γ the moist-adiabatic factor at rest
-    (θ = g, ϖ = H0/2), κ = ``switch_relative`` (no 1/κ term for κ = 0, whose bound is k Δ/q_eps instead) and
-    z_max from STIFFNESS_LIMITS (methods not listed are not checked).
+    (θ = g, ϖ = H0/2), k = max(k_cv, k_rv), κ = ``switch_relative`` (no 1/κ term for κ = 0, whose bound is k Δ/q_eps instead) and
+    z_max from STIFFNESS_LIMITS (methods not listed are not checked). A coupled reaction rv responds to the same excess of
+    vapour as cv, so its slope raises ``k_cv`` to ``k_cv (1 + |s_rv_cv|)²``. ``c → r`` does not change the affinities.
 
     Returns:
         The ratio (k dt_sub max(...))/z_max, or None when the stage or its method is not known.
@@ -182,7 +217,7 @@ def stiffness_check(parameters, config, entropy, H0, g, name=THREEWAYMETRIC):
         return None
     dt_sub = float(stepping['dt']) / substeps
     gamma = float(saturation_adjustment_gamma(entropy, g, H0 / 2.))
-    rate = max(config.k_cv, config.k_rv)
+    rate = max(config.k_cv * (1. + abs(config.s_rv_cv)) ** 2, config.k_rv)
     factor = 16. / (9. * gamma)
     if config.switch_relative > 0:
         factor = max(factor, 1. / config.switch_relative)
@@ -212,7 +247,15 @@ class ThreeWayMetricBracket(BracketBase):
     The evolution is ``ẋ = (x, S)``: the affinity ``A_ρ = X_ρ[S]`` uses the discrete entropy derivatives
     (``dSdS``, ``dSdQv`` in buoyancy form; ``δS/δEta = 1`` in entropy form) and the discrete energy derivatives
     (``B_S``; ``B_Eta``, ``B_Qv``). So, before time discretization: ``(H, ·) = 0`` to round-off,
-    ``Ṡ = Σ ∫ Λ A² ≥ 0`` and water is conserved. Autoconversion ``c → r`` has zero affinity (``L_c = L_r``, η
+    ``Ṡ = Σ ∫ Λ A² ≥ 0`` and water is conserved.
+
+    The reactions can be coupled: slopes ``s_ab`` replace the force of reaction b by ``Z_b = X_b + Σ_a s_ab χ_a X_a``, the sum over
+    the reactions a after b in the order cv, rv, cr. The bracket stays a sum of squares ``Λ_b Z_b[F] Z_b[G]``, so
+    energy, water and the sign of the entropy production are as before for any slopes. χ_a, the product of ``q/(q + q_s)`` of
+    the two species of reaction a (``coupling_scale``), switches the coupling off where there is nothing to convert.
+    Coupling to the viscous pressure belongs to ``thermoviscousmetric`` (its coefficients ``a_ρ``).
+
+    Autoconversion ``c → r`` has zero affinity (``L_c = L_r``, η
     independent of ``q_c``, ``q_r``) and is carried as a neutral source ``h k_r (q_c − q_p)_+`` (smoothed by the
     switch's smoothstep).
 
@@ -247,7 +290,8 @@ class ThreeWayMetricBracket(BracketBase):
         self.entropy_functional = entropy_functional
         self.thermo_variable = vars.entropy_name
         self.k_cv, self.k_rv, self.k_r, self.q_p = config.k_cv, config.k_rv, config.k_r, config.q_p
-        self.coeff_names = tuple(config.coeffs or THREEWAYMETRIC_COEFFS) if config.treat_as_coeffs else ()
+        self.slopes = tuple(name for name, (_, driving) in REACTION_SLOPES.items() if config.active(name) and config.active('k_' + driving))
+        self.coeff_names = config.coeff_names
         self.treat_as_coeffs = bool(self.coeff_names)
         self.coeff_scale = _TWM_SCALES
         if initcond is not None:
@@ -362,9 +406,9 @@ class ThreeWayMetricBracket(BracketBase):
             coeff[name].assign(float(parameters.get(name, getattr(self.config, name))))
 
     def get_coeff_bounds(self):
-        """Bounds ``[0, inf)``: a rate of 0 switches its process off."""
-        n = len(self.coeff_names)
-        return np.zeros(n), np.full(n, np.inf)
+        """Bounds ``[0, inf)`` of the rates and the threshold (a rate of 0 switches its process off), none of the slopes."""
+        lower = np.array([-np.inf if name in REACTION_SLOPES else 0.0 for name in self.coeff_names])
+        return lower, np.full(len(self.coeff_names), np.inf)
 
     def get_coeff_scaling_factors(self):
         """Typical sizes of the coefficients, in the units of the run."""
@@ -374,7 +418,7 @@ class ThreeWayMetricBracket(BracketBase):
         """A coefficient: its Function when optimizable, else the block's value."""
         if name in self.coeff_names and coeff:
             return coeff[name]
-        return getattr(self, name)
+        return getattr(self.config, name)
 
     # --- the bracket ----------------------------------------------------------------------
 
@@ -406,6 +450,22 @@ class ThreeWayMetricBracket(BracketBase):
         # Σ ν δF/δQ − (Σ ν μ / T) δF/δEta, μ_v = B_Qv and μ_c = μ_r = 0
         return test['Qv'] - test[condensate] - xvars['B_Qv'] / xvars['B_Eta'] * test['Eta']
 
+    def coupled_force(self, xvars, coeff, reaction, condensate, test):
+        """The force ``Z_b[F]`` of a reaction's channel: its own force and those of the reactions coupled to it.
+
+        Arguments as for ``force``. Without slopes it is ``force`` itself.
+        """
+        total = self.force(xvars, coeff, reaction, condensate, test)
+        for name in self.slopes:
+            driven, driving = REACTION_SLOPES[name]
+            if driving != reaction:
+                continue
+            factors = species_factors({a: xvars['Q' + a] / xvars['h'] for a in BULK_REACTIONS[driven]}, self.config.coupling_scale)
+            slope = self._coefficient(name, coeff) * math.prod(factors.values())
+            # c → r converts neither vapour nor latent heat: its force is the difference of the two derivatives
+            total = total + slope * (test['Qr'] - test['Qc'] if driven == 'cr' else self.force(xvars, coeff, driven, 'Qr', test))
+        return total
+
     def entropy_test(self, xvars):
         """The entropy's derivatives as a 'test' dict: (dSdS, dSdQv) in buoyancy form, (1, 0) in entropy form."""
         if self.thermo_variable == 'S':
@@ -413,7 +473,7 @@ class ThreeWayMetricBracket(BracketBase):
         return {'Eta': 1., 'Qv': 0., 'Qc': 0., 'Qr': 0.}
 
     def terms(self, xvars, coeff):
-        """[(Λ_ρ A_ρ, reaction, condensate)] and the autoconversion flux j_cr, as UFL expressions."""
+        """[(Λ_ρ Z_ρ[S], reaction, condensate)] and the autoconversion flux j_cr, as UFL expressions."""
         from .thermodynamics import condensing_weight, mobility_switch
         entropy, h, theta, varpi, qv, qc, qr = self.state(xvars, coeff)
         qsat = entropy.qsat(theta, varpi)
@@ -422,10 +482,11 @@ class ThreeWayMetricBracket(BracketBase):
         entropy_test = self.entropy_test(xvars)
         fluxes = []
         for reaction, condensate, rate in self.reactions(xvars, coeff):
-            affinity = self.force(xvars, coeff, reaction, condensate, entropy_test)
+            affinity = self.coupled_force(xvars, coeff, reaction, condensate, entropy_test)
             # The switch reads the supersaturation of the discrete affinity, −Λ̄ A, not the pointwise q_v − q_sat: A is
             # built from projected derivatives, so the two can differ in sign near saturation, and the mobility of
-            # condensation (m = 1, whatever the cloud) would then evaporate cloud that is not there.
+            # condensation (m = 1, whatever the cloud) would then evaporate cloud that is not there. With slopes A is the coupled
+            # force: the reaction evaporates exactly where that is positive.
             supersaturation = -scale * affinity
             switch = mobility_switch(supersaturation, 0.0, condensates[condensate], self.config.switch_scale,
                                      self.config.switch, self.config.switch_relative)
@@ -440,7 +501,7 @@ class ThreeWayMetricBracket(BracketBase):
         fluxes, autoconversion = self.terms(xvars, coeff)
         integrand = autoconversion * (xhats['Qr'] - xhats['Qc'])
         for flux, reaction, condensate in fluxes:
-            integrand = integrand + flux * self.force(xvars, coeff, reaction, condensate, xhats)
+            integrand = integrand + flux * self.coupled_force(xvars, coeff, reaction, condensate, xhats)
         return -integrand * self.physics_dx
 
     def entropy_production(self, xvars, coeff):
@@ -448,7 +509,7 @@ class ThreeWayMetricBracket(BracketBase):
         production = 0
         entropy_test = self.entropy_test(xvars)
         for flux, reaction, condensate in self.terms(xvars, coeff)[0]:
-            production = production + flux * self.force(xvars, coeff, reaction, condensate, entropy_test)
+            production = production + flux * self.coupled_force(xvars, coeff, reaction, condensate, entropy_test)
         return production
 
     def production_processes(self):
@@ -524,9 +585,11 @@ class ThermoViscousMetricBracket(BracketBase):
 
     The bracket is a sum of squares with interior-penalty facet terms (dimswe.dissipative_forms),
 
-        (F, G) = 2∫ ν h T D[F]:D[G] + ∫ λ h T tr D[F] tr D[G] + ∫ D_θ X_θ[F]·X_θ[G] + ∫ D_v X_v[F]·X_v[G],
+        (F, G) = 2∫ ν h T D[F]:D[G] + ∫ λ h T Z_b[F] Z_b[G] + ∫ D_θ Z_θ[F]·Z_θ[G] + ∫ D_v Z_v[F]·Z_v[G],
 
-    whose forces annihilate the energy, and the evolution is ``ẋ = (x, S)``. The fluxes are
+        Z_b = tr D + Σ_ρ a_ρ N_ρ,    Z_θ = X_θ + s_vθ X_v + s_cθ X_c + s_rθ X_r,    Z_v = X_v + s_cv X_c + s_rv X_r,
+
+    whose forces annihilate the energy, and the evolution is ``ẋ = (x, S)``. Without the cross effects ``s``, ``a`` the fluxes are
 
     - ``τ = h (2ν D(u) + λ (∇·u) I)``;
     - ``J_θ = −h κ (∇θ − (η_θ/η_θθ) ∇ln ϖ)``: conduction acts on the temperature, which contains the depth;
@@ -536,8 +599,17 @@ class ThermoViscousMetricBracket(BracketBase):
     non-negative for any coefficients ``>= 0``. Cloud and rain can diffuse as well (``D_c``, ``D_r``): their fluxes
     ``−h D ∇q`` change neither energy nor entropy, and are added outside the bracket.
 
-    On H1 it is ThermoViscousMetricPhysics. It works for ``tswe`` (viscosity and conduction) and ``mtswe``, in buoyancy and entropy form (the same operator in
-    two sets of variables) and with a learned Hamiltonian, whose discrete derivatives it reads. Like every division by
+    The cross effects (dimswe.onsager), each multiplied by factors that vanish with the water it moves (``coupling_scale``):
+
+    - a slope ``s_a_b`` adds ``s_ab`` times the flux of channel b to the flux of a (``s_v_theta``: heat conduction carries
+      vapour; by symmetry the vapour gradient then drives heat). Its odd partner ``o_a_b`` adds the same flux rotated by
+      a right angle. Odd transport is proportional to the Coriolis parameter; the coefficients are its values at the
+      Coriolis parameter of the run, which is constant for every initial condition;
+    - ``a_ρ`` couples the reactions ``cv``, ``rv``, ``cr`` to the viscous pressure ``p = λ h (−∇·u + T Σ a_ρ A_ρ)``: the
+      reaction runs at the rate ``a_ρ p``. With ``a_cv < 0`` convergence condenses.
+
+    On H1 it is ThermoViscousMetricPhysics. It works for ``tswe`` (viscosity and conduction) and ``mtswe``, in buoyancy and
+    entropy form (the same operator in two sets of variables) and with a learned Hamiltonian, whose discrete derivatives it reads. Like every division by
     a discrete energy derivative, it needs ``B_S > 0`` (``B_Eta > 0``), so ``h > 0``.
 
     Facets on a boundary carry no term: walls are free-slip and closed to heat and water, and there is no viscous or
@@ -553,8 +625,8 @@ class ThermoViscousMetricBracket(BracketBase):
         initcond: the initial condition (its flow numbers, for ``Re``).
 
     Raises:
-        ValueError: an invalid block or a model it does not support (dimswe.thermoviscous), a surface mesh, cross
-            effects (Phase 4 of the plan), or a ``LieSplit`` without an entry for the bracket.
+        ValueError: an invalid block or a model it does not support (dimswe.thermoviscous), a surface mesh, or a
+            ``LieSplit`` without an entry for the bracket.
     """
 
     name = THERMOVISCOUSMETRIC
@@ -577,14 +649,14 @@ class ThermoViscousMetricBracket(BracketBase):
         self.order = disc['order']
         check_thermoviscous_setup(config, self.moist, parameters['mesh']['dim'], flow.coriolis > 0, self.formulation,
                                   self.order, disc.get('family', 'Q'))
-        cross = [name for name in THERMOVISCOUS_COEFFS if name not in DIAGONAL_COEFFS and config.active(name)]
-        if cross:
-            raise ValueError(THERMOVISCOUSMETRIC + ': the cross effects ' + ', '.join(cross) + ' are not implemented in the models '
-                             'yet (Phase 4 of plans/thermoviscous-metric-plan.md)')
         if parameters['timestepping']['method'] == 'LieSplit' and lie_split_stage(parameters, self.name) is None:
             raise ValueError('model.metric_bracket lists ' + self.name + ', but no entry of timestepping.termlist advances it')
         self.coeff_names = config.coeffs
         self.viscous = config.active('nu') or config.active('lam')
+        # the water densities whose functional derivatives enter: the vapour channel, slopes and coupled reactions
+        slopes = config.couplings('s_') + config.couplings('o_')
+        carried = {name[0] for name in slopes} | {a for name in config.couplings('a_') for a in BULK_REACTIONS[name]}
+        self.species = tuple(a for a in ('v', 'c', 'r') if a in carried or (a == 'v' and config.active('D_v')))
         self.time_step = None
         if spaces is not None:
             from firedrake import FacetNormal, FunctionSpace
@@ -620,13 +692,14 @@ class ThermoViscousMetricBracket(BracketBase):
 
         The model calls it again when ``dt_type: cfl`` has computed the step.
         """
-        self.time_step = diffusive_time_step(self.parameters, self.config, self.stiffness_key, self.order, self.cell_size, dt)
+        self.time_step = diffusive_time_step(self.parameters, self.config, self.stiffness_key, self.order, self.cell_size, dt,
+                                             self.thermodynamics.entropy)
         warn_if_unstable(self.time_step)
 
     def setup_report(self):
         """Lines for the setup log: the coefficients, their numbers and the time-step ratio."""
         values = {name: self.config.values[name] for name in DIAGONAL_COEFFS if self.config.active(name)}
-        lines = transport_report(self.flow, values, self.cell_size)
+        lines = transport_report(self.flow, values, self.cell_size) + coupling_report(self.config, self.thermodynamics.entropy)
         if self.time_step is not None:
             lines.append(self.name + ': ' + str(self.time_step))
         return lines
@@ -660,13 +733,13 @@ class ThermoViscousMetricBracket(BracketBase):
         names = [self.velocity_derivative] if self.viscous else []
         if self.thermo_variable == 'S':
             return names + ['B_S']
-        return names + ['B_Eta'] + (['B_Qv'] if self.config.active('D_v') else [])
+        return names + ['B_Eta'] + (['B_Qv'] if self.config.reads_vapour else [])
 
     def entropy_aux_names(self):
-        """The entropy derivatives read: ``dSdS`` and, with vapour diffusion, ``dSdQv`` (none in entropy form)."""
+        """The entropy derivatives read: ``dSdS`` and, when the vapour's enters, ``dSdQv`` (none in entropy form)."""
         if self.thermo_variable != 'S' or not self.dissipative:
             return []
-        return ['dSdS'] + (['dSdQv'] if self.config.active('D_v') else [])
+        return ['dSdS'] + (['dSdQv'] if self.config.reads_vapour else [])
 
     def derivative_sources(self):
         """[(functional, aux names)]: the projected derivatives the bracket reads, for the statistics."""
@@ -689,12 +762,21 @@ class ThermoViscousMetricBracket(BracketBase):
             coeff[name].assign(self.config.values[name] if value is None else float(value))
 
     def get_coeff_bounds(self):
-        """``[0, ∞)`` for viscosities and diffusivities."""
+        """``[0, ∞)`` for viscosities and diffusivities, none for slopes and couplings."""
         return self.config.bounds()
 
     def get_coeff_scaling_factors(self):
-        """The configured values as scales for the optimizer (a small diffusivity where one is 0)."""
-        return np.array([self.config.values[name] or _SMALL_DIFFUSIVITY for name in self.coeff_names])
+        """The sizes of the configured values as scales for the optimizer.
+
+        Where one is 0: a small diffusivity, a slope of 1, and the ``a`` that converts one unit of q0 per unit of convergence.
+        """
+        def default(name):
+            """The scale of a coefficient that starts at 0."""
+            if name in DIAGONAL_COEFFS:
+                return _SMALL_DIFFUSIVITY
+            return 1.0 / (self.config.values['lam'] or _SMALL_DIFFUSIVITY) if name in BULK_COEFFS else 1.0
+
+        return np.array([abs(self.config.values[name]) or default(name) for name in self.coeff_names])
 
     def _coefficient(self, name, coeff):
         """A coefficient: its Function when optimizable, else the block's value (a tied λ is ``2ν``)."""
@@ -718,43 +800,51 @@ class ThermoViscousMetricBracket(BracketBase):
         """The FunctionalDerivatives of a dict of derivatives keyed by state variable (test functions or aux)."""
         from .dissipative_forms import FunctionalDerivatives
         velocity = values.get(self.velocity_name)
-        species = {'v': values['Qv']} if values.get('Qv') is not None else {}
+        species = {a: values['Q' + a] for a in ('v', 'c', 'r') if values.get('Q' + a) is not None}
         return FunctionalDerivatives(None if velocity is None else self._velocity(velocity, h), values[self.thermo_variable], species,
                                      self.continuous)
 
     def _entropy_slot(self, xvars):
         """The entropy's derivatives: ``dSdS``, ``dSdQv`` in buoyancy form, 1 in entropy form."""
         if self.thermo_variable == 'S':
-            return self._slot({'S': xvars['dSdS'], 'Qv': xvars.get('dSdQv') if self.config.active('D_v') else None}, xvars['h'])
+            return self._slot({'S': xvars['dSdS'], 'Qv': xvars.get('dSdQv') if self.config.reads_vapour else None}, xvars['h'])
         return self._slot({'Eta': 1.0}, xvars['h'])
 
     def channels(self, xvars, coeff):
         """The Channel list at a state (with its aux values): only the processes that are on."""
         from .dissipative_forms import ThermoviscousForces
-        from .onsager import heat_mobility, vapour_mobility
+        from .onsager import heat_mobility, limited_bulk_coupling, limited_slopes, vapour_mobility
         entropy = self.thermodynamics.entropy_for(coeff)
-        h, on = xvars['h'], self.config.active
+        h, on, couplings = xvars['h'], self.config.active, self.config.couplings
         qv = xvars['Qv'] / h if self.moist else None
         energy = {self.velocity_name: xvars[self.velocity_derivative] if self.viscous else None}
         if self.thermo_variable == 'S':
-            # H_Qv = −L is constant in space, so it drives no flux
+            # H_Qv = −L is constant in space, so it drives no flux, but it enters the affinities of the reactions
             theta, conversion, uniform = xvars['S'] / h, None, ('v', 'c', 'r')
             energy['S'] = self.discrete_B_S(xvars)
+            energy['Qv'] = -self.thermodynamics.latent_energy(coeff) if couplings('a_') else None
             temperature = entropy.temperature(energy['S'], theta)
         else:
             theta, uniform = entropy.vartheta(xvars['Eta'] / h, qv), ('c', 'r')
             conversion = (entropy.eta_theta(theta), entropy.eta_q('Qv', qv) if self.moist else None)
-            energy.update(Eta=xvars['B_Eta'], Qv=xvars['B_Qv'] if on('D_v') else None)
+            energy.update(Eta=xvars['B_Eta'], Qv=xvars['B_Qv'] if self.config.reads_vapour else None)
             temperature = xvars['B_Eta']
         forces = ThermoviscousForces(self._slot(energy, h), self.normal, uniform, conversion)
+        factors = {}
+        if self.config.coupled:
+            # cross fluxes and coupled rates vanish with the water they carry
+            factors = species_factors({a: xvars['Q' + a] / h for a in ('v', 'c', 'r')}, self.config.coupling_scale)
+        bulk = limited_bulk_coupling({name: self._coefficient('a_' + name, coeff) for name in couplings('a_')}, factors)
         channels = forces.viscous_channels(2.0 * self._coefficient('nu', coeff) * h * temperature if on('nu') else None,
-                                           self._coefficient('lam', coeff) * h * temperature if on('lam') else None)
+                                           self._coefficient('lam', coeff) * h * temperature if on('lam') else None, bulk)
         diagonal = {}
         if on('kappa'):
             diagonal['theta'] = heat_mobility(entropy, h, theta, self._coefficient('kappa', coeff))
         if on('D_v'):
             diagonal['v'] = vapour_mobility(entropy, h, qv, self._coefficient('D_v', coeff))
-        return channels + forces.transport_channels(diagonal)
+        slopes, odd_slopes = (limited_slopes({name: self._coefficient(prefix + name, coeff) for name in couplings(prefix)}, factors)
+                              for prefix in ('s_', 'o_'))
+        return channels + forces.transport_channels(diagonal, slopes, odd_slopes)
 
     def rhs(self, xvars, t, coeff, xhats):
         """``−(x̂, S)`` plus the neutral diffusion of cloud and rain (``M ẋ + rhs = 0``)."""
@@ -762,9 +852,7 @@ class ThermoViscousMetricBracket(BracketBase):
         # with every coefficient 0 the stage needs a form that changes nothing
         form = 0 if self.config.dissipates else _zero_form(xvars['h'], xhats['h'], self.measures.dx)
         if self.dissipative:
-            tests = {name: xhats[name] for name in (self.velocity_name, self.thermo_variable)}
-            if self.config.active('D_v'):
-                tests['Qv'] = xhats['Qv']
+            tests = {name: xhats[name] for name in (self.velocity_name, self.thermo_variable) + tuple('Q' + a for a in self.species)}
             form = form - dissipative_form(self.channels(xvars, coeff), self._slot(tests, xvars['h']), self._entropy_slot(xvars),
                                            self.measures, self.config.penalty)
         for name, density in (('D_c', 'Qc'), ('D_r', 'Qr')):
