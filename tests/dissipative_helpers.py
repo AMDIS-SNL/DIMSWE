@@ -5,7 +5,7 @@ members of the model's spaces, which is all the discrete structure depends on.
 """
 import numpy as np
 from firedrake import (FacetNormal, Function, FunctionSpace, MixedFunctionSpace, PeriodicRectangleMesh, SpatialCoordinate,
-                       TestFunction, TrialFunction, VectorFunctionSpace, as_vector, assemble, dx, exp, inner, pi, sin, split)
+                       TestFunction, TrialFunction, UnitSquareMesh, VectorFunctionSpace, as_vector, assemble, dx, exp, inner, pi, sin, split)
 
 from dimswe.dissipative_forms import FunctionalDerivatives, ThermoviscousForces, bracket_measures, dissipative_form
 from dimswe.onsager import BULK_REACTIONS, CHANNELS, SLOPE_NAMES
@@ -25,6 +25,22 @@ def distorted_mesh(n, distortion=0.03, triangles=False):
         shift = distortion * as_vector([sin(2 * pi * (x + y)), sin(2 * pi * (x - 2 * y) + 1.0)])
         mesh.coordinates.assign(Function(mesh.coordinates.function_space()).interpolate(as_vector([x, y]) + shift))
     return mesh
+
+
+def walled_mesh(n, distortion=0.03, triangles=False):
+    """An n × n mesh of the unit square with a boundary, distorted inside."""
+    mesh = UnitSquareMesh(n, n, quadrilateral=not triangles)
+    if distortion:
+        x, y = SpatialCoordinate(mesh)
+        shift = distortion * as_vector([sin(pi * x) * sin(2 * pi * y), sin(2 * pi * x) * sin(pi * y)])
+        mesh.coordinates.assign(Function(mesh.coordinates.function_space()).interpolate(as_vector([x, y]) + shift))
+    return mesh
+
+
+def all_faces():
+    """The four BoundaryFaces of a walled mesh."""
+    from dimswe.boundary_conditions import build_face_registry
+    return list(build_face_registry(2, []).values())
 
 
 def model_spaces(mesh, kind, order):
@@ -67,10 +83,11 @@ class BracketSetup:
         pointwise_velocity: (control, H1) use a smooth velocity v, and F = the interpolant of h v, so F/h is not v.
         size: size of the slopes.
         mesh: use this mesh instead of a distorted n × n one.
+        no_slip: the velocity vanishes on the boundary of the mesh (walled_mesh).
     """
 
     def __init__(self, kind, order, n=3, entropy_form=False, seed=0, couplings=True, pointwise_velocity=False, size=2.0,
-                 mesh=None):
+                 mesh=None, no_slip=False):
         """Build the mesh, the fields and the channels."""
         rng = np.random.default_rng(seed)
         self.kind, self.mesh = kind, mesh or distorted_mesh(n)
@@ -85,7 +102,8 @@ class BracketSetup:
             randomize(parts[2], rng)
         else:
             parts[2].assign(-LATENT)
-        self.measures = bracket_measures(self.mesh, order)
+        self.no_slip = no_slip
+        self.measures = bracket_measures(self.mesh, order, all_faces() if no_slip else ())
         self.normal = FacetNormal(self.mesh)
         self.continuous = frozenset(('velocity', 'thermal')) if kind == 'h1' else frozenset()
         energy = self.derivatives(self.energy_function)
@@ -120,7 +138,7 @@ class BracketSetup:
             slopes = {name: size * self.wave(rng) for name in SLOPE_NAMES}
             odd_slopes = {name: size * self.wave(rng) for name in SLOPE_NAMES}
             bulk = {name: size * self.wave(rng) for name in BULK_REACTIONS}
-        return (self.forces.viscous_channels(2 * positive(), positive(), bulk)
+        return (self.forces.viscous_channels(2 * positive(), positive(), bulk, self.no_slip)
                 + self.forces.transport_channels({channel: positive() for channel in CHANNELS}, slopes, odd_slopes))
 
     def indicator(self, *names, component=None):
@@ -171,6 +189,32 @@ def stiffness_constants(kind, order, mesh, cell_size, lumped=False):
                  forces.transport_channels({'v': one}))
     operators = [matrix(dissipative_form(process, slot(test), slot(trial), measures)) for process in processes]
     return [float(eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] * cell_size ** 2) for operator in operators]
+
+
+def wall_shear_constant(kind, order, mesh, cell_size):
+    """The largest eigenvalue, times ``cell_size²``, of the shear channel with unit viscosity between no-slip walls (CF).
+
+    The normal velocity is 0 on the boundary, as in the model.
+
+    Args:
+        kind, order: 'cf' or 'cf-bdm', and the order as for BracketSetup.
+        mesh: a small mesh with a boundary on every side.
+        cell_size: the spacing that goes with it.
+    """
+    from firedrake import DirichletBC
+    from scipy.linalg import eigh
+    from ufl import zero
+    space = model_spaces(mesh, kind, order)[0].sub(0).collapse()
+    one = 1.0 + 0.0 * SpatialCoordinate(mesh)[0]
+    forces, measures = ThermoviscousForces(FunctionalDerivatives(thermal=one), FacetNormal(mesh)), bracket_measures(mesh, order, all_faces())
+    test, trial = TestFunction(space), TrialFunction(space)
+    free = Function(space)
+    free.dat.data[...] = 1.0
+    DirichletBC(space, zero(), 'on_boundary').zero(free)
+    free = np.flatnonzero(free.dat.data_ro)
+    operator = matrix(dissipative_form(forces.viscous_channels(shear=2.0 * one, no_slip=True), FunctionalDerivatives(test),
+                                       FunctionalDerivatives(trial), measures))[np.ix_(free, free)]
+    return float(eigh((operator + operator.T) / 2, matrix(inner(test, trial) * dx)[np.ix_(free, free)], eigvals_only=True)[-1] * cell_size ** 2)
 
 
 def flat(function):

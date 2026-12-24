@@ -62,7 +62,9 @@ _CARRIER = {**{'s_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in S
             **{'o_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in SLOPES if name in ACTIVE_SLOPES},
             **{name: 'lam' for name in BULK_COEFFS}}
 _BLOCK_KEYS = (DIAGONAL_COEFFS + tuple(TRANSPORT_NUMBERS)
-               + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS + ('coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
+               + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS + ('walls', 'coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
+#: values of ``walls``: what the viscous stress does at the walls (essential faces of the CF model)
+WALLS = ('free-slip', 'no-slip')
 #: slopes the closure has but no entropy of DIMSWE acts through
 _INERT_COEFFS = tuple(prefix + name for prefix in ('s_', 'o_') for name, _, _ in SLOPES if name not in ACTIVE_SLOPES)
 
@@ -109,6 +111,7 @@ class ThermoviscousConfig:
         coeffs: the optimizable coefficients, in parameter order (empty: none).
         reynolds: ``Re`` when it gives the viscosity, else None. Then ``ν = Fr ℓ*/Re`` depends on the initial condition.
         network: TransportNetworkConfig with its outputs resolved, or None.
+        no_slip: the velocity vanishes at the walls (``walls: no-slip``); otherwise they carry no stress.
     """
 
     values: dict
@@ -118,6 +121,7 @@ class ThermoviscousConfig:
     coeffs: tuple = ()
     reynolds: float | None = None
     network: TransportNetworkConfig | None = None
+    no_slip: bool = False
 
     def flow_viscosity(self, flow):
         """The viscosity that ``Re`` gives for a flow (FlowNumbers; ``Fr`` may be symbolic), or None without ``Re``."""
@@ -322,6 +326,10 @@ def parse_thermoviscous_config(parameters, flow):
     if penalty < 1:
         raise ValueError(THERMOVISCOUSMETRIC + '.penalty must be >= 1, or entropy production can become negative; got ' + repr(penalty))
 
+    walls = block.get('walls') or WALLS[0]
+    if walls not in WALLS:
+        raise ValueError(THERMOVISCOUSMETRIC + '.walls must be one of ' + str(list(WALLS)) + ', got ' + repr(walls))
+
     coeffs = _select_coeffs(block, values, bulk_tied)
     missing = [name for name in EDDY_DIFFUSIVITIES if name in coeffs and not values[name]]
     if missing:
@@ -337,7 +345,10 @@ def parse_thermoviscous_config(parameters, flow):
                          + ' and '.join(TRANSPORT_NUMBERS[number] + ' = ' + format(values[TRANSPORT_NUMBERS[number]], '.6g')
                                         for number in relative) + ' instead')
     config = ThermoviscousConfig(values, bulk_tied, coupling_scale, penalty, coeffs,
-                                 None if block.get('Re') is None else float(block['Re']), network)
+                                 None if block.get('Re') is None else float(block['Re']), network, walls == 'no-slip')
+    if config.no_slip and not config.active('nu'):
+        # not an error, as for the couplings below
+        warnings.warn(THERMOVISCOUSMETRIC + ': walls: no-slip has no effect without shear viscosity (nu or C_s)', stacklevel=2)
     if 'C_s' in coeffs and values['C_s'] == 0:
         # not an error: an optimization may end there, and its result must run
         warnings.warn(THERMOVISCOUSMETRIC + ': the eddy viscosity is proportional to the square of C_s, so its gradient is 0 at C_s = 0; '
@@ -353,7 +364,7 @@ def parse_thermoviscous_config(parameters, flow):
     return config
 
 
-def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, family='Q'):
+def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, family='Q', walls=False):
     """Check the block against the model it is used in.
 
     Args:
@@ -364,6 +375,7 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
         formulation: ``'cf'``, ``'lp'`` or ``'h1'``.
         order: ``spatial-discretization.order``.
         family: ``spatial-discretization.family``.
+        walls: True when the model has walls (essential faces).
 
     Raises:
         ValueError: with the reason and the way out.
@@ -379,6 +391,9 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
     if odd and not rotation:
         raise ValueError(THERMOVISCOUSMETRIC + ': ' + ', '.join(odd) + ' need rotation (finite Bu): odd transport is proportional to the '
                          'Coriolis parameter')
+    if config.no_slip and not (walls and dim == 2):
+        raise ValueError(THERMOVISCOUSMETRIC + '.walls: no-slip needs walls: the CF model on a two-dimensional mesh with essential faces '
+                         '(model.boundary_conditions). LP and H1 have no walls')
     if family not in ('Q', 'P-', 'P+'):
         raise ValueError(THERMOVISCOUSMETRIC + ' supports the families Q, P- and P+, not ' + str(family))
     if formulation in ('cf', 'lp') and rule_degree(formulation, order, family) < 2:
@@ -403,6 +418,7 @@ def rule_degree(formulation, order, family):
 #: On triangles (``-triangle``: family P-; ``cf-bdm``: the BDM velocity of family P+; H1 the same for both) the order is the
 #: ``rule_degree`` and the cell size the leg of a right isosceles triangle of the cell's area. They are the largest values over squares cut
 #: along one and along both diagonals, which differ by up to 30 %.
+#: No-slip walls do not raise them (tests/unit/test_no_slip_walls.py).
 #: Checked in tests/unit/test_thermoviscous_metric.py; measured by spikes/thermoviscous_metric/stiffness.py.
 STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0, 120.0), ('lp', 3): (655.0, 288.0, 437.0, 437.0),
                        ('cf', 2): (274.0, 120.0, 120.0, 120.0), ('cf', 3): (875.0, 341.0, 437.0, 437.0),

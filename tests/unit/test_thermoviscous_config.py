@@ -190,6 +190,15 @@ def test_a_constant_eddy_viscosity_adds_to_every_coefficient_it_feeds():
     assert fixed['lam'] == 1e-3 and fixed['kappa'] == 0.0
 
 
+def test_walls_are_free_slip_unless_asked():
+    assert not parse(nu=1e-4).no_slip and not parse(nu=1e-4, walls='free-slip').no_slip and parse(nu=1e-4, walls='no-slip').no_slip
+    with pytest.raises(ValueError, match='walls must be one of'):
+        parse(nu=1e-4, walls='sticky')
+    with pytest.warns(UserWarning, match='no effect without shear viscosity'):
+        parse(kappa=1e-4, walls='no-slip')
+    check_thermoviscous_setup(parse(C_s=0.1, walls='no-slip'), **{**SETUP, 'formulation': 'cf'}, walls=True)
+
+
 SETUP = dict(moist=True, dim=2, rotation=True, formulation='lp', order=2)
 
 
@@ -197,6 +206,7 @@ SETUP = dict(moist=True, dim=2, rotation=True, formulation='lp', order=2)
     ({'nu': 1e-4, 'D_v': 1e-4}, {'moist': False}, 'moist model'), ({'D_c': 1e-4}, {'moist': False}, 'moist model'),
     ({'C_s': 0.1, 'Sc_t': 1.0}, {'moist': False}, 'moist model'), ({'kappa': 1e-4, 'o_v_theta': 0.1}, {'dim': 1}, 'two-dimensional'),
     ({'kappa': 1e-4, 'o_v_theta': 0.1}, {'rotation': False}, 'Coriolis'),
+    ({'nu': 1e-4, 'walls': 'no-slip'}, {'formulation': 'cf'}, 'needs walls'), ({'nu': 1e-4, 'walls': 'no-slip'}, {'dim': 1, 'walls': True}, 'needs walls'),
     ({'nu': 1e-4}, {'order': 1}, 'order >= 2'), ({'nu': 1e-4}, {'order': 1, 'formulation': 'cf'}, 'order >= 2'),
     ({'nu': 1e-4}, {'family': 'S'}, 'families Q, P- and P[+]'),
     ({'nu': 1e-4}, {'family': 'P-', 'order': 1}, 'order >= 2'), ({'nu': 1e-4}, {'family': 'P+', 'order': 2}, 'order >= 3'),

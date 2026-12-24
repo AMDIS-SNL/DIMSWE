@@ -8,6 +8,8 @@ strongly varying weights, every cross effect on and non-affine quadrilaterals or
   momentum;
 - positive semidefinite (the second law), which must fail when the penalty is too small.
 """
+import dataclasses
+
 import numpy as np
 import pytest
 from firedrake import (FacetNormal, Function, FunctionSpace, SpatialCoordinate, TestFunction, TrialFunction, assemble, cos,
@@ -15,7 +17,7 @@ from firedrake import (FacetNormal, Function, FunctionSpace, SpatialCoordinate, 
 
 from dimswe.dissipative_forms import (FunctionalDerivatives, ThermoviscousForces, bracket_measures, dissipative_form,
                                       neutral_diffusion_form)
-from tests.dissipative_helpers import BracketSetup, distorted_mesh, flat
+from tests.dissipative_helpers import BracketSetup, distorted_mesh, flat, walled_mesh
 
 #: (formulation, order, entropy form); compiling the matrix of all channels takes most of a test's time
 CASES = [('lp', 2, True), ('cf', 2, False), ('h1', 2, False)]
@@ -42,9 +44,21 @@ def test_bracket_structure_on_triangles(kind, order, entropy_form):
     check_structure(kind, order, entropy_form, distorted_mesh(3, triangles=True))
 
 
-def check_structure(kind, order, entropy_form, mesh):
+@pytest.mark.parametrize('kind, order, entropy_form, triangles', [('cf', 2, False, False), ('cf-bdm', 2, True, True),
+                                                                   pytest.param('cf', 3, True, False, marks=pytest.mark.slow)])
+def test_bracket_structure_with_no_slip_walls(kind, order, entropy_form, triangles):
+    """The wall terms keep symmetry, energy, water and the sign; they are there, and a small penalty breaks the sign."""
+    mesh = walled_mesh(3, triangles=triangles)
+    check_structure(kind, order, entropy_form, mesh, no_slip=True)
+    if order > 2:
+        return
+    walls, free = (dense(BracketSetup(kind, order, entropy_form=entropy_form, seed=order, mesh=mesh, no_slip=no_slip)) for no_slip in (True, False))
+    assert np.abs(walls - free).max() > 1e-3 * np.abs(free).max()
+
+
+def check_structure(kind, order, entropy_form, mesh, no_slip=False):
     """Symmetry, invariants and the sign of a random bracket on a mesh."""
-    setup = BracketSetup(kind, order, entropy_form=entropy_form, seed=order, mesh=mesh)
+    setup = BracketSetup(kind, order, entropy_form=entropy_form, seed=order, mesh=mesh, no_slip=no_slip)
     matrix = dense(setup)
     scale = np.abs(matrix).max()
     np.testing.assert_allclose(matrix, matrix.T, rtol=0, atol=1e-13 * scale)
@@ -64,6 +78,20 @@ def check_structure(kind, order, entropy_form, mesh):
 def test_too_small_a_penalty_breaks_the_second_law(kind, triangles):
     eigenvalues = np.linalg.eigvalsh(dense(BracketSetup(kind, 2, seed=1, couplings=False, mesh=distorted_mesh(3, triangles=triangles)), penalty=0.05))
     assert eigenvalues[0] < -1e-6 * eigenvalues[-1]
+
+
+def test_too_small_a_penalty_at_the_walls_breaks_the_second_law():
+    """The control at walls, with the interior facets at the full penalty."""
+    setup = BracketSetup('cf', 2, seed=1, couplings=False, mesh=walled_mesh(3), no_slip=True)
+    slots = [setup.derivatives(function(setup.space)) for function in (TestFunction, TrialFunction)]
+    without = dataclasses.replace(setup.measures, walls=None)
+    for penalty, fine in ((1.0, True), (0.05, False)):
+        # the wall terms at this penalty: the difference of the forms with walls and without
+        form = (dissipative_form(setup.channels, *slots, without) + dissipative_form(setup.channels, *slots, setup.measures, penalty)
+                - dissipative_form(setup.channels, *slots, without, penalty))
+        matrix = np.array(assemble(form, mat_type='aij').petscmat.convert('dense').getDenseArray())
+        eigenvalues = np.linalg.eigvalsh((matrix + matrix.T) / 2)
+        assert (eigenvalues[0] > -1e-12 * eigenvalues[-1]) == fine, (penalty, eigenvalues[0] / eigenvalues[-1])
 
 
 def test_a_velocity_outside_the_test_space_breaks_energy_conservation():

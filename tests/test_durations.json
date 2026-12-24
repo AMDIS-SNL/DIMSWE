@@ -91,6 +91,7 @@
  "tests/unit/test_nondimensional_moist.py": 120.0,
  "tests/unit/test_nondimensionalize_cfg.py": 2.0,
  "tests/unit/test_numerical_harmonic.py": 0,
+ "tests/unit/test_no_slip_walls.py": 850.0,
  "tests/unit/test_onsager.py": 0.3,
  "tests/unit/test_optimize_common.py": 0,
  "tests/unit/test_optimize_gradients.py": 154.2,

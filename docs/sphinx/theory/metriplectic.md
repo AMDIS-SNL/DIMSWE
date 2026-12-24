@@ -685,8 +685,18 @@ cell, with its own value on each side of a facet. For the adjoints it is smoothe
 diffusion $J = -hD\nabla q$ (`D_c`, `D_r`) is added outside it, with the same facet terms; it changes neither energy nor
 entropy.
 
-**Boundaries.** Boundary facets carry no term: walls are free-slip and closed to heat and water, and there is no viscous
-or diffusive flux through natural faces.
+**Boundaries.** Walls (CF) are closed to heat and water, and there is no viscous or diffusive flux through natural faces: these are the natural
+conditions, without a term. By default walls are free-slip in the same way. With `walls: no-slip` the velocity along the wall is 0 too. The
+normal velocity vanishes in the space; the tangential part is imposed weakly by treating the wall as the other side of a facet, at rest. The jump
+of the strain is $y[\mathcal F] = \mathrm{sym}((\mathcal F_M - R u)_t\otimes n)$ and the shear channel gets
+
+$$
+-\int_\text{walls} w\,(y[\mathcal F]:D[\mathcal G] + D[\mathcal F]:y[\mathcal G])\,ds + C\int_\text{walls}\frac{w}{\hat h}\,y[\mathcal F]:y[\mathcal G]\,ds, \qquad w = 2\nu hT.
+$$
+
+Here one cell alone supplies the share of the cell integral, so its penalty is $w/\hat h$ instead of $w/4\hat h$ on each side, and completing the square works as
+before. Since $y[\mathcal H] = 0$, energy is exact: the walls do no work, and their friction becomes heat. Momentum along the walls is lost
+at the rate of the stress. The largest eigenvalue stays below that of the interior facets, so the time-step rule does not change.
 
 (metri-learned-transport)=
 ### Learned viscosities, diffusivities and couplings

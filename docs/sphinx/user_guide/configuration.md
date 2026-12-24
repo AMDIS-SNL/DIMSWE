@@ -588,6 +588,7 @@ So on H1 lumping allows a viscous step five to six times larger. The setup log r
 | `a_cv`, `a_rv`, `a_cr` | float | `0` | Reactions driven by the viscous pressure (unit $q_0/(cL)$): cloud to vapour, rain to vapour, cloud to rain. The rate per unit of convergence is $a\lambda$, so a negative `a_cv` makes convergence condense. They act through `lam`. |
 | `C_s` | float | `0` | Smagorinsky constant: adds the eddy viscosity $\nu_t = (C_s\Delta)^2 S$ to $\nu$, see below. Typical values are 0.1 to 0.2. |
 | `Pr_t`, `Sc_t` | float | none | Turbulent Prandtl and Schmidt numbers: add $\nu_t/\mathrm{Pr}_t$ to $\kappa$, and $\nu_t/\mathrm{Sc}_t$ to $D_v$, $D_c$ and $D_r$ (`mtswe`). Without them $\nu_t$ acts on the velocity only. |
+| `walls` | string | `free-slip` | At walls (CF, faces with `essential` conditions): `free-slip`, no viscous stress; `no-slip`, the velocity along the wall is 0 as well, imposed weakly. The friction becomes heat. |
 | `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ that switch a cross effect off with the water it moves. |
 | `penalty` | float | `1` | Interior-penalty factor $C \ge 1$. Larger values only reduce the stable time step. |
 | `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients. Viscosities, diffusivities and `C_s` have the bounds $[0, \infty)$, `Pr_t` and `Sc_t` $[0.05, \infty)$, slopes and couplings none. |

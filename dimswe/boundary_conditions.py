@@ -466,15 +466,18 @@ def face_bcs_by_direction(registry, face_bcs):
     return {direction: tuple(types) for direction, types in grouped.items()}
 
 
-def measure_for(face, domain=None, degree=None):
+def measure_for(face, domain=None, degree=None, scheme=None):
     """Facet measure restricted to face, valid on extruded and non-extruded meshes.
 
     Args:
         face: a BoundaryFace.
         domain: optional mesh (needed only if the integrand has no domain of its own).
         degree: optional quadrature degree.
+        scheme: optional quadrature rule on the reference facet, instead of a degree.
     """
     measure = MEASURES[face.measure]
+    if scheme is not None:
+        return measure(face.subdomain_ids, domain=domain, scheme=scheme) if face.subdomain_ids else measure(domain=domain, scheme=scheme)
     metadata = {} if degree is None else {'quadrature_degree': degree}
     if face.subdomain_ids:
         return measure(face.subdomain_ids, domain=domain, metadata=metadata)
