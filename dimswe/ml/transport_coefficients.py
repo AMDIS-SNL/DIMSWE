@@ -5,7 +5,8 @@ coefficients are triangular factors (dimswe.onsager):
 
 - a viscosity or diffusivity c becomes ``c · f(N)`` with a positive factor: ``f = exp(l tanh(N/l))``, ``l = ln(max_factor)``, in
   mode 'residual' (``exp(N)`` for small N, between 1/max_factor and max_factor) or ``f = softplus(N)`` in mode 'rates'.
-  The bound keeps an explicit time step stable that is stable for ``c · max_factor``;
+  The bound keeps an explicit time step stable that is stable for ``c · max_factor``. The constants ``C_s``, ``Pr_t`` and ``Sc_t`` of the
+  eddy viscosity change in the same way (C_s enters squared);
 - a slope or coupling c becomes ``c + c0 N``, with the fixed scale c0 of the coefficient, and may take either sign. It has no
   bound: a large one also raises the largest eigenvalue, which the time-step check of the scalar values does not see.
 

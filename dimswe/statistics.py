@@ -205,7 +205,8 @@ class AdvDensStatistics():
         state at every statistics step, as the dynamics does, so it is the semi-discrete rate ``dS/dt`` of the brackets
         (≥ 0; next to essential walls up to the projection of ``F``, whose wall condition only the dynamics imposes).
         With more than one process, each is recorded too, as ``entropy_production_<process>``. A term can also name
-        derivatives whose smallest value over the domain is recorded, as ``<name>_min`` (``monitored_derivatives``).
+        derivatives whose smallest value over the domain is recorded, as ``<name>_min`` (``monitored_derivatives``), and
+        expressions whose largest nodal value is, as ``<name>_max`` (``monitored_maxima``).
 
         Args:
             terms: list of dissipative terms (empty: no statistic).
@@ -223,6 +224,10 @@ class AdvDensStatistics():
         for name in self.monitored:
             self.statistic_names.append(name + '_min')
             self.statistics[name + '_min'] = np.zeros(self.nstat)
+        for term in self.dissipative_terms:
+            for name in getattr(term, 'monitored_maxima_names', tuple)():
+                self.statistic_names.append(name + '_max')
+                self.statistics[name + '_max'] = np.zeros(self.nstat)
 
     def set_limiter(self, limiter):
         """Add the statistics of the positivity limiter (dimswe.limiter_diagnostics).
@@ -315,11 +320,14 @@ class AdvDensStatistics():
         self.production_solvers = []
         self.production_forms = {}
         self.monitored_functions = {}
+        self.monitored_maxima = {}
         for term in self.dissipative_terms:
             state, solvers = projected_derivatives(term.derivative_sources(), xn, t, coeff)
             self.production_solvers += solvers
             self.production_forms.update(term.entropy_production_forms(state, coeff))
             self.monitored_functions.update({name: state[name] for name in self.monitored if name not in self.monitored_functions and name in state})
+            for name, (expression, space) in (term.monitored_maxima(state, coeff) if hasattr(term, 'monitored_maxima') else {}).items():
+                self.monitored_maxima[name] = (expression, Function(space, name=name))
         self.positivity.create(xn)
 
     def compute_statistics(self, step, stat_step):
@@ -356,6 +364,9 @@ class AdvDensStatistics():
             for name, function in self.monitored_functions.items():
                 with function.dat.vec_ro as values:  # over every rank
                     self.statistics[name + '_min'][stat_step] = values.min()[1]
+            for name, (expression, function) in self.monitored_maxima.items():
+                with function.interpolate(expression).dat.vec_ro as values:
+                    self.statistics[name + '_max'][stat_step] = values.max()[1]
         self.positivity.compute()
         for name, value in self.positivity.domain_extrema().items():
             self.statistics[name][stat_step] = value
