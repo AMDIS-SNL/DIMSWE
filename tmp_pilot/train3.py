@@ -77,7 +77,7 @@ if start_from == 'pretrained':
     q['timestepping']['num_steps'] = 19
     on_root(dump_yaml, q, before / 'run.cfg')
     say('pre-physics states done')
-    on_root(dump_yaml, {'pretrain_name': 'rates', 'truth': {'runs': [str(before)]}, 'model_changes': changes(target),
+    on_root(dump_yaml, {'pretrain_name': 'rates', 'truth': {'runs': [str(before)]}, 'outputs': None, 'model_changes': changes(target),
                         'block': 'neuralthreewayphysics', 'reference_rates': {'k_r': K_R, 'q_p': Q_P},
                         'optimizer': {'maxiter': 3000, 'gtol': 1e-12}, 'output_root': str(root / 'pretrain')}, root / 'pretrain.cfg')
     main(pretrain_nn, root / 'pretrain.cfg')
