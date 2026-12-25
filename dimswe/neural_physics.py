@@ -12,7 +12,8 @@ three nonnegative rates, condensation C, evaporation E and autoconversion A:
 - ``mode: rates``: the network gives the rates directly, ``rate_scale * softplus(N_k)``; there are no
   scalar coefficients (the latent energy ``L`` belongs to the ``thermodynamics`` block).
 
-The network's features are qv, qc, qr, s = S/h, h, the model's q_sat and b (dimswe.ml.rates).
+The network's features are qv, qc, qr, s = S/h, h, the model's q_sat and b, or with ``features: scaled`` the
+supersaturation qv - q_sat in place of qv and every input divided by its typical size (dimswe.ml.rates).
 Then, in UFL and outside the network:
 
 - caps: ``C <- min(C, max(0, qv/dt))``, ``E <- min(E, C + qc/dt)``, ``A <- min(A, q_c⁺/dt)`` with
@@ -41,6 +42,7 @@ from .thermodynamics import saturation_adjustment_gamma
 
 BLOCK_NAME = 'neuralthreewayphysics'
 MODES = ('residual', 'rates')
+FEATURE_SETS = ('plain', 'scaled')  # as dimswe.ml.rates.FEATURE_SETS (this module parses without JAX)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -58,6 +60,7 @@ class NeuralPhysicsConfig:
         q_p: autoconversion threshold (residual mode).
         quadrature_degree: degree of the physics quadrature (None: 2 * order + 2).
         rate_scale: scale of the rates in rates mode (None: q0 / dt).
+        features: the network's inputs, 'plain' or 'scaled' (dimswe.ml.rates).
     """
 
     mode: str = 'residual'
@@ -70,6 +73,7 @@ class NeuralPhysicsConfig:
     q_p: float = None
     quadrature_degree: int = None
     rate_scale: float = None
+    features: str = 'plain'
 
     @property
     def coeff_names(self):
@@ -112,6 +116,9 @@ def parse_neural_physics_config(parameters):
     mode = block.get('mode', 'residual')
     if mode not in MODES:
         raise ValueError(BLOCK_NAME + ".mode must be one of " + str(MODES) + ", got " + repr(mode))
+    if block.get('features', 'plain') not in FEATURE_SETS:
+        raise ValueError(BLOCK_NAME + ".features must be one of " + str(FEATURE_SETS) + ", got "
+                         + repr(block['features']))
     required = COEFFS if mode == 'residual' else ()
     missing = [name for name in required if block.get(name) is None]
     if missing:
@@ -172,7 +179,7 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
         from .ml.networks import load_params
         from .ml.point_spaces import get_point_space
         from .ml.pointwise_operator import operator_factory
-        from .ml.rates import N_FEATURES, RATE_NAMES, PhysicsRate, physics_network
+        from .ml.rates import N_FEATURES, RATE_NAMES, physics_network
         from .ml.weights import set_weights, weights_function
 
         mesh = spaces.mesh
@@ -182,7 +189,8 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
         self.physics_dx = self.point_space.measure
         self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
 
-        self.network = physics_network(config.mode, hidden=config.hidden, activation=config.activation)
+        self.network = physics_network(config.mode, hidden=config.hidden, activation=config.activation,
+                                       features=config.features)
         self.weights = weights_function(mesh, self.network.n_params, name=BLOCK_NAME + '_weights')
         if config.weights_file is not None:
             set_weights(self.weights, load_params(config.weights_file, self.network))
@@ -190,8 +198,7 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
             set_weights(self.weights, self.network.init_params(config.seed))
         # one scalar operator per rate, all on the same weights
         self.rate_operators = []
-        for k, rate_name in enumerate(RATE_NAMES):
-            rate = PhysicsRate(self.network, k, config.mode, self.rate_scale, self.q0, self.H0, self.g)
+        for rate_name, rate in zip(RATE_NAMES, self.rate_functions()):
             kernels = PointwiseKernels(rate, N_FEATURES, (), 'physics_' + rate_name)
             self.rate_operators.append(operator_factory(kernels, self.point_space))
 
@@ -216,6 +223,16 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
             dt: the time step (a positive float).
         """
         super().set_timestep(dt)
+
+    def rate_functions(self):
+        """The three rates as pointwise JAX functions r_k(z, theta) (dimswe.ml.rates.PhysicsRate), in RATE_NAMES order.
+
+        The model's operators and the offline fit (workflows/pretrain_nn.py) both use these, so a fit always has
+        the features and scales of the model it is for.
+        """
+        from .ml.rates import RATE_NAMES, PhysicsRate
+        return [PhysicsRate(self.network, k, self.config.mode, self.rate_scale, self.q0, self.H0, self.g,
+                            feature_set=self.config.features) for k in range(len(RATE_NAMES))]
 
     def get_network_weights(self):
         """The rate network's weights."""

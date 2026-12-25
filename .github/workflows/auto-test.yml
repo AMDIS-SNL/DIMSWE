@@ -131,12 +131,24 @@ jobs:
       with:
         path: .cache
         # A new entry per run that compiled new kernels; restore the newest one for this group and
-        # target, else the newest of any group with this target (most kernels are shared, and the
-        # unit groups change files when tests/test_durations.json is updated). Release and main
-        # compile different kernels, so they keep separate caches.
+        # target. Release and main compile different kernels, so they keep separate caches.
         key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-${{ github.run_id }}
         restore-keys: |
           ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-
+
+    - name: Restore another group's kernel cache (this group has none)
+      # Most kernels are shared between groups, so any cache with this target beats an empty one.
+      # This is a step of its own because GitHub tries all restore-keys in the pull request's own
+      # caches before it looks at those of main. As a second restore-key above, a cache that another
+      # group saved in this pull request would win over this group's cache on main, and the job would
+      # compile most of its kernels again. That is slow, and has run the unit groups out of memory.
+      if: steps.cache.outputs.cache-matched-key == ''
+      uses: actions/cache/restore@v5
+      with:
+        path: .cache
+        # same key as above, which had no match; the save step below uses the one above
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+        restore-keys: |
           ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-
 
     - name: Count cached kernel files

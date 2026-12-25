@@ -96,7 +96,8 @@ def load_pretrain_spec(path: Path) -> dict[str, Any]:
     if set(spec["reference_rates"]) - {"k_r", "q_p"}:
         raise ValueError("reference_rates takes k_r and q_p")
     spec["optimizer"] = {**DEFAULT_OPTIMIZER, **(spec.get("optimizer") or {})}
-    if spec.get("outputs") is not None:
+    spec.setdefault("outputs", None)   # None: all outputs
+    if spec["outputs"] is not None:
         spec["outputs"] = [int(index) for index in spec["outputs"]]
     return spec
 
@@ -226,7 +227,7 @@ def physics_loss(owner: Any, points: Any, reference: dict[str, float]) -> tuple[
     import jax.numpy as jnp
     import numpy as np
 
-    from dimswe.ml.rates import RATE_NAMES, PhysicsRate
+    from dimswe.ml.rates import RATE_NAMES
     from dimswe.thermodynamics import saturation_adjustment_gamma
 
     values = np.asarray(points)
@@ -236,8 +237,7 @@ def physics_loss(owner: Any, points: Any, reference: dict[str, float]) -> tuple[
                jnp.asarray(np.maximum(0.0, gamma * (q_sat - qv) / owner.dt)),
                jnp.asarray(reference["k_r"] * np.maximum(0.0, qc - reference["q_p"]))]
     z = jnp.asarray(points)
-    rates = [jax.vmap(PhysicsRate(owner.network, k, 'rates', owner.rate_scale, owner.q0, owner.H0, owner.g),
-                      in_axes=(0, None)) for k in range(len(RATE_NAMES))]
+    rates = [jax.vmap(rate, in_axes=(0, None)) for rate in owner.rate_functions()]
 
     def terms(theta):
         """Mean squared misfit of each rate."""

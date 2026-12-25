@@ -636,6 +636,10 @@ $\Delta$ is the spacing of the nodes, $\sqrt{\text{cell area}}$ over the order, 
 - $S$ is taken inside the cells; the jumps of the velocity between cells do not add to it.
 - The time-step check uses $\nu_t$ at the strain rate $\mathrm{Fr}/\ell_*$ of the initial flow. The statistic `eddy_viscosity_max` records the largest value
   of a run. For $C_s$ up to about 0.2 it limits the step only if $S\,\Delta t$ is of order one, which the advective limit excludes.
+- **Instead of `hyperviscosity` on H1:** `C_s: 0.2` with `Pr_t: 1`, `Sc_t: 1` kept the full-length double vortex stable at the accuracy of `hyperviscosity`
+  (50² and 100² cells, order 3), with the lost energy returned as heat. It leaves small ripples in the divergence, which a small constant `lam`
+  (4e-5 on 50² cells) reduces. `C_s: 0.1` was too weak and `0.4` less accurate.
+  `mtswe-h1-thermoviscous.cfg` is set up this way. Numbers: `spikes/thermoviscous_metric/README.md`.
 
 **Cross effects.** The viscosities and diffusivities are what remains without coupling: a slope also adds to the coefficient of the
 species it moves, so with `s_v_theta` vapour diffuses faster than `D_v`. The setup log prints the full matrices and the reaction rates
@@ -706,7 +710,8 @@ Unknown keys are rejected.
 | `activation` | string | `tanh` | Activation (`tanh`, `softplus`, `swish`, `sigmoid`). |
 | `seed` | int | `0` | Seed of the weight initialization. |
 | `weights_file` | string | none | `.npz` weights saved by `save_params` (or the term's `save_weights`); must match the network configuration. |
-| `rate_scale` | float | $q_0/\Delta t$ | Scale of the learned rates in `rates` mode. |
+| `features` | string | `plain` | The network's inputs: `plain`, or `scaled`, with the supersaturation $q_v - q_\text{sat}$ in place of $q_v$ and every input divided by its typical size ({ref}`nn-rate-architectures`). Use `scaled` for new networks in `rates` mode. A weights file loads only into a network with the same features. |
+| `rate_scale` | float | $q_0/\Delta t$ | Scale of the learned rates in `rates` mode. The default is the largest rate the caps allow, usually far above the actual rates; set it to their size (about 0.1 for the shallow-water test cases). |
 | `quadrature_degree` | int | $2r+2$ | Quadrature degree of all physics sources. Ignored with `lump_mass: true` (the GLL rule is used). |
 
 (cfg-neural-hamiltonian)=

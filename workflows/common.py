@@ -434,6 +434,10 @@ def root_print(message: str) -> None:
 TIME_STEP_GROUP = "timestepping"
 
 
+# File that workflows/convert_state.py writes last into a converted run's directory
+CONVERSION_SUMMARY = "conversion.yaml"
+
+
 def with_time_step_taken(parameters: dict[str, Any], checkpoint: str | Path) -> dict[str, Any]:
     """Return a run's cfg with the time step that the run took, as ``dt_type: direct``.
 
