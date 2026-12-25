@@ -102,3 +102,89 @@ def direction(model, values):
         else:
             f_sub[name].dat.data[:] = value.dat.data_ro
     return flat(f)
+
+
+def jax_analytic_rates(monkeypatch, parameters):
+    """Make the rates-mode network rates the analytic ThreeWayPhysics rates, in JAX (call before building).
+
+    Condensation, evaporation and autoconversion of one threewayphysics Newton step, from the features
+    (qv, qc, qr, s, h, q_sat, b), with k_r, q_p from the neuralthreewayphysics block, L and alpha from
+    the thermodynamics block, and ``ϖ = h/2 + b`` (the projected B_S equals it here: b = 0 and h is in
+    the B_S space); the network and its weights are ignored. Autoconversion acts on the cloud after the
+    phase change, ``max(q_c + γ (q_v − q_sat), 0)``. The caps, sources and measure of
+    NeuralThreeWayPhysics then run unchanged on these rates, so the term must reproduce ThreeWayPhysics.
+    """
+    import jax.numpy as jnp
+
+    from dimswe.ml.rates import PhysicsRate
+
+    block_values = parameters['neuralthreewayphysics']
+    dt = float(parameters['timestepping']['dt'])
+    k_r, q_p = (float(block_values[name]) for name in ('k_r', 'q_p'))
+    L = float(parameters['thermodynamics']['L'])
+    alpha = float(parameters['thermodynamics'].get('alpha', 20.0))
+
+    def analytic(self, z, theta):
+        """The analytic rate of this component at one point."""
+        qv, qc, h, q_sat, b = z[0], z[1], z[4], z[5], z[6]
+        gamma = 1. / (1. + alpha * L * q_sat / (self.g * (h / 2. + b)))
+        cloud = jnp.maximum(qc + gamma * (qv - q_sat), 0.0)
+        rates = (jnp.maximum(0.0, gamma * (qv - q_sat) / dt), jnp.maximum(0.0, gamma * (q_sat - qv) / dt),
+                 k_r * jnp.maximum(0.0, cloud - q_p))
+        return rates[self.component]
+
+    monkeypatch.setattr(PhysicsRate, '__call__', analytic)
+
+
+def physics_stage_misfit(monkeypatch, base):
+    """The misfit of the offline fit to a truth's physics stage when the network's rates are the truth's.
+
+    The truth is base (tests/mtswe-{h1,cf,lp}*.cfg) with one threewayphysics stage, the model the same with
+    neuralthreewayphysics in its place, and the state one that condenses, evaporates and rains.
+
+    Returns:
+        (terms, unprojected): the relative squared misfits of workflows.pretrain_nn.physics_stage_loss, and the same
+        without the projection of the rates onto the space of the water variables.
+    """
+    import copy
+
+    import numpy as np
+    import yaml
+
+    from tests.gradient_helpers import build_model
+    from workflows.opt_helpers import build_model as build_workflow_model
+    from workflows.physics_stage import physics_stage_states
+    from workflows.pretrain_nn import physics_stage_loss, physics_stage_points
+
+    with open(base) as handle:
+        truth = yaml.safe_load(handle)
+    stepping = truth['timestepping']
+    if 'threewayphysics' not in truth['model']['forcing_terms']:
+        truth['model']['forcing_terms'] = list(truth['model']['forcing_terms']) + ['threewayphysics']
+        for name, value in (('termlist', ['threewayphysics']), ('timestepper_list', 'Euler'), ('subcycle_list', 1)):
+            stepping[name] = list(stepping[name]) + [value]
+
+    def learned(names):
+        """names with neuralthreewayphysics in the place of threewayphysics."""
+        return ['neuralthreewayphysics' if name == 'threewayphysics' else name for name in names]
+
+    parameters = copy.deepcopy(truth)
+    parameters['model']['forcing_terms'] = learned(truth['model']['forcing_terms'])
+    parameters['timestepping']['termlist'] = [learned(terms) for terms in stepping['termlist']]
+    parameters['neuralthreewayphysics'] = {'mode': 'rates', 'hidden': [4], 'k_r': truth['threewayphysics']['k_r'],
+                                           'q_p': truth['threewayphysics']['q_p']}
+    jax_analytic_rates(monkeypatch, parameters)
+
+    setup = build_model(parameters=truth)
+    fill_moist_state(setup.model, setup.x0_sub)
+    # the truth's own model steps from this state; index 0 is the initial time
+    truth.setdefault('output', {}).setdefault('output_freq', 1)
+    pairs = physics_stage_states(truth, setup.model.mesh, {0: setup.x0[0]})
+    model = build_workflow_model(parameters, setup.model.mesh)
+    owner = physics_term(model, 'neuralthreewayphysics')
+    data = physics_stage_points(model, owner, pairs, stepping['dt'])
+    identity = {**data, 'projectors': np.eye(data['projectors'].shape[1])[None],
+                'projector_of': np.zeros_like(data['projector_of'])}
+    theta = np.zeros(owner.network.n_params)
+    return tuple({name: float(value) for name, value in physics_stage_loss(owner, values)[1](theta).items()}
+                 for values in (data, identity))

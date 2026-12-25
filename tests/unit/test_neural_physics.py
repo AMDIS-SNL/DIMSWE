@@ -9,6 +9,8 @@
   - in entropy form (CF, LP) and on H1, the residual mode with a zero last layer gives the
     ThreeWayPhysics sources too; with random weights the sources conserve water, and on H1 they
     annihilate the moist-energy direction ``(h/2 + b, −L)``;
+  - the offline fit to a truth's own physics stage (workflows/physics_stage.py) has no misfit for those rates
+    against a threewayphysics truth;
   - total water is conserved with random weights, in both modes;
   - one Euler physics step keeps vapour and cloud water nonnegative with large learned rates;
   - coefficients (per mode) and network weights in the parameter vector, and weights files (which belong to one
@@ -30,7 +32,12 @@ from firedrake import SpatialCoordinate, assemble, cos, pi, sin  # noqa: E402
 from dimswe.ml.compat import incompatibility_message, learned_components_problems  # noqa: E402
 from dimswe.neural_physics import parse_neural_physics_config  # noqa: E402
 from dimswe.physics import ThreeWayPhysics, qsat  # noqa: E402
-from tests.moist_helpers import fill_moist_state, with_discrete_B_S  # noqa: E402
+from tests.moist_helpers import (  # noqa: E402
+    fill_moist_state,
+    jax_analytic_rates,
+    physics_stage_misfit,
+    with_discrete_B_S,
+)
 from tests.gradient_helpers import (  # noqa: E402
     assert_repeatable,
     assert_taylor_convergence,
@@ -235,38 +242,6 @@ def analytic_physics(setup):
                            derivatives=physics_term(model).derivatives)
 
 
-def jax_analytic_rates(monkeypatch, parameters):
-    """Make the rates-mode network rates the analytic ThreeWayPhysics rates, in JAX (call before building).
-
-    Condensation, evaporation and autoconversion of one threewayphysics Newton step, from the features
-    (qv, qc, qr, s, h, q_sat, b), with k_r, q_p from the neuralthreewayphysics block, L and alpha from
-    the thermodynamics block, and ``ϖ = h/2 + b`` (the projected B_S equals it here: b = 0 and h is in
-    the B_S space); the network and its weights are ignored. Autoconversion acts on the cloud after the
-    phase change, ``max(q_c + γ (q_v − q_sat), 0)``. The caps, sources and measure of
-    NeuralThreeWayPhysics then run unchanged on these rates, so the term must reproduce ThreeWayPhysics.
-    """
-    import jax.numpy as jnp
-
-    from dimswe.ml.rates import PhysicsRate
-
-    block_values = parameters[NAME]
-    dt = float(parameters['timestepping']['dt'])
-    k_r, q_p = (float(block_values[name]) for name in ('k_r', 'q_p'))
-    L = float(parameters['thermodynamics']['L'])
-    alpha = float(parameters['thermodynamics'].get('alpha', 20.0))
-
-    def analytic(self, z, theta):
-        """The analytic rate of this component at one point."""
-        qv, qc, h, q_sat, b = z[0], z[1], z[4], z[5], z[6]
-        gamma = 1. / (1. + alpha * L * q_sat / (self.g * (h / 2. + b)))
-        cloud = jnp.maximum(qc + gamma * (qv - q_sat), 0.0)
-        rates = (jnp.maximum(0.0, gamma * (qv - q_sat) / dt), jnp.maximum(0.0, gamma * (q_sat - qv) / dt),
-                 k_r * jnp.maximum(0.0, cloud - q_p))
-        return rates[self.component]
-
-    monkeypatch.setattr(PhysicsRate, '__call__', analytic)
-
-
 @needs_learned_components
 @pytest.mark.jax
 @pytest.mark.parametrize("bracket", ["cf", "lp"])
@@ -304,6 +279,22 @@ def test_jax_analytic_rates_reproduce_three_way_physics_trajectory(tmp_path, mon
         compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
         finals.append(flat(xns[nsteps][0]))
     assert np.allclose(finals[1], finals[0], rtol=0, atol=1e-11 * np.max(np.abs(finals[0])))
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize("bracket", ["h1", "lp"])
+def test_fit_to_the_truths_physics_stage_is_exact_for_the_same_physics(monkeypatch, bracket):
+    """With the truth's own rates in the network's place, both misfits of the fit are round-off.
+
+    This needs the right states (directly before the physics), the caps, and the projection onto the water variables' space,
+    which on H1 has 4 values per cell for 16 points. Without the projection the misfit is not small.
+    """
+    terms, unprojected = physics_stage_misfit(monkeypatch, BASE_CFGS[bracket])
+    print(terms, unprojected)
+    assert set(terms) == {'phase_change', 'autoconversion'}
+    assert max(terms.values()) < 1e-18
+    assert min(unprojected.values()) > 1e-8
 
 
 @needs_learned_components

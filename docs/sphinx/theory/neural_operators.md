@@ -293,6 +293,19 @@ In `rates` mode, start from pretrained weights. The net phase change is $C - \mi
 there is no cloud and $E \ge C$ it is exactly zero and does not depend on the weights. Random weights often put the whole domain
 there, and then the gradient is zero and training cannot start.
 
+`workflows/pretrain_nn.py` with `target: truth` gives such a start. It fits the rates to the physics stage of the truth
+run. With the states $x^-$ and $x^+$ directly before and after that stage, it minimizes
+
+$$
+\frac{\| P[h\,(C - E)] - (Q_v^- - Q_v^+)/\Delta t \|^2}{\| (Q_v^- - Q_v^+)/\Delta t \|^2}
++ \frac{\| P[h\,A] - (Q_r^+ - Q_r^-)/\Delta t \|^2}{\| (Q_r^+ - Q_r^-)/\Delta t \|^2}
+$$
+
+over all saved states, with the capped rates $C, E, A$ of the network at $x^-$ and the $L^2$ projection $P$ onto the space of
+the water variables. The projection is what the model itself applies to the rates. On H1 it matters: the water variables
+have 4 values per cell and the physics 16 points. So a network with exactly the truth's rates has no misfit. The fit
+compares only $C - E$, because evaporation without cloud has no effect.
+
 | `mode` | rates | scalar coefficients | starts at |
 | --- | --- | --- | --- |
 | `residual` (default) | analytic rate $\times \exp(N_k)$, zero last layer | `k_r`, `q_p` | the analytic physics |

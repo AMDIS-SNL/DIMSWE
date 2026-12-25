@@ -15,7 +15,7 @@ import jax.numpy as jnp  # noqa: E402
 import scipy.optimize  # noqa: E402
 
 from dimswe.ml.networks import load_params, save_params  # noqa: E402
-from dimswe.ml.rates import FEATURE_SETS, PhysicsRate, physics_network  # noqa: E402
+from dimswe.ml.rates import FEATURE_SETS, PhysicsRate, capped_changes, physics_network  # noqa: E402
 from dimswe.neural_physics import FEATURE_SETS as CONFIG_FEATURE_SETS  # noqa: E402
 
 pytestmark = pytest.mark.jax
@@ -85,6 +85,19 @@ def test_invalid_feature_sets():
                                         ('scaled', 'plain', "input scaling")):
         with pytest.raises(ValueError, match=match):
             PhysicsRate(physics_network('rates', features=network), 0, 'rates', 0.1, Q0, H0, G, feature_set=feature_set)
+
+
+def test_capped_changes():
+    """Evaporation takes at most the cloud, condensation at most the vapour, rain at most the cloud that is left."""
+    dt = 0.5
+    cases = [  # C, E, A, qv, qc -> net, rain
+        (0.2, 0.1, 0.01, 1.0, 1.0, 0.1, 0.01),   # nothing capped
+        (0.0, 9.0, 0.3, 1.0, 0.1, -0.2, 0.0),    # all cloud evaporates, nothing is left to rain
+        (0.1, 9.0, 0.3, 1.0, 0.0, 0.0, 0.0),     # no cloud: E > C changes nothing
+        (9.0, 0.0, 9.0, 1.0, 0.0, 2.0, 2.0),     # all vapour condenses and rains out
+    ]
+    for *arguments, net, rain in cases:
+        assert np.allclose(capped_changes(*arguments, dt), (net, rain), atol=1e-14), arguments
 
 
 def moist_points(n=1000, seed=0):

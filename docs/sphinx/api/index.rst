@@ -223,6 +223,7 @@ together.
    workflows.validate
    workflows.learned
    workflows.pretrain_nn
+   workflows.physics_stage
    workflows.make_teacher_weights
    workflows.plot_validation
    workflows.compare_optimizers
