@@ -1,6 +1,6 @@
 """Converting a run into a truth run of another shallow-water model: the cfgs (pure Python).
 
-The states are tested in tests/integration/test_convert_state.py, which needs Firedrake.
+The states are tested in tests/integration/test_convert_state_runs.py, which needs Firedrake.
 """
 
 from copy import deepcopy

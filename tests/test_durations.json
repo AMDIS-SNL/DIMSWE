@@ -2,6 +2,7 @@
  "tests/integration/test_advection_model.py": 532.3,
  "tests/integration/test_cfl_truth_workflow.py": 120.0,
  "tests/integration/test_compare_optimizers.py": 0.7,
+ "tests/integration/test_convert_state_runs.py": 300.0,
  "tests/integration/test_curved_hierarchies.py": 171.3,
  "tests/integration/test_docs_build.py": 0,
  "tests/integration/test_elliptic.py": 691.4,
