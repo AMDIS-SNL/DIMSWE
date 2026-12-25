@@ -38,6 +38,24 @@ state and the coefficients: the potential vorticity of the CF `upwind_v: false` 
 $L_W(x)\,q = (\hat q, h\, q)$. We write $R_W(x, W;\theta) = L_W(x;\theta)\,W - g(x;\theta)$ for the
 auxiliary residual.
 
+(ts-dependent)=
+### Dependent auxiliary variables
+
+Because $g$ depends only on the state, the variables $W$ cannot depend on one another. Some fields must: the
+density-weighted diamond term of the CF U form ({ref}`metri-u-form`) holds $B_h$ and $B_S$, and the DG0 fields of the split
+form ({ref}`metri-split-form`) hold $F$ and the limiter's bounds. They are a second level $Z$
+({py:class}`~dimswe.timestepping.DependentAux`), solved after $W$ in every stage,
+
+$$
+L_Z(x;\theta)\,Z = g_Z(x, W;\theta), \qquad M\dot x = f(x, W, Z;\theta).
+$$
+
+$g_Z$ may be nonlinear in $W$. In the adjoint step the stage adjoint $\zeta_i$ of $Z_i$ is solved between $\mu_i$ and $\nu_i$,
+$L_Z^T\zeta_i = (\partial f_i/\partial Z_i)^T\mu_i$, and the equations below for $\mu_i$, $\nu_i$, $r^\lambda_n$ and $r^\theta_n$ gain
+$-(\partial R_{Z}/\partial\,\cdot\,)^T\zeta$ like the terms with $\nu$. The tangent-linear and second-order adjoint steps differentiate these
+equations. Models without such fields are stepped as before. The fields are internal to the stages and are not
+written to the output.
+
 (ts-rk)=
 ## Explicit Runge–Kutta methods
 

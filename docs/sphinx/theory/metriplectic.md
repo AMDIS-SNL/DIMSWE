@@ -375,6 +375,37 @@ Inactive limited densities use the smooth local Lax–Friedrichs flux instead of
 decide the upwind side on the transport velocity's own facet normal component, $\{u\}\cdot n$ (LP) or
 $\{F\}/\{\rho\}\cdot n$ (CF), rather than on $v^+\cdot n^+$ or $u^+\cdot n^+$.
 
+(metri-split-form)=
+#### Split form
+
+With `spatial-discretization.use_split_form` ({py:mod}`dimswe.split_form`) the volume term of $\mathcal{T}$ is the average
+of the conservative form above and of the advective form, which is not integrated by parts. With the velocity $w$ in cells
+($F/h$, $v$ or $u$),
+
+$$
+\mathcal{T}^{\mathrm{split}}(w, a, \hat a) = \mathcal{T}(w, a, \hat a) + \tfrac12 D(w, a, \hat a), \qquad
+D(w, a, \hat a) = \sum_K \Big[\int_K \hat a\,\div(a w) + \nabla\hat a\cdot a w\,\dd x
+- \int_{\partial K} \hat a\, a\, w\cdot n\,\dd s\Big].
+$$
+
+$D$ is the defect of the cellwise integration by parts, so it vanishes when the quadrature is exact, and the split form
+is then the plain form to round-off. It is another scheme, with less aliasing, where the products are not integrated
+exactly: always in the F form of CF, whose velocity $F/h$ is rational, and with `lump_mass` at order 3 and above. The facet
+fluxes, with their upwinding and the limiter, are those of the plain form.
+
+- **Energy.** $D$ is linear in $w$ and in $\hat a$, and the diamond term gets the same correction,
+  $\tfrac12 D(\hat v/\phi, a, B_a)$. So {eq}`metri-discrete-diamond` holds for $\mathcal{T}^{\mathrm{split}}$, the bracket stays
+  antisymmetric, and the energy is conserved for any quadrature rule.
+- **Mass.** $D(w, a, 1)$ is the defect of the divergence theorem in a cell. It vanishes for an $H(\mathrm{div})$ velocity (the
+  U form of CF, the advection model with `velocity_space: hdiv`), but not for $F/h$, and on non-affine cells not for a DG velocity
+  (LP). There $\hat a$ is replaced by $\hat a - \bar{\hat a}$ in $D$, with the cell mean $\bar{\hat a}$. This keeps
+  the plain form's mass balance in every cell, and with it the cell-mean bounds of the positivity limiter, and it is still linear in
+  $\hat a$. In the diamond term $\bar B_a$ is a DG0 field, and in the transport term
+  $\tfrac12 D(w, a, \bar{\hat a}) = \ip{\kappa_a}{\hat a}$ with a second DG0 field $\kappa_a$; both are dependent auxiliary
+  variables ({ref}`ts-dependent`).
+- **Lake at rest.** The active densities must use the split form together, so that their diamond terms still combine
+  ({ref}`tswe-well-balanced`).
+
 (metri-cf)=
 ### CF: discrete curl-form bracket
 
@@ -410,6 +441,36 @@ with the discrete diamond and Lie derivative of weight $\phi = h$ (so $\langle b
   up to the facet ratio $\tilde h/\{h\}$.
 - **Inactive densities** are transported the same way but have no diamond term.
 
+(metri-u-form)=
+#### Transport by the recovered velocity
+
+With `spatial-discretization.density_velocity: U` the densities are not transported by $F/h$ but by the flow velocity that
+is recovered from the mass flux, as in the depth upwinding of Wimmer, Cotter and Bauer (*J. Comput. Phys.* 401 (2020) 109016).
+$U(w)\in H(\mathrm{div})$ is the density-weighted projection
+
+$$
+\ip{h\,z}{U(w)} = \ip{z}{w} \qquad \forall z \in H(\mathrm{div}),
+$$
+
+a discrete division by $h$. In the density terms $U(F)$ replaces $F/h$ and $U(\hat v)$ replaces $\hat v/h$:
+
+$$
+\ip{\hat a}{\partial_t a} = -\,\mathcal{T}(U(F), a, \hat a; 1), \qquad
+\ip{\hat v}{\partial_t v} = -\,\mathcal{Q}(\hat v; v, F) + \sum_{a\ \text{active}} \mathcal{T}(U(\hat v), a, B_a; 1) .
+$$
+
+- **The transport velocity is $v$.** $F$ is the projection of $h v$ with the same measure, so $U(F) = v$ to round-off, and no
+  solve is needed. The normal component of $v$ is single valued, so the facet flux is $\tilde a\, v\cdot n$ without averages, and the
+  fluxes are polynomials: the default quadrature integrates them exactly.
+- **The momentum term needs one solve per stage.** With $G(z) = \sum_a \mathcal{T}(z, a, B_a; 1)$, let
+  $P\in H(\mathrm{div})$ solve $\ip{h\,z}{P} = G(z)$ for all $z$. Then $G(U(\hat v)) = \ip{h P}{U(\hat v)} = \ip{P}{\hat v}$. $P$ is the
+  dependent auxiliary variable `diamond_U` ({ref}`ts-dependent`), with $P\cdot n = 0$ on walls. Its mass matrix depends on $h$ and is
+  assembled and factored at every stage, so the U form costs more per step than the F form.
+- **Energy.** Testing with $\hat v = F$ and $\hat a = B_a$ gives $\ip{P}{F} = \ip{h P}{v} = G(v)$, which cancels the transport terms.
+- The vorticity and Coriolis terms keep $F/h$ and $\hat v/h$ (the paper uses $U$ there too). They conserve energy on their own.
+
+The U form can be combined with the split form.
+
 (metri-lp)=
 ### LP: discrete Lie–Poisson bracket
 
@@ -442,6 +503,7 @@ Because the diamond terms are built from the same forms as the transport terms, 
   integrated exactly, and they sit in different blocks of the mixed form, which Firedrake assembles separately.
   So the spaces' measures use the GLL rule with `lump_mass`, and otherwise one fixed degree
   (`spatial-discretization.quadrature_degree`, default $3r$), never a per-block estimate.
+  The split form and the U form ({ref}`metri-split-form`, {ref}`metri-u-form`) keep this pairing.
 - **Mass.** Testing a density equation with $\hat a = 1$ gives zero, since the facet terms cancel ($n^+ = -n^-$)
   and $\nabla 1 = 0$: the integral of every density, active or inactive, is conserved.
 

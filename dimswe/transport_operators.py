@@ -450,6 +450,10 @@ class DG1LimiterTransport(ForcingBase):
       non-negative. The term owns the bound aux variables of its densities (``<dens>_bern<j>``, or
       ``<dens>_mean`` and ``<dens>_npow``), whose right-hand sides depend only on the state.
 
+    - **Split form** (``use_split_form: {<dens>: true}``, dimswe.split_form): the density gets the split-form
+      correction, with its cell mean removed (the CG velocity is not in H(div) on non-affine cells), so its total is
+      conserved. The DG0 fields are dependent aux variables. Densities without an entry use the plain form.
+
     There are no exterior-facet terms (as before): the H1 model takes no model.boundary_conditions, so it
     is meant for periodic meshes. ``linear_rhs`` raises.
 
@@ -482,6 +486,17 @@ class DG1LimiterTransport(ForcingBase):
                 space = vars.get_spacelist()[vars.get_varlist().index(name)]
                 self.bounds[name] = make_bound(spaces, density_degree(space), name, self.limiter)
 
+        # densities in split form. use_split_form also lists the CG densities of the model's own transport, so only
+        # the entries of the DG tracers are read here
+        split = parameters['spatial-discretization'].get('use_split_form') or {}
+        self.split_names = [name for name in self.dg_density_names if (split if isinstance(split, bool) else split.get(name, False))]
+        self.split = None
+        if spaces is not None and self.split_names:
+            from .split_form import SplitForm
+            # v . n = 0 on walls, so the flux has no exterior-facet part
+            form = FormType(parameters['mesh']['dim'], parameters['mesh']['dim'], 'S', 'curl-div')
+            self.split = SplitForm(spaces, dict.fromkeys(self.split_names, form))
+
     def get_aux_vars_list(self):
         """The bound aux variables of the limited DG tracers."""
         return [name for bound in self.bounds.values() for name in bound.aux_names]
@@ -495,6 +510,20 @@ class DG1LimiterTransport(ForcingBase):
         for name, bound in self.bounds.items():
             expressions.update(bound.aux_expressions(xvars[name], xhats, xvars))
 
+    def _transported_value(self, name, xvars):
+        """The transported value of a DG tracer: Lambda(q) if it is limited, else q."""
+        return self.bounds[name].limited(xvars[name], xvars) if name in self.bounds else xvars[name]
+
+    def get_dependent_aux(self):
+        """[(name, space)] of the DG0 fields of the split form (none without split densities)."""
+        return [] if self.split is None else self.split.get_dependent_aux()
+
+    def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
+        """Add the equations of get_dependent_aux."""
+        velocity = TransportVelocity.from_field(xvars['v'])
+        for name in self.split_names:
+            self.split.add_expressions(name, velocity, self._transported_value(name, xvars), xvars, hats, expressions)
+
     def _limited_transport(self, name, v, n, xvars, xhats):
         """The transport form of one limited DG tracer: the LLF (or upwind) flux of Lambda(q).
 
@@ -503,7 +532,7 @@ class DG1LimiterTransport(ForcingBase):
         """
         from .dg_forms import llf_speed, normal_component
         qhat = xhats[name]
-        q = self.bounds[name].limited(xvars[name], xvars)
+        q = self._transported_value(name, xvars)
         un = normal_component(v('+'), n('+'))
         if self.limited_switch.kind == 'llf':
             flux = un * avg(q) + 0.5 * llf_speed(un, self.limited_switch.width) * (q('+') - q('-'))
@@ -538,6 +567,9 @@ class DG1LimiterTransport(ForcingBase):
         n = self.spaces.n
         alpha = self.alpha_s * sign(dot(v('+'),n('+')))
         for dens_name in self.dg_density_names:
+            if self.split is not None and dens_name in self.split:
+                rhs_expr = rhs_expr + self.split.transport(dens_name, TransportVelocity.from_field(v),
+                                                           self._transported_value(dens_name, xvars), xhats[dens_name], xvars)
             if dens_name in self.bounds:
                 rhs_expr = rhs_expr + self._limited_transport(dens_name, v, n, xvars, xhats)
                 continue

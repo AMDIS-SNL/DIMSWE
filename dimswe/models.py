@@ -386,6 +386,14 @@ class Model():
         """{name: right-hand side form} of one level of the step fields (dimswe.timestepping.StepFields)."""
         return self.dynamics.compute_step_field_expressions(level, x, t, coeff, hats, terms=terms)
 
+    def get_dependent_aux(self, terms='all'):
+        """[(name, space)] of the aux variables that depend on other aux variables (dimswe.timestepping.DependentAux)."""
+        return getattr(self.dynamics, 'get_dependent_aux', lambda terms: [])(terms)
+
+    def compute_dependent_aux_expressions(self, x, t, coeff, hats, terms='all'):
+        """{name: [lhs_form, rhs_form]} of the dependent aux variables."""
+        return self.dynamics.compute_dependent_aux_expressions(x, t, coeff, hats, terms=terms)
+
     def set_coeffs(self, parameters, coeff_sub):
         """Set coefficient values from parameters into the coefficient Functions."""
         self.dynamics.set_coeffs(parameters, coeff_sub)
@@ -533,6 +541,21 @@ class Model():
         """
         return list(getattr(self, '_essential_aux_bcs', []))
 
+    def get_essential_dependent_bcs(self, space, names):
+        """Homogeneous DirichletBCs of the essential walls on the dependent aux space (empty list without them).
+
+        The density-weighted diamond term of ``density_velocity: U`` is an H(div) field tested with momentum test
+        functions, so for CF walls its normal trace is constrained like those of v and F.
+
+        Args:
+            space: the (mixed) space of the dependent aux variables.
+            names: their names, in order.
+        """
+        from .poisson_brackets import WEIGHTED_DIAMOND
+        if WEIGHTED_DIAMOND not in names or not self.get_essential_bcs():
+            return []
+        return self._walls.essential_bcs(space, names.index(WEIGHTED_DIAMOND))
+
     def _constrain_walls(self, boundary):
         """Build the homogeneous conditions of the walls on the x and aux spaces (after the dynamics).
 
@@ -542,6 +565,7 @@ class Model():
         name, aux_names = (None, ()) if boundary is None else boundary.constrained_names
         if name is None:
             return
+        self._walls = boundary
         self._essential_variable = name
         self._essential_components = boundary.essential_components()
         self._essential_bcs = boundary.essential_bcs(self.dynamics.xspace, self.dynamics.xvarlist.index(name))

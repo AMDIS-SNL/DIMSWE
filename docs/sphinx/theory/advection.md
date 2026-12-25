@@ -71,6 +71,9 @@ The velocity need not be divergence-free.
   their cell means with an SSP integrator, and the state itself with the `positivitylimiter` step. Other bounds
   (maxima, and the lower-degree forms) are not preserved; the statistics report the over- and undershoots.
 
+The densities can use the split form of {ref}`metri-split-form` (`spatial-discretization.use_split_form`). It keeps the totals, and on
+affine cells with the default quadrature it equals the plain form to round-off.
+
 (adv-boundaries)=
 ## Boundary conditions
 

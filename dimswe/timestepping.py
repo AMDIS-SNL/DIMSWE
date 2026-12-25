@@ -13,7 +13,7 @@ from firedrake import NonlinearVariationalProblem, NonlinearVariationalSolver, L
 from .parameters import overall_solver_parameters
 import itertools
 import numpy as np
-from firedrake import Constant, inner, grad, TestFunction, derivative, norm, assemble, Function, TestFunctions, split, TrialFunction, adjoint, action, replace, VectorFunctionSpace
+from firedrake import Constant, inner, grad, TestFunction, derivative, norm, assemble, Function, TestFunctions, split, TrialFunction, adjoint, action, replace, VectorFunctionSpace, MixedFunctionSpace
 from .numpy_helpers import copy_function_values, global_array_from_flattened, set_mixed_function_from_global_array
 from .firedrake_compat import zero_function
 from ufl.algorithms import extract_coefficients, expand_derivatives
@@ -281,6 +281,79 @@ class StepFields():
         return self.mass(k)[1], self._rhs(k, {name: test[c] for c, name in enumerate(self.levels[k])})
 
 
+class DependentAux():
+    """Auxiliary variables of a stage whose equations depend on its other auxiliary variables.
+
+    The right-hand sides of the ordinary aux variables W_i of a stage depend only on the state, so all of them are
+    solved at once. Some fields need W_i itself: the density-weighted diamond term of the U form of the CF bracket is
+    a mass solve whose right-hand side holds the projected derivatives B_a, and the DG0 fields of the split form
+    (dimswe.split_form) hold the mass flux F and the limiter's bounds. They are a second level Z_i, solved after W_i,
+
+        L_i(Z_i, zhat) = R_i(x_i, W_i, t_i, coeff; zhat),
+
+    with L_i linear in Z_i (it may depend on the state, as the density-weighted mass matrix does). The stage right-hand
+    side reads them by name in the state dict. GeneralRK differentiates the equations in its adjoint (zeta_i, solved
+    between mu_i and nu_i), tangent-linear and second-order adjoint steps.
+
+    The model provides them (Model.get_dependent_aux, Model.compute_dependent_aux_expressions, and
+    Model.get_essential_dependent_bcs for the walls).
+
+    Attributes:
+        names: the field names.
+        space: their (mixed) function space.
+        bcs: homogeneous DirichletBCs on it (essential walls).
+        placeholder: a Function that stands for the fields in the forms before the stage substitution (never assigned).
+        values: {name: component of placeholder}.
+    """
+
+    @classmethod
+    def create(cls, model, terms):
+        """The DependentAux of the selected terms, or None if they have none."""
+        fields = getattr(model, 'get_dependent_aux', lambda terms: [])(terms)
+        return cls(model, terms, fields) if fields else None
+
+    def __init__(self, model, terms, fields):
+        """fields: the list of (name, space) pairs."""
+        self.model, self.terms = model, terms
+        self.names = [name for name, _ in fields]
+        self.space = fields[0][1] if len(fields) == 1 else MixedFunctionSpace([space for _, space in fields])
+        self.bcs = list(getattr(model, 'get_essential_dependent_bcs', lambda space, names: [])(self.space, self.names))
+        self.placeholder = self.new_function('dependent_aux')
+        self.values = self.components(self.placeholder)
+
+    def new_function(self, name):
+        """A zero Function in the fields' space."""
+        return Function(self.space, name=name)
+
+    def components(self, function):
+        """{name: component} of a Function or an Argument in the fields' space."""
+        parts = [function] if len(self.names) == 1 else split(function)
+        return dict(zip(self.names, parts, strict=True))
+
+    def lhs_and_rhs(self, state, t, coeff):
+        """The summed left- and right-hand sides of the equations at state (with the placeholder's components)."""
+        hats = self.components(TestFunction(self.space))
+        expressions = self.model.compute_dependent_aux_expressions(state, t, coeff, hats, terms=self.terms)
+        missing = [name for name in self.names if name not in expressions]
+        if missing:
+            raise ValueError('no equations for the dependent aux variables ' + str(missing))
+        lhs, rhs = expressions[self.names[0]]
+        for name in self.names[1:]:
+            lhs, rhs = lhs + expressions[name][0], rhs + expressions[name][1]
+        return lhs, rhs
+
+
+def functional_gradient(terms, func, test):
+    """The derivative of a sum of functionals with respect to func, tested with test (None if it vanishes)."""
+    result = None
+    for term in terms:
+        if depends_on(term, func):
+            gradient = expand_derivatives(derivative(term, func, test))
+            if not gradient.empty():
+                result = gradient if result is None else result + gradient
+    return result
+
+
 class TimeStepper():
     """Base class for DIMSWE time integrators, holding shared state and coefficient variables.
 
@@ -485,6 +558,16 @@ class GeneralRK(TimeStepper):
             if not self.is_explicit:
                 raise NotImplementedError('step fields are only implemented for explicit RK')
             self.xk_split = {**self.xk_split, **self.step_fields.values}
+        # aux variables that depend on the other aux variables of their stage (DependentAux): Z_i, their adjoints
+        # zeta_i, and (_create_second_order_vars) the tangents of both
+        self.dependent_aux = DependentAux.create(self.model, terms)
+        self.Zi, self.zetai = [], []
+        if self.dependent_aux is not None:
+            if not self.is_explicit:
+                raise NotImplementedError('dependent aux variables are only implemented for explicit RK')
+            self.xk_split = {**self.xk_split, **self.dependent_aux.values}
+            self.Zi = [self.dependent_aux.new_function('Z'+str(i)) for i in range(nstages)]
+            self.zetai = [self.dependent_aux.new_function('zeta'+str(i)) for i in range(nstages)]
 
 #FOR IRK, we need to build the FULL space of s copies as a giant mixed system
 #then F[i][0][0], and xhat, etc. is actually a SPLIT of the full function (or really a sum of the appropriate splits...)
@@ -536,6 +619,18 @@ class GeneralRK(TimeStepper):
             aux_lhss.append(aux_lhs)
             residuals_F.append(residual_F)
 
+        # residuals of the dependent aux Z_i, and the functionals -<R_Z^i, zeta_i> through which they enter the adjoint
+        self.residuals_dependent, self.mass_dependent, dependent_terms = [], [], []
+        if self.dependent_aux is not None:
+            lhs_Z, rhs_Z = self.dependent_aux.lhs_and_rhs(self.xk_split, self.t, self.coeff_split)
+            for i in range(nstages):
+                residual_Z = replace(lhs_Z - rhs_Z, xi_splits[i])
+                self.residuals_dependent.append(residual_Z)
+                self.mass_dependent.append(expand_derivatives(derivative(replace(lhs_Z, xi_splits[i]), self.Zi[i],
+                                                                         TrialFunction(self.dependent_aux.space))))
+                dependent_terms.append(-action(residual_Z, self.zetai[i]))
+        self.residuals_zeta = []
+
         #construct residuals for mu and muaux
         residuals_mu = []
         residuals_muaux = []
@@ -570,10 +665,27 @@ class GeneralRK(TimeStepper):
                     derivT_Wj_Fi = adjoint(derivative(residuals_aux[j], self.Fi[i][0][0], xtrial[0]))
                     if not derivT_Wj_Fi.empty():
                         residual_mu = residual_mu + action(derivT_Wj_Fi, self.mui[j][0][1])
+            # and the dependent aux equations of the later stages: + (dR_Z^j/dF_i)^T zeta_j
+            gradient = functional_gradient(dependent_terms, self.Fi[i][0][0], xhat[0])
+            if gradient is not None:
+                residual_mu = residual_mu - gradient
 
             rhs_Fi = -model.rhs(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=terms)
             rhs_Fi = replace(rhs_Fi, xi_splits[i])
             weight_terms.append(action(rhs_Fi, self.mui[i][0][0]))
+            if self.dependent_aux is not None:
+                # dependent aux adjoint: (dL_i/dZ_i)^T zeta_i = (d rhs_F^i/dZ_i)^T mu_i, and the terms
+                # + (dR_Z^i/dx_k)^T zeta_i and + (dR_Z^i/dtheta)^T zeta_i of the increments
+                self.residuals_zeta.append(-functional_gradient([dependent_terms[i], weight_terms[-1]], self.Zi[i],
+                                                                TestFunction(self.dependent_aux.space)))
+                weight_terms.append(dependent_terms[i])
+                gradient = functional_gradient([dependent_terms[i]], self.xk[0], xhat[0])
+                if gradient is not None:
+                    residual_xk = residual_xk - gradient
+                if model.has_coeff():
+                    gradient = functional_gradient([dependent_terms[i]], self.coeff, self.grad_test)
+                    if gradient is not None:
+                        residual_grad = residual_grad - gradient
             derivT_Fi_xk = adjoint(derivative(rhs_Fi, self.xk[0], xtrial[0]))
             if not derivT_Fi_xk.empty():
                 residual_xk = residual_xk -  action(derivT_Fi_xk, self.mui[i][0][0])
@@ -595,6 +707,11 @@ class GeneralRK(TimeStepper):
                 derivT_Fi_wi = adjoint(derivative(rhs_Fi, self.Fi[i][0][1], xtrial[1]))
                 if not derivT_Fi_wi.empty():
                     residual_muaux = residual_muaux - action(derivT_Fi_wi, self.mui[i][0][0])
+                # the dependent aux equations read W_i: + (dR_Z^i/dW_i)^T zeta_i
+                if self.dependent_aux is not None:
+                    gradient = functional_gradient([dependent_terms[i]], self.Fi[i][0][1], xhat[1])
+                    if gradient is not None:
+                        residual_muaux = residual_muaux - gradient
                 if model.has_coeff():
                     derivT_Wi_theta = adjoint(derivative(residuals_aux[i], self.coeff, self.grad_trial))
                     if not derivT_Wi_theta.empty():
@@ -669,6 +786,13 @@ class GeneralRK(TimeStepper):
             self.auxsolvers = []
             self.musolvers = []
             self.muauxsolvers = []
+            # the solvers of the dependent aux and of their adjoints (empty without them)
+            self.dependentsolvers = [self._dependent_solver('dependent'+str(i), self.residuals_dependent[i], self.Zi[i],
+                                                            self.mass_dependent[i], False, 'erk-dependent')
+                                     for i in range(len(self.Zi))]
+            self.zetasolvers = [self._dependent_solver('zeta'+str(i), self.residuals_zeta[i], self.zetai[i],
+                                                       self.mass_dependent[i], True, 'erk-zeta')
+                                for i in range(len(self.Zi))]
             for i in range(self.nstages):
                 #print('creating solvers', i)
                 if (not self.model.has_aux()) or is_zero_form(residuals_aux[i]):
@@ -765,6 +889,21 @@ class GeneralRK(TimeStepper):
             self.sigmasolvers.append(self._affine_solver('sigma'+str(k), self.residuals_sigma[k], fields.adjoints[k], mass, trial,
                                                          'erkstage-muaux', 'erk-sigma'))
 
+    def _dependent_solver(self, name, residual, var, mass, adjoint_solve, options_prefix):
+        """The solver of one equation of the dependent aux of a stage, or of its (first- or second-order) adjoint.
+
+        Args:
+            name: the key in _stage_solvers.
+            residual, var: the residual form and its unknown.
+            mass: the operator dL_i/dZ_i of the stage.
+            adjoint_solve: use its transpose (the adjoint equations).
+            options_prefix: PETSc options prefix.
+        """
+        trial = TrialFunction(self.dependent_aux.space)
+        operator = adjoint(mass) if adjoint_solve else mass
+        return self._affine_solver(name, residual, var, operator, trial, 'erkstage-muaux' if adjoint_solve else 'erkstage-aux',
+                                   options_prefix, bcs=self.dependent_aux.bcs)
+
     def unowned_aux_identity(self, terms, xhat_subs):
         """Return mass terms setting the aux variables of other terms to zero in this integrator's solve.
 
@@ -804,6 +943,10 @@ class GeneralRK(TimeStepper):
                 add_stage_substitution(xi_split, self.xk_split[var], stage_value)
             for var in self.model.get_aux_var_list():
                 add_stage_substitution(xi_split, self.xk_split[var], self.Fi[i][2][var])
+            if self.dependent_aux is not None:
+                stage_values = self.dependent_aux.components(self.Zi[i])
+                for var, value in self.dependent_aux.values.items():
+                    add_stage_substitution(xi_split, value, stage_values[var])
             xi_split[self.t] = self.t + float(self.c[i])*self.dt
             xi_splits.append(xi_split)
         return xi_splits
@@ -874,6 +1017,8 @@ class GeneralRK(TimeStepper):
         if self.step_fields is not None:
             for func in self.step_fields.functions + self.step_fields.adjoints:
                 func.assign(0)
+        for func in self.Zi + self.zetai:
+            func.assign(0)
         self._reset_second_order_vars()
 
     def _create_second_order_vars(self):
@@ -900,6 +1045,9 @@ class GeneralRK(TimeStepper):
         # tangents of the step fields and of their adjoints
         self.step_dots = [] if self.step_fields is None else self.step_fields.new_functions('_dot')
         self.sigma_dots = [] if self.step_fields is None else self.step_fields.new_functions('_adjoint_dot')
+        # tangents of the dependent aux and of their adjoints
+        self.Zdoti = [self.dependent_aux.new_function('Zdot'+str(i)) for i in range(len(self.Zi))]
+        self.zetadoti = [self.dependent_aux.new_function('zetadot'+str(i)) for i in range(len(self.Zi))]
 
     def _reset_second_order_vars(self):
         """Zero the tangent and second-order adjoint internal variables (not coeff_dir)."""
@@ -912,7 +1060,7 @@ class GeneralRK(TimeStepper):
             for func in list(self.Fdoti[i][0]) + list(self.mudoti[i][0]):
                 if func is not None:
                     func.assign(0)
-        for func in self.step_dots + self.sigma_dots:
+        for func in self.step_dots + self.sigma_dots + self.Zdoti + self.zetadoti:
             func.assign(0)
 
     def _forward_pairs(self):
@@ -930,6 +1078,7 @@ class GeneralRK(TimeStepper):
                 pairs.append((self.Fi[i][0][1], self.Fdoti[i][0][1]))
         if self.step_fields is not None:
             pairs.extend(zip(self.step_fields.functions, self.step_dots))
+        pairs.extend(zip(self.Zi, self.Zdoti))
         if self.model.has_coeff():
             pairs.append((self.coeff, self.coeff_dir))
         if self.model.has_network_weights():
@@ -949,6 +1098,7 @@ class GeneralRK(TimeStepper):
                 pairs.append((self.mui[i][0][1], self.mudoti[i][0][1]))
         if self.step_fields is not None:
             pairs.extend(zip(self.step_fields.adjoints, self.sigma_dots))
+        pairs.extend(zip(self.zetai, self.zetadoti))
         if self.model.has_coeff():
             pairs.append((self.delta_grad, self.delta_grad_dot))
         return pairs
@@ -1012,6 +1162,16 @@ class GeneralRK(TimeStepper):
             else:
                 residual = directional_derivative(self.residuals_muaux[i], all_pairs)
                 self.soa_muauxsolvers.append(self._affine_solver('soa_muaux'+str(i), residual, self.mudoti[i][0][1], self.mass_muaux[i], self.xtrial[1], 'erkstage-muaux', 'erk-soa-muaux', bcs=self.aux_bcs))
+
+        # tangents and second-order adjoints of the dependent aux
+        self.tlm_dependentsolvers = [
+            self._dependent_solver('tlm_dependent'+str(i), directional_derivative(self.residuals_dependent[i], forward_pairs),
+                                   self.Zdoti[i], self.mass_dependent[i], False, 'erk-tlm-dependent')
+            for i in range(len(self.Zi))]
+        self.soa_zetasolvers = [
+            self._dependent_solver('soa_zeta'+str(i), directional_derivative(self.residuals_zeta[i], all_pairs),
+                                   self.zetadoti[i], self.mass_dependent[i], True, 'erk-soa-zeta')
+            for i in range(len(self.Zi))]
 
         # tangents and second-order adjoints of the step fields, with the operators of their first-order solves
         self.tlm_stepsolvers, self.soa_sigmasolvers = [], []
@@ -1121,6 +1281,7 @@ class GeneralRK(TimeStepper):
         # the step fields belong to the stage values: they are solved with them, and restored with them
         if self.step_fields is not None:
             funcs += {'forward': self.step_fields.functions, 'tangent': self.step_dots, 'adjoint': self.step_fields.adjoints}[kind]
+        funcs += {'forward': self.Zi, 'tangent': self.Zdoti, 'adjoint': self.zetai}[kind]
         if kind == 'adjoint':
             funcs += [self.lambda_var, self.delta_lambda_var]
         return funcs
@@ -1210,6 +1371,8 @@ class GeneralRK(TimeStepper):
                     solver.solve()
                 for i in range(self.nstages):
                     self.auxsolvers[i].solve()
+                    if self.dependentsolvers:
+                        self.dependentsolvers[i].solve()
                     self.Fsolvers[i].solve()
             elif self.is_dirk:
                 for i in range(self.nstages):
@@ -1224,6 +1387,8 @@ class GeneralRK(TimeStepper):
                 solver.solve()
             for i in range(self.nstages):
                 self.tlm_auxsolvers[i].solve()
+                if self.tlm_dependentsolvers:
+                    self.tlm_dependentsolvers[i].solve()
                 self.tlm_Fsolvers[i].solve()
 
     def _solve_first_order_adjoint_stages(self):
@@ -1232,6 +1397,8 @@ class GeneralRK(TimeStepper):
             if self.is_explicit:
                 for i in range(self.nstages-1,-1,-1):
                     self.musolvers[i].solve()
+                    if self.zetasolvers:
+                        self.zetasolvers[i].solve()
                     self.muauxsolvers[i].solve()
                 # then the step fields' adjoints, last level first
                 for solver in reversed(self.sigmasolvers):
@@ -1477,6 +1644,8 @@ class GeneralRK(TimeStepper):
         with region("soa stages"):
             for i in range(self.nstages-1,-1,-1):
                 self.soa_musolvers[i].solve()
+                if self.soa_zetasolvers:
+                    self.soa_zetasolvers[i].solve()
                 self.soa_muauxsolvers[i].solve()
             for solver in reversed(self.soa_sigmasolvers):
                 solver.solve()

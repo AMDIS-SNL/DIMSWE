@@ -21,6 +21,7 @@ auxiliary space.  ``linear_rhs`` raises ``NotImplementedError``.
 """
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF
 from firedrake import Function, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
+from .poisson_brackets import density_velocity
 from .positivity_limiter import warn_small_densities
 from .ufl_helpers import skewgrad, curl2D, rot2D
 from .variables import (WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
@@ -306,6 +307,29 @@ class Dynamics():
             return coeff_test, coeff_test_subs, coeff_trial, coeff_trial_subs
         else:
             return None, {}, None, {}
+
+    def _dependent_aux_owners(self, terms):
+        """The brackets and terms selected by terms that have dependent aux variables (none by default)."""
+        return []
+
+    def get_dependent_aux(self, terms='all'):
+        """[(name, space)] of the aux variables that depend on other aux variables (dimswe.timestepping.DependentAux)."""
+        return [field for owner in self._dependent_aux_owners(terms) for field in owner.get_dependent_aux()]
+
+    def compute_dependent_aux_expressions(self, x, t, coeff, hats, terms='all'):
+        """{name: [lhs_form, rhs_form]} of get_dependent_aux.
+
+        Args:
+            x: dict of the state, the aux variables and the dependent aux variables.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of coefficient functions.
+            hats: {name: test function} of the dependent aux variables.
+            terms: ``'all'`` or a list of term name strings.
+        """
+        expressions = {}
+        for owner in self._dependent_aux_owners(terms):
+            owner.compute_dependent_aux_expressions(x, t, coeff, hats, expressions)
+        return expressions
 
     def get_x_spaces(self,):
         """Return the list of state-variable function spaces."""
@@ -786,6 +810,10 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         self.dim = parameters['mesh']['dim']
         self.total_density_func = self.variableset.get_total_density_expr
         self.use_split_form = parameters['spatial-discretization']['use_split_form']
+        if isinstance(self.use_split_form, bool):
+            # one value for every density
+            self.use_split_form = dict.fromkeys(self.density_names + self.cg_tracer_names, self.use_split_form)
+        density_velocity(parameters)  # raises for 'U', which only the CF bracket has
         missing = [name for name in self.density_names + self.cg_tracer_names
                    if name not in (self.use_split_form or {})]
         if missing:
@@ -922,6 +950,11 @@ class AdvDensCF_H1_Dynamics(Dynamics):
                 add(read)
         return names
 
+
+    def _dependent_aux_owners(self, terms):
+        """The selected forcing terms with dependent aux variables (dg1limiter with split densities)."""
+        return [term for term in self.forcing_terms
+                if (terms == 'all' or term.name in terms) and getattr(term, 'get_dependent_aux', list)()]
 
     def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
         """Collect auxiliary-variable weak-form pairs from the selected forcing terms.
@@ -1314,6 +1347,11 @@ class MetriplecticDynamics(Dynamics):
             # every aux variable of the model (an entropy whose aux no selected term reads included)
             add(self.entropy.get_aux_vars_list())
         return names
+
+    def _dependent_aux_owners(self, terms):
+        """The Poisson brackets with dependent aux variables, if 'model' is selected (split form, density_velocity: U)."""
+        brackets = self.poisson_brackets if terms == 'all' or 'model' in terms else []
+        return [bracket for bracket in brackets if getattr(bracket, 'get_dependent_aux', list)()]
 
     def _step_field_terms(self, terms):
         """The selected brackets and terms that have step fields (dimswe.timestepping.StepFields)."""

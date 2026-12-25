@@ -153,7 +153,8 @@ a weak form of $\partial_t d + \div(d\,v) = 0$, with the upwinded facet value $\
 {ref}`metri-transport` ($\alpha_s$ = `spatial-discretization.alpha_s`). The DG
 tracers are limited by default: the term then transports $\Lambda(d)$ with the smooth local Lax–Friedrichs flux, and
 the `positivitylimiter` step can limit the state after it ({doc}`positivity_limiter`). Unlimited tracers
-(`positivity_limiter.densities: []`) keep the form above.
+(`positivity_limiter.densities: []`) keep the form above. A DG tracer with a `true` entry in `use_split_form` uses the
+split form of {ref}`metri-split-form`, which conserves its total.
 
 **Moist physics** ({py:class}`~dimswe.physics.ThreeWayPhysics`, `threewayphysics`, moist model only)
 exchanges water between $Q_v$, $Q_c$ and $Q_r$ and adds the matching source to $S$, heating by $L/B_S$ with the
