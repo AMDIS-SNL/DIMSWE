@@ -48,7 +48,7 @@ def set_option(parameters, option):
 
 
 def option_parameters(kind, option, method='Euler', limited=False, moist=False, **disc):
-    """A test cfg with a transport option. H1 runs its model term only, with one CG tracer.
+    """A test cfg with a transport option. H1 runs its model term only, on the periodic box with a CG tracer.
 
     Args:
         kind: a key of CFGS.
@@ -61,8 +61,10 @@ def option_parameters(kind, option, method='Euler', limited=False, moist=False, 
     parameters = get_parameters(CFGS[kind])
     if kind.startswith('h1'):
         parameters['spatial-discretization'].update(use_split_form=False, lump_mass=True)
-        parameters['model'].update(type='advdens-cf-h1', poisson_bracket='none', forcing_terms=[], tracer_names=['T1'])
-        parameters['initial-conditions']['tracer_init_conds'] = ['gaussian']
+        parameters['model'].update(type='advdens-cf-h1', poisson_bracket='none', forcing_terms=[])
+        if kind == 'h1':  # (the density wave of the walls has no tracers)
+            parameters['model']['tracer_names'] = ['T1']
+            parameters['initial-conditions']['tracer_init_conds'] = ['gaussian']
     set_option(parameters, option)
     parameters['model']['hamiltonian'] = 'mtswe' if moist else 'tswe'
     parameters['timestepping'].update(method=method, num_steps=1)

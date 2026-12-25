@@ -952,7 +952,7 @@ class GeneralRK(TimeStepper):
         return xi_splits
 
     def get_rhs_expr(self):
-        """Return the UFL right-hand side expressions for all stages at the current state.
+        """Return the UFL right-hand side expressions of this integrator's terms for all stages at the current state.
 
         Returns (rhs_F, rhs_W, rhs_Fis, rhs_Ws): the full-step rhs for F and W (at xk), and
         per-stage lists rhs_Fis and rhs_Ws (at the stage quadrature points), evaluated by
@@ -962,23 +962,23 @@ class GeneralRK(TimeStepper):
 
         xi_splits = self.build_stage_substitutions()
 
-        rhs_F = -self.model.rhs(self.xk_split, self.t, self.coeff_split, xhat_subs)
+        rhs_F = -self.model.rhs(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=self.terms)
         rhs_W = 0
         if self.model.has_aux():
-            aux_expressions = self.model.compute_aux_expressions(self.xk_split, self.t, self.coeff_split, xhat_subs)
-            for var in self.model.get_aux_var_list():
+            aux_expressions = self.model.compute_aux_expressions(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=self.terms)
+            for var in self.model.get_aux_var_list(terms=self.terms):
                 rhs_W = rhs_W + aux_expressions[var][1]
 
         rhs_Fis = []
         rhs_Ws = []
         for i in range(self.nstages):
-            rhs_Fi = -self.model.rhs(self.xk_split, self.t, self.coeff_split, xhat_subs)
+            rhs_Fi = -self.model.rhs(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=self.terms)
             rhs_Fi = replace(rhs_Fi, xi_splits[i])
             rhs_Fis.append(rhs_Fi)
             rhs_Wi = 0
             if self.model.has_aux():
-                aux_expressions = self.model.compute_aux_expressions(self.xk_split, self.t, self.coeff_split, xhat_subs)
-                for var in self.model.get_aux_var_list():
+                aux_expressions = self.model.compute_aux_expressions(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=self.terms)
+                for var in self.model.get_aux_var_list(terms=self.terms):
                     rhs_Wi = rhs_Wi + aux_expressions[var][1]
                 if not (rhs_Wi == 0):
                     rhs_Wi = replace(rhs_Wi, xi_splits[i])
