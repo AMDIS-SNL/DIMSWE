@@ -23,8 +23,16 @@ from it by the projection error.
 The models build the object (limiter_diagnostics) and pass it to their statistics and diagnostics, which also
 use it for the boundary fluxes of limited densities: they need Lambda(q), so the bound's aux variables.
 
-RatioLimitedValues does the same for the boundary fluxes of Eta and Qv in entropy form, which the CF/LP brackets limit by
-their ratios to h (dimswe.ratio_limiter): there the limited value also needs the local bounds, which are step fields.
+RatioLimiterDiagnostics does the same for Eta and Qv in entropy form, which the CF/LP brackets limit by their ratios to h
+(dimswe.ratio_limiter). There the limited value also needs the local bounds, which are step fields. Its statistics are
+
+- ``<dens>_limited_fraction``: the fraction of cells where the transport's limiter acts: a Bernstein coefficient leaves the
+  local bounds by more than the width;
+- ``<dens>_theta_min``: the smallest scaling factor over those cells (1 without any);
+- ``<dens>_ratio_min``, ``<dens>_ratio_max``: the domain extrema of the cell-mean ratio, which the limiter keeps from
+  growing without sources (an entropy has no meaningful smallest value of its own, so there is no ``_limited_min``);
+
+and the DG0 field ``<dens>_theta``.
 """
 import warnings
 from dataclasses import dataclass
@@ -35,6 +43,8 @@ import numpy as np
 DENSITY_STATISTICS = ('limited_fraction', 'theta_min', 'limited_min')
 #: name of the positivity Courant number among the statistics
 COURANT_NAME = 'positivity_courant'
+#: statistics of every density limited by its ratio to h, in output order
+RATIO_STATISTICS = ('limited_fraction', 'theta_min', 'ratio_min', 'ratio_max')
 
 
 # ---------------------------------------------------------------------------------------------
@@ -351,8 +361,10 @@ class LimiterDiagnostics:
 # The ratio-limited densities (entropy form)
 # ---------------------------------------------------------------------------------------------
 
-class RatioLimitedValues:
-    """The values of Eta and Qv that the CF/LP bracket transports, at a state (for the boundary fluxes).
+class RatioLimiterDiagnostics:
+    """The values of Eta and Qv that the CF/LP bracket transports, at a state, and how hard their limiter works.
+
+    One object serves the boundary fluxes and the statistics, and the diagnostics of a model, as LimiterDiagnostics.
 
     The bracket's limited value needs the Bernstein coefficients of h and of the density (aux variables of the stages) and
     the local bounds of the ratio (step fields). Both belong to the time stepper, so they are computed again here, with the
@@ -365,6 +377,7 @@ class RatioLimitedValues:
     """
 
     def __init__(self, spaces, bracket):
+        from firedrake import Function, FunctionSpace
         self.spaces = spaces
         self.bracket = bracket
         self.densities = list(bracket.ratio_limited)
@@ -372,7 +385,22 @@ class RatioLimitedValues:
         self.switches = {var.name: bracket.limited_flux(var) for var in bracket.active if var.name in self.densities}
         self.solvers = []
         self.functions = []
+        self.state = None
         self.values = None
+        DG0 = FunctionSpace(spaces.mesh, 'DG', 0)
+        self.fields = {self.theta_name(name): Function(DG0, name=self.theta_name(name)) for name in self.densities}
+        self.ratios = {name: Function(DG0) for name in self.densities}
+        self.excess = {name: Function(DG0) for name in self.densities}
+
+    theta_name = staticmethod(LimiterDiagnostics.theta_name)
+
+    def field_names(self):
+        """The names of the diagnostic fields."""
+        return list(self.fields)
+
+    def statistic_names(self):
+        """The names of the statistics, in output order."""
+        return [density + '_' + suffix for density in self.densities for suffix in RATIO_STATISTICS]
 
     # The interface of a model that StepFields needs, for the bracket's step fields alone
     def get_step_field_levels(self, terms='all'):
@@ -384,7 +412,13 @@ class RatioLimitedValues:
         return self.bracket.step_field_expressions(level, x, t, coeff, hats)
 
     def create(self, xn, t):
-        """Build the solvers for the state xn (a dict of its Functions) and the time Constant t."""
+        """Build the solvers for the state xn (a dict of its Functions) and the time Constant t.
+
+        Once per state: the statistics and the diagnostics share them.
+        """
+        if self.state is not None and all(xn[name] is function for name, function in self.state.items()):
+            return
+        self.state = dict(xn)
         from firedrake import Function, LinearVariationalProblem, LinearVariationalSolver, TestFunction, TrialFunction
         from .timestepping import StepFields
         self.solvers, self.functions, aux = [], [], {}
@@ -407,11 +441,36 @@ class RatioLimitedValues:
         self.values = {**xn, **aux, **fields.values}
 
     def compute(self):
-        """Update the coefficients and the bounds from the current state (in order: each level needs the lower ones)."""
+        """Update the coefficients, the bounds and the scaling factors from the current state.
+
+        In order: each level of the bounds needs the lower ones.
+        """
         for function, solver in zip(self.functions, self.solvers):
             # start from zero, as LimiterDiagnostics.compute: the power sums of the bounds span many orders of magnitude
             function.assign(0.0)
             solver.solve()
+        for name in self.densities:
+            ratio, theta, excess = self.bracket.ratio_limiter.activity(name, self.values)
+            self.ratios[name].interpolate(ratio)
+            self.fields[self.theta_name(name)].interpolate(theta)
+            self.excess[name].interpolate(excess)
+
+    def statistics(self):
+        """{statistic name: value} at the last compute()."""
+        from mpi4py import MPI
+        comm = self.spaces.mesh.comm
+        values = {}
+        for name in self.densities:
+            theta, ratio, excess = (np.asarray(function.dat.data_ro) for function in
+                                    (self.fields[self.theta_name(name)], self.ratios[name], self.excess[name]))
+            # written so that a NaN counts as active and shows in the statistics
+            active = ~(excess <= self.bracket.limiter.width_for(name))
+            cells = comm.allreduce(int(theta.size), op=MPI.SUM)
+            values[name + '_limited_fraction'] = comm.allreduce(int(np.count_nonzero(active)), op=MPI.SUM) / max(cells, 1)
+            values[name + '_theta_min'] = comm.allreduce(float(np.min(theta[active])) if active.any() else 1.0, op=MPI.MIN)
+            values[name + '_ratio_min'] = -_global_max(-ratio, comm)
+            values[name + '_ratio_max'] = _global_max(ratio, comm)
+        return values
 
     def limited(self, density):
         """The limited value of a density of the state given to create(), at the last compute()."""

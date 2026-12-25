@@ -271,6 +271,22 @@ class LocalRatioBounds:
 # The limited values in the transport
 # ---------------------------------------------------------------------------------------------
 
+def bernstein_ratio_factors(depth_bound, density_bound, x, lower, upper, width, slack):
+    """What the limited value is built from: (ratio, theta_h, theta, limited depths, deviations).
+
+    The mean ratio phibar, the scaling factors of h and of the density, and the Bernstein coefficients of h_L and of
+    D = A - phibar h. Arguments as for bernstein_ratio_limited. All of them are constant in a cell.
+    """
+    depths, values = depth_bound.values(x), density_bound.values(x)
+    h_mean, mean = depth_bound.mean(x), density_bound.mean(x)
+    ratio = mean / h_mean
+    theta_h = scaling_factor(h_mean, smooth_bound(depths, depth_bound.width, depth_bound.exponent))
+    limited_depths = [h_mean + theta_h * (c - h_mean) for c in depths]
+    deviations = [a - ratio * c for a, c in zip(values, depths)]
+    theta = ratio_theta(ratio, deviations, limited_depths, lower, upper, width, max(2, exponent_for(2 * len(values), slack)))
+    return ratio, theta_h, theta, limited_depths, deviations
+
+
 def bernstein_ratio_limited(name, depth_bound, density_bound, x, lower, upper, width, slack, depth_limited=True):
     """The limited value of a density from the Bernstein coefficients of h and of the density (aux or step fields).
 
@@ -284,14 +300,8 @@ def bernstein_ratio_limited(name, depth_bound, density_bound, x, lower, upper, w
         depth_limited: multiply by the limited depth h_L (the transport), or by h itself (the state). The room to the
             bounds uses the limited depth in both cases.
     """
-    depths, values = depth_bound.values(x), density_bound.values(x)
-    h_mean, mean = depth_bound.mean(x), density_bound.mean(x)
-    ratio = mean / h_mean
-    theta_h = scaling_factor(h_mean, smooth_bound(depths, depth_bound.width, depth_bound.exponent))
-    limited_depths = [h_mean + theta_h * (c - h_mean) for c in depths]
-    deviations = [a - ratio * c for a, c in zip(values, depths)]
-    theta = ratio_theta(ratio, deviations, limited_depths, lower, upper, width, max(2, exponent_for(2 * len(values), slack)))
-    h = x['h']
+    ratio, theta_h, theta, _, _ = bernstein_ratio_factors(depth_bound, density_bound, x, lower, upper, width, slack)
+    h, h_mean = x['h'], depth_bound.mean(x)
     carrier = h_mean + theta_h * (h - h_mean) if depth_limited else h
     return ratio * carrier + theta * (x[name] - ratio * h)
 
@@ -339,6 +349,21 @@ class TransportRatioLimiter:
         lower, upper = self.local.bounds(name, self._ratios(x)[name], x)
         return bernstein_ratio_limited(name, self.depth_bound, self.density_bounds[name], x, lower, upper,
                                        self.config.width_for(name), self.config.bound_slack)
+
+    def activity(self, name, x):
+        """(ratio, theta, excess) of a density, DG0 expressions for the diagnostics.
+
+        excess is the largest amount by which a Bernstein coefficient of phibar h_L + D leaves the bounds, in units of the
+        density. It is negative where all of them are within the bounds, and there theta is 1 up to O(d^2).
+        """
+        lower, upper = self.local.bounds(name, self._ratios(x)[name], x)
+        ratio, _, theta, depths, deviations = bernstein_ratio_factors(
+            self.depth_bound, self.density_bounds[name], x, lower, upper, self.config.width_for(name), self.config.bound_slack)
+        excess = None
+        for depth, deviation in zip(depths, deviations):
+            for value in (deviation - (upper - ratio) * depth, -deviation - (ratio - lower) * depth):
+                excess = value if excess is None else ufl.max_value(excess, value)
+        return ratio, theta, excess
 
 
 # ---------------------------------------------------------------------------------------------
