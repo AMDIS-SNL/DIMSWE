@@ -11,7 +11,8 @@
     annihilate the moist-energy direction ``(h/2 + b, −L)``;
   - total water is conserved with random weights, in both modes;
   - one Euler physics step keeps vapour and cloud water nonnegative with large learned rates;
-  - coefficients (per mode) and network weights in the parameter vector, and weights files;
+  - coefficients (per mode) and network weights in the parameter vector, and weights files (which belong to one
+    set of features);
   - Taylor tests of the gradient and of the Hessian-vector product (with symmetry) in
     [coefficients, weights], from a state away from the kinks of the physics (supersaturated
     vapour, cloud water above the rain threshold); the weights live in the second LieSplit
@@ -127,11 +128,14 @@ def test_config_modes_and_coefficients():
     assert config.mode == 'residual' and config.coeff_names == ('k_r', 'q_p')
     config = parse_neural_physics_config({NAME: {'mode': 'rates', 'hidden': [4]}})
     assert config.coeff_names == () and config.hidden == (4,)
+    assert config.features == 'plain'
+    assert parse_neural_physics_config({NAME: {'mode': 'rates', 'features': 'scaled'}}).features == 'scaled'
 
 
 @pytest.mark.parametrize("parameters, match", [
     ({}, "needs a 'neuralthreewayphysics' block"),
-    ({NAME: block(features=['v'])}, "unknown"),
+    ({NAME: block(inputs=['v'])}, "unknown"),
+    ({NAME: block(features='raw')}, "features must be one of"),
     ({NAME: block(mode='direct')}, "mode"),
     ({NAME: {'mode': 'residual', 'q_p': 1e-4}}, "k_r"),
     ({NAME: block(L=10.0)}, "thermodynamics.L"),
@@ -304,8 +308,8 @@ def test_jax_analytic_rates_reproduce_three_way_physics_trajectory(tmp_path, mon
 
 @needs_learned_components
 @pytest.mark.jax
-@pytest.mark.parametrize("mode", ["residual", "rates"])
-def test_learned_sources_conserve_total_water(tmp_path, mode):
+@pytest.mark.parametrize("mode, features", [("residual", "plain"), ("rates", "plain"), ("rates", "scaled")])
+def test_learned_sources_conserve_total_water(tmp_path, mode, features):
     """With random weights, the Qv, Qc and Qr sources still sum to zero (one integrand, one measure).
 
     In rates mode the rates are scaled to 1e-3 q0/dt: at the default q0/dt, evaporation exceeds the
@@ -313,7 +317,7 @@ def test_learned_sources_conserve_total_water(tmp_path, mode):
     The capped regime is covered by test_one_step_keeps_vapour_and_cloud_nonnegative.
     """
     extra = {'rate_scale': 1.0e-3 / DT} if mode == 'rates' else {}
-    setup = build_model(write_cfg(tmp_path, 'cf', mode=mode, treat_as_coeffs=False, **extra))
+    setup = build_model(write_cfg(tmp_path, 'cf', mode=mode, treat_as_coeffs=False, features=features, **extra))
     model = setup.model
     physics = physics_term(model)
     randomize_weights(physics, seed=1)
@@ -384,6 +388,9 @@ def test_weights_file(tmp_path):
     physics_term(setup.model).save_weights(path)
     loaded = build_model(write_cfg(tmp_path, 'cf', name="load.cfg", weights_file=path))
     assert np.array_equal(get_weights(physics_term(loaded.model).weights), values)
+    # the same weights on other features would be a different model
+    with pytest.raises(ValueError, match="different network"):
+        build_model(write_cfg(tmp_path, 'cf', name="other.cfg", weights_file=path, features='scaled'))
 
 
 def coefficients_of(setup):
@@ -403,6 +410,22 @@ def away_from_kinks(setup):
     x['Qv'].interpolate(1.2 * h * qsat(h, S / h, 0.0, ic.q0, ic.H0, ic.g))
     x['Qc'].interpolate(1.0 * h)
     x['Qr'].interpolate(0.025 * h)
+
+
+def slightly_supersaturated(setup):
+    """As away_from_kinks, with a supersaturation and cloud of the size the scaled features are made for.
+
+    The inputs of the network are then of order 1. At the 20 % supersaturation of away_from_kinks they are
+    about 200, where tanh is flat and a gradient test would test nothing. With rates of about 0.005/dt, all caps
+    stay strict: they need the rates below q_c/dt = 0.02/dt.
+    """
+    away_from_kinks(setup)
+    x = setup.x0_sub
+    ic = setup.model.initcond
+    h, S = x['h'], x['S']
+    x['Qv'].interpolate(1.002 * h * qsat(h, S / h, 0.0, ic.q0, ic.H0, ic.g))
+    x['Qc'].interpolate(0.02 * h)
+    x['Qr'].interpolate(0.005 * h)
 
 
 @needs_learned_components
@@ -435,6 +458,27 @@ def test_gradient_in_coefficients_and_weights(tmp_path, bracket, mode, which):
         make_problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale,
                                                                free_mask=free)
         return reduced_taylor_test(make_problem, direction, eps_list=eps_list)
+
+    _, remainders, rates = assert_repeatable(run_test)
+    print(remainders, rates)
+    assert_taylor_convergence(rates)
+
+
+@needs_learned_components
+@pytest.mark.jax
+def test_gradient_with_scaled_features(tmp_path):
+    """Taylor test of the gradient in the weights with features: scaled (rates mode), and that it is not zero."""
+    setup = setup_problem(3, obs_steps=[1, 3], prepare=slightly_supersaturated,
+                          cfg=write_cfg(tmp_path, 'cf', mode='rates', features='scaled', rate_scale=0.005 / DT))
+    rng = np.random.default_rng(6)
+    x = setup.model.get_numpy_weights() + 0.05 * rng.standard_normal(setup.model.get_weights_size())
+    scale = np.abs(x) + 1.0e-2
+    assert np.linalg.norm(setup.optimizer.reduced_problem(x, opt_type='coeffs').full_jac(x)) > 0
+    direction = rng.standard_normal(x.size)
+
+    def run_test():
+        make_problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale)
+        return reduced_taylor_test(make_problem, direction, eps_list=list(2.5e-3 * 0.5 ** np.arange(6)))
 
     _, remainders, rates = assert_repeatable(run_test)
     print(remainders, rates)

@@ -81,6 +81,7 @@
  "tests/unit/test_ml_operator_cache.py": 21.2,
  "tests/unit/test_ml_point_spaces.py": 18.0,
  "tests/unit/test_ml_pointwise_operator.py": 102.6,
+ "tests/unit/test_ml_rates.py": 5.0,
  "tests/unit/test_moist_thermodynamics_model.py": 269.1,
  "tests/unit/test_neural_hamiltonian.py": 1581.9,
  "tests/unit/test_neural_hamiltonian_entropy.py": 919.7,

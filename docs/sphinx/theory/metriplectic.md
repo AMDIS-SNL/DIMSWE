@@ -734,7 +734,8 @@ Forcing terms listed in `model.forcing_terms` add their own `rhs` to {eq}`metri-
 
 {py:class}`~dimswe.neural_physics.NeuralThreeWayPhysics` keeps the structure of `threewayphysics`; a network
 (JAX, evaluated at the quadrature points of the physics measure) only supplies the three rates, condensation
-$C$, evaporation $E$ and autoconversion $A$, from the features $q_v, q_c, q_r, s, h, q_\mathrm{sat}$ and $b$.
+$C$, evaporation $E$ and autoconversion $A$, from the features $q_v, q_c, q_r, s, h, q_\mathrm{sat}$ and $b$
+(or $q_v - q_\mathrm{sat}$ in place of $q_v$, with `features: scaled`).
 With `mode: residual`, they are the analytic rates of one Newton step times $\exp(N_k)$ (a zero-initialized last
 layer starts at the analytic physics); with `mode: rates`, they are $r_0\,\mathrm{softplus}(N_k)$. In both modes
 the caps $C \le \max(0, q_v/\Delta t)$, $E \le C + q_c/\Delta t$ and $A \le q_c^+/\Delta t$, with

@@ -7,7 +7,8 @@ weights (make_teacher_weights: the residual network with a random last layer). T
    weight decay and a gradient check: the loss decreases, the weights files and result.yaml
    network entries are written, and optimal.cfg points at the optimal weights;
 2. validate reruns the trained model from optimal.cfg's weights;
-3. pretrain_nn fits an mlp energy to the analytic hS/2 on the truth states;
+3. pretrain_nn fits an mlp energy to the analytic hS/2 on the truth states, and learned rates to the
+   analytic ones on the states of a moist run;
 4. a job whose only parameters are the weights, and a Newton-CG job, which uses
    Hessian-vector products in the weights (plans/jax-nn-plan.md section 8).
 
@@ -123,6 +124,41 @@ def test_pretraining_fits_an_mlp_energy(truth_run, tmp_path, monkeypatch):
     assert report["n_points"] > 0 and report["final_loss"] < report["initial_loss"]
     network, _ = block_network(apply_model_changes(parameters, spec["model_changes"]), "neural_hamiltonian")
     assert load_params(str(output / "weights.npz"), network).size == network.n_params
+
+
+def test_pretraining_fits_the_moist_physics_rates(tmp_path, monkeypatch):
+    """pretrain_nn fits learned rates with scaled features on all outputs of a moist run (outputs left out).
+
+    The weights then load into the model they were fitted for, but not into one with the plain features.
+    """
+    from dimswe.ml.networks import load_params
+    from tests.workflow_runs import make_tswe_truth_run
+    from workflows import pretrain_nn
+    from workflows.common import dump_yaml
+    from workflows.learned import apply_model_changes, block_network
+
+    run_dir = tmp_path / "moist"
+    parameters = make_tswe_truth_run(run_dir, 2, base="tests/mtswe-cf-physics.cfg")
+    learned = {"mode": "rates", "features": "scaled", "hidden": [8], "rate_scale": 0.1, "k_r": 5.0, "q_p": 0.005}
+    changes = {"overrides": {"model.forcing_terms": ["neuralthreewayphysics"],
+                             "timestepping.termlist": [["model"], ["neuralthreewayphysics"]]},
+               "blocks": {"neuralthreewayphysics": learned}}
+    spec_path = tmp_path / "pretrain.cfg"
+    dump_yaml({"pretrain_name": "rates", "truth": {"runs": [str(run_dir)]}, "model_changes": changes,
+               "block": "neuralthreewayphysics", "optimizer": {"maxiter": 100},
+               "output_root": str(tmp_path / "pretrain")}, spec_path)
+    run_main(monkeypatch, pretrain_nn, spec_path)
+
+    output = tmp_path / "pretrain" / "rates"
+    report = yaml.safe_load((output / "pretrain.yaml").read_text())
+    print(report["initial_loss"], report["final_loss"], report["message"])
+    assert report["final_loss"] < 0.5 * report["initial_loss"]
+    network, _ = block_network(apply_model_changes(parameters, changes), "neuralthreewayphysics")
+    assert load_params(str(output / "weights.npz"), network).size == network.n_params
+    learned["features"] = "plain"
+    plain, _ = block_network(apply_model_changes(parameters, changes), "neuralthreewayphysics")
+    with pytest.raises(ValueError, match="different network"):
+        load_params(str(output / "weights.npz"), plain)
 
 
 def test_weights_only_job(truth_run, tmp_path, monkeypatch):
