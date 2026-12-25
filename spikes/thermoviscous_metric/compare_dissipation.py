@@ -11,9 +11,11 @@ The cfg is mtswe-h1-thermoviscous.cfg (moist, with the phase change threewaymetr
 - none: no dissipation (the control that shows what the others have to do);
 - hyperviscosity: the shipped c0 and s, as in mtswe-h1-threewaymetric.cfg;
 - nu-<value>: constant viscosity, with the same value for the diffusivities of buoyancy, vapour, cloud and rain;
-- smagorinsky-<C_s>: eddy viscosity only, Pr_t = Sc_t = 1.
+- smagorinsky-<C_s>: eddy viscosity only, Pr_t = Sc_t = 1; smagorinsky-<C_s>,lam=<value> adds a constant bulk viscosity, which then has
+  no eddy part.
 """
 import argparse
+import itertools
 import json
 import math
 import os
@@ -42,7 +44,10 @@ def parameters_for(case, cells, steps=None):
     if kind == 'nu':
         block.update({name: float(value) for name in ('nu', 'kappa', 'D_v', 'D_c', 'D_r')})
     elif kind == 'smagorinsky':
-        block.update(C_s=float(value), Pr_t=1.0, Sc_t=1.0)
+        constant, _, bulk = value.partition(',lam=')
+        block.update(C_s=float(constant), Pr_t=1.0, Sc_t=1.0)
+        if bulk:
+            block['lam'] = float(bulk)
     elif case not in ('none', 'hyperviscosity'):
         raise ValueError('unknown case ' + case)
     stages = [('model', 'RK4', 2), ('dg1limiter', 'SSPRK43', 2), ('positivitylimiter', 'Euler', 1), ('threewaymetric', 'SSPRK33', 2)]
@@ -138,7 +143,8 @@ def run(args):
         fields = sampler(xn_sub)
         good = all(np.isfinite(values).all() for values in fields.values()) and fields['h'].min() > 0
         if good:
-            snapshots.append(fields)
+            # only rank 0 needs the history, which is large on the finest mesh
+            snapshots.append(fields if COMM_WORLD.rank == 0 else None)
             times.append(float(t))
         if COMM_WORLD.rank == 0:
             memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
@@ -207,11 +213,12 @@ def average(values, cells):
     return values.reshape(cells, ratio, cells, ratio).mean(axis=(1, 3))
 
 
-def error(fields, reference, name, cells):
-    """RMS difference to the reference on the grid of the fields, relative to the reference's RMS deviation from its mean."""
-    exact = average(reference[name], cells) if name in CELLWISE else coarsen(reference[name], ORDER * cells)
-    scale = np.sqrt(((exact - exact.mean()) ** 2).mean())
-    return float(np.sqrt(((fields[name] - exact) ** 2).mean()) / scale) if scale > 0 else float('nan')
+def error(fields, reference, name):
+    """RMS difference to the reference at the points or cells common to both grids, relative to the reference's RMS deviation from its mean."""
+    count = math.gcd(fields[name].shape[0], reference[name].shape[0])
+    mine, exact = ((average if name in CELLWISE else coarsen)(values[name], count) for values in (fields, reference))
+    scale = exact.std()
+    return float(np.sqrt(((mine - exact) ** 2).mean()) / scale) if scale > 0 else float('nan')
 
 
 def at(data, index):
@@ -255,11 +262,7 @@ def summary(data, references):
             exact, mine = at(reference, index), at(data, index)
             assert abs(float(reference['times'][index]) - float(data['times'][index])) < 1e-9
             for name in ('u', 'h', 'theta', 'vorticity', 'Qv', 'Qc'):
-                if name == 'vorticity':
-                    exact_values = coarsen(exact[name], ORDER * cells)
-                    result[f'error {name} {moment} vs {label}'] = float(np.sqrt(((mine[name] - exact_values) ** 2).mean()) / exact_values.std())
-                else:
-                    result[f'error {name} {moment} vs {label}'] = error(mine, exact, name, cells)
+                result[f'error {name} {moment} vs {label}'] = error(mine, exact, name)
     return result
 
 
@@ -285,7 +288,7 @@ def figures(runs, output):
         plt.close(figure)
     figure, axes = plt.subplots(2, 3, figsize=(14, 8))
     for data in runs:
-        label, style = f"{data['case']} {data['cells']}", {50: '-', 100: '--', 200: ':'}.get(int(data['cells']), '-.')
+        label, style = f"{data['case']} {data['cells']}", {50: '-', 100: '--', 150: '-.', 200: ':'}.get(int(data['cells']), ':')
         fields = at(data, -1)
         for axis, name in zip(axes[0], ('u', 'h', 'theta')):
             parts = spectrum(fields[name])
@@ -305,16 +308,17 @@ def figures(runs, output):
 
 
 def compare(args):
-    """Tabulate the runs; the references are the runs on the finest mesh."""
+    """Tabulate the runs; the references are the complete runs on meshes of at least args.reference_cells."""
     runs = sorted((np.load(name) for name in args.files), key=lambda data: (int(data['cells']), str(data['case'])))
-    finest = max(int(data['cells']) for data in runs)
-    references = {str(data['case']): data for data in runs if int(data['cells']) == finest and not np.isfinite(data['failed'])}
+    references = {f"{data['case']} {data['cells']}": data for data in runs
+                  if int(data['cells']) >= args.reference_cells and not np.isfinite(data['failed'])}
     results = [summary(data, references) for data in runs]
     # how far the references are from each other: differences below this say nothing
-    names = list(references)
-    if len(names) > 1:
-        one, two = (at(references[name], -1) for name in names[:2])
-        print('REFERENCES', names[:2], json.dumps({name: error(one, two, name, finest) for name in ('u', 'h', 'theta', 'Qv', 'Qc')}))
+    for one, two in itertools.combinations(references, 2):
+        for index, moment in ((SNAPSHOTS // 2, 'half'), (-1, 'end')):
+            first, second = at(references[one], index), at(references[two], index)
+            print('REFERENCES', one, 'against', two, moment,
+                  json.dumps({name: float(f'{error(first, second, name):.3g}') for name in ('u', 'h', 'theta', 'vorticity', 'Qv', 'Qc')}))
     for result in results:
         print('RESULT', json.dumps({key: value if isinstance(value, (str, int)) else float(f'{value:.4g}') for key, value in result.items()}))
     os.makedirs(args.output, exist_ok=True)
@@ -336,6 +340,7 @@ def main():
     both = commands.add_parser('compare')
     both.add_argument('files', nargs='+')
     both.add_argument('--output', default='comparison')
+    both.add_argument('--reference-cells', type=int, default=150)
     both.set_defaults(function=compare)
     args = parser.parse_args()
     sys.path.insert(0, os.getcwd())
