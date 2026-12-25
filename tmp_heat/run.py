@@ -7,19 +7,35 @@ import numpy as np
 from dimswe.parameters import get_parameters
 from run_model import run_model
 
-which = sys.argv[1]
+which = sys.argv[1]                       # <scale of the network>[-noheat][-mobility][-short]
 p = get_parameters('mtswe-cf-entropy-nn.cfg')
 p['output']['outfile_name'] = '/tmp/out_' + which
-if which == 'random':
-    from dimswe.ml.networks import MLP
-    original = MLP.init_params
+p['neural_hamiltonian']['residual_scale'] = float(which.split('_')[0])
+if 'short' in which:
+    p['timestepping']['num_steps'] = 120
+    p['output']['output_freq'] = 20
+from dimswe.ml.networks import MLP
+original = MLP.init_params
 
-    def init_params(self, seed):
-        """The initial parameters plus noise, so that the zero last layer does not switch the network off."""
-        values = np.asarray(original(self, seed), dtype=float)
-        return values + 0.2 * np.random.default_rng(7).standard_normal(values.shape)
-    MLP.init_params = init_params
-    p['neural_hamiltonian']['residual_scale'] = 1.0e-2
+
+def init_params(self, seed):
+    """The initial parameters plus noise (the zero last layer would switch the network off); the energy network only, unless mobility."""
+    values = np.asarray(original(self, seed), dtype=float)
+    if self.n_inputs > 2 and 'mobility' not in which:
+        return values
+    return values + 0.2 * np.random.default_rng(7).standard_normal(values.shape)
+
+
+MLP.init_params = init_params
+if 'noheat' in which:
+    from dimswe.ratio_limiter import RatioLimiter
+    build = RatioLimiter.__init__
+
+    def without(self, *args, **kwargs):
+        """The term without the heat."""
+        kwargs['hamiltonian'] = None
+        build(self, *args, **kwargs)
+    RatioLimiter.__init__ = without
 start = time.time()
 
 

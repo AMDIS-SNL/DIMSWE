@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        which: [zero, random]
+        which: ['2e-3_full', '1e-2_short', '1e-2_short_noheat', '1e-2_short_mobility']
     container:
       image: firedrakeproject/firedrake-vanilla-default:dev-main
       options: --user root
