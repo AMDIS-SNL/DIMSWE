@@ -182,10 +182,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
                                  "spatial-discretization.positivity_limiter.ratio_bounds)")
             check_ratio_limiter_entry(parameters)
             config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
-            # a learned energy has no closed-form derivatives in the entropy: the released energy is not returned
-            analytic = not split_hamiltonian_name(parameters['model']['hamiltonian'])[1]
-            forcing_terms.append(RatioLimiter(parameters, spaces, ratio_variables, config,
-                                              hamiltonian=hamiltonian if analytic else None))
+            forcing_terms.append(RatioLimiter(parameters, spaces, ratio_variables, config, hamiltonian=hamiltonian))
         else:
             raise ValueError("forcing term " + forcing_term + " is unknown")
     return forcing_terms
@@ -202,9 +199,11 @@ class Model():
     Attributes:
         limiter_diagnostics: the dimswe.limiter_diagnostics.LimiterDiagnostics that the statistics and the
             diagnostics share, or None (no limited density, or a model built without them).
+        ratio_limiter_diagnostics: the same for Eta and Qv in entropy form, a RatioLimiterDiagnostics, or None.
     """
 
     limiter_diagnostics = None
+    ratio_limiter_diagnostics = None
 
     def get_max_wavespeed(self):
         """Return the maximum wavespeed estimate from the dynamics object (used by dt_type: cfl).
@@ -927,9 +926,11 @@ class MetriplecticModel(AdvDensModel):
             switches={var.name: bracket.limited_flux(var) for var in limited_variables},
             boundary_measure=self.boundary.measure if self.boundary is not None else None)
         if bracket.ratio_limited and has_dynamics_statistics:
-            # the boundary fluxes of Eta and Qv use the values that the bracket transports
-            from .limiter_diagnostics import RatioLimitedValues
-            self.statistics.set_ratio_limiter(RatioLimitedValues(self.spaces, bracket))
+            # the activity of the ratio limiter, and the values that the bracket transports for the boundary fluxes
+            from .limiter_diagnostics import RatioLimiterDiagnostics
+            self.ratio_limiter_diagnostics = RatioLimiterDiagnostics(self.spaces, bracket)
+            self.statistics.set_ratio_limiter(self.ratio_limiter_diagnostics)
+            self.diagnostics.set_ratio_limiter(self.ratio_limiter_diagnostics)
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='projected',
                                           positivity_densities=positivity_densities, ratio_variables=ratio_variables)

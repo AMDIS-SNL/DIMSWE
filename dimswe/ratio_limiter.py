@@ -91,9 +91,26 @@ def ratio_theta(ratio, deviations, depths, lower, upper, width, exponent, ops=UF
     return 1.0 / (1.0 + smooth_max(violations, exponent, floor, ops=ops))
 
 
+def safe_slope_ratio(ratio, ops=UFL_OPS):
+    """The ratio itself from 1/2 up, and below it a twice differentiable continuation that decreases to 1/4.
+
+    For the learned temperature over the analytic one, which a network can make zero or negative.
+    """
+    v = 4.0 * ops.select_positive(0.5 - ratio, ratio - 0.5, 0.0 * ratio)
+    return ops.select_positive(ratio - 0.5, ratio, 0.25 + 0.25 * ops.exp(v - 0.5 * v * v))
+
+
 def heat_increment(deficit, first, second, ops=UFL_OPS):
-    """The c with c E' + c^2 E''/2 = deficit: the entropy per mass that returns an energy deficit to a cell."""
-    return 2.0 * deficit / (first + ops.sqrt(first * first + 2.0 * second * deficit))
+    """The c with c E' + c^2 E''/2 = deficit: the entropy per mass that returns an energy deficit to a cell.
+
+    first must be positive. The root sqrt(1 + r), r = 2 E'' deficit / E'^2, is continued smoothly and positively below
+    r = -1/2: only a learned energy that mixing increases strongly gets there, and the increment stays finite.
+    """
+    r = 2.0 * second * deficit / (first * first)
+    w = ops.select_positive(-0.5 - r, r + 0.5, 0.0 * r)
+    regular = ops.select_positive(r + 0.5, 1.0 + r, 0.5 + 0.0 * r)
+    root = ops.select_positive(r + 0.5, ops.sqrt(regular), 0.5**0.5 * ops.exp(w - w * w))
+    return 2.0 * deficit / (first * (1.0 + root))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -271,6 +288,22 @@ class LocalRatioBounds:
 # The limited values in the transport
 # ---------------------------------------------------------------------------------------------
 
+def bernstein_ratio_factors(depth_bound, density_bound, x, lower, upper, width, slack):
+    """What the limited value is built from: (ratio, theta_h, theta, limited depths, deviations).
+
+    The mean ratio phibar, the scaling factors of h and of the density, and the Bernstein coefficients of h_L and of
+    D = A - phibar h. Arguments as for bernstein_ratio_limited. All of them are constant in a cell.
+    """
+    depths, values = depth_bound.values(x), density_bound.values(x)
+    h_mean, mean = depth_bound.mean(x), density_bound.mean(x)
+    ratio = mean / h_mean
+    theta_h = scaling_factor(h_mean, smooth_bound(depths, depth_bound.width, depth_bound.exponent))
+    limited_depths = [h_mean + theta_h * (c - h_mean) for c in depths]
+    deviations = [a - ratio * c for a, c in zip(values, depths)]
+    theta = ratio_theta(ratio, deviations, limited_depths, lower, upper, width, max(2, exponent_for(2 * len(values), slack)))
+    return ratio, theta_h, theta, limited_depths, deviations
+
+
 def bernstein_ratio_limited(name, depth_bound, density_bound, x, lower, upper, width, slack, depth_limited=True):
     """The limited value of a density from the Bernstein coefficients of h and of the density (aux or step fields).
 
@@ -284,14 +317,8 @@ def bernstein_ratio_limited(name, depth_bound, density_bound, x, lower, upper, w
         depth_limited: multiply by the limited depth h_L (the transport), or by h itself (the state). The room to the
             bounds uses the limited depth in both cases.
     """
-    depths, values = depth_bound.values(x), density_bound.values(x)
-    h_mean, mean = depth_bound.mean(x), density_bound.mean(x)
-    ratio = mean / h_mean
-    theta_h = scaling_factor(h_mean, smooth_bound(depths, depth_bound.width, depth_bound.exponent))
-    limited_depths = [h_mean + theta_h * (c - h_mean) for c in depths]
-    deviations = [a - ratio * c for a, c in zip(values, depths)]
-    theta = ratio_theta(ratio, deviations, limited_depths, lower, upper, width, max(2, exponent_for(2 * len(values), slack)))
-    h = x['h']
+    ratio, theta_h, theta, _, _ = bernstein_ratio_factors(depth_bound, density_bound, x, lower, upper, width, slack)
+    h, h_mean = x['h'], depth_bound.mean(x)
     carrier = h_mean + theta_h * (h - h_mean) if depth_limited else h
     return ratio * carrier + theta * (x[name] - ratio * h)
 
@@ -340,6 +367,21 @@ class TransportRatioLimiter:
         return bernstein_ratio_limited(name, self.depth_bound, self.density_bounds[name], x, lower, upper,
                                        self.config.width_for(name), self.config.bound_slack)
 
+    def activity(self, name, x):
+        """(ratio, theta, excess) of a density, DG0 expressions for the diagnostics.
+
+        excess is the largest amount by which a Bernstein coefficient of phibar h_L + D leaves the bounds, in units of the
+        density. It is negative where all of them are within the bounds, and there theta is 1 up to O(d^2).
+        """
+        lower, upper = self.local.bounds(name, self._ratios(x)[name], x)
+        ratio, _, theta, depths, deviations = bernstein_ratio_factors(
+            self.depth_bound, self.density_bounds[name], x, lower, upper, self.config.width_for(name), self.config.bound_slack)
+        excess = None
+        for depth, deviation in zip(depths, deviations):
+            for value in (deviation - (upper - ratio) * depth, -deviation - (ratio - lower) * depth):
+                excess = value if excess is None else ufl.max_value(excess, value)
+        return ratio, theta, excess
+
 
 # ---------------------------------------------------------------------------------------------
 # The limiter on the state
@@ -355,6 +397,12 @@ class RatioLimiter(ForcingBase):
     second-order Newton steps, so the energy of every cell is kept to round-off for all but very strong jumps. The cell means
     of h and Qv are unchanged, and that of Eta grows by the entropy of mixing (where h varies within a cell, single cells
     may lose a very small amount).
+
+    With a learned Hamiltonian the energy is the learned one, with the network's part on its own points. The network's
+    weights get their gradient through this term as well (the step fields are part of the step map). The slope of a Newton
+    step is the learned temperature. An untrained network can make it zero or negative; below half of the analytic one it is
+    continued to a quarter of it (safe_slope_ratio), so the heat stays finite, but the energy is then not kept. The
+    curvature is the analytic one, which only slows the convergence.
 
     Its LieSplit entry must be Euler with one substep, after the model's. All its intermediate values are step fields.
 
@@ -414,7 +462,7 @@ class RatioLimiter(ForcingBase):
         """The Bernstein coefficients, the levels of the local bounds, and two levels of cell energies."""
         levels = [[name for bound in self.density_bounds.values() for name in bound.aux_names]] + self.local.levels()
         if self.hamiltonian is not None:
-            levels += [['heat_' + what + str(k) for what in ('deficit', 'first', 'second')] for k in (1, 2)]
+            levels += [['heat_' + what + str(k) for what in self._heat_quantities()] for k in (1, 2)]
         return levels
 
     def _ratios(self, x):
@@ -447,29 +495,55 @@ class RatioLimiter(ForcingBase):
                                                    self.config.width_for(name), self.config.bound_slack, depth_limited=False)
         return result
 
+    def _is_learned(self):
+        """True if the Hamiltonian's thermodynamic energy has a learned part."""
+        return hasattr(self.hamiltonian, 'learned_density')
+
+    def _heat_quantities(self):
+        """The cell values of a Newton step; a learned energy adds its own slope to the analytic one."""
+        return ('deficit', 'first', 'second') + (('learned_first',) if self._is_learned() else ())
+
     def _heat(self, x, steps):
         """The entropy per mass c returned to each cell, after a number of Newton steps."""
         total = 0
         for k in range(1, steps + 1):
-            total = total + heat_increment(*(x['heat_' + what + str(k)] for what in ('deficit', 'first', 'second')))
+            deficit, first, second = (x['heat_' + what + str(k)] for what in ('deficit', 'first', 'second'))
+            if self._is_learned():
+                first = first * safe_slope_ratio(x['heat_learned_first' + str(k)] / first)
+            total = total + heat_increment(deficit, first, second)
         return total
 
-    def _energy(self, state, coeff):
-        """(varpi h theta, d/dc and d^2/dc^2 of it for Eta -> Eta + c h) at a state."""
+    def _energies(self, state, coeff):
+        """{'energy', 'first', 'second'[, 'learned_first']} at a state, each a list of (density, measure).
+
+        The thermodynamic energy and its derivatives in c for Eta -> Eta + c h: varpi h theta on the model's measure, and the
+        learned part on its points. first and second are always the analytic derivatives; learned_first is the learned energy's.
+        """
         entropy, h, varpi, _, _, theta = self.hamiltonian._thermo_state(state, coeff)
         eta_theta = entropy.eta_theta(theta)
-        return (varpi * h * theta, varpi * h / eta_theta,
-                -varpi * h * entropy.eta_thetatheta(theta) / eta_theta**3)
+        result = {'energy': [(varpi * h * theta, self.dx)], 'first': [(varpi * h / eta_theta, self.dx)],
+                  'second': [(-varpi * h * entropy.eta_thetatheta(theta) / eta_theta**3, self.dx)]}
+        if self._is_learned():
+            points = self.hamiltonian.point_space.measure
+            # residual: the network corrects the analytic energy; mlp, icnn: it replaces it
+            kept = self.hamiltonian.config.is_residual
+            learned_slope = (self.hamiltonian.learned_derivatives(state, coeff)['B_Eta'] * h, points)
+            result['learned_first'] = (result['first'] if kept else []) + [learned_slope]
+            result['energy'] = (result['energy'] if kept else []) + [(self.hamiltonian.learned_density(state, coeff), points)]
+        return result
 
     def _energy_expressions(self, k, x, coeff, hats):
         """The energy deficit of a cell after k - 1 Newton steps, and the derivatives of its energy."""
         state = {**x, **self.mixed(x)}
         if k > 1:
             state['Eta'] = state['Eta'] + self._heat(x, k - 1) * x['h']
-        before = self._energy(x, coeff)[0]
-        after, first, second = self._energy(state, coeff)
-        values = {'deficit': before - after, 'first': first, 'second': second}
-        return {'heat_' + what + str(k): hats['heat_' + what + str(k)] * value * self.dx for what, value in values.items()}
+        before, values = self._energies(x, coeff)['energy'], self._energies(state, coeff)
+        values['deficit'] = [(old - new, measure) for (old, measure), (new, _) in zip(before, values['energy'])]
+        result = {}
+        for what in self._heat_quantities():
+            name = 'heat_' + what + str(k)
+            result[name] = sum(hats[name] * density * measure for density, measure in values[what])
+        return result
 
     def rhs(self, xvars, t, coeff, xhats):
         """-sum (Ahat, (A_new - A) / dt) dx, so that one Euler step gives A_new."""

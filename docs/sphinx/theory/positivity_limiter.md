@@ -174,7 +174,8 @@ adjoint, tangent and second-order steps ({py:class}`dimswe.timestepping.StepFiel
 forcing term `ratiolimiter` limits the state itself after the transport. This mixes $\varphi$ within a cell, which
 releases energy, since the energy per mass is convex in $(\eta, q_v)$. The energy is returned to the cell as heat, a uniform
 increase of $\eta$. So every cell keeps its $h$, $Q_v$ and energy, and entropy grows by mixing. (Where $h$ varies within a cell, single
-cells can lose a very small amount of entropy.) With a learned Hamiltonian the energy is not returned.
+cells can lose a very small amount of entropy.) With a learned Hamiltonian
+the energy that is kept is the learned one, as long as the learned temperature is at least half of the analytic one.
 
 (pl-diagnostics)=
 ## Diagnostics
@@ -189,6 +190,22 @@ Runs with limited densities write these statistics ({py:mod}`dimswe.limiter_diag
 | `<dens>_limited_min` | domain minimum of the whole-cell lower bound of $\Lambda(q)$ |
 
 and the DG0 field `<dens>_theta`.
+
+In entropy form, `Eta` and `Qv` are limited by their ratios to $h$ ({ref}`pl-ratio`) and have these instead, with the
+local bounds of a step that starts at the state:
+
+| Statistic | Meaning |
+| --- | --- |
+| `<dens>_limited_fraction` | fraction of the cells where the limiter of the transport acts: a Bernstein coefficient leaves the local bounds by more than the width |
+| `<dens>_theta_min` | smallest $\theta_K$ over those cells (1 without any) |
+| `<dens>_ratio_min`, `<dens>_ratio_max` | domain extrema of the cell-mean ratios $\bar\eta$ and $\bar q_v$ |
+
+and the DG0 fields `Eta_theta` and `Qv_theta`. Without entropy or moisture sources the extrema of the cell means do not grow with
+`ratio_bounds: strict`; with `relaxed` they may grow a little at jumps.
+
+Like all statistics, the fractions and factors describe the state at the end of a step. With a `ratiolimiter` (or
+`positivitylimiter`) stage that state has just been limited, so they show what later stages of the split, such as phase
+change, have undone, not how much the limiter did during the step. `Eta_limited_fraction` is then often 0.
 
 - **The Courant number:** the cell means are guaranteed to stay non-negative while it is at most the SSP coefficient
   of the method. A larger value gives one warning. The condition is sufficient, not necessary, so the means may stay

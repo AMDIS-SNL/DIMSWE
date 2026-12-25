@@ -40,9 +40,9 @@ from .operators import ForcingBase
 
 # Elementary operations used by the limiter, for UFL expressions and for numbers / numpy arrays.
 # select_positive(x, a, b) is a where x > 0 and b elsewhere.
-UFL_OPS = SimpleNamespace(sqrt=ufl.sqrt, min=ufl.min_value, max=ufl.max_value, abs=abs,
+UFL_OPS = SimpleNamespace(sqrt=ufl.sqrt, exp=ufl.exp, min=ufl.min_value, max=ufl.max_value, abs=abs,
                           select_positive=lambda x, a, b: ufl.conditional(ufl.gt(x, 0), a, b))
-NUMPY_OPS = SimpleNamespace(sqrt=np.sqrt, min=np.minimum, max=np.maximum, abs=np.abs,
+NUMPY_OPS = SimpleNamespace(sqrt=np.sqrt, exp=np.exp, min=np.minimum, max=np.maximum, abs=np.abs,
                             select_positive=lambda x, a, b: np.where(x > 0, a, b))
 
 # Defaults of spatial-discretization.positivity_limiter (plan section 5). The limiter is on by default:

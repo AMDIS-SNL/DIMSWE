@@ -104,6 +104,8 @@ class AdvDensDiagnostics():
         self.var_list += self.positivity.field_names()
         # the LimiterDiagnostics of the limited densities (set_limiter), or None
         self.limiter = None
+        # the RatioLimiterDiagnostics of Eta and Qv in entropy form (set_ratio_limiter), or None
+        self.ratio_limiter = None
         if self.has_coriolis:
             self.var_list.append('coriolis')
         self.var_list.append('bottom_topography')
@@ -172,6 +174,16 @@ class AdvDensDiagnostics():
             self.var_list += limiter.field_names()
             self.vars.update(limiter.fields)
 
+    def set_ratio_limiter(self, limiter):
+        """Add the scaling factors ``Eta_theta`` and ``Qv_theta`` of the ratio limiter (dimswe.limiter_diagnostics).
+
+        Args:
+            limiter: the RatioLimiterDiagnostics.
+        """
+        self.ratio_limiter = limiter
+        self.var_list += limiter.field_names()
+        self.vars.update(limiter.fields)
+
     def initialize(self, varexpr):
         """Interpolate static fields (Coriolis, bottom topography) from initial expressions.
 
@@ -207,6 +219,8 @@ class AdvDensDiagnostics():
         self.positivity.compute()
         if self.limiter is not None:
             self.limiter.compute()
+        if self.ratio_limiter is not None:
+            self.ratio_limiter.compute()
 
     def create_diagnostics(self, xn, t, coeff):
         """Build UFL expressions and linear solvers for diagnostics.
@@ -226,6 +240,8 @@ class AdvDensDiagnostics():
         self.positivity.create(xn)
         if self.limiter is not None:
             self.limiter.create(xn, t)
+        if self.ratio_limiter is not None:
+            self.ratio_limiter.create(xn, t)
         self.thermo_solvers = []
         if not self.thermo_fields and 'Qv' not in self.variableset.varlist:
             return
