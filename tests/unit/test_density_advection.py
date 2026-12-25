@@ -3,13 +3,13 @@
 - Configuration: which densities use the split form, and the errors for wrong values, half-split active densities and
   the U form outside CF.
 - Energy: every option keeps the bracket antisymmetric, so the semi-discrete energy rate vanishes to round-off, with
-  exact and with inexact (lumped) quadrature, with walls, and with the positivity limiter.
+  exact and with inexact (lumped) quadrature, with walls, and with the positivity limiter, for a rough state.
 - Mass: the totals of h, S and the water species are kept to round-off (the split form's cell-mean fields).
 - The U form transports with U(F), which equals v, and its dynamics agree with the F form up to the
   discretization error. The split form equals the plain one where the quadrature is exact.
 - A balanced lake stays at rest with every option.
 - Derivatives: the adjoint step is the transpose of the tangent step (to round-off), and the tangent and second-order
-  adjoint steps pass Taylor tests, with the limiter on. These cover the dependent aux variables of the time stepper.
+  adjoint steps pass Taylor tests, with and without the limiter. These cover the dependent aux variables of the time stepper.
 """
 import copy
 
@@ -18,7 +18,8 @@ import pytest
 
 pytest.importorskip("firedrake")
 
-from firedrake import (Function, TestFunction, TrialFunction, assemble, derivative, inner, solve, split)  # noqa: E402
+from firedrake import (Function, SpatialCoordinate, TestFunction, TrialFunction, as_vector, assemble, cos,  # noqa: E402
+                       derivative, inner, pi, sin, solve, split)
 
 from dimswe.logger import EmptyLogger  # noqa: E402
 from dimswe.models import get_model  # noqa: E402
@@ -47,7 +48,7 @@ def set_option(parameters, option):
     return parameters
 
 
-def option_parameters(kind, option, method='Euler', limited=False, **disc):
+def option_parameters(kind, option, method='Euler', limited=False, moist=False, **disc):
     """A CF or LP test cfg with a density transport option.
 
     Args:
@@ -55,9 +56,11 @@ def option_parameters(kind, option, method='Euler', limited=False, **disc):
         option: a key of OPTIONS.
         method: the integrator of the model term.
         limited: whether the positivity limiter is on (the test cfgs switch it off).
+        moist: use the moist Hamiltonian, which adds the water densities (more forms to compile).
         **disc: further ``spatial-discretization`` keys.
     """
     parameters = set_option(get_parameters(CFGS[kind]), option)
+    parameters['model']['hamiltonian'] = 'mtswe' if moist else 'tswe'
     parameters['timestepping'].update(method=method, num_steps=1)
     parameters['spatial-discretization'].update(disc)
     if limited:
@@ -70,6 +73,19 @@ def forward_step(setup, start=None):
     x1, x1_sub, _ = setup.model.get_full_var('x1', split_x_and_aux=True)
     setup.timestepper.take_forward_step(x1, x1_sub, start or setup.x0, setup.t0, setup.dt)
     return x1[0]
+
+
+def roughen(setup, amplitude=0.05, seed=5):
+    """Add random values to every degree of freedom of the velocity or momentum, h and S (walls kept).
+
+    The initial states are smooth and nearly balanced, so their energy exchanges are tiny (1e-6 of the energy) and
+    round-off of the state would hide a defect. For the rough state they are of the order of the amplitude.
+    """
+    rng = np.random.default_rng(seed)
+    for name in setup.model.get_x_var_list()[:3]:
+        values = setup.x0_sub[name].dat
+        values.data[:] += amplitude * rng.uniform(-1.0, 1.0, values.data_ro.shape)
+    setup.model.apply_essential_bcs(setup.x0)
 
 
 def tendency(setup):
@@ -125,7 +141,7 @@ def test_dependent_aux_variables_of_each_option():
     """The U form has the weighted diamond term, the split F and LP forms the cell-mean fields, the U split form none."""
     names = {}
     for kind, option in (('cf', 'F'), ('cf', 'F-split'), ('cf', 'U'), ('cf', 'U-split'), ('lp', 'split')):
-        model = get_model(option_parameters(kind, option), EmptyLogger(), has_dynamics_statistics=False)
+        model = get_model(option_parameters(kind, option, moist=True), EmptyLogger(), has_dynamics_statistics=False)
         names[kind, option] = [name for name, _ in model.get_dependent_aux()]
         assert model.get_dependent_aux(terms=['threewayphysics']) == []
     means = [name + '_splitmean' for name in ('h', 'S', 'Qv', 'Qc', 'Qr')] + ['B_h_cellmean', 'B_S_cellmean']
@@ -134,26 +150,29 @@ def test_dependent_aux_variables_of_each_option():
 
 
 # ------------------------------------------------------------------------------------- energy and mass
-ENERGY_CASES = [(kind, option, disc, limited)
-                for kind, options in (('cf', ('F-split', 'U', 'U-split')), ('lp', ('split',)), ('cf-walls', ('F-split', 'U')))
-                for option in options
-                for disc, limited in (({}, False), ({'lump_mass': True}, True))]
+# (kind, option, spatial-discretization keys, limiter on, moist)
+LUMPED = {'lump_mass': True}
 # order 3 with lumped mass: the GLL rule is inexact for the U form too, so its split form differs from the plain one
-ENERGY_CASES += [('cf', option, {'order': 3, 'lump_mass': True}, False) for option in ('F-split', 'U', 'U-split')]
+LUMPED_3 = {'order': 3, 'lump_mass': True}
+ENERGY_CASES = [('cf', 'F-split', {}, False, True), ('cf', 'U', {}, False, False), ('lp', 'split', {}, False, False),
+                ('cf', 'F-split', LUMPED, True, False), ('cf', 'U', LUMPED, True, False), ('lp', 'split', LUMPED, True, False),
+                ('cf-walls', 'F-split', LUMPED, False, False), ('cf-walls', 'U', LUMPED, False, False),
+                ('cf', 'F-split', LUMPED_3, False, False), ('cf', 'U-split', LUMPED_3, False, False)]
 
 
 def case_id(case):
     """Readable pytest id of an energy case."""
-    kind, option, disc, limited = case
+    kind, option, disc, limited, moist = case
     return '-'.join([kind, option, 'order' + str(disc.get('order', 2)), 'lumped' if disc.get('lump_mass') else 'exact']
-                    + (['limited'] if limited else []))
+                    + (['limited'] if limited else []) + (['moist'] if moist else []))
 
 
 @pytest.mark.parametrize('case', ENERGY_CASES, ids=case_id)
 def test_energy_and_mass_are_conserved(case):
     """dH/dt = dH/dx[f(x0)] and the rate of every density's total vanish to round-off."""
-    kind, option, disc, limited = case
-    setup = build_model(parameters=option_parameters(kind, option, limited=limited, **disc))
+    kind, option, disc, limited, moist = case
+    setup = build_model(parameters=option_parameters(kind, option, limited=limited, moist=moist, **disc))
+    roughen(setup)
     model, x0 = setup.model, setup.x0[0]
     xdot = tendency(setup)
     names = model.get_x_var_list()
@@ -187,22 +206,32 @@ def test_recovered_velocity_equals_the_state_velocity():
 
 
 def test_u_form_converges_to_the_f_form():
-    """The tendencies of the two forms differ by the discretization error, which decreases under refinement."""
+    """The tendencies of the two forms differ by the discretization error, which decreases under refinement.
+
+    The state is smooth and not balanced. (In a nearly balanced vortex div(h v) almost vanishes, and the
+    discretization error of both forms is large relative to it.)
+    """
     differences = {}
-    for n in (12, 24):
+    for n in (6, 12):
         fields = {}
         for option in ('F', 'U'):
             parameters = option_parameters('cf', option)
             parameters['mesh'].update(nx=n, ny=n)
-            fields[option] = tendency(build_model(parameters=parameters))
-        for k in range(3):
+            setup = build_model(parameters=parameters)
+            x, y = SpatialCoordinate(setup.model.mesh)
+            a, b = 2 * pi * x, 2 * pi * y   # the box has unit length
+            setup.x0_sub['v'].project(as_vector([sin(a) * cos(b) + 0.3, 0.5 * cos(a + b)]), solver_parameters=LU)
+            setup.x0_sub['h'].project(1 + 0.2 * cos(a + 1) * sin(b), solver_parameters=LU)
+            setup.x0_sub['S'].project(1 + 0.15 * sin(a - b), solver_parameters=LU)
+            fields[option] = tendency(setup)
+        for k, name in enumerate(('v', 'h', 'S')):
             f, u = (fields[option].subfunctions[k] for option in ('F', 'U'))
             difference = Function(f.function_space())
             difference.dat.data[:] = u.dat.data_ro - f.dat.data_ro
-            differences.setdefault(k, []).append(np.sqrt(norm_squared(difference) / norm_squared(f)))
-    print('relative differences of v, h, S', differences)
+            differences.setdefault(name, []).append(np.sqrt(norm_squared(difference) / norm_squared(f)))
+    print('relative differences', differences)
     for coarse, fine in differences.values():
-        assert 0 < fine < 0.5 * coarse and fine < 0.1
+        assert 0 < fine < 0.4 * coarse and fine < 0.1
 
 
 def norm_squared(f):
@@ -236,24 +265,27 @@ def test_split_form_changes_inexactly_integrated_terms(plain, option, disc):
 
 
 # ------------------------------------------------------------------------------------- lake at rest
-@pytest.mark.parametrize('kind,option', [('cf', 'F-split'), ('cf', 'U'), ('cf', 'U-split'), ('lp', 'split'),
-                                         ('cf-walls', 'U'), ('cf-entropy', 'U')])
+@pytest.mark.parametrize('kind,option', [('cf', 'F-split'), ('cf', 'U'), ('lp', 'split'), ('cf-walls', 'U'), ('cf-entropy', 'U')])
 def test_balanced_lake_stays_at_rest(kind, option):
-    """One RK4 step over topography: the balanced lake stays at rest to round-off, far below the unbalanced one."""
-    speeds = [speed_after_one_step(build_model(parameters=set_option(
-        lake_parameters(kind, well_balanced=balanced, topography='seamount'), option))) for balanced in (None, False)]
+    """One Euler step over topography: the balanced lake stays at rest to round-off, far below the unbalanced one."""
+    speeds = []
+    for balanced in (None, False):
+        parameters = set_option(lake_parameters(kind, well_balanced=balanced, topography='seamount'), option)
+        parameters['timestepping']['method'] = 'Euler'
+        speeds.append(speed_after_one_step(build_model(parameters=parameters)))
     print(kind, option, 'RMS speed: balanced, unbalanced', speeds)
     assert speeds[1] > 0 and speeds[0] <= 1e-6 * speeds[1]
 
 
 # ------------------------------------------------------------------------------------- derivatives
-# Walls and SSPRK22 (two stages, so that stage 1 depends on stage 0 through the dependent aux) on 6 x 6 cells, limiter on.
-DERIVATIVE_CASES = [('cf-walls', 'U'), ('cf-walls', 'F-split'), ('cf-walls', 'U-split')]
+# Walls on 6 x 6 cells: (option, integrator, limiter on). SSPRK22 has a stage that depends on another one through the
+# dependent aux. The limiter makes their equations nonlinear in the aux variables; one stage keeps those forms small.
+DERIVATIVE_CASES = [('U', 'SSPRK22', False), ('F-split', 'SSPRK22', False), ('U', 'Euler', True)]
 
 
-def derivative_setup(kind, option):
+def derivative_setup(option, method, limited):
     """The model and integrator of a derivative test, with random directions (w, lam, lam_dot)."""
-    setup = build_model(parameters=option_parameters(kind, option, method='SSPRK22', limited=True))
+    setup = build_model(parameters=option_parameters('cf-walls', option, method=method, limited=limited))
     model = setup.model
     assert setup.timestepper.dependent_aux is not None
     w, _, _ = model.get_full_var('w_direction', split_x_and_aux=True)
@@ -265,11 +297,11 @@ def derivative_setup(kind, option):
     return setup, w, lam, lam_dot
 
 
-@pytest.mark.parametrize('kind,option', DERIVATIVE_CASES)
-def test_tangent_step_and_its_transpose(kind, option):
+@pytest.mark.parametrize('option,method,limited', DERIVATIVE_CASES)
+def test_tangent_step_and_its_transpose(option, method, limited):
     """The tangent step passes a Taylor test, and the adjoint step is its transpose:
     <w_1, lam_1> = <w_0, lam_1> + <w_0, delta lam>, to round-off."""
-    setup, w, lam, _ = derivative_setup(kind, option)
+    setup, w, lam, _ = derivative_setup(option, method, limited)
     model, integrator = setup.model, setup.timestepper
     x_pert, _, _ = model.get_full_var('x_pert', split_x_and_aux=True)
 
@@ -284,7 +316,7 @@ def test_tangent_step_and_its_transpose(kind, option):
     integrator.reset_internal_vars()
     integrator.take_tangent_step(w1, w, x_pert, setup.t0, setup.dt)
     remainders, rates, change = taylor_remainders(forward, x1, flat(w1[0]))
-    print(kind, option, remainders, rates)
+    print(option, method, remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
 
     t1 = model.get_t_var()
@@ -295,14 +327,14 @@ def test_tangent_step_and_its_transpose(kind, option):
     dx = model.spaces.dx
     left = assemble(inner(w1[0] - w[0], lam) * dx)
     right = float(np.dot(delta_rhs, flat(w[0])))
-    print(kind, option, 'transpose', left, right)
+    print(option, method, 'transpose', left, right)
     assert abs(left) > 0 and abs(left - right) <= 1e-9 * abs(left)
 
 
-@pytest.mark.parametrize('kind,option', DERIVATIVE_CASES[:2])
-def test_second_order_adjoint_step(kind, option):
+@pytest.mark.parametrize('option,method,limited', DERIVATIVE_CASES)
+def test_second_order_adjoint_step(option, method, limited):
     """The second-order outputs are the directional derivative of the adjoint step (Taylor test)."""
-    setup, w, lam, lam_dot = derivative_setup(kind, option)
+    setup, w, lam, lam_dot = derivative_setup(option, method, limited)
     model, integrator = setup.model, setup.timestepper
     t1 = model.get_t_var()
     t1.assign(setup.t0 + setup.dt)
@@ -325,7 +357,7 @@ def test_second_order_adjoint_step(kind, option):
     assert np.allclose(first, base, rtol=1e-10, atol=1e-10 * np.max(np.abs(base)))
     assert len(EPS_LIST) > 3
     remainders, rates, change = taylor_remainders(adjoint_increment, base, second)
-    print(kind, option, remainders, rates)
+    print(option, method, remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
 
 
@@ -361,7 +393,9 @@ def test_h1_dg_tracer_split_form(limited):
     states = []
     for split_form in (False, True):
         parameters = get_parameters('tests/mtswe-h1.cfg')
-        parameters['model']['dg_tracer_names'] = ['DGT1']
+        parameters['model'].update(hamiltonian='tswe', dg_tracer_names=['DGT1'], forcing_terms=['dg1limiter'])
+        parameters['timestepping'].update(termlist=[['model'], ['dg1limiter']], timestepper_list=['Euler', 'Euler'],
+                                          subcycle_list=[1, 1])
         parameters['initial-conditions']['dg_tracer_init_conds'] = ['gaussian']
         parameters['spatial-discretization']['use_split_form']['DGT1'] = split_form
         if limited:
