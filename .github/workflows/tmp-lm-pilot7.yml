@@ -18,7 +18,9 @@ jobs:
       max-parallel: 12
       matrix:
         include:
-        - {name: layout, script: layout, runs: "x"}
+        - {name: fits, script: fits, runs: "6"}
+        - {name: train4 seed 0, script: train4, runs: "pretrained new 0 300"}
+        - {name: train4 seed 1, script: train4, runs: "pretrained new 1 300"}
     container:
       image: firedrakeproject/firedrake-vanilla-default:dev-main
       options: --user root
@@ -34,7 +36,7 @@ jobs:
         key: none-${{ github.run_id }}
         restore-keys: |
           firedrake-main-kernels-${{ steps.target.outputs.target }}-
-    - run: pip install pytest pytest-xdist pyyaml jax h5py
+    - run: pip install pytest pyyaml jax h5py
     - name: Runs
       shell: bash
       run: |
@@ -50,11 +52,11 @@ jobs:
           echo "flags failed: $f"
         done
         set -o pipefail; status=0
-        set +e; T="tests/unit/test_ml_point_spaces.py tests/unit/test_neural_physics.py"; K="discontinuous_fields or (analytic_rates_reproduce_three_way_physics and h1) or fit_to_the_truths or residual_starts_at"
-        python3 -m pytest $T -k "$K" -n 4 --dist loadgroup -rf -q -s 2>&1 | tail -60 | sed 's/^/FIXED: /'
-        mpiexec $F -n 2 python3 -m pytest tests/integration/test_learned_components_mpi.py -m mpi -k "physics_stage" -q -s 2>&1 | tail -15 | sed 's/^/MPI: /'
-        sed -i "s/return nodal_point_space(spaces.mesh, cg_degree)/return point_space(spaces.mesh, cg_degree, 'KMV')/" dimswe/ml/point_spaces.py; git diff --stat
-        python3 -m pytest $T -k "discontinuous_fields or (analytic_rates_reproduce_three_way_physics and h1)" -rf -q -s 2>&1 | tail -60 | sed 's/^/BEFORE: /'
+        IFS=';' read -ra runs <<< "${{ matrix.runs }}"
+        for r in "${runs[@]}"; do
+          if [ "${{ matrix.script }}" = forward ]; then args="results $r"; else args="$r"; fi
+          mpiexec $F -n 4 python3 tmp_pilot/${{ matrix.script }}.py $args 2>&1 | grep -a -v "Linear.*converged" || { echo "FAILED: $r"; status=1; }
+        done
         find pilot-runs -name "sim*" -delete 2>/dev/null || true
         exit $status
     - uses: actions/upload-artifact@v7
