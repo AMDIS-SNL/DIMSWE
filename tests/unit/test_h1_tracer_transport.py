@@ -16,7 +16,8 @@ import pytest
 from dimswe.logger import EmptyLogger
 from dimswe.models import get_model
 from dimswe.parameters import get_parameters
-from firedrake import assemble
+from dimswe.timestepping import INTEGRATORS
+from tests.gradient_helpers import SOLVER_PARAMETERS
 
 CFG = 'tests/mtswe-h1.cfg'
 # mixing ratio of the consistency test
@@ -44,20 +45,23 @@ def initialized_state(parameters):
     return model, x, x_sub, x_split, t
 
 
-def model_rhs(model, x_split, t):
-    """The assembled rhs of the 'model' term, as a dict name -> dof array."""
-    _, coeff_sub, coeff_split = model.get_coeff_var('coeff')
-    _, xhats = model.get_x_test_vars()
-    rhs = assemble(model.rhs(x_split, t, coeff_split, xhats, terms=['model']))
-    return {name: np.array(rhs.subfunctions[i].dat.data_ro)
-            for i, name in enumerate(model.get_x_var_list())}
+def model_rhs(model, x, t):
+    """The tendency of the 'model' term at the state x, as a dict name -> dof array.
+
+    It is the stage value of a forward Euler step, which solves for the model's aux variables first.
+    """
+    integrator = INTEGRATORS['Euler'](model, EmptyLogger(), SOLVER_PARAMETERS, terms=['model'])
+    x1, x1_sub, _ = model.get_full_var('x1', split_x_and_aux=True)
+    integrator.take_forward_step(x1, x1_sub, [x, None], t, 1e-3)
+    stage = integrator.Fi[0][0][0]
+    return {name: np.array(stage.subfunctions[i].dat.data_ro) for i, name in enumerate(model.get_x_var_list())}
 
 
 def test_cg_tracers_are_transported():
     """The 'model' rhs of each CG tracer is nonzero (it used to be identically zero)."""
-    model, _, _, x_split, t = initialized_state(h1_parameters())
+    model, x, _, _, t = initialized_state(h1_parameters())
     assert model.dynamics.cg_tracer_names == ['T1', 'T2']
-    rhs = model_rhs(model, x_split, t)
+    rhs = model_rhs(model, x, t)
     for name in ('T1', 'T2'):
         assert np.linalg.norm(rhs[name]) > 1e-8 * np.linalg.norm(rhs['h']), name
 
@@ -65,10 +69,10 @@ def test_cg_tracers_are_transported():
 @pytest.mark.parametrize('split', [True, False])
 def test_constant_mixing_ratio_is_consistent(split):
     """With a = RATIO * h, the tracer rhs is RATIO times the rhs of h (split and plain forms)."""
-    model, _, x_sub, x_split, t = initialized_state(h1_parameters(split_forms={'T1': split, 'T2': split}))
+    model, x, x_sub, _, t = initialized_state(h1_parameters(split_forms={'T1': split, 'T2': split}))
     for name in ('T1', 'T2'):
         x_sub[name].assign(RATIO * x_sub['h'])
-    rhs = model_rhs(model, x_split, t)
+    rhs = model_rhs(model, x, t)
     scale = np.linalg.norm(rhs['h'])
     assert scale > 0
     for name in ('T1', 'T2'):
@@ -77,12 +81,12 @@ def test_constant_mixing_ratio_is_consistent(split):
 
 def test_tracers_do_not_change_the_momentum():
     """The v and h rhs are the same with and without CG tracers (no momentum term for them)."""
-    model, _, _, x_split, t = initialized_state(h1_parameters())
-    plain, _, _, plain_split, plain_t = initialized_state(h1_parameters(tracer_names=(), init_conds=()))
-    with_tracers, without = model_rhs(model, x_split, t), model_rhs(plain, plain_split, plain_t)
+    model, x, _, _, t = initialized_state(h1_parameters())
+    plain, plain_x, _, _, plain_t = initialized_state(h1_parameters(tracer_names=(), init_conds=()))
+    with_tracers, without = model_rhs(model, x, t), model_rhs(plain, plain_x, plain_t)
     for name in ('v', 'h', 'S'):
         scale = np.linalg.norm(without[name])
-        assert np.linalg.norm(with_tracers[name] - without[name]) <= 1e-12 * scale, name
+        assert np.linalg.norm(with_tracers[name] - without[name]) <= 1e-10 * scale, name
 
 
 def test_tracer_needs_a_split_form_entry():
