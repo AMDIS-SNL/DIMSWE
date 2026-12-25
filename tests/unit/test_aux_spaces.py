@@ -40,8 +40,8 @@ def test_split_integrators_give_unowned_aux_variables_an_identity_equation():
         identity = stage.unowned_aux_identity(stage.terms, xhat_subs)
         assert not (identity == 0)  # same emptiness check timestepping uses for forms
         stage.xk[1].assign(1.0)
-        blocks = assemble(identity).dat.data_ro
+        blocks = [block.dat.data_ro for block in assemble(identity).subfunctions]
         # exactly the blocks of the other stage get an identity (mass) equation
-        assert {name for name, block in zip(names, blocks) if np.sum(np.abs(block)) > 0} == set(names) - owned[stage]
+        assert {name for name, block in zip(names, blocks, strict=True) if np.sum(np.abs(block)) > 0} == set(names) - owned[stage]
     # a stage that owns every aux variable needs no identity terms
     assert model_stage.unowned_aux_identity('all', xhat_subs) == 0
