@@ -40,7 +40,8 @@ relative to the start.
 | 100²: `C_s` = 0.4 | 4.5 | 4.4 | 21.8 | 10.9 | 16.3 | 0.69 % | -0.0004 % | 95 % |
 
 - **Some dissipation is needed.** Without any the run breaks down at t = 3.4 (50²) and 2.4 (100²).
-- **`C_s` = 0.2 replaces `hyperviscosity`** at the same accuracy: a little better in θ and vapour, most clearly on 100², and equal in the velocity.
+- **`C_s` = 0.2 replaces `hyperviscosity`** at the same accuracy. On 50² the two are too close to call; on 100² `C_s` = 0.2 is better in θ and
+  vapour against both references, and equal in the velocity.
 - **It leaves ripples in the divergence**, in the vortex cores, and refinement does not remove them (13, 15 and 19 % on 50², 100² and 150²). The eddy viscosity
   is small where the flow turns without deforming, and no eddy viscosity acts on pure convergence. **A constant `lam` = 4e-5 lowers them to 3 %** on 50²
   at no cost in accuracy; it was not run on finer meshes. `C_s` = 0.4 removes them too, but its errors are larger: 1.4 to 2.7 times on 50², up to 4 times (velocity) on 100².
@@ -50,7 +51,7 @@ relative to the start.
 - **Energy:** `hyperviscosity` loses 0.55 % of the kinetic energy on 50². The bracket returns it as heat, and what remains is the time error. On 100² and
   finer the difference no longer matters.
 - **The choice of the reference does not change this.** Against `C_s` = 0.2 on 150² the errors are the same within a few percent of the field, and the ranking
-  too. The references differ from each other by 0.4 to 0.6 % in u, 5 to 8 % in θ and 3 to 9 % in vorticity, so smaller differences say nothing.
+  too. The references differ from each other by 0.4 to 0.6 % in u, 5 to 8 % in θ and 3 to 9 % in vorticity, so smaller differences between two runs are not significant.
 - Cloud is not converged on these meshes (errors of 25 to 100 % for the good cases).
 - One flow, H1 at order 3 only. All numbers: `results_dissipation.json`.
 
