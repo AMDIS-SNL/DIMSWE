@@ -5,7 +5,7 @@
   - the residual mode with a zero last layer gives exactly the ThreeWayPhysics sources
     (``newton_iterations: 1``), in a state that switches every branch;
   - a JAX copy of the analytic rates, evaluated by the rates-mode operators, gives the
-    ThreeWayPhysics sources too (both brackets), and the same trajectory;
+    ThreeWayPhysics sources too (both brackets and H1), and the same trajectory;
   - in entropy form (CF, LP) and on H1, the residual mode with a zero last layer gives the
     ThreeWayPhysics sources too; with random weights the sources conserve water, and on H1 they
     annihilate the moist-energy direction ``(h/2 + b, −L)``;
@@ -244,9 +244,13 @@ def analytic_physics(setup):
 
 @needs_learned_components
 @pytest.mark.jax
-@pytest.mark.parametrize("bracket", ["cf", "lp"])
+@pytest.mark.parametrize("bracket", ["cf", "lp", "h1"])
 def test_jax_analytic_rates_reproduce_three_way_physics(tmp_path, monkeypatch, bracket):
-    """JAX analytic rates through the rates-mode operators give the ThreeWayPhysics sources."""
+    """JAX analytic rates through the rates-mode operators give the ThreeWayPhysics sources.
+
+    On H1 the water variables are discontinuous and the physics has points on the cell edges, so this also checks that
+    the network sees each cell's own water there.
+    """
     cfg = write_cfg(tmp_path, bracket, mode='rates', treat_as_coeffs=False)
     with open(cfg) as handle:
         jax_analytic_rates(monkeypatch, yaml.safe_load(handle))
