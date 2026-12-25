@@ -174,8 +174,8 @@ adjoint, tangent and second-order steps ({py:class}`dimswe.timestepping.StepFiel
 forcing term `ratiolimiter` limits the state itself after the transport. This mixes $\varphi$ within a cell, which
 releases energy, since the energy per mass is convex in $(\eta, q_v)$. The energy is returned to the cell as heat, a uniform
 increase of $\eta$. So every cell keeps its $h$, $Q_v$ and energy, and entropy grows by mixing. (Where $h$ varies within a cell, single
-cells can lose a very small amount of entropy.) With a learned Hamiltonian the energy is the learned
-one: to round-off where the network corrects the analytic energy (`architecture: residual`), and approximately where it replaces it.
+cells can lose a very small amount of entropy.) With a learned Hamiltonian
+the energy that is kept is the learned one, as long as the learned temperature is at least half of the analytic one.
 
 (pl-diagnostics)=
 ## Diagnostics

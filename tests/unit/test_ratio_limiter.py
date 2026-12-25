@@ -25,8 +25,8 @@ from firedrake import (Constant, Function, FunctionSpace, SpatialCoordinate, Tes
 from dimswe.firedrake_compat import cell_node_array  # noqa: E402
 from dimswe.parameters import get_parameters  # noqa: E402
 from dimswe.positivity_limiter import NUMPY_OPS, LimiterConfig  # noqa: E402
-from dimswe.ratio_limiter import (heat_increment, lower_positive_part, lower_root, ratio_theta, smooth_positive_part,  # noqa: E402
-                                  upper_root)
+from dimswe.ratio_limiter import (heat_increment, lower_positive_part, lower_root, ratio_theta, safe_slope_ratio,  # noqa: E402
+                                  smooth_positive_part, upper_root)
 from dimswe.timestepping import Euler, StepFields  # noqa: E402
 
 CFG = 'mtswe-lp-entropy-threewaymetric.cfg'
@@ -90,6 +90,24 @@ def test_positive_parts_and_heat():
     deficit = np.linspace(-0.01, 0.1, 50)
     c = heat_increment(deficit, 1.3, 20.0, NUMPY_OPS)
     np.testing.assert_allclose(1.3 * c + 10.0 * c * c, deficit, atol=1e-15)
+
+
+def test_heat_stays_finite_for_any_learned_energy():
+    """safe_slope_ratio and heat_increment: exact in the normal range, twice differentiable where they change over, and bounded."""
+    ratio = np.linspace(-50, 50, 100001)
+    safe = safe_slope_ratio(ratio, NUMPY_OPS)
+    assert np.all(safe >= 0.25) and np.all(np.diff(safe) >= 0)
+    np.testing.assert_array_equal(safe[ratio > 0.5], ratio[ratio > 0.5])
+    # energies that mixing increases by any amount: finite, of the right sign, and at most twice the linear step
+    deficit = -np.logspace(-12, 6, 200)
+    c = heat_increment(deficit, 1.3, 20.0, NUMPY_OPS)
+    assert np.all(np.isfinite(c)) and np.all(c < 0) and np.all(c >= 2.0 * deficit / 1.3)
+    # second derivatives on both sides of the changeovers, from second differences
+    e = 1e-3
+    for function, change in ((lambda y: safe_slope_ratio(y, NUMPY_OPS), 0.5),
+                             (lambda r: heat_increment(r, 1.0, 0.5, NUMPY_OPS), -0.5)):
+        curvatures = [(function(y - e) - 2 * function(y) + function(y + e)) / e**2 for y in (change - 2 * e, change + 2 * e)]
+        assert abs(curvatures[0] - curvatures[1]) < 0.1, curvatures
 
 
 # ------------------------------------------------------------------------------------ setup
@@ -343,10 +361,10 @@ def test_ratiolimiter_keeps_means_and_energy():
         np.testing.assert_allclose(cells(x1_sub[name]), cells(before[name]), rtol=1e-11)
     changed = np.max(np.abs(x1_sub['Eta'].dat.data_ro - before['Eta'].dat.data_ro))
     assert changed > 1e-4
-    energy = [cells(term._energy(state, setup.coeff_sub)[0]) for state in (before, x1_sub)]
+    energy = [cells(term._energies(state, setup.coeff_sub)['energy'][0][0]) for state in (before, x1_sub)]
     np.testing.assert_allclose(energy[1], energy[0], rtol=1e-9)
     mixed_only = {**before, **term.mixed({**before, **stepper.step_fields.values})}
-    released = cells(term._energy(mixed_only, setup.coeff_sub)[0]) - energy[0]
+    released = cells(term._energies(mixed_only, setup.coeff_sub)['energy'][0][0]) - energy[0]
     assert np.sum(released) < 0, 'mixing releases energy'
     assert np.max(np.abs(released)) > 1e2 * np.max(np.abs(energy[1] - energy[0]))
     assert np.sum(cells(x1_sub['Eta'])) > np.sum(cells(before['Eta'])), 'and produces entropy'
