@@ -1,9 +1,9 @@
-name: Temporary microphysics pilot
+name: Temporary microphysics pilot 2
 on:
   push:
-    branches: [ tmp-lm-pilot ]
+    branches: [ tmp-lm-pilot2 ]
 concurrency:
-  group: tmp-lm-pilot
+  group: tmp-lm-pilot2
   cancel-in-progress: true
 env:
   OMP_NUM_THREADS: "1"
@@ -18,24 +18,10 @@ jobs:
       max-parallel: 12
       matrix:
         include:
-        - {name: rain, script: forward, runs: "kind=h1,k_r=5 ; kind=h1,k_r=4.5 ; kind=h1,k_r=5.5 ; kind=h1,k_r=0.146 ; kind=h1,physics=none ; kind=h1,physics=fast ; kind=h1,physics=none,n=50"}
-        - {name: flows, script: forward, runs: "kind=h1,flow=gravitywave ; kind=h1,flow=isolatedvortices ; kind=h1,flow=vortexovertopography ; kind=h1,flow=TC5 ; kind=h1,flow=densitywave"}
-        - {name: h1-fine, script: forward, runs: "kind=h1,n=50 ; kind=h1,physics=fast,n=50 ; kind=h1,n=100 ; kind=h1,physics=fast,n=100"}
-        - {name: lp, script: forward, runs: "kind=lp,physics=fast,n=25 ; kind=lp,physics=fast,n=50 ; kind=lp,physics=fast,n=100"}
-        - {name: lpe, script: forward, runs: "kind=lpe,physics=fast,n=25 ; kind=lpe,physics=fast,n=50 ; kind=lpe,physics=fast,n=100"}
-        - {name: lpe-noratio, script: forward, runs: "kind=lpe,physics=fast,n=25,limiter=noratio ; kind=lpe,physics=fast,n=50,limiter=noratio ; kind=lpe,physics=fast,n=100,limiter=noratio"}
-        - {name: shared-h1, script: forward, runs: "kind=h1,physics=fast,n=25,shared=1 ; kind=h1,physics=fast,n=50,shared=1 ; kind=h1,physics=none,shared=1"}
-        - {name: shared-lp, script: forward, runs: "kind=lp,physics=fast,n=25,shared=1 ; kind=lp,physics=fast,n=50,shared=1"}
-        - {name: shared-lpe, script: forward, runs: "kind=lpe,physics=fast,n=25,shared=1 ; kind=lpe,physics=fast,n=50,shared=1"}
-        - {name: gradient h1 on nn 1, script: gradient, runs: "h1 on nn 1"}
-        - {name: gradient h1 off nn 0, script: gradient, runs: "h1 off nn 0"}
-        - {name: gradient h1 on mobility 0, script: gradient, runs: "h1 on mobility 0"}
-        - {name: gradient lp on nn 0, script: gradient, runs: "lp on nn 0"}
-        - {name: gradient lp off nn 0, script: gradient, runs: "lp off nn 0"}
-        - {name: gradient lpe on nn 0, script: gradient, runs: "lpe on nn 0"}
-        - {name: train pretrained, script: train, runs: "pretrained 250"}
-        - {name: train random, script: train, runs: "random 250"}
-        - {name: train scalar, script: train, runs: "scalar 40"}
+        - {name: convert 25, script: convert, runs: "lp 25 on ; lpe 25 on ; lpe 25 noratio"}
+        - {name: convert 50, script: convert, runs: "lp 50 on ; lpe 50 on ; lpe 50 noratio"}
+        - {name: train random seed 3, script: train, runs: "random 250 3"}
+        - {name: train random seed 1, script: train, runs: "random 250 1"}
     container:
       image: firedrakeproject/firedrake-vanilla-default:dev-main
       options: --user root
@@ -82,12 +68,3 @@ jobs:
           results/*.npz
           pilot-runs
         if-no-files-found: ignore
-  compare:
-    needs: run
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v5
-    - uses: actions/download-artifact@v5
-      with: {path: all}
-    - run: pip install numpy && python3 tmp_pilot/compare.py all

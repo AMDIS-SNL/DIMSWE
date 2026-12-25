@@ -13,8 +13,9 @@ from workflows import optimize_params, pretrain_nn, validate
 from workflows.common import dump_yaml
 
 start_from, maxiter = sys.argv[1], int(sys.argv[2])
+seed = int(sys.argv[3]) if len(sys.argv) > 3 else 0
 comm = MPI.COMM_WORLD
-root = Path('pilot-runs').resolve() / f'train-{start_from}'
+root = Path('pilot-runs').resolve() / f'train-{start_from}-{seed}'
 truth = root / 't-full'
 on_root(lambda: truth.mkdir(parents=True, exist_ok=True))
 clock = time.time()
@@ -36,7 +37,9 @@ on_root(dump_yaml, p, truth / 'run.cfg')
 run_model(p)
 say('truth done')
 target = case('h1', physics='fast' if start_from == 'scalar' else 'nn')
-parameters, networks = {}, {}
+parameters = {}
+if 'neuralthreewayphysics' in target:
+    target['neuralthreewayphysics']['seed'] = seed
 if start_from == 'scalar':       # E3's first row: what the fast limit can do today, from wrong values
     target['threewayphysics'].update(treat_as_coeffs=True)
     parameters = {'thermodynamics.L': {'initial': 0.008, 'bounds': [0.002, 0.03]}, 'threewayphysics.k_r': {'initial': 3.0, 'bounds': [0.0, 50.0]},
