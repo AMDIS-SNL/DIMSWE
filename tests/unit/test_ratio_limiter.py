@@ -275,6 +275,16 @@ def test_limited_entropy_brackets_conserve_energy_and_mass(bracket, active_flux)
         assert abs(assemble(poisson.rhs(state, setup.t0, None, {**zero, name: one}))) < 1e-11
 
 
+def initialized(model, parameters):
+    """(state, coefficients, time) of a model with its initial condition."""
+    _, state, _ = model.get_full_var('x', split_x_and_aux=True)
+    _, coeff, _ = model.get_coeff_var('coeff')
+    t = model.get_t_var()
+    model.initialize(state, t)
+    model.set_coeffs(parameters, coeff)
+    return state, coeff, t
+
+
 @pytest.mark.parametrize('bracket', ['lp', 'cf'])
 def test_boundary_fluxes_are_those_of_the_limited_values(bracket):
     """With natural faces the statistics boundary_flux_<dens> are the bracket's rates of the totals of h, Eta and Qv.
@@ -294,11 +304,7 @@ def test_boundary_fluxes_are_those_of_the_limited_values(bracket):
         data, flow = vortex_data(t), as_vector([0.3, 0.2])
         return {**data, **({'v': data['v'] + flow} if bracket == 'cf' else {'m': data['m'] + data['h'] * flow})}
     model.boundary.initial_values = data_with_flow
-    _, state, _ = model.get_full_var('x', split_x_and_aux=True)
-    _, coeff, _ = model.get_coeff_var('coeff')
-    t = model.get_t_var()
-    model.initialize(state, t)
-    model.set_coeffs(parameters, coeff)
+    state, coeff, t = initialized(model, parameters)
     noisy_state(SimpleNamespace(x0_sub=state), amplitude=0.4)
     values = stage_values(model, state, t, coeff)
 
@@ -323,9 +329,12 @@ def test_boundary_fluxes_are_those_of_the_limited_values(bracket):
 
 def test_activity_statistics_of_the_ratio_limiter():
     """Eta_theta is the factor in the transported value, inactive cells are not changed, and uniform ratios are not limited."""
+    from dimswe.logger import EmptyLogger
+    from dimswe.models import get_model
     width = 1e-6
-    setup = model_of(entropy_parameters(limiter={'ratio_bounds': 'strict', 'width': width}))
-    model, state = setup.model, setup.x0_sub
+    parameters = entropy_parameters(limiter={'ratio_bounds': 'strict', 'width': width})
+    model = get_model(parameters, EmptyLogger())
+    state, coeff, t = initialized(model, parameters)
     limiter = model.ratio_limiter_diagnostics
     test = TestFunction(FunctionSpace(model.mesh, 'DG', 0))
 
@@ -337,9 +346,9 @@ def test_activity_statistics_of_the_ratio_limiter():
         """The statistics of the ratio limiter, as a run records them."""
         model.compute_statistics(0, 0)
         return {name: float(model.get_statistics()[name][0]) for name in limiter.statistic_names()}
-    noisy_state(setup)
-    model.create_statistics(state, setup.t0, setup.coeff_sub)
-    model.create_diagnostics(state, setup.t0, setup.coeff_sub)
+    noisy_state(SimpleNamespace(x0_sub=state))
+    model.create_statistics(state, t, coeff)
+    model.create_diagnostics(state, t, coeff)
     values = statistics()
     assert {'Eta_theta', 'Qv_theta'} <= set(model.get_diagnostics_list())
     for name in ('Eta', 'Qv'):

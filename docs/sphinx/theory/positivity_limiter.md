@@ -202,6 +202,10 @@ local bounds of a step that starts at the state:
 and the DG0 fields `Eta_theta` and `Qv_theta`. Without entropy or moisture sources the extrema of the cell means do not grow with
 `ratio_bounds: strict`; with `relaxed` they may grow a little at jumps.
 
+Like all statistics, the fractions and factors describe the state at the end of a step. With a `ratiolimiter` (or
+`positivitylimiter`) stage that state has just been limited, so they show what later stages of the split, such as phase
+change, have undone, not how much the limiter did during the step. `Eta_limited_fraction` is then often 0.
+
 - **The Courant number:** the cell means are guaranteed to stay non-negative while it is at most the SSP coefficient
   of the method. A larger value gives one warning. The condition is sufficient, not necessary, so the means may stay
   non-negative anyway.
