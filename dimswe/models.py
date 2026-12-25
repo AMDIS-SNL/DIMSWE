@@ -182,10 +182,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
                                  "spatial-discretization.positivity_limiter.ratio_bounds)")
             check_ratio_limiter_entry(parameters)
             config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
-            # a learned energy has no closed-form derivatives in the entropy: the released energy is not returned
-            analytic = not split_hamiltonian_name(parameters['model']['hamiltonian'])[1]
-            forcing_terms.append(RatioLimiter(parameters, spaces, ratio_variables, config,
-                                              hamiltonian=hamiltonian if analytic else None))
+            forcing_terms.append(RatioLimiter(parameters, spaces, ratio_variables, config, hamiltonian=hamiltonian))
         else:
             raise ValueError("forcing term " + forcing_term + " is unknown")
     return forcing_terms
