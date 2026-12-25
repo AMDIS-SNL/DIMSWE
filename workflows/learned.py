@@ -268,7 +268,8 @@ def block_network(parameters: dict[str, Any], block: str) -> tuple[Any, Any]:
         from dimswe.neural_physics import parse_neural_physics_config
 
         config = parse_neural_physics_config(parameters)
-        return physics_network(config.mode, hidden=config.hidden, activation=config.activation), config
+        return physics_network(config.mode, hidden=config.hidden, activation=config.activation,
+                               features=config.features), config
     if block == METRIC_BLOCK:
         from dimswe.metric_brackets import parse_threewaymetric_config
         from dimswe.ml.mobilities import mobility_network

@@ -783,7 +783,7 @@ bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_h1.cfg w
 **Offline pretraining.** `pretrain_nn.py` fits a fully learned component to the analytic model it replaces, pointwise at the quadrature points of truth states. This gives a warm start before the PDE-constrained optimization:
 
 - an `mlp` or `icnn` energy against `hS/2` (or `hS/2 + S b`) and its `h`, `S` derivatives (never the kinetic energy);
-- `rates`-mode physics against the analytic rates.
+- `rates`-mode physics against the analytic rates. Use `features: scaled` and a `rate_scale` of the size of the actual rates (about 0.1), or the network does not resolve the phase change.
 
 Residual networks already start at the analytic model, so they are rejected.
 

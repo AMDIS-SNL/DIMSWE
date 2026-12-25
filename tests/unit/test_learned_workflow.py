@@ -325,6 +325,9 @@ def test_pretraining_spec_and_block_checks(tmp_path):
     path.write_text("block: neural_hamiltonian\nepochs: 3\n", encoding="utf-8")
     with pytest.raises(ValueError, match="unknown pretraining spec keys"):
         load_pretrain_spec(path)
+    # outputs may be left out: all truth outputs are used
+    path.write_text("block: neuralthreewayphysics\n", encoding="utf-8")
+    assert load_pretrain_spec(path)["outputs"] is None
 
 
 @pytest.mark.parametrize("name, learned", [("optimize_threewaymetric.cfg", []),

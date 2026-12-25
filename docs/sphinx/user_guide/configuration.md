@@ -708,7 +708,8 @@ Unknown keys are rejected.
 | `activation` | string | `tanh` | Activation (`tanh`, `softplus`, `swish`, `sigmoid`). |
 | `seed` | int | `0` | Seed of the weight initialization. |
 | `weights_file` | string | none | `.npz` weights saved by `save_params` (or the term's `save_weights`); must match the network configuration. |
-| `rate_scale` | float | $q_0/\Delta t$ | Scale of the learned rates in `rates` mode. |
+| `features` | string | `plain` | The network's inputs: `plain`, or `scaled`, with the supersaturation $q_v - q_\text{sat}$ in place of $q_v$ and every input divided by its typical size ({ref}`nn-rate-architectures`). Use `scaled` for new networks in `rates` mode. A weights file loads only into a network with the same features. |
+| `rate_scale` | float | $q_0/\Delta t$ | Scale of the learned rates in `rates` mode. The default is the largest rate the caps allow, usually far above the actual rates; set it to their size (about 0.1 for the shallow-water test cases). |
 | `quadrature_degree` | int | $2r+2$ | Quadrature degree of all physics sources. Ignored with `lump_mass: true` (the GLL rule is used). |
 
 (cfg-neural-hamiltonian)=
