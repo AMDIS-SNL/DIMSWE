@@ -46,8 +46,8 @@ relative to the start.
   is small where the flow turns without deforming, and no eddy viscosity acts on pure convergence. **A constant `lam` = 4e-5 lowers them to 3 %** on 50²
   at no cost in accuracy; it was not run on finer meshes. `C_s` = 0.4 removes them too, but its errors are larger: 1.4 to 2.7 times on 50², up to 4 times (velocity) on 100².
 - **`C_s` = 0.1 is not enough** at this resolution: noise takes over and the energy grows.
-- **A constant `nu` = 1e-5** (Re = 1700) also works on 50², with slightly larger errors in the velocity. The cfg's 1.7e-4 (Re = 100) is a viscous flow of
-  its own: it halves the vortex.
+- **A constant `nu` = 1e-5** (Re = 1700) also works on 50², with slightly larger errors in the velocity. 1.7e-4 (Re = 100, the cfg's value until this
+  comparison) is a viscous flow of its own: it halves the vortex. The cfg now has `C_s` = 0.2 with `lam` = 4e-5 and no `hyperviscosity`.
 - **Energy:** `hyperviscosity` loses 0.55 % of the kinetic energy on 50². The bracket returns it as heat, and what remains is the time error. On 100² and
   finer the difference no longer matters.
 - **The choice of the reference does not change this.** Against `C_s` = 0.2 on 150² the errors are the same within a few percent of the field, and the ranking

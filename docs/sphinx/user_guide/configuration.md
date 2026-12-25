@@ -636,7 +636,8 @@ $\Delta$ is the spacing of the nodes, $\sqrt{\text{cell area}}$ over the order, 
   of a run. For $C_s$ up to about 0.2 it limits the step only if $S\,\Delta t$ is of order one, which the advective limit excludes.
 - **Instead of `hyperviscosity` on H1:** `C_s: 0.2` with `Pr_t: 1`, `Sc_t: 1` kept the full-length double vortex stable at the accuracy of `hyperviscosity`
   (50² and 100² cells, order 3), with the lost energy returned as heat. It leaves small ripples in the divergence, which a small constant `lam`
-  (4e-5 on 50² cells) reduces. `C_s: 0.1` was too weak and `0.4` less accurate. Numbers: `spikes/thermoviscous_metric/README.md`.
+  (4e-5 on 50² cells) reduces. `C_s: 0.1` was too weak and `0.4` less accurate.
+  `mtswe-h1-thermoviscous.cfg` is set up this way. Numbers: `spikes/thermoviscous_metric/README.md`.
 
 **Cross effects.** The viscosities and diffusivities are what remains without coupling: a slope also adds to the coefficient of the
 species it moves, so with `s_v_theta` vapour diffuses faster than `D_v`. The setup log prints the full matrices and the reaction rates
