@@ -544,17 +544,17 @@ class Model():
     def get_essential_dependent_bcs(self, space, names):
         """Homogeneous DirichletBCs of the essential walls on the dependent aux space (empty list without them).
 
-        The density-weighted diamond term of ``density_velocity: U`` is an H(div) field tested with momentum test
-        functions, so for CF walls its normal trace is constrained like those of v and F.
+        ``momentum_U``, the density-weighted part of the momentum equation of the CF U forms, is an H(div) field tested with
+        momentum test functions, so for CF walls its normal trace is constrained like those of v and F.
 
         Args:
             space: the (mixed) space of the dependent aux variables.
             names: their names, in order.
         """
-        from .poisson_brackets import WEIGHTED_DIAMOND
-        if WEIGHTED_DIAMOND not in names or not self.get_essential_bcs():
+        from .poisson_brackets import WEIGHTED_MOMENTUM
+        if WEIGHTED_MOMENTUM not in names or not self.get_essential_bcs():
             return []
-        return self._walls.essential_bcs(space, names.index(WEIGHTED_DIAMOND))
+        return self._walls.essential_bcs(space, names.index(WEIGHTED_MOMENTUM))
 
     def _constrain_walls(self, boundary):
         """Build the homogeneous conditions of the walls on the x and aux spaces (after the dynamics).
@@ -812,7 +812,7 @@ class AdvDensH1Model(AdvDensModel):
             self.statistics = AdvDensStatistics_CF_H1(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
                                                       boundary=self.boundary)
             self.diagnostics = AdvDensDiagnostics_CF_H1(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'])
-        # H1 evaluates the energy derivatives pointwise (no aux): its physics uses the raw B_S = h/2 + b, which
+        # H1 projects F and B_h only (aux of 'model'): its physics uses the raw B_S = h/2 + b, which
         # lies in the S space (h and the Hamiltonian's b are CG of one degree), so it is exactly the discrete one
         # the positivity limiter acts on the DG tracers (dg1limiter, and positivitylimiter on the state)
         limiter, limited = shallow_water_limiter(parameters, vars.dg_inactive_density_names)

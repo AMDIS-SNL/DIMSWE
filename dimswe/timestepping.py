@@ -285,9 +285,9 @@ class DependentAux():
     """Auxiliary variables of a stage whose equations depend on its other auxiliary variables.
 
     The right-hand sides of the ordinary aux variables W_i of a stage depend only on the state, so all of them are
-    solved at once. Some fields need W_i itself: the density-weighted diamond term of the U form of the CF bracket is
-    a mass solve whose right-hand side holds the projected derivatives B_a, and the DG0 fields of the split form
-    (dimswe.split_form) hold the mass flux F and the limiter's bounds. They are a second level Z_i, solved after W_i,
+    solved at once. Some fields need W_i itself: the density-weighted part of the momentum equation of the CF U forms
+    is a mass solve whose right-hand side holds the projected derivatives B_a, and the discrete ratios of the split form
+    (dimswe.split_form) hold the limiter's bounds. They are a second level Z_i, solved after W_i,
 
         L_i(Z_i, zhat) = R_i(x_i, W_i, t_i, coeff; zhat),
 

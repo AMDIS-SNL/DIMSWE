@@ -50,6 +50,7 @@ class TransportVelocity:
             sides of a facet, for example u, F / rho or a test function).
         facet: single-valued velocity on interior facets (for example avg(u) or avg(F) / avg(rho)).
         upwind: the field whose normal component picks the upwind side of the advected form.
+        field: the velocity-like field before any division (F, or a test function), for the split form.
 
     The Lie-Poisson bracket transports with u (cell = u, facet = avg(u)); the curl-form bracket
     with F / rho (cell = F / rho, facet = avg(F) / avg(rho)), upwinded with the velocity v.
@@ -57,6 +58,7 @@ class TransportVelocity:
     cell: Any
     facet: Any
     upwind: Any
+    field: Any = None
 
     @classmethod
     def from_field(cls, w, scale=None, upwind=None):
@@ -68,8 +70,8 @@ class TransportVelocity:
             upwind: field that decides the upwind side; defaults to w.
         """
         if scale is None:
-            return cls(cell=w, facet=avg(w), upwind=w if upwind is None else upwind)
-        return cls(cell=w / scale, facet=avg(w) / avg(scale), upwind=w if upwind is None else upwind)
+            return cls(cell=w, facet=avg(w), upwind=w if upwind is None else upwind, field=w)
+        return cls(cell=w / scale, facet=avg(w) / avg(scale), upwind=w if upwind is None else upwind, field=w)
 
 
 def _scaled(w, scale):
@@ -450,9 +452,8 @@ class DG1LimiterTransport(ForcingBase):
       non-negative. The term owns the bound aux variables of its densities (``<dens>_bern<j>``, or
       ``<dens>_mean`` and ``<dens>_npow``), whose right-hand sides depend only on the state.
 
-    - **Split form** (``use_split_form: {<dens>: true}``, dimswe.split_form): the density gets the split-form
-      correction, with its cell mean removed (the CG velocity is not in H(div) on non-affine cells), so its total is
-      conserved. The DG0 fields are dependent aux variables. Densities without an entry use the plain form.
+    - **Split form** (``use_split_form: {<dens>: true}``, dimswe.split_form): the cell term of the density is the split one.
+      Densities without an entry use the plain form.
 
     There are no exterior-facet terms (as before): the H1 model takes no model.boundary_conditions, so it
     is meant for periodic meshes. ``linear_rhs`` raises.
@@ -490,12 +491,7 @@ class DG1LimiterTransport(ForcingBase):
         # the entries of the DG tracers are read here
         split = parameters['spatial-discretization'].get('use_split_form') or {}
         self.split_names = [name for name in self.dg_density_names if (split if isinstance(split, bool) else split.get(name, False))]
-        self.split = None
-        if spaces is not None and self.split_names:
-            from .split_form import SplitForm
-            # v . n = 0 on walls, so the flux has no exterior-facet part
-            form = FormType(parameters['mesh']['dim'], parameters['mesh']['dim'], 'S', 'curl-div')
-            self.split = SplitForm(spaces, dict.fromkeys(self.split_names, form))
+        self.form = FormType(parameters['mesh']['dim'], parameters['mesh']['dim'], 'S', 'curl-div')
 
     def get_aux_vars_list(self):
         """The bound aux variables of the limited DG tracers."""
@@ -514,15 +510,12 @@ class DG1LimiterTransport(ForcingBase):
         """The transported value of a DG tracer: Lambda(q) if it is limited, else q."""
         return self.bounds[name].limited(xvars[name], xvars) if name in self.bounds else xvars[name]
 
-    def get_dependent_aux(self):
-        """[(name, space)] of the DG0 fields of the split form (none without split densities)."""
-        return [] if self.split is None else self.split.get_dependent_aux()
-
-    def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
-        """Add the equations of get_dependent_aux."""
-        velocity = TransportVelocity.from_field(xvars['v'])
-        for name in self.split_names:
-            self.split.add_expressions(name, velocity, self._transported_value(name, xvars), xvars, hats, expressions)
+    def _cell_terms(self, name, q, v, qhat):
+        """The cell terms of a DG tracer's transport, plain or split. (v . n = 0 on walls: no exterior-facet part.)"""
+        if name in self.split_names:
+            from .split_form import split_cell_terms
+            return split_cell_terms(self.form, v, q, qhat, self.spaces.n, self.dx, self.dS)
+        return -inner(grad(qhat), q * v) * self.dx
 
     def _limited_transport(self, name, v, n, xvars, xhats):
         """The transport form of one limited DG tracer: the LLF (or upwind) flux of Lambda(q).
@@ -539,7 +532,7 @@ class DG1LimiterTransport(ForcingBase):
         else:
             weight = sign(un)
             flux = un * 0.5 * ((1. + weight) * q('+') + (1. - weight) * q('-'))
-        return (qhat('+') - qhat('-')) * flux * self.dS - inner(grad(qhat), q * v) * self.dx
+        return (qhat('+') - qhat('-')) * flux * self.dS + self._cell_terms(name, q, v, qhat)
 
     def rhs(self, xvars, t, coeff, xhats):
         """Assemble upwind DG transport terms for all DG tracer densities.
@@ -567,9 +560,6 @@ class DG1LimiterTransport(ForcingBase):
         n = self.spaces.n
         alpha = self.alpha_s * sign(dot(v('+'),n('+')))
         for dens_name in self.dg_density_names:
-            if self.split is not None and dens_name in self.split:
-                rhs_expr = rhs_expr + self.split.transport(dens_name, TransportVelocity.from_field(v),
-                                                           self._transported_value(dens_name, xvars), xhats[dens_name], xvars)
             if dens_name in self.bounds:
                 rhs_expr = rhs_expr + self._limited_transport(dens_name, v, n, xvars, xhats)
                 continue
@@ -578,7 +568,7 @@ class DG1LimiterTransport(ForcingBase):
             # no exterior-facet terms (H1 takes no boundary conditions)
             denstilde = 0.5 * ((1. + alpha) * dens('+') + (1. - alpha)*dens('-'))
             rhs_expr = rhs_expr + (denstest('+')*inner(v('+'), n('+')) + denstest('-')*inner(v('-'), n('-')))*denstilde*self.dS
-            rhs_expr = rhs_expr - inner(grad(denstest), dens * v   )*self.dx
+            rhs_expr = rhs_expr + self._cell_terms(dens_name, dens, v, denstest)
         return rhs_expr
 
 

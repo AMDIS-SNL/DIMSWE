@@ -44,8 +44,8 @@ from .models import Model
 from .positivity_limiter import (InitialStateLimiter, LimiterConfig, PositivityLimiter, check_boundary_data,
                                  check_positivity_limiter_entry, check_ssp_integrators, density_degree, limiter_report,
                                  make_bound, warn_small_densities)
-from .poisson_brackets import density_velocity, has_exterior_facets
-from .split_form import SplitForm, split_form_densities
+from .poisson_brackets import check_no_u_form, has_exterior_facets
+from .split_form import split_cell_terms, split_form_densities
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 from .variables import FormVariable, VariablesBase
 
@@ -203,15 +203,10 @@ class AdvectionDynamics(Dynamics):
             self.initial_state_limiter = InitialStateLimiter(
                 self.bounds, {name: quantities.get_variable(name).space(spaces) for name in self.limited}, spaces.dx)
         self.forcing_terms = self._make_forcing_terms(parameters, spaces, quantities)
-        density_velocity(parameters)  # raises for 'U', which only the CF bracket has
-        # densities in split form (dimswe.split_form); an H(div) velocity conserves mass without its DG0 fields.
-        # Order 1: DG0 densities, for which the correction vanishes
-        self.split_names = split_form_densities(parameters, quantities.density_names)
-        self.split = None
-        if self.split_names and spaces.order > 1:
-            self.split = SplitForm(spaces, {name: quantities.get_variable(name).form for name in self.split_names},
-                                   conservative=quantities.config.velocity_space != 'hdiv',
-                                   ds=spaces.ds if has_exterior_facets(parameters, boundary) else None)
+        check_no_u_form(parameters)
+        # densities in split form (dimswe.split_form). Order 1: DG0 densities, for which it equals the plain form
+        self.split_names = split_form_densities(parameters, quantities.density_names) if spaces.order > 1 else []
+        self.exterior_measure = spaces.ds if has_exterior_facets(parameters, boundary) else None
         # no trainable parameters: no coefficients and no network weights (sets coeffspacelist,
         # coefflist, network_weights, ... as the other dynamics do, so the parameter-vector API of
         # Dynamics works unchanged)
@@ -328,17 +323,6 @@ class AdvectionDynamics(Dynamics):
     def transported_value(self, name, xvars):
         """The transported value of a quantity: its limited value if it is limited, else the state's."""
         return self.bounds[name].limited(xvars[name], xvars) if name in self.bounds else xvars[name]
-
-    def get_dependent_aux(self, terms='all'):
-        """[(name, space)] of the DG0 fields of the split form (dimswe.timestepping.DependentAux)."""
-        return self.split.get_dependent_aux() if self.split is not None and self._model_terms(terms) else []
-
-    def compute_dependent_aux_expressions(self, x, t, coeff, hats, terms='all'):
-        """The equations of get_dependent_aux."""
-        expressions = {}
-        for name in self.split.forms:
-            self.split.add_expressions(name, self.transport_velocity(x), self.transported_value(name, x), x, hats, expressions)
-        return expressions
 
     def compute_q_expressions(self, x, t, coeff, xhats, terms='all'):
         """No bracket aux equations."""
@@ -482,10 +466,13 @@ class AdvectionDynamics(Dynamics):
                 # limited density: transport its limited value with the monotone flux
                 a = self.transported_value(var.name, xvars)
                 switch = self.limited_switch if var.name in self.bounds else self.switch
+                split = var.name in self.split_names
                 term = lie_derivative(var.form, velocity, a, xhats[var.name], switch, self.spaces.n,
-                                      self.spaces.dx, self.spaces.dS, boundary=self.boundary_trace(var.name, a, t))
-                if self.split is not None and var.name in self.split:
-                    term = term + self.split.transport(var.name, velocity, a, xhats[var.name], xvars)
+                                      self.spaces.dx, self.spaces.dS, skip_cell_terms=True if split else None,
+                                      boundary=self.boundary_trace(var.name, a, t))
+                if split:
+                    term = term + split_cell_terms(var.form, velocity.cell, a, xhats[var.name], self.spaces.n, self.spaces.dx,
+                                                   self.spaces.dS, self.exterior_measure)
                 rhs = term if isinstance(rhs, int) else rhs + term
         for term in self.forcing_terms:
             if self._selects(terms, term.name):

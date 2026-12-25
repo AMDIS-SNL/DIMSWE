@@ -42,8 +42,8 @@ auxiliary residual.
 ### Dependent auxiliary variables
 
 Because $g$ depends only on the state, the variables $W$ cannot depend on one another. Some fields must: the
-density-weighted diamond term of the CF U form ({ref}`metri-u-form`) holds $B_h$ and $B_S$, and the DG0 fields of the split
-form ({ref}`metri-split-form`) hold $F$ and the limiter's bounds. They are a second level $Z$
+density-weighted part of the momentum equation in the CF U forms ({ref}`metri-u-form`) holds $B_h$ and $B_S$, and the discrete ratios of the
+split form ({ref}`metri-split-form`) hold the limiter's bounds. They are a second level $Z$
 ({py:class}`~dimswe.timestepping.DependentAux`), solved after $W$ in every stage,
 
 $$
