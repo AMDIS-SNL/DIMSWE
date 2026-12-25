@@ -1,0 +1,87 @@
+name: Temporary microphysics pilot
+on:
+  push:
+    branches: [ tmp-lm-pilot ]
+concurrency:
+  group: tmp-lm-pilot
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+jobs:
+  run:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+        - {name: rain, script: forward, runs: "kind=h1,k_r=5 ; kind=h1,k_r=4.5 ; kind=h1,k_r=5.5 ; kind=h1,k_r=0.146 ; kind=h1,physics=none ; kind=h1,physics=fast ; kind=h1,physics=none,n=50"}
+        - {name: flows, script: forward, runs: "kind=h1,flow=gravitywave ; kind=h1,flow=isolatedvortices ; kind=h1,flow=vortexovertopography ; kind=h1,flow=TC5 ; kind=h1,flow=densitywave"}
+        - {name: h1-fine, script: forward, runs: "kind=h1,n=50 ; kind=h1,physics=fast,n=50 ; kind=h1,n=100 ; kind=h1,physics=fast,n=100"}
+        - {name: lp, script: forward, runs: "kind=lp,physics=fast,n=25 ; kind=lp,physics=fast,n=50 ; kind=lp,physics=fast,n=100"}
+        - {name: lpe, script: forward, runs: "kind=lpe,physics=fast,n=25 ; kind=lpe,physics=fast,n=50 ; kind=lpe,physics=fast,n=100"}
+        - {name: lpe-noratio, script: forward, runs: "kind=lpe,physics=fast,n=25,limiter=noratio ; kind=lpe,physics=fast,n=50,limiter=noratio ; kind=lpe,physics=fast,n=100,limiter=noratio"}
+        - {name: shared-h1, script: forward, runs: "kind=h1,physics=fast,n=25,shared=1 ; kind=h1,physics=fast,n=50,shared=1 ; kind=h1,physics=none,shared=1"}
+        - {name: shared-lp, script: forward, runs: "kind=lp,physics=fast,n=25,shared=1 ; kind=lp,physics=fast,n=50,shared=1"}
+        - {name: shared-lpe, script: forward, runs: "kind=lpe,physics=fast,n=25,shared=1 ; kind=lpe,physics=fast,n=50,shared=1"}
+        - {name: gradient h1 on nn 1, script: gradient, runs: "h1 on nn 1"}
+        - {name: gradient h1 off nn 0, script: gradient, runs: "h1 off nn 0"}
+        - {name: gradient h1 on mobility 0, script: gradient, runs: "h1 on mobility 0"}
+        - {name: gradient lp on nn 0, script: gradient, runs: "lp on nn 0"}
+        - {name: gradient lp off nn 0, script: gradient, runs: "lp off nn 0"}
+        - {name: gradient lpe on nn 0, script: gradient, runs: "lpe on nn 0"}
+        - {name: train pretrained, script: train, runs: "pretrained 250"}
+        - {name: train random, script: train, runs: "random 250"}
+        - {name: train scalar, script: train, runs: "scalar 40"}
+    container:
+      image: firedrakeproject/firedrake-vanilla-default:dev-main
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - id: target
+      uses: ./.github/actions/kernel-target
+      with:
+        firedrake: main
+    - uses: actions/cache/restore@v5
+      with:
+        path: .cache
+        key: none-${{ github.run_id }}
+        restore-keys: |
+          firedrake-main-kernels-${{ steps.target.outputs.target }}-
+    - run: pip install pytest pyyaml jax h5py
+    - name: Runs
+      shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE" PYOP3_CACHE_DIR="$GITHUB_WORKSPACE/.cache/pyop2" FIREDRAKE_TSFC_KERNEL_CACHE_DIR="$GITHUB_WORKSPACE/.cache/tsfc"
+        mkdir -p results pilot-runs "$PYOP3_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        nproc; free -g | head -2
+        git -C /opt/firedrake log -1 --format='Firedrake main %H (%cd)' || true
+        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
+        set -o pipefail; status=0
+        IFS=';' read -ra runs <<< "${{ matrix.runs }}"
+        for r in "${runs[@]}"; do
+          if [ "${{ matrix.script }}" = forward ]; then args="results $r"; else args="$r"; fi
+          mpiexec $F -n 4 python3 tmp_pilot/${{ matrix.script }}.py $args 2>&1 | grep -v "Linear.*converged" || { echo "FAILED: $r"; status=1; }
+        done
+        find pilot-runs -name "sim*" -delete 2>/dev/null || true
+        exit $status
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() }}
+      with:
+        name: pilot-${{ strategy.job-index }}
+        path: |
+          results/*.npz
+          pilot-runs
+        if-no-files-found: ignore
+  compare:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v5
+      with: {path: all}
+    - run: pip install numpy && python3 tmp_pilot/compare.py all
