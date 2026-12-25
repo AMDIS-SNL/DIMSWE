@@ -1,0 +1,141 @@
+'on':
+  push:
+    branches:
+    - tmp-unit1-cache
+name: tmp unit-1 cache check
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: '1'
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  tests:
+    name: ${{ matrix.firedrake == 'main' && format('tests main ({0})', matrix.group)
+      || format('tests ({0})', matrix.group) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        firedrake:
+        - main
+        group:
+        - unit-1
+        include:
+        - group: unit-1
+          paths: tests/unit
+          markers: not slow and not mpi
+          file_group: 1/4
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main'
+        || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v5
+    - name: Choose the kernel compile target (kernel cache key)
+      id: target
+      uses: ./.github/actions/kernel-target
+      with:
+        firedrake: ${{ matrix.firedrake }}
+    - name: Restore compiled-kernel cache
+      id: cache
+      uses: actions/cache/restore@v5
+      with:
+        path: .cache
+        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels'
+          }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-${{ github.run_id
+          }}
+        restore-keys: '${{ matrix.firedrake == ''main'' && ''firedrake-main-kernels''
+          || ''firedrake-kernels'' }}-${{ steps.target.outputs.target }}-${{ matrix.group
+          }}-
+
+          '
+    - name: Count cached kernel files
+      id: cached
+      run: echo "files=$(find .cache -type f 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
+    - name: Install test dependencies
+      run: "# jax: the neural-network operator tests (marker jax, plans/jax-nn-plan.md).\
+        \ The main image\n# already has pytest, pytest-xdist, matplotlib and vtk (Firedrake's\
+        \ [docker] extra).\npip install pytest pytest-xdist pyyaml jax\n# the optimizer\
+        \ backends with optional dependencies get their own job each\n# (with the\
+        \ optax-precond extra's packages, so shampoo and soap are tested there too)\n\
+        if [ \"${{ matrix.group }}\" = optax ]; then\n  pip install optax flax chex\
+        \ \\\n    \"soap-jax @ git+https://github.com/haydn-jones/SOAP_JAX@a7c92f174c49b13136294a94ae0d46266b4f671f\"\
+        \nfi\n# the version pinned in pyproject.toml's pyrol extra\nif [ \"${{ matrix.group\
+        \ }}\" = pyrol ]; then pip install \"rol-python==2026.11.9.dev1945\"; fi\n"
+    - name: Report Firedrake versions (main)
+      if: matrix.firedrake == 'main'
+      env:
+        PYTHONPATH: ${{ github.workspace }}
+      run: '# The developer image follows Firedrake main, so record what this run
+        tested against.
+
+        git -C /opt/firedrake log -1 --format=''Firedrake main %H (%cd)'' || true
+
+        pip list 2>/dev/null | grep -iE ''^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|jax|vtk)
+        '' || true
+
+        # The learned components must be supported here, or their tests would only
+        skip.
+
+        python3 -c "from dimswe.ml.compat import check_learned_components_support
+        as check; check(); print(''learned components supported'')"
+
+        '
+    - name: Run pytest (${{ matrix.group }})
+      env:
+        PYTHONPATH: ${{ github.workspace }}
+      run: "mkdir -p \"$PYOP2_CACHE_DIR\" \"$FIREDRAKE_TSFC_KERNEL_CACHE_DIR\"\nif\
+        \ [ \"${{ matrix.firedrake }}\" = main ]; then\n  # pyop3 reads PYOP3_CACHE_DIR\
+        \ (it renames PYOP2_CACHE_DIR, with a deprecation warning)\n  export PYOP3_CACHE_DIR=\"\
+        $PYOP2_CACHE_DIR\"\n  unset PYOP2_CACHE_DIR\nfi\n# --dist loadgroup with --spread-files-over\
+        \ keeps each file's tests on one worker (as\n# --dist loadfile would), so\
+        \ module-level setup and the per-mesh caches are reused, except in\n# files\
+        \ recorded as taking over 450 s: their test functions are spread over the\
+        \ workers, so\n# one long file does not hold up its job. -rfEs summarizes\
+        \ failures, errors and skips at\n# the end, and --durations=20 lists the slowest\
+        \ tests, so a test that gets expensive shows\n# in the log. --file-durations\
+        \ lists the time per test file at the end and writes it for\n# the artifact\
+        \ below (the input for refreshing tests/test_durations.json).\n# With several\
+        \ file groups there is one run per group, and the step fails if any of them\
+        \ does.\nstatus=0\nfor file_group in ${{ matrix.file_group || 'all' }}; do\n\
+        \  if [ \"$file_group\" = all ]; then selection=\"\"; else selection=\"--file-group=$file_group\"\
+        ; fi\n  pytest ${{ matrix.paths }} -m \"${{ matrix.markers }}\" $selection\
+        \ \\\n    -n logical --dist loadgroup --spread-files-over=450 -rfEs --durations=20\
+        \ \\\n    --file-durations=\"file-durations-${{ matrix.firedrake }}-${{ matrix.group\
+        \ }}-${file_group%%/*}.json\" || status=$?\ndone\nexit $status\n"
+    - name: Run the backend's MPI tests (pyrol, optax)
+      if: matrix.group == 'pyrol' || matrix.group == 'optax'
+      env:
+        PYTHONPATH: ${{ github.workspace }}
+        OPENBLAS_NUM_THREADS: 1
+      run: "mkdir -p \"$PYOP2_CACHE_DIR\" \"$FIREDRAKE_TSFC_KERNEL_CACHE_DIR\"\nexport\
+        \ PYOP3_CACHE_DIR=\"$PYOP2_CACHE_DIR\"\nunset PYOP2_CACHE_DIR\n# Open MPI\
+        \ refuses to run as root and to start more ranks than slots without these\
+        \ flags\nif mpiexec --version 2>&1 | grep -qi \"open mpi\"; then\n  MPI_FLAGS=\"\
+        --allow-run-as-root --oversubscribe\"\nelse\n  MPI_FLAGS=\"\"\nfi\nmpiexec\
+        \ $MPI_FLAGS -n 2 pytest tests -m \"${{ matrix.group }} and mpi\" -rfEs -s\
+        \ --durations=20\n"
+    - name: Check for newly compiled kernels
+      id: grew
+      if: ${{ !cancelled() }}
+      run: 'files=$(find .cache -type f 2>/dev/null | wc -l)
+
+        echo "Kernel cache files: ${{ steps.cached.outputs.files }} restored, $files
+        now"
+
+        if [ "$files" -gt "${{ steps.cached.outputs.files }}" ]; then echo "save=yes"
+        >> "$GITHUB_OUTPUT"; fi
+
+        '
+    - name: Upload per-file test times
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: file-durations-${{ matrix.firedrake }}-${{ matrix.group }}
+        path: file-durations-${{ matrix.firedrake }}-${{ matrix.group }}-*.json
+        if-no-files-found: ignore
+        retention-days: 30
