@@ -1,0 +1,30 @@
+name: Temporary learned heat runs
+on:
+  push:
+    branches: [ tmp-learned-heat ]
+concurrency:
+  group: tmp-heat
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [zero, random]
+    container:
+      image: firedrakeproject/firedrake-vanilla-default:dev-main
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pyyaml jax
+    - name: Run
+      shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"
+        set -o pipefail
+        python3 tmp_heat/run.py ${{ matrix.which }} 2>&1 | grep -av "Linear.*converged"
