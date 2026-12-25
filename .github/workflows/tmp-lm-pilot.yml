@@ -59,7 +59,13 @@ jobs:
         mkdir -p results pilot-runs "$PYOP3_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
         nproc --all; free -g | head -2
         git -C /opt/firedrake log -1 --format='Firedrake main %H (%cd)' || true
-        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --oversubscribe --bind-to none"; else F=""; fi
+        mpiexec --version | head -2
+        printf 'localhost slots=4\n' > /tmp/hosts
+        F=""
+        for f in "--allow-run-as-root --hostfile /tmp/hosts --map-by :OVERSUBSCRIBE --bind-to none" "--allow-run-as-root --host localhost:4 --oversubscribe" "--allow-run-as-root --oversubscribe" "--oversubscribe" ""; do
+          if [ "$(mpiexec $f -n 4 python3 -c 'from mpi4py import MPI; print("ranks", MPI.COMM_WORLD.size)' 2>/dev/null | grep -c 'ranks 4')" = 4 ]; then F="$f"; echo "mpiexec flags: $F"; break; fi
+          echo "flags failed: $f"
+        done
         set -o pipefail; status=0
         IFS=';' read -ra runs <<< "${{ matrix.runs }}"
         for r in "${runs[@]}"; do
