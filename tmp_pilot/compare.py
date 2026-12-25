@@ -8,6 +8,8 @@ import numpy as np
 runs = {}
 for f in glob.glob(sys.argv[1] + '/**/*.npz', recursive=True):
     r = np.load(f)
+    if 'options' not in r:
+        continue
     o = {'n': 25, 'physics': 'full', 'flow': 'doublevortex', 'k_r': 5.0, 'limiter': 'on', 'shared': False, **json.loads(str(r['options']))}
     runs[o['kind'], o['n'], o['physics'], o['flow'], o['k_r'], o['limiter'], o['shared']] = r
 

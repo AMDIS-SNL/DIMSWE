@@ -1,0 +1,18 @@
+name: Temporary microphysics pilot 5
+on:
+  push:
+    branches: [ tmp-lm-pilot5 ]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v5
+      with:
+        path: all
+        run-id: 51730501371
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - run: pip install numpy && python3 tmp_pilot/compare.py all
