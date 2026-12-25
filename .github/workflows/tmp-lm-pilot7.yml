@@ -50,7 +50,7 @@ jobs:
           echo "flags failed: $f"
         done
         set -o pipefail; status=0
-        T="tests/unit/test_ml_point_spaces.py tests/unit/test_neural_physics.py"; K="discontinuous_fields or (analytic_rates_reproduce_three_way_physics and h1) or fit_to_the_truths or residual_starts_at"
+        set +e; T="tests/unit/test_ml_point_spaces.py tests/unit/test_neural_physics.py"; K="discontinuous_fields or (analytic_rates_reproduce_three_way_physics and h1) or fit_to_the_truths or residual_starts_at"
         python3 -m pytest $T -k "$K" -n 4 --dist loadgroup -rf -q -s 2>&1 | tail -60 | sed 's/^/FIXED: /'
         mpiexec $F -n 2 python3 -m pytest tests/integration/test_learned_components_mpi.py -m mpi -k "physics_stage" -q -s 2>&1 | tail -15 | sed 's/^/MPI: /'
         sed -i "s/return nodal_point_space(spaces.mesh, cg_degree)/return point_space(spaces.mesh, cg_degree, 'KMV')/" dimswe/ml/point_spaces.py; git diff --stat
