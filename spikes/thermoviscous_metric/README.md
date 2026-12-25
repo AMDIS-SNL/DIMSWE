@@ -10,8 +10,49 @@ The structure of the Firedrake forms is checked by `tests/unit/test_dissipative_
 | `undershoot.py` | Firedrake | how far diffusion takes a block of cloud or vapour below zero, with and without `positivitylimiter` (phases 2 and 3; `--model h1`), and what `ratiolimiter` and `Euler` steps change (`--methods`), by model and order (`--model`, `--order`) | `results_undershoot.json`, `results_undershoot_h1.json`, `results_undershoot_euler.json`, `results_undershoot_orders.json` |
 | `identifiability.py` | Firedrake | which coefficients and cross effects a short LP trajectory determines (phase 5) | `results_identifiability.json` |
 | `stiffness.py` | Firedrake | the constants of the explicit time-step rule on triangles (phase 6) | printed; they are in `dimswe.thermoviscous.STIFFNESS_CONSTANTS` |
+| `compare_dissipation.py` | Firedrake (`run`), numpy and matplotlib (`compare`) | full-length H1 runs with `hyperviscosity`, constant and Smagorinsky viscosity: stability, errors, noise, energy | `results_dissipation.json` |
 
 Run from the repository root: `python spikes/thermoviscous_metric/spike_firedrake.py`.
+
+## Can it replace `hyperviscosity` on H1? (2026-12-25)
+
+`compare_dissipation.py`: the moist double vortex of `mtswe-h1-thermoviscous.cfg` for its full 1000 steps (t = 6.86, about 20 turnover times of a
+vortex) with one kind of dissipation at a time, on 50 × 50 and 100 × 100 cells. A constant `nu` comes with equal diffusivities, `C_s` with `Pr_t` = `Sc_t` = 1.
+Errors at the end are in % of the field's standard deviation, against `hyperviscosity` on 200 × 200 cells. "Ripples" is the share of the variance of the
+divergence at wavelengths below two cells, "energy" the change of the total energy over the initial kinetic energy, "peak" the largest vorticity
+relative to the start.
+
+| | u | h | θ | vorticity | q_v density | ripples | energy | peak |
+|---|---|---|---|---|---|---|---|---|
+| 50²: `hyperviscosity` | 4.4 | 5.8 | 31.6 | 14.2 | 17.9 | 0.044 % | -0.55 % | 93 % |
+| 50²: `nu` = 1e-5 | 5.8 | 6.4 | 31.3 | 13.2 | 18.8 | 1.9 % | 0.0004 % | 90 % |
+| 50²: `nu` = 4e-5 | 15.1 | 14.1 | 44.7 | 26.7 | 35.8 | 0.067 % | -0.0003 % | 79 % |
+| 50²: `nu` = 1.7e-4 | 38.1 | 34.6 | 72.0 | 52.5 | 66.7 | 0.0016 % | -7e-05 % | 47 % |
+| 50²: `C_s` = 0.1 | 4.8 | 5.1 | 28.6 | 54.7 | 19.2 | 87 % | 1.2 % | 141 % |
+| 50²: `C_s` = 0.2 | 4.6 | 5.6 | 29.3 | 12.6 | 16.3 | 13 % | 0.004 % | 96 % |
+| 50²: `C_s` = 0.2, `lam` = 4e-5 | 4.6 | 5.7 | 29.3 | 12.0 | 16.3 | 3 % | 0.0005 % | 95 % |
+| 50²: `C_s` = 0.3 | 8.5 | 7.6 | 34.2 | 17.6 | 22.9 | 2 % | 0.0002 % | 92 % |
+| 50²: `C_s` = 0.4 | 12.1 | 10.4 | 41.1 | 23.1 | 30.9 | 0.63 % | -0.0003 % | 89 % |
+| 100²: `hyperviscosity` | 1.2 | 3.3 | 19.5 | 7.9 | 12.7 | 0.033 % | -0.02 % | 94 % |
+| 100²: `nu` = 4e-5 | 15.1 | 14.1 | 44.5 | 26.6 | 39.4 | 0.0016 % | -4e-05 % | 79 % |
+| 100²: `nu` = 1.7e-4 | 38.1 | 34.6 | 72.1 | 52.5 | 68.6 | 2.5e-05 % | -2e-06 % | 47 % |
+| 100²: `C_s` = 0.2 | 1.2 | 2.5 | 14.0 | 6.9 | 9.4 | 15 % | 0.003 % | 104 % |
+| 100²: `C_s` = 0.4 | 4.5 | 4.4 | 21.8 | 10.9 | 16.3 | 0.69 % | -0.0004 % | 95 % |
+
+- **Some dissipation is needed.** Without any the run breaks down at t = 3.4 (50²) and 2.4 (100²).
+- **`C_s` = 0.2 replaces `hyperviscosity`** at the same accuracy: a little better in θ and vapour, most clearly on 100², and equal in the velocity.
+- **It leaves ripples in the divergence**, in the vortex cores, and refinement does not remove them (13, 15 and 19 % on 50², 100² and 150²). The eddy viscosity
+  is small where the flow turns without deforming, and no eddy viscosity acts on pure convergence. **A constant `lam` = 4e-5 lowers them to 3 %** on 50²
+  at no cost in accuracy; it was not run on finer meshes. `C_s` = 0.4 removes them too, but its errors are larger: 1.4 to 2.7 times on 50², up to 4 times (velocity) on 100².
+- **`C_s` = 0.1 is not enough** at this resolution: noise takes over and the energy grows.
+- **A constant `nu` = 1e-5** (Re = 1700) also works on 50², with slightly larger errors in the velocity. The cfg's 1.7e-4 (Re = 100) is a viscous flow of
+  its own: it halves the vortex.
+- **Energy:** `hyperviscosity` loses 0.55 % of the kinetic energy on 50². The bracket returns it as heat, and what remains is the time error. On 100² and
+  finer the difference no longer matters.
+- **The choice of the reference does not change this.** Against `C_s` = 0.2 on 150² the errors are the same within a few percent of the field, and the ranking
+  too. The references differ from each other by 0.4 to 0.6 % in u, 5 to 8 % in θ and 3 to 9 % in vorticity, so smaller differences say nothing.
+- Cloud is not converged on these meshes (errors of 25 to 100 % for the good cases).
+- One flow, H1 at order 3 only. All numbers: `results_dissipation.json`.
 
 ## What a trajectory determines (phase 5, 2026-12-23)
 
