@@ -21,7 +21,8 @@ def with_discrete_B_S(model, x_split):
     Hamiltonian's aux equation does. Other models get the dict unchanged.
     """
     hamiltonian = model.dynamics.hamiltonian
-    if 'B_S' not in hamiltonian.get_aux_vars_list() or not hasattr(model.dynamics, 'auxvarlist'):
+    # on H1 the dynamics has no such aux: the physics reads h/2 + b pointwise
+    if 'B_S' not in hamiltonian.get_aux_vars_list() or 'B_S' not in getattr(model.dynamics, 'auxvarlist', []):
         return x_split
     space = model.dynamics.auxspacelist[model.dynamics.auxvarlist.index('B_S')]
     B_S = Function(space, name='B_S')
