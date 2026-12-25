@@ -30,6 +30,7 @@ if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from workflows.common import (
+    CONVERSION_SUMMARY,
     find_job_dirs,
     dump_yaml,
     is_fixed_field,
@@ -259,12 +260,23 @@ def field_groups(model: Any, compared: list[str]) -> dict[str, list[str]]:
     return {"prognostic": prognostic, "moisture": moisture, "diagnostic": diagnostic}
 
 
-def initial_state_setter(result: dict[str, Any], case: str, job_dir: Path) -> Any:
+def initial_state_setter(result: dict[str, Any], case: str, job_dir: Path, truth_file: Any = None, truth_mesh: Any = None) -> Any:
     """Return a run_model initial_state callback for jobs that optimize the initial state, or None.
 
     ic-field and coeffs+ic-field jobs start their validation runs from optimal_ic.h5 (or, for
     the initial-guess case, initial_guess_ic.h5).
+
+    Coefficient jobs on a converted truth run (workflows/convert_state.py) start from its first state, as the
+    optimization did: it differs from the model's own projection of the initial condition. truth_file is then
+    the open checkpoint of that run and truth_mesh its mesh; None for truth runs that were not converted.
     """
+    if result["target"] == "coeffs" and truth_file is not None:
+        from workflows.opt_helpers import TRUTH_STATE_NAME, copy_function_data
+
+        def set_converted_state(model: Any, xn: Any, t: Any) -> None:
+            copy_function_data(xn[0], truth_file.load_function(truth_mesh, TRUTH_STATE_NAME, idx=0))
+
+        return set_converted_state
     if result["target"] not in ("ic-field", "coeffs+ic-field"):
         return None
     from workflows.opt_helpers import OPTIMAL_IC_NAME, load_state_into
@@ -312,11 +324,12 @@ def run_case(job_dir: Path, result: dict[str, Any], plan: dict[str, Any], args: 
 
     recorder = ErrorRecorder(plan["truth_dir"] / "sim.h5", args.fields, out_dir, truth_noutput)
     mesh = recorder.open()
+    converted = (plan["truth_dir"] / CONVERSION_SUMMARY).exists()
     try:
         model = run_model(
             parameters,
             mesh=mesh,
-            initial_state=initial_state_setter(result, plan["case"], job_dir),
+            initial_state=initial_state_setter(result, plan["case"], job_dir, recorder.truth_file if converted else None, mesh),
             output_callback=recorder,
         )
     finally:
