@@ -6,6 +6,7 @@ not depend on the partition (as tests/integration/test_elliptic_iterative_solver
 - a JAX copy of the analytic energy (hS/2) or of the analytic rates, run through the learned
   Hamiltonian or physics, integrates exactly like the analytic model on the same partition; a
   wrong treatment of quadrature-point values across ranks would break the match;
+- the offline fit of learned rates to a truth's physics stage has no misfit for the truth's own rates;
 - the same on the H1 model (``advdens-cf-h1``), where the learned parts of ``B_h``, ``B_S`` are CG
   projections (``dB_h``, ``dB_S``) assembled over the ranks' quadrature points;
 - the gradient and the Hessian-vector product in the network weights pass Taylor tests on 2
@@ -207,6 +208,17 @@ def test_jax_analytic_rates_in_parallel(tmp_path, monkeypatch):
 
     assert_same_trajectory(*final_states([write_cfg(directory, 'tests/mtswe-cf-physics.cfg', 'learned.cfg', learned),
                                           'tests/mtswe-cf-physics.cfg']))
+
+
+def test_fit_to_the_truths_physics_stage_in_parallel(monkeypatch):
+    """The offline fit to a truth's physics stage is exact for the same physics on 2 ranks too (H1).
+
+    It groups each rank's quadrature points by cell, so a value of another rank's cell would show.
+    """
+    from tests.moist_helpers import physics_stage_misfit
+
+    terms, _ = physics_stage_misfit(monkeypatch, 'tests/mtswe-h1.cfg')
+    assert max(terms.values()) < 1e-18, terms
 
 
 def test_weight_gradient_in_parallel(tmp_path):

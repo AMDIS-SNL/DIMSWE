@@ -275,6 +275,37 @@ the features $(q_v/q_0, q_c/q_0, q_r/q_0, s/g - 1, h/H_0 - 1, q_\text{sat}/q_0, 
 analytic saturation mixing ratio $q_\text{sat}$ computed in UFL and passed in, so the network learns a
 correction rather than the thermodynamics. Each rate is its own scalar operator.
 
+These are the features with `features: plain` (the default). With `features: scaled`, the inputs are
+
+$$
+\Big(\frac{q_v - q_\text{sat}}{10^{-3} q_0},\ \frac{q_c}{10^{-2} q_0},\ \frac{q_r}{10^{-2} q_0},\
+\frac{s/g - 1}{0.05},\ \frac{h/H_0 - 1}{0.1},\ \frac{q_\text{sat}}{q_0} - 1,\ \frac{b}{0.1 H_0}\Big),
+$$
+
+each of order one where the physics acts. The phase change depends on $q_v - q_\text{sat}$, which is about
+$10^{-3} q_0$ or less in a flow, while $q_v$ and $q_\text{sat}$ are both about $q_0$. A network of the plain
+features has to find this small difference by itself. In an offline fit of the net phase change
+(`tests/unit/test_ml_rates.py`) the plain features leave an error of 100 % where the scaled ones leave about 2 %. The
+scales are fixed typical sizes, not measured from the data. They are the network's input normalization and
+are saved in its weights file.
+
+In `rates` mode, start from pretrained weights. The net phase change is $C - \min(E, C + q_c/\Delta t)$, so where
+there is no cloud and $E \ge C$ it is exactly zero and does not depend on the weights. Random weights often put the whole domain
+there, and then the gradient is zero and training cannot start.
+
+`workflows/pretrain_nn.py` with `target: truth` gives such a start. It fits the rates to the physics stage of the truth
+run. With the states $x^-$ and $x^+$ directly before and after that stage, it minimizes
+
+$$
+\frac{\| P[h\,(C - E)] - (Q_v^- - Q_v^+)/\Delta t \|^2}{\| (Q_v^- - Q_v^+)/\Delta t \|^2}
++ \frac{\| P[h\,A] - (Q_r^+ - Q_r^-)/\Delta t \|^2}{\| (Q_r^+ - Q_r^-)/\Delta t \|^2}
+$$
+
+over all saved states, with the capped rates $C, E, A$ of the network at $x^-$ and the $L^2$ projection $P$ onto the space of
+the water variables. The projection is what the model itself applies to the rates. On H1 it matters: the water variables
+have 4 values per cell and the physics 16 points. So a network with exactly the truth's rates has no misfit. The fit
+compares only $C - E$, because evaporation without cloud has no effect.
+
 | `mode` | rates | scalar coefficients | starts at |
 | --- | --- | --- | --- |
 | `residual` (default) | analytic rate $\times \exp(N_k)$, zero last layer | `k_r`, `q_p` | the analytic physics |

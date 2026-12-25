@@ -783,12 +783,14 @@ bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_h1.cfg w
 **Offline pretraining.** `pretrain_nn.py` fits a fully learned component to the analytic model it replaces, pointwise at the quadrature points of truth states. This gives a warm start before the PDE-constrained optimization:
 
 - an `mlp` or `icnn` energy against `hS/2` (or `hS/2 + S b`) and its `h`, `S` derivatives (never the kinetic energy);
-- `rates`-mode physics against the analytic rates.
+- `rates`-mode physics against the analytic rates. Use `features: scaled` and a `rate_scale` of the size of the actual rates (about 0.1), or the network does not resolve the phase change.
+- with `target: truth`, `rates`-mode physics against what the physics of the truth run did (`examples/pretrain_nn_physics.cfg`). **Use this before training on that truth.** It takes the truth's own step from every saved state, so the network sees the states that the physics stage sees, and the truth may use any physics (`threewayphysics` or the finite-rate `threewaymetric`). It compares the net phase change and the autoconversion as the model applies them. The analytic target compares condensation and evaporation separately; in dry, cloudless air evaporation is then large but has no effect, and the fit can miss the phase change, depending on the seed. `pretrain.yaml` gives the `relative_errors` of both processes (1 is no better than no physics).
 
 Residual networks already start at the analytic model, so they are rejected.
 
 ```bash
 bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_nn_hamiltonian.cfg
+bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_nn_physics.cfg
 ```
 
 This writes `runs/pretrain/<pretrain_name>/weights.npz`, to use as the block's `weights_file`, and `pretrain.yaml` with the loss before and after.
