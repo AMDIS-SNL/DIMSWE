@@ -356,6 +356,12 @@ class RatioLimiter(ForcingBase):
     of h and Qv are unchanged, and that of Eta grows by the entropy of mixing (where h varies within a cell, single cells
     may lose a very small amount).
 
+    With a learned Hamiltonian the energy includes the network's part, on its own points, so the network's weights get their
+    gradient through this term as well (the step fields are part of the step map). The slope of a Newton step includes the
+    network where it corrects the analytic energy (architecture residual). Where it replaces that energy (mlp, icnn), the
+    slope is the analytic one: an untrained network can have a zero or negative temperature. The deficit is still that of the
+    learned energy, but what remains after two steps then shrinks only as fast as the two temperatures agree.
+
     Its LieSplit entry must be Euler with one substep, after the model's. All its intermediate values are step fields.
 
     Args:
@@ -454,22 +460,39 @@ class RatioLimiter(ForcingBase):
             total = total + heat_increment(*(x['heat_' + what + str(k)] for what in ('deficit', 'first', 'second')))
         return total
 
-    def _energy(self, state, coeff):
-        """(varpi h theta, d/dc and d^2/dc^2 of it for Eta -> Eta + c h) at a state."""
+    def _energies(self, state, coeff):
+        """(energy, first, second) at a state: the thermodynamic energy and its derivatives in c for Eta -> Eta + c h.
+
+        Each is a list of (density, measure): varpi h theta on the model's measure, and the learned part on its points.
+        """
         entropy, h, varpi, _, _, theta = self.hamiltonian._thermo_state(state, coeff)
         eta_theta = entropy.eta_theta(theta)
-        return (varpi * h * theta, varpi * h / eta_theta,
-                -varpi * h * entropy.eta_thetatheta(theta) / eta_theta**3)
+        energy = [(varpi * h * theta, self.dx)]
+        first = [(varpi * h / eta_theta, self.dx)]
+        second = [(-varpi * h * entropy.eta_thetatheta(theta) / eta_theta**3, self.dx)]
+        if hasattr(self.hamiltonian, 'learned_density'):
+            points = self.hamiltonian.point_space.measure
+            learned = (self.hamiltonian.learned_density(state, coeff), points)
+            if self.hamiltonian.config.is_residual:
+                energy.append(learned)
+                first.append((self.hamiltonian.learned_derivatives(state, coeff)['B_Eta'] * h, points))
+            else:
+                energy = [learned]
+        return energy, first, second
 
     def _energy_expressions(self, k, x, coeff, hats):
         """The energy deficit of a cell after k - 1 Newton steps, and the derivatives of its energy."""
         state = {**x, **self.mixed(x)}
         if k > 1:
             state['Eta'] = state['Eta'] + self._heat(x, k - 1) * x['h']
-        before = self._energy(x, coeff)[0]
-        after, first, second = self._energy(state, coeff)
-        values = {'deficit': before - after, 'first': first, 'second': second}
-        return {'heat_' + what + str(k): hats['heat_' + what + str(k)] * value * self.dx for what, value in values.items()}
+        before = self._energies(x, coeff)[0]
+        after, first, second = self._energies(state, coeff)
+        deficit = [(old - new, measure) for (old, measure), (new, _) in zip(before, after)]
+        result = {}
+        for what, parts in (('deficit', deficit), ('first', first), ('second', second)):
+            name = 'heat_' + what + str(k)
+            result[name] = sum(hats[name] * density * measure for density, measure in parts)
+        return result
 
     def rhs(self, xvars, t, coeff, xhats):
         """-sum (Ahat, (A_new - A) / dt) dx, so that one Euler step gives A_new."""
