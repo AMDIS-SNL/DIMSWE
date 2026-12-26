@@ -42,6 +42,9 @@ CASES = {
     # 5 times the paper's end time: small-scale noise needs time to build up; output 10 of 50 is the paper's end time
     'densitywave': dict(ic='densitywave', aspect=1, order=2, family='Q', cells=32, steps=1300, end=5 * math.sqrt(5.0), outputs=50, grid=256),
     'densitywave-tri': dict(ic='densitywave', aspect=1, order=3, family='P+', cells=32, steps=2600, end=5 * math.sqrt(5.0), outputs=50, grid=256),
+    # the same before the waves steepen into bores (t about 0.8), for the accuracy on a smooth solution
+    'densitywave-smooth': dict(ic='densitywave', aspect=1, order=2, family='Q', cells=32, steps=60, end=0.5, outputs=10, grid=256),
+    'densitywave-smooth-tri': dict(ic='densitywave', aspect=1, order=3, family='P+', cells=32, steps=120, end=0.5, outputs=10, grid=256),
     'tc2': dict(ic='TC2', aspect=1, order=2, family='Q', cells=32, steps=2500, end=50 * 86400 / _TC_TIME, outputs=50, grid=256),
     'tc5': dict(ic='TC5', aspect=1, order=2, family='Q', cells=64, steps=2500, end=25 * 86400 / _TC_TIME, outputs=50, grid=256),
     'galewsky': dict(ic='galewsky', aspect=2, order=2, family='Q', cells=128, steps=2220, end=6 * 86400 / _GALEWSKY_TIME, outputs=60, grid=512),
