@@ -24,6 +24,11 @@ part it replaces, so a fully learned component starts close to the analytic mode
   cloud, evaporation has no effect, but in dry air it would be the largest rate by far, and rain would hardly
   count next to it. Each of the two terms is divided by the mean square of the truth's, so its root is a relative error.
 
+With ``target_changes`` (as ``model_changes``, applied to the truth cfg) the physics stage is that of the changed model
+instead: from the same saved states, its step and its physics. With ``threewayphysics`` in place of the truth's physics this is a
+start that knows the fast limit's formula and the truth's saved states, but not the truth's rates, for training on
+observations.
+
 Each term of the other fits is nondimensionalized (energies by g H0^2, h derivatives by g H0, S derivatives by H0,
 rates by rate_scale), and the mean squared misfit over all points is minimized with
 scipy.optimize.minimize (L-BFGS-B) on JAX gradients. Every rank gathers all points and runs the
@@ -37,6 +42,7 @@ Spec::
     model_changes: {...}        # as in the optimization spec: the model with the learned block
     block: neural_hamiltonian   # or neuralthreewayphysics
     target: analytic            # or truth (physics only): what to fit
+    target_changes: {...}       # target truth only: the model whose physics stage is fitted, as changes of the truth cfg
     derivative_weight: 1.0      # Hamiltonian only
     reference_rates: {}         # physics with target analytic: k_r, q_p of the target rates
     optimizer: {maxiter: 500, gtol: 1.0e-10, ftol: 2.2e-9}
@@ -94,7 +100,7 @@ def parse_args() -> argparse.Namespace:
 def load_pretrain_spec(path: Path) -> dict[str, Any]:
     """Load, default and validate a pretraining spec (pure Python)."""
     spec = load_yaml(path)
-    allowed = {"pretrain_name", "truth", "outputs", "model_changes", "block", "target", "derivative_weight",
+    allowed = {"pretrain_name", "truth", "outputs", "model_changes", "block", "target", "target_changes", "derivative_weight",
                "reference_rates", "optimizer", "output_root"}
     unknown = set(spec) - allowed
     if unknown:
@@ -117,6 +123,9 @@ def load_pretrain_spec(path: Path) -> dict[str, Any]:
         raise ValueError(f"target: truth fits the moist physics ({PHYSICS_BLOCK}), not {spec['block']}")
     if spec["target"] == "truth" and spec["reference_rates"]:
         raise ValueError("reference_rates are the analytic target's; target: truth takes the rates of the truth runs")
+    if spec.get("target_changes") and spec["target"] != "truth":
+        raise ValueError("target_changes give the model whose physics stage is fitted; they need target: truth")
+    spec["target_changes"] = normalize_model_changes(spec.get("target_changes"))
     spec["optimizer"] = {**DEFAULT_OPTIMIZER, **(spec.get("optimizer") or {})}
     spec.setdefault("outputs", None)   # None: all outputs
     if spec["outputs"] is not None:
@@ -188,6 +197,19 @@ def truth_outputs(spec: dict[str, Any], run: dict[str, Any]) -> list[int]:
     if not indices or max(indices) >= available or min(indices) < 0:
         raise ValueError(f"outputs must lie in [0, {available - 1}] for {run['run_name']}")
     return indices
+
+
+def stage_parameters(spec: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
+    """Return the cfg of the model whose physics stage is fitted: the truth's, with the spec's target_changes.
+
+    Raises:
+        ValueError: the changed model has other state variables, so that the truth's states are not its own, or its
+            physics cannot be separated (physics_stage_substeps).
+    """
+    parameters = apply_model_changes(run["parameters"], spec.get("target_changes"))
+    check_state_variables(run["parameters"], parameters, f"target_changes on {run['run_name']}")
+    physics_stage_substeps(parameters)
+    return parameters
 
 
 def gather_points(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> tuple[Any, Any, dict[str, Any]]:
@@ -281,8 +303,9 @@ def gather_physics_stages(spec: dict[str, Any], truth_runs: list[dict[str, Any]]
         mesh, loaded = load_truth_run(run["checkpoint"], truth_outputs(spec, run))
         model = build_model(parameters, mesh)
         owner = next(o for o in model.dynamics.parameter_owners if getattr(o, "name", None) == spec["block"])
-        pairs = physics_stage_states(run["parameters"], mesh, loaded[TRUTH_STATE_NAME])
-        local.append(physics_stage_points(model, owner, pairs, float(run["parameters"]["timestepping"]["dt"])))
+        stage = stage_parameters(spec, run)
+        pairs = physics_stage_states(stage, mesh, loaded[TRUTH_STATE_NAME])
+        local.append(physics_stage_points(model, owner, pairs, float(stage["timestepping"]["dt"])))
     return join_physics_stage_points(MPI.COMM_WORLD.allgather(join_physics_stage_points(local))), owner
 
 
@@ -453,7 +476,7 @@ def main() -> None:
         check_state_variables(run["parameters"], parameters, f"pretraining on {run['run_name']}")
         truth_outputs(spec, run)
         if spec["target"] == "truth":
-            physics_stage_substeps(run["parameters"])
+            stage_parameters(spec, run)
     output_dir = resolve_runs_root(spec.get("output_root", "runs/pretrain")) / spec["pretrain_name"]
     root_print(f"Pretraining {spec['block']} on {[run['run_name'] for run in truth_runs]} -> {output_dir}")
     if args.dry_run:
@@ -495,6 +518,7 @@ def main() -> None:
             "source_cfg": spec["_source_path"],
             "block": spec["block"],
             "target": spec["target"],
+            "target_changes": spec["target_changes"],
             "truth_runs": [run["run_name"] for run in truth_runs],
             "n_points": int(points.shape[0]),
             "n_params": int(owner.network.n_params),
