@@ -42,6 +42,9 @@ CASES = {
     # 5 times the paper's end time: small-scale noise needs time to build up; output 10 of 50 is the paper's end time
     'densitywave': dict(ic='densitywave', aspect=1, order=2, family='Q', cells=32, steps=1300, end=5 * math.sqrt(5.0), outputs=50, grid=256),
     'densitywave-tri': dict(ic='densitywave', aspect=1, order=3, family='P+', cells=32, steps=2600, end=5 * math.sqrt(5.0), outputs=50, grid=256),
+    # the same before the waves steepen into bores (t about 0.8), for the accuracy on a smooth solution
+    'densitywave-smooth': dict(ic='densitywave', aspect=1, order=2, family='Q', cells=32, steps=60, end=0.5, outputs=10, grid=256),
+    'densitywave-smooth-tri': dict(ic='densitywave', aspect=1, order=3, family='P+', cells=32, steps=120, end=0.5, outputs=10, grid=256),
     'tc2': dict(ic='TC2', aspect=1, order=2, family='Q', cells=32, steps=2500, end=50 * 86400 / _TC_TIME, outputs=50, grid=256),
     'tc5': dict(ic='TC5', aspect=1, order=2, family='Q', cells=64, steps=2500, end=25 * 86400 / _TC_TIME, outputs=50, grid=256),
     'galewsky': dict(ic='galewsky', aspect=2, order=2, family='Q', cells=128, steps=2220, end=6 * 86400 / _GALEWSKY_TIME, outputs=60, grid=512),
@@ -63,11 +66,9 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter):
         parameters['mesh']['diagonal'] = 'left'
     space = parameters['spatial-discretization']
     space.update(order=setup['order'], family=setup['family'], alpha_s=alpha_s, upwind_v=True, **VARIANTS[variant])
-    if os.environ.get('UPWIND_V') == '0':
-        space['upwind_v'] = False
     if not limiter:
         space['positivity_limiter'] = {'densities': []}
-    outputs = setup['outputs'] * int(os.environ.get('MORE_OUTPUTS', 1))
+    outputs = setup['outputs']
     steps = outputs * math.ceil(setup['steps'] * steps_factor * cells / setup['cells'] / outputs)
     parameters['timestepping'].update(method='SSPKG64', dt_type='direct', dt=setup['end'] / steps, num_steps=steps)
     parameters['output'].update(output_freq=steps // outputs, stat_freq=steps // outputs, output_aux_vars=False, loglevel=0)
@@ -163,11 +164,6 @@ def run(args):
             print(f"{args.case} {args.cells} {args.variant}: step {step}, t = {float(t):.4f}, ok = {good}, "
                   f"{np.median(step_seconds) if step_seconds else 0:.3f} s per step", flush=True)
         holder['step'] = step
-        if COMM_WORLD.rank == 0:
-            peak = np.unravel_index(np.argmax(np.abs(values['div'])), values['div'].shape)
-            print('TRACE', args.label, args.cells, args.variant, f"{float(t):.4f}", ' '.join(f"{name}[{field.min():.3g},{field.max():.3g}]" for name, field in values.items()),
-                  'noise', ' '.join(f"{name}={small_scale_rms(field, args.cells):.2e}" for name, field in values.items() if np.isfinite(field).all()),
-                  'divpeak', peak, flush=True)
         if not good:
             raise Stop
         times.append(float(t))

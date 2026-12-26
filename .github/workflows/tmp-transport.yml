@@ -2,45 +2,12 @@ name: Temporary transport blowup
 on:
   push:
     branches: [ tmp-transport-blowup ]
-concurrency:
-  group: tmp-transport-blowup
-  cancel-in-progress: true
-env:
-  OMP_NUM_THREADS: "1"
-  OPENBLAS_NUM_THREADS: "1"
-  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
-  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+permissions: {actions: read, contents: read}
 jobs:
-  run:
+  compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - {name: a, runs: "export MORE_OUTPUTS=10; go densitywave 64 F --until-output 103 --label base; go densitywave 64 Uhv --until-output 103 --label base; go densitywave 64 Uh --until-output 103 --label base; go densitywave 128 F --until-output 103 --label base"}
-        - {name: b, runs: "export MORE_OUTPUTS=10; go densitywave 128 F --steps-factor 3 --until-output 103 --label dt3; go densitywave 128 F --no-limiter --until-output 103 --label nolimiter"}
-        - {name: c, runs: "export MORE_OUTPUTS=10; go densitywave 128 Uh --until-output 103 --label base; go densitywave 128 F-split --until-output 103 --label base; go densitywave 128 Uhv --until-output 103 --label base"}
-        - {name: d, runs: "export MORE_OUTPUTS=10; go densitywave 128 F --alpha-s 0 --until-output 103 --label centred; export UPWIND_V=0; go densitywave 128 F --until-output 103 --label qform; go densitywave 128 Uh --until-output 103 --label qform"}
-    container:
-      image: firedrakeproject/firedrake:latest
-      options: --user root
     steps:
     - uses: actions/checkout@v5
-    - run: pip install pytest pyyaml jax
-    - name: Runs
-      shell: bash
-      run: |
-        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR" runs
-        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
-        status=0
-        go() {
-          c=$1; n=$2; v=$3; shift 3
-          mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --rtol 1e-10 "$@" > log.txt 2>&1 || { status=1; tail -40 log.txt; }
-          grep "TRACE\|FAILED" log.txt | awk 'NR%4==1 || /FAILED/ || $5>1.75'
-        }
-        ${{ matrix.runs }}
-        exit $status
-    - uses: actions/upload-artifact@v7
-      if: ${{ !cancelled() }}
-      with: {name: "runs-${{ matrix.name }}", path: runs/*.npz, retention-days: 14}
+    - uses: actions/download-artifact@v5
+      with: {path: all, merge-multiple: true, pattern: "runs-*", run-id: 51882291294, github-token: "${{ secrets.GITHUB_TOKEN }}"}
+    - run: pip install numpy matplotlib && python3 spikes/density_advection/compare_transport.py compare all/*.npz
