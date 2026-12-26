@@ -52,11 +52,11 @@ TRANSPORT_VELOCITIES = ('F', 'U')
 WEIGHTED_MOMENTUM = 'momentum_U'
 
 
-def transport_velocity_option(parameters, key):
-    """The validated ``spatial-discretization.<key>`` ('F', the default, or 'U'; key: density_velocity, vorticity_velocity)."""
+def transport_velocity_option(parameters, key, default):
+    """The validated ``spatial-discretization.<key>`` ('F' or 'U'; key: density_velocity, vorticity_velocity), or default if unset."""
     value = parameters['spatial-discretization'].get(key)
     if value is None:
-        return 'F'
+        return default
     if value not in TRANSPORT_VELOCITIES:
         raise ValueError("spatial-discretization." + key + " must be one of " + str(list(TRANSPORT_VELOCITIES))
                          + ", got " + repr(value))
@@ -66,7 +66,7 @@ def transport_velocity_option(parameters, key):
 def check_no_u_form(parameters):
     """Raise ValueError if a U form is requested from a model other than the CF bracket, the only one that has them."""
     for key in ('density_velocity', 'vorticity_velocity'):
-        if transport_velocity_option(parameters, key) == 'U':
+        if transport_velocity_option(parameters, key, default='F') == 'U':
             raise ValueError("spatial-discretization." + key + ": U is an option of the CF bracket only")
 
 
@@ -509,7 +509,7 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     reassembling the aux operator and differentiating it in the adjoints (TODO-diff-forms step 8).
 
     U forms: ``spatial-discretization.density_velocity`` (the density terms) and ``vorticity_velocity`` (the vorticity and
-    Coriolis terms) are each ``F`` (default, as above) or ``U``: the flow velocity recovered from the mass flux, of Wimmer,
+    Coriolis terms) are each ``F`` (as above) or ``U`` (default): the flow velocity recovered from the mass flux, of Wimmer,
     Cotter and Bauer (2020). U(w) in H(div) solves (rho z, U(w)) = (z, w) for all z, a discrete division by rho. F / rho
     and vtest / rho are replaced by U(F) and U(vtest), so the bracket stays antisymmetric.
 
@@ -520,7 +520,9 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
       is P in H(div) with (rho z, P) = G(z) for all z, and then G(U(vtest)) = (rho P, U(vtest)) = (P, vtest).
     - Energy: (P, F) = (rho P, v) = G(v). The diamond part cancels the transport terms, and i_v^*(rho v) = 0.
 
-    ``vorticity_velocity: U`` needs ``upwind_v: true``: the q variant has no division by rho to replace.
+    ``vorticity_velocity: U`` needs ``upwind_v: true``: the q variant has no division by rho to replace. There, and in 1D
+    (no vorticity), the default is ``F``. The upwinded vorticity term in F form breaks down after bores have formed
+    (spikes/density_advection/README.md).
 
     Boundaries: on natural faces the weak vorticity gets the boundary term of the velocity data;
     on essential faces (walls, v . n = F . n = 0) it gets that of the interior velocity (free
@@ -537,10 +539,11 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     def __init__(self, spaces, vars, parameters, boundary=None):
         AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters, boundary)
         self.upwind_v = parameters['spatial-discretization']['upwind_v']
-        self.density_velocity = transport_velocity_option(parameters, 'density_velocity')
-        self.vorticity_velocity = transport_velocity_option(parameters, 'vorticity_velocity')
+        has_u_vorticity = self.dim >= 2 and self.upwind_v
+        self.density_velocity = transport_velocity_option(parameters, 'density_velocity', default='U')
+        self.vorticity_velocity = transport_velocity_option(parameters, 'vorticity_velocity', default='U' if has_u_vorticity else 'F')
         self.divides_by_density = self.density_velocity == 'F'
-        if self.vorticity_velocity == 'U' and (self.dim < 2 or not self.upwind_v):
+        if self.vorticity_velocity == 'U' and not has_u_vorticity:
             raise ValueError("spatial-discretization.vorticity_velocity: U needs a vorticity term (2D or 3D) with upwind_v: true")
         # The potential vorticity is stored in the (n-2)-forms of the curl-div complex (CG in 2D,
         # Hcurl in 3D), whose proxies are those of the vorticity 2-form in the grad-curl convention.

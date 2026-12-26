@@ -415,7 +415,7 @@ $$
 \ip{\hat a}{\partial_t a} = -\,\mathcal{T}(F, a, \hat a; h),
 $$
 
-with the discrete diamond and Lie derivative of weight $\phi = h$ (so $\langle b\diamond_h a, \hat v\rangle \approx \langle (1/h)\, b\diamond a, \hat v\rangle$).
+in the F form (the default U form is {ref}`below <metri-u-form>`), with the discrete diamond and Lie derivative of weight $\phi = h$ (so $\langle b\diamond_h a, \hat v\rangle \approx \langle (1/h)\, b\diamond a, \hat v\rangle$).
 
 - **Vorticity term.** $\mathcal{Q}(\hat v; v, F) \approx \ip{\hat v}{q F^\perp}$, split into a Coriolis part
   $\ip{\hat v}{(f/h) F^\perp}$ and a vorticity part in which $\zeta = \curltwo v$ is not formed explicitly. With
@@ -472,15 +472,16 @@ with $\zeta$ in the same upwinded weak form as in $\mathcal{Q}$.
 
 The U forms can be combined with the split form.
 
-**When to use them.** `F` is the default. In full runs of the test cases of Wimmer, Cotter and Bauer (the density wave, and planar versions of
-Williamson 2 and 5 and of the Galewsky jet) the U forms are as accurate as the F form, with the same conservation and enstrophy.
-They differ once gravity waves steepen into bores. In the density wave the F form then breaks down on 6 of 8 quadrilateral meshes (48 to 160 cells), and
-the U form of both the densities and the vorticity on 1 of 8. So:
+**Which form to use.** `U` is the default of both options (the vorticity uses `F` with `upwind_v: false` and in 1D). In full runs of the test cases of Wimmer,
+Cotter and Bauer (the density wave, and planar versions of Williamson 2 and 5 and of the Galewsky jet) both forms are equally accurate while the flow is smooth,
+with the same conservation and enstrophy. They differ once gravity waves steepen into bores. Over two time steps and 7 or 8 quadrilateral meshes of the density wave:
 
-- for flows that form bores, set both `density_velocity: U` and `vorticity_velocity: U`. This is a gain in robustness, not in accuracy: without
-  dissipation no variant converges behind a bore;
-- `density_velocity: U` alone is not recommended: it costs as much as both, and breaks down as often as the F form (7 of 8);
-- otherwise keep `F`.
+- **the vorticity term decides.** With `vorticity_velocity: F` 29 of 45 runs break down, for any form of the density transport, and with `U` 3 of 30, where
+  `density_velocity` makes no difference. On triangles no run breaks down;
+- `density_velocity: U` with `vorticity_velocity: F` has the cost of the extra solve without the gain (13 of 15 break down);
+- the $q$ variant (`upwind_v: false`) survives (1 of 30), but without velocity upwinding its vorticity fills with grid-scale noise after the bores;
+- `U` makes these runs robust, not accurate: without dissipation no variant converges behind a bore;
+- `F` for both is cheaper, and as good for smooth flows.
 
 Numbers and script: `spikes/density_advection/README.md`.
 
