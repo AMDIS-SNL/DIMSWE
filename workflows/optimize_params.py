@@ -16,6 +16,9 @@ needs, and minimizes the loss with dimswe.optimize_common and dimswe.optimize_sc
         weights/           initial and optimal network weights (models with learned components)
         taylor-test.yaml   gradient check results (when optimizer.check_gradient is enabled)
 
+With a penalties section (workflows/penalties.py), result.yaml also has the defects of a black box in water, energy and
+entropy before and after training.
+
 Learned components (dimswe.ml): the spec's model_changes turn the truth cfg into the model being
 trained (for example model.hamiltonian: tswe-nn and a neural_hamiltonian block), and the coeffs
 target then trains the network weights next to the listed coefficients (workflows/learned.py).
@@ -834,6 +837,9 @@ def load_spec(path: Path) -> dict[str, Any]:
 
     spec["model_changes"] = normalize_model_changes(spec.get("model_changes"))
     spec["networks"] = normalize_network_specs(spec.get("networks"))
+    from workflows.penalties import normalize_penalties
+
+    spec["penalties"] = normalize_penalties(spec.get("penalties"))
     # the coeffs target can train network weights alone; whether the model has any is only known
     # from the truth cfg, so check_spec_against_truth checks that something is free
     learned = target in ("coeffs", "coeffs+ic-field") and bool(spec["model_changes"]["blocks"] or spec["networks"]
@@ -887,6 +893,7 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
         resolve_networks,
     )
     from workflows.losses import check_loss_options
+    from workflows.penalties import check_penalties
     from workflows.truth_checks import check_state_variables, check_time_step, state_variables
 
     model_parameters = apply_model_changes(truth_parameters, spec.get("model_changes"))
@@ -919,6 +926,7 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
                 raise ValueError(f"Coefficient '{path}' belongs to inactive forcing term '{section}'")
     networks = resolve_networks(spec, effective)
     check_learned_optimizer(spec["optimizer"], effective)
+    check_penalties(spec, truth_parameters, effective)
     if spec["target"] in ("coeffs", "coeffs+ic-field"):
         free_coefficients = [path for path, entry in spec["parameters"].items()
                              if not entry["fixed"] and not path.startswith("initial-conditions.")]
@@ -1114,6 +1122,8 @@ class Job:
                                              if not path.startswith("initial-conditions.")])
         self.parameters = parameters
         self.networks = resolve_networks(spec, parameters)
+        # built by add_penalties for a spec with penalties
+        self.penalties = None
         # filled by build_problem for models with network weights
         self.layout: list[dict[str, Any]] = []
         self.history_networks: list[tuple] = []
@@ -1166,6 +1176,7 @@ class Job:
                 initial, opt_type="coeffs", bounds=(lb, ub), scaling_factors=scale, free_mask=free
             )
             self.add_weight_decay(problem, weight_mask, initial)
+            self.add_penalties(problem, len(names))
             return problem, names, resolved
 
         if self.target == "ic-params":
@@ -1208,6 +1219,7 @@ class Job:
             free_mask=np.concatenate([free, np.ones(ic_initial.size, dtype=bool)]),
         )
         self.add_weight_decay(problem, np.concatenate([weight_mask, np.zeros(ic_initial.size, dtype=bool)]), initial)
+        self.add_penalties(problem, len(names))
         return problem, names, resolved
 
     def coefficient_arrays(self) -> tuple:
@@ -1255,6 +1267,38 @@ class Job:
             from workflows.learned import add_weight_decay
 
             add_weight_decay(problem, weight_mask, initial[weight_mask], float(self.spec["optimizer"]["weight_decay"]))
+
+    def add_penalties(self, problem: Any, coefficients: int) -> None:
+        """Add the spec's penalties on the defects of a black box's sources (no-op without a penalties section).
+
+        Args:
+            problem: the ReducedProblem, not evaluated yet.
+            coefficients: number of named coefficients, which precede the network weights in the problem's vector.
+        """
+        import numpy as np
+
+        spec = self.spec.get("penalties")
+        if spec is None:
+            return
+        from workflows.learned import BLACK_BOX_BLOCK, add_weights_term
+        from workflows.opt_helpers import load_truth_run, truth_states_on_model
+        from workflows.penalties import penalties_on_truth
+
+        self.penalty_outputs = spec["outputs"]
+        if self.penalty_outputs is None:
+            self.penalty_outputs, states = sorted(self.truth_states[0]), self.truth_states
+        else:
+            loaded = [load_truth_run(run["checkpoint"], self.penalty_outputs) for run in self.job["truth_runs"]]
+            states = [truth_states_on_model(self.model, mesh, fields["xn0"], prefix=f"penalties{r}")
+                      for r, (mesh, fields) in enumerate(loaded)]
+        self.penalties = penalties_on_truth(self.model, self.job["truth_runs"], states, spec)
+        entry = next(entry for entry in self.layout if entry["block"] == BLACK_BOX_BLOCK)
+        start = coefficients + entry["offset"]
+        self.penalty_slice = slice(start, start + entry["size"])
+        if self.penalties.active:
+            mask = np.zeros(problem.x0_full.size, dtype=bool)
+            mask[self.penalty_slice] = True
+            add_weights_term(problem, mask, self.penalties.value, self.penalties.gradient, self.penalties.hessp)
 
     def ic_field_arrays(self) -> tuple:
         """Return the initial-state part of the problem: (initial, scale, bounds or None).
@@ -1747,6 +1791,13 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         for name, entry in state.ic_guess_resolved.items():
             set_by_dotted_path(initial_parameters, name, entry["initial"])
 
+    if state.penalties is not None:
+        initial_report, optimal_report = (state.penalties.report(np.asarray(vector, dtype=float)[state.penalty_slice])
+                                          for vector in (problem.x0_full, x_opt))
+        summary["penalties"] = {**spec["penalties"], "outputs": state.penalty_outputs, "sizes": state.penalties.sizes,
+                                "initial": initial_report, "optimal": optimal_report}
+        # comparable between penalty strengths (weight decay is still in it)
+        summary["final_loss_without_penalties"] = final_loss - optimal_report["value"]
     if stages:
         summary["stages"] = [{key: value for key, value in entry.items() if key != "x_full"} for entry in stages]
     # the trained model relative to the truth cfg, which validate.py applies again

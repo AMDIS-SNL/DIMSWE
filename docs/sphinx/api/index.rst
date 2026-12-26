@@ -81,6 +81,7 @@ outside the geometric-mechanics framework.
    dimswe.thermodynamics
    dimswe.moist_thermodynamics
    dimswe.neural_physics
+   dimswe.black_box_physics
    dimswe.positivity
    dimswe.wavespeeds
 
@@ -109,6 +110,7 @@ built without them); see :doc:`../theory/neural_operators` for the design.
    dimswe.ml.mobilities
    dimswe.ml.transport_coefficients
    dimswe.ml.rates
+   dimswe.ml.sources
 
 Time stepping
 -------------

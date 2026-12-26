@@ -65,6 +65,25 @@ For `ic-params`, {py:class}`~dimswe.optimize_common.ParametricInitialCondition` 
 `initial-conditions` cfg block by real-valued Functions and projects the initial-condition expressions onto
 the state space, so $x_0(p)$ and its derivatives in $p$ come from UFL.
 
+(opt-penalties)=
+### Penalties for black-box physics
+
+Black-box moist physics ({ref}`metri-black-box`) has defects $d_w$, $d_e$ in water and energy, and in entropy where $\sigma < 0$.
+The workflow can add to the loss
+
+$$
+\frac12 \Big[ \lambda_w \frac{\langle d_w^2\rangle}{D_w^2} + \lambda_e \frac{\langle d_e^2\rangle}{D_e^2}
++ \lambda_s \frac{\langle \min(\sigma, 0)^2\rangle}{D_s^2} \Big],
+$$
+
+with $\langle\cdot\rangle$ the mean over the domain and over a set of states. The sizes come from the truth's own physics at these states:
+$D_w$ is the root mean square of its vapour source $s_v$, $D_e = L D_w$, and $D_s$ that of $\eta_\theta L s_v/B_S$, the entropy of the heating alone.
+So $\lambda = 1$ counts a defect of 100 % like an error of 100 % in one variable of the normalized loss.
+
+The states are fixed: those that the physics stage sees one step after observed truth states. So the penalty is a function
+of the weights only, and its gradient and Hessian come from JAX without an adjoint model. It does not see states that only the
+trained model reaches.
+
 (opt-reduced)=
 ## Reduced problem
 

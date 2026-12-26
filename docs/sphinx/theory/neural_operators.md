@@ -11,6 +11,8 @@ DIMSWE can replace parts of the thermal shallow water models by neural networks 
 - the **condensation, evaporation and autoconversion rates** of the moist physics (the
   `neuralthreewayphysics` forcing term, the {ref}`cfg-neuralthreewayphysics` block; see
   {ref}`metri-learned-physics`);
+- **all sources** of the moist physics, without any structure (the `blackboxphysics` forcing term, the
+  {ref}`cfg-blackboxphysics` block; see {ref}`metri-black-box`);
 - the **mobilities** of the metriplectic phase change (`threewaymetric.networks.mobility`, the
   {ref}`cfg-threewaymetric` block; see {ref}`metri-learned-mobility`);
 - the **viscosities, diffusivities and couplings** of the dissipation (`thermoviscousmetric.networks.transport`, the
@@ -312,6 +314,18 @@ compares only $C - E$, because evaporation without cloud has no effect.
 | `rates` | $r_0\,\mathrm{softplus}(N_k)$, with $r_0$ = `rate_scale` | none (`thermodynamics.L` is its own block) | a random positive rate (or pretrained weights) |
 
 Both modes give nonnegative rates before the caps.
+
+(nn-source-architecture)=
+### Free sources
+
+{py:class}`~dimswe.ml.sources.PhysicsSource`: one MLP with four outputs $N_S, N_v, N_c, N_r$ of the same features as the
+learned rates. The sources per unit mass are $r_0 N_v$, $r_0 N_c$, $r_0 N_r$ and $r_0 \kappa N_S$, with $r_0$ = `rate_scale` and
+$\kappa$ = `heating_scale`. The last layer starts at zero.
+
+The offline fit (`workflows/pretrain_nn.py`, `target: truth`) compares each source with the change that the truth's physics
+stage made, in the way the model applies it. For the water variables that is the projection $P$, as for the rates. On H1, $S$ is
+continuous and its mass matrix is lumped, so at a node the model adds the average of the pointwise sources of the cells around
+it, weighted by their volumes. The fit does the same.
 
 (nn-mobility-architectures)=
 ### Learned mobilities

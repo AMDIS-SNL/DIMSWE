@@ -19,6 +19,7 @@ from .moist_thermodynamics import ModelThermodynamics, thermo_variable_name
 from .neural_hamiltonians import (NeuralThermalShallowWater_Hamiltonian_CF, NeuralThermalShallowWater_Hamiltonian_LP,
                                   NeuralThermalShallowWaterEntropy_Hamiltonian_CF,
                                   NeuralThermalShallowWaterEntropy_Hamiltonian_LP)
+from .black_box_physics import BlackBoxPhysics
 from .neural_physics import NeuralThreeWayPhysics
 from .variables import ThermalShallowWaterVariables_CF_H1, MoistThermalShallowWaterVariables_CF_H1
 from .variables import ThermalShallowWaterVariables_CF, MoistThermalShallowWaterVariables_CF
@@ -49,8 +50,8 @@ from firedrake import Constant, inner, assemble
 LEARNED_HAMILTONIAN_SUFFIX = '-nn'
 #: model.metric_bracket values (one name or a list of them)
 METRIC_BRACKETS = (THREEWAYMETRIC, THERMOVISCOUSMETRIC)
-#: forcing terms that carry their own phase change (the fast limit): not with threewaymetric
-FAST_LIMIT_PHYSICS = ('threewayphysics', 'neuralthreewayphysics')
+#: forcing terms that carry their own phase change (the fast limit, learned physics): not with threewaymetric
+FAST_LIMIT_PHYSICS = ('threewayphysics', 'neuralthreewayphysics', 'blackboxphysics')
 
 
 def metric_bracket_names(parameters):
@@ -62,8 +63,8 @@ def metric_bracket_names(parameters):
         tuple of names from METRIC_BRACKETS.
 
     Raises:
-        ValueError: an unknown or repeated name, or threewaymetric together with threewayphysics or
-            neuralthreewayphysics (the phase change would be counted twice).
+        ValueError: an unknown or repeated name, or threewaymetric together with threewayphysics,
+            neuralthreewayphysics or blackboxphysics (the phase change would be counted twice).
     """
     value = (parameters.get('model') or {}).get('metric_bracket') or 'none'
     names = tuple(value) if isinstance(value, (list, tuple)) else () if value == 'none' else (value,)
@@ -134,7 +135,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
     """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
 
     Supported names are ``'hyperviscosity'``, ``'threewayphysics'``, ``'neuralthreewayphysics'``
-    (learned rates, Firedrake main), ``'dg1limiter'`` and ``'positivitylimiter'`` (the positivity limiter
+    (learned rates, Firedrake main), ``'blackboxphysics'`` (free learned sources, Firedrake main), ``'dg1limiter'`` and ``'positivitylimiter'`` (the positivity limiter
     applied to the state, plans/dg-positivity-limiter-plan.md section 4.5).
     (The former ``'cgtransport'`` term is gone: the H1 dynamics transport the CG tracers of
     ``model.tracer_names`` themselves, and the CF/LP brackets transport all tracers.)
@@ -165,6 +166,9 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
         elif forcing_term == 'neuralthreewayphysics':
             forcing_terms.append(NeuralThreeWayPhysics(parameters, vars, spaces, initcond, hamiltonian=hamiltonian,
                                                        thermodynamics=thermodynamics, derivatives=derivatives))
+        elif forcing_term == 'blackboxphysics':
+            forcing_terms.append(BlackBoxPhysics(parameters, vars, spaces, initcond, hamiltonian=hamiltonian,
+                                                 thermodynamics=thermodynamics, derivatives=derivatives))
         elif forcing_term == 'dg1limiter':
             forcing_terms.append(DG1LimiterTransport(parameters, vars, spaces))
         elif forcing_term == 'positivitylimiter':
