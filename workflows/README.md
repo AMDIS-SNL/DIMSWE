@@ -547,7 +547,7 @@ losses:
 ```
 
 - `weights` replaces `w_var` for exactly the variables that count. (The example gives an unscaled norm in SI units for `H0` = 750 m, `g` = 9.806 m/s^2 and `q0` = 0.002.)
-- `norm: energy` compares `v` (or `m`), `h` and `S` by `0.5 * integral(|dv|^2 + dh^2 + dh ds + c ds^2)` with `ds = dS - dh` and `c` = `casimir` > 1/4, the energy of a perturbation of the layer at rest made positive with a conserved functional of the buoyancy ([theory](../docs/sphinx/theory/optimization.md)). With `normalize: true` it is divided as a whole by its largest value for the truth's deviation from its domain means. Water has no quadratic energy and keeps its own weights. Buoyancy form only.
+- `norm: energy` compares `v` (or `m`), `h` and `S` by `0.5 * integral(|dv|^2 + dh^2 + dh ds + c ds^2)` with `ds = dS - dh` and `c` = `casimir` > 1/4, the energy of a perturbation of the layer at rest made positive with a conserved functional of the buoyancy (derived on the documentation's optimization theory page). With `normalize: true` it is divided as a whole by its largest value for the truth's deviation from its domain means. Water has no quadratic energy and keeps its own weights. Buoyancy form only.
 - Observations that are rare in time need no option: `obs_every`, or `window_steps`, of several outputs. A `windowed` loss restarts from the full truth state, so with `variables` it still uses the variables that do not count, at the start of every window.
 - `result.yaml` records the resulting weights as `loss_weighting`.
 

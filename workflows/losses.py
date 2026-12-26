@@ -75,11 +75,11 @@ def check_loss_options(loss: dict[str, Any], names: list[str] | None) -> None:
 def energy_form(names: list[str], casimir: float) -> tuple[dict[str, float], dict[tuple[str, str], float]]:
     """Return the energy norm of the thermal shallow-water models as (weights, couplings).
 
-    The energy ``½ ∫ h |v|² + hS`` has no definite second variation: ``½ ∫ |δv|² + δh δS`` about rest (``h = S = 1`` in
-    model units). Adding conserved functionals of the buoyancy ``s = S/h`` (Casimirs) makes it one that does. With
-    ``δs = δS − δh``,
+    The energy ``½ ∫ h v·v + hS`` has no definite second variation: it is ``½ ∫ δv·δv + δh δS`` about rest (``h = S = 1``
+    in model units). Adding conserved functionals of the buoyancy ``s = S/h`` (Casimirs) makes it one that does. With
+    ``δs = δS − δh`` the norm is the integral of::
 
-        ½ ∫ |δv|² + δh² + δh δs + c δs² = ½ ∫ |δv|² + c δh² + c δS² + (1 − 2c) δh δS,
+        ½ (δv·δv + δh² + δh δs + c δs²) = ½ (δv·δv + c δh² + c δS² + (1 − 2c) δh δS)
 
     which is positive definite for ``c > 1/4``. The momentum ``m = hv`` takes the place of ``v`` in the Lie-Poisson
     models, since the two perturbations agree about rest.
@@ -89,7 +89,7 @@ def energy_form(names: list[str], casimir: float) -> tuple[dict[str, float], dic
         casimir: the coefficient ``c``.
 
     Returns:
-        ({variable: weight}, {("h", "S"): coupling}) for ``½ Σ w ||δ||² + Σ c (δ, δ)`` (ObservationL2Objective).
+        ({variable: weight}, {("h", "S"): coupling}) as ObservationL2Objective takes them.
     """
     motion = "v" if "v" in names else "m"
     return {motion: 1.0, "h": casimir, "S": casimir}, {("h", "S"): 0.5 * (1.0 - 2.0 * casimir)}
