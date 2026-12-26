@@ -1,0 +1,38 @@
+name: Temporary transport study
+on:
+  push:
+    branches: [ tmp-transport-study ]
+concurrency:
+  group: tmp-transport
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [densitywave 32, densitywave-tri 32, tc2 32, tc5 64, galewsky 128]
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pyyaml jax
+    - name: Pilot
+      shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
+        nproc; set -- ${{ matrix.case }}; status=0
+        for v in F Uh Uhv Uhv-split; do for tol in "" "--rtol 1e-10 --label tight"; do
+          timeout 2400 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $1 --cells $2 --variant $v --max-steps 40 $tol 2>&1 | grep -v "WARNING" | tail -40
+          [ ${PIPESTATUS[0]} = 0 ] || status=1
+        done; done
+        pip install numpy; python3 spikes/density_advection/compare_transport.py compare runs/*.npz
+        exit $status

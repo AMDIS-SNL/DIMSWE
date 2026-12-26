@@ -1,0 +1,300 @@
+"""Full runs of the CF bracket with the transport velocities F and U and with the split form.
+
+The cases are those of Wimmer, Cotter and Bauer (2020, arXiv 1901.06349), section 3:
+
+- densitywave: their unit-square case. f = g = 5 and H = 1 are Bu = Ro = 0.2, and their end time 1 is sqrt(5) in units of L/c. Quadrilaterals;
+- densitywave-tri: the same on triangles with the paper's spaces (DG1 depth, BDM2 velocity, CG3 vorticity: family P+, order 3);
+- tc2, tc5: planar, thermal counterparts of their Williamson 2 (50 days) and 5 (25 days) runs, which are on the sphere;
+- galewsky: planar counterpart of their Galewsky run (6 days): two opposite jets, thermal.
+
+`run` integrates one variant and stores samples, integrals and the time per step (Firedrake, serial or MPI); `compare` (numpy) tabulates.
+
+    python3 spikes/density_advection/compare_transport.py run --case densitywave --cells 32 --variant F --output runs
+    python3 spikes/density_advection/compare_transport.py compare runs/*.npz --output comparison
+
+Every variant uses the same mesh, time step, solver tolerance and sampling points; only VARIANTS differs.
+"""
+import argparse
+import json
+import math
+import os
+import sys
+import tempfile
+import time
+
+import numpy as np
+
+#: name -> spatial-discretization keys. This is the only difference between the runs of a case
+VARIANTS = {
+    'F': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False),
+    'F-split': dict(density_velocity='F', vorticity_velocity='F', use_split_form=True),
+    'Uh': dict(density_velocity='U', vorticity_velocity='F', use_split_form=False),
+    'Uh-split': dict(density_velocity='U', vorticity_velocity='F', use_split_form=True),
+    'Uhv': dict(density_velocity='U', vorticity_velocity='U', use_split_form=False),
+    'Uhv-split': dict(density_velocity='U', vorticity_velocity='U', use_split_form=True),
+}
+#: seconds per L/c of the planar Earth cases, for the end times in days
+_TC_TIME = 2 * math.pi * 6371120.0 / math.sqrt(9.80616 * 5960.0)
+_GALEWSKY_TIME = 2 * math.pi * 6371220.0 * math.cos(math.pi / 4) / math.sqrt(9.80616 * 1.0e4)
+#: name -> initial condition, aspect ratio nx/ny, order, family, base cells (nx) with its steps, end time in L/c, output intervals,
+#: and the grid (points in x) on which every mesh of the case is sampled. The steps give dt = 0.8 node spacings / max(|v| + sqrt(S))
+CASES = {
+    # 5 times the paper's end time: small-scale noise needs time to build up; output 10 of 50 is the paper's end time
+    'densitywave': dict(ic='densitywave', aspect=1, order=2, family='Q', cells=32, steps=1300, end=5 * math.sqrt(5.0), outputs=50, grid=256),
+    'densitywave-tri': dict(ic='densitywave', aspect=1, order=3, family='P+', cells=32, steps=2600, end=5 * math.sqrt(5.0), outputs=50, grid=256),
+    'tc2': dict(ic='TC2', aspect=1, order=2, family='Q', cells=32, steps=2500, end=50 * 86400 / _TC_TIME, outputs=50, grid=256),
+    'tc5': dict(ic='TC5', aspect=1, order=2, family='Q', cells=64, steps=2500, end=25 * 86400 / _TC_TIME, outputs=50, grid=256),
+    'galewsky': dict(ic='galewsky', aspect=2, order=2, family='Q', cells=128, steps=2220, end=6 * 86400 / _GALEWSKY_TIME, outputs=60, grid=512),
+}
+FIELDS = ('u', 'v', 'h', 'theta', 'zeta', 'q', 'div')
+#: where the samples lie in each square of the sampling grid: off the centre, so that no point is on a cell edge or a triangle's diagonal
+OFFSET = (0.57, 0.46)
+
+
+def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter):
+    """The full cfg of a run."""
+    from dimswe.parameters import get_parameters
+    setup, parameters = CASES[case], get_parameters('tswe-galewsky.cfg')
+    parameters['initial-conditions'] = {'name': setup['ic'], 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
+    del parameters['hyperviscosity']
+    assert parameters['model']['forcing_terms'] == [] and parameters['model']['metric_bracket'] == 'none'
+    parameters['mesh'].update(nx=cells, ny=cells // setup['aspect'], simplicial_cells=setup['family'] == 'P+')
+    if setup['family'] == 'P+':
+        parameters['mesh']['diagonal'] = 'left'
+    space = parameters['spatial-discretization']
+    space.update(order=setup['order'], family=setup['family'], alpha_s=alpha_s, upwind_v=True, **VARIANTS[variant])
+    if not limiter:
+        space['positivity_limiter'] = {'densities': []}
+    outputs = setup['outputs']
+    steps = outputs * math.ceil(setup['steps'] * steps_factor * cells / setup['cells'] / outputs)
+    parameters['timestepping'].update(method='SSPKG64', dt_type='direct', dt=setup['end'] / steps, num_steps=steps)
+    parameters['output'].update(output_freq=steps // outputs, stat_freq=steps // outputs, output_aux_vars=False, loglevel=0)
+    return parameters
+
+
+class PointSampler:
+    """Values of expressions at a uniform grid of points inside the cells, on rank 0."""
+
+    def __init__(self, mesh, grid, aspect):
+        """grid points in x and grid/aspect in y; the domain is [0, 1] x [0, 1/aspect]."""
+        from firedrake import Function, FunctionSpace, VertexOnlyMesh
+        self.shape = (grid, grid // aspect)
+        x, y = ((np.arange(count) + offset) / grid for count, offset in zip(self.shape, OFFSET))
+        points = np.stack(np.meshgrid(x, y, indexing='ij'), axis=-1).reshape(-1, 2)
+        self.points = VertexOnlyMesh(mesh, points, redundant=True, missing_points_behaviour='error')
+        self.space = FunctionSpace(self.points, 'DG', 0)
+        self.ordered = Function(FunctionSpace(self.points.input_ordering, 'DG', 0))
+        self.comm = mesh.comm
+
+    def __call__(self, expression):
+        """The values [i_x, i_y] on rank 0, None on the others."""
+        from firedrake import assemble, interpolate
+        values = assemble(interpolate(expression, self.space))
+        self.ordered.interpolate(values)
+        local = self.ordered.dat.data_ro.copy()
+        # with redundant=True rank 0 holds all input points
+        assert self.comm.rank > 0 or local.size == self.shape[0] * self.shape[1]
+        return local.reshape(self.shape) if self.comm.rank == 0 else None
+
+
+class Stop(Exception):
+    """The run has left the range of finite or physical values."""
+
+
+def run(args):
+    """Integrate one run; on a blow-up keep what there is until then."""
+    import firedrake
+    from firedrake import COMM_WORLD, ConvergenceError, assemble, div, inner
+    import run_model as runner
+    from dimswe.parameters import overall_solver_parameters
+    parameters = parameters_for(args.case, args.cells, args.variant, args.steps_factor, args.alpha_s, not args.no_limiter)
+    setup, stepping = CASES[args.case], parameters['timestepping']
+    if args.max_steps:
+        # timing only: the same dt, fewer steps, two outputs
+        stepping['num_steps'] = args.max_steps
+        parameters['output'].update(output_freq=args.max_steps, stat_freq=args.max_steps)
+    for options in overall_solver_parameters.values():
+        options.pop('ksp_converged_reason', None)
+    if args.rtol:
+        for name in ('erkstage-f', 'erkstage-aux', 'qdiag', 'zetadiag', 'etadiag'):
+            overall_solver_parameters[name] = {**overall_solver_parameters[name], 'ksp_rtol': args.rtol}
+    directory = COMM_WORLD.bcast(tempfile.mkdtemp() if COMM_WORLD.rank == 0 else None)
+    parameters['output']['outfile_name'] = os.path.join(directory, 'sim')
+
+    # time only the steps, not diagnostics and output
+    step_seconds, build = [], runner.get_timestepper
+
+    def timed_timestepper(*positional, **named):
+        """get_timestepper, with the wall time of every step recorded."""
+        stepper = build(*positional, **named)
+        step = stepper.take_forward_step
+
+        def timed(*a, **k):
+            """One step, between barriers."""
+            COMM_WORLD.barrier()
+            begin = time.perf_counter()
+            step(*a, **k)
+            COMM_WORLD.barrier()
+            step_seconds.append(time.perf_counter() - begin)
+        stepper.take_forward_step = timed
+        return stepper
+    runner.get_timestepper = timed_timestepper
+
+    samples, integrals, times, holder = {name: [] for name in FIELDS}, [], [], {}
+
+    def store(model, xn, xn_sub, t, step, output_step):
+        """Sample the state and its integrals; stop when it is no longer finite or a layer has emptied."""
+        if 'sampler' not in holder:
+            holder.update(sampler=PointSampler(model.mesh, setup['grid'], setup['aspect']), model=model)
+        sampler, dx = holder['sampler'], model.spaces.dx
+        diagnostics = model.diagnostics.get_diagnostics()
+        v, h, S, q, zeta = xn_sub['v'], xn_sub['h'], xn_sub['S'], diagnostics['q'], diagnostics['zeta']
+        values = {name: sampler(expression) for name, expression in
+                  (('u', v[0]), ('v', v[1]), ('h', h), ('theta', S / h), ('zeta', zeta), ('q', q), ('div', div(v)))}
+        good = COMM_WORLD.bcast(all(np.isfinite(field).all() for field in values.values()) and values['h'].min() > 0
+                                if COMM_WORLD.rank == 0 else None)
+        row = [assemble(form * dx) for form in (0.5 * h * inner(v, v), 0.5 * zeta ** 2, 0.5 * h * q ** 2, h * q, div(v) ** 2)]
+        if COMM_WORLD.rank == 0:
+            print(f"{args.case} {args.cells} {args.variant}: step {step}, t = {float(t):.4f}, ok = {good}, "
+                  f"{np.median(step_seconds) if step_seconds else 0:.3f} s per step", flush=True)
+        holder['step'] = step
+        if not good:
+            raise Stop
+        times.append(float(t))
+        integrals.append(row)
+        if COMM_WORLD.rank == 0:
+            for name, field in values.items():
+                samples[name].append(field.astype(np.float64))
+
+    failed = np.nan
+    try:
+        runner.run_model(parameters, output_callback=store)
+    except (Stop, ConvergenceError) as problem:
+        failed = stepping['dt'] * holder['step']
+        if COMM_WORLD.rank == 0:
+            print(f"FAILED {args.case} {args.cells} {args.variant}: {type(problem).__name__} {problem} after t = {failed:.3f}", flush=True)
+    statistics = holder['model'].get_statistics()
+    if COMM_WORLD.rank == 0:
+        os.makedirs(args.output, exist_ok=True)
+        name = '_'.join([args.case, str(args.cells), args.variant] + ([args.label] if args.label else []))
+        # every output of the scalars; the fields every fifth output, which is enough for the errors and plots
+        kept = [index for index in range(len(times)) if index % 5 == 0]
+        np.savez_compressed(
+            os.path.join(args.output, name + '.npz'), case=args.case, cells=args.cells, variant=args.variant, label=args.label or '',
+            alpha_s=args.alpha_s, times=times, field_times=[times[index] for index in kept], failed=failed, dt=stepping['dt'],
+            steps=stepping['num_steps'], rtol=args.rtol or 0.0, ranks=COMM_WORLD.size, step_seconds=step_seconds, integrals=integrals,
+            firedrake=str(firedrake.__version__) if hasattr(firedrake, '__version__') else '',
+            **{'field_' + key: np.array([fields[index] for index in kept], dtype=np.float32 if key in ('q', 'div') else np.float64)
+               for key, fields in samples.items()},
+            **{'stat_' + key: np.asarray(value)[:len(times)] for key, value in statistics.items()})
+
+
+# ------------------------------------------------------------------------------------------ comparison (no Firedrake)
+def small_scale_rms(values, cells):
+    """RMS of the part of a sampled field with wavelength below two cells, max(|k_x|, |k_y|) > cells/2 (in units of 1/Lx)."""
+    nx, ny = values.shape
+    power = np.abs(np.fft.fft2(values) / values.size) ** 2
+    kx, ky = np.abs(np.fft.fftfreq(nx, 1.0 / nx)), np.abs(np.fft.fftfreq(ny, 1.0 / nx))
+    return float(np.sqrt(power[np.maximum(kx[:, None], ky[None, :]) > cells / 2].sum()))
+
+
+def rms(values):
+    """Root mean square."""
+    return float(np.sqrt(np.mean(np.square(values))))
+
+
+def error(data, reference, index, name):
+    """RMS difference of the samples, relative to the RMS deviation of the reference from its mean (velocity: both components)."""
+    names = ('u', 'v') if name == 'velocity' else (name,)
+    mine, exact = ([one['field_' + part][index].astype(float) for part in names] for one in (data, reference))
+    scale = math.sqrt(sum(rms(part - part.mean()) ** 2 for part in exact))
+    return math.sqrt(sum(rms(a - b) ** 2 for a, b in zip(mine, exact))) / scale
+
+
+def summary(data, references):
+    """The numbers of one run at its last output."""
+    cells, last = int(data['cells']), len(data['field_times']) - 1
+    energy, integrals = data['stat_total_energy'], data['integrals']
+    seconds = data['step_seconds']
+    result = {'case': str(data['case']), 'cells': cells, 'variant': str(data['variant']), 'label': str(data['label']), 'end': float(data['times'][-1]),
+              'failed': float(data['failed']), 'dt': float(data['dt']), 'seconds per step': float(np.median(seconds[len(seconds) // 5:])),
+              'energy change': float(energy[-1] / energy[0] - 1), 'energy change / kinetic': float((energy[-1] - energy[0]) / integrals[0, 0]),
+              'largest energy change': float(np.abs(energy / energy[0] - 1).max()),
+              'mass change': float(np.abs(data['stat_total_h'] / data['stat_total_h'][0] - 1).max()),
+              'S change': float(np.abs(data['stat_total_S'] / data['stat_total_S'][0] - 1).max()),
+              'enstrophy left': float(integrals[-1, 1] / integrals[0, 1]), 'potential enstrophy left': float(integrals[-1, 2] / integrals[0, 2]),
+              'divergence rms': float(np.sqrt(integrals[-1, 4])),
+              'theta min': float(data['field_theta'][last].min()), 'theta max': float(data['field_theta'][last].max())}
+    for name in ('u', 'v', 'h', 'theta', 'zeta', 'div'):
+        result['small scales ' + name] = small_scale_rms(data['field_' + name][last].astype(float), cells)
+    initial = str(data['case']) == 'tc2'
+    for label, reference in references.items():
+        if str(reference['case']) != str(data['case']).replace('-tri', '') or (int(reference['cells']) <= cells and not str(data['case']).endswith('-tri')):
+            continue
+        for index in range(1, min(last, len(reference['field_times']) - 1) + 1):
+            if abs(float(reference['field_times'][index]) - float(data['field_times'][index])) > 1e-9:
+                raise ValueError('output times differ')
+        moments = [index for index in (2, 5, 10) if index <= min(last, len(reference['field_times']) - 1)]
+        for index in moments:
+            for name in ('velocity', 'h', 'theta', 'zeta'):
+                if name == 'theta' and rms(reference['field_theta'][index] - reference['field_theta'][index].mean()) < 1e-6:
+                    continue
+                result[f'error {name} output {5 * index} vs {label}'] = error(data, reference, index, name)
+    if initial:
+        # the initial state is an exact steady state
+        for index in (1, last // 2, last):
+            for name in ('velocity', 'h', 'theta'):
+                names = ('u', 'v') if name == 'velocity' else (name,)
+                scale = math.sqrt(sum(rms(data['field_' + part][0] - data['field_' + part][0].mean()) ** 2 for part in names))
+                result[f'drift {name} output {5 * index}'] = math.sqrt(
+                    sum(rms(data['field_' + part][index] - data['field_' + part][0]) ** 2 for part in names)) / scale
+    return result
+
+
+def compare(args):
+    """Tabulate the runs. References: the complete, unlabelled runs of each case on its finest mesh."""
+    runs = [np.load(name) for name in sorted(args.files)]
+    finest = {}
+    for data in runs:
+        if not str(data['label']) and np.isnan(data['failed']):
+            finest[str(data['case'])] = max(finest.get(str(data['case']), 0), int(data['cells']))
+    results = []
+    for data in runs:
+        case = str(data['case']).replace('-tri', '')
+        references = {f"{one['variant']} {one['cells']}": one for one in runs
+                      if str(one['case']) == case and int(one['cells']) == finest.get(case) and not str(one['label']) and np.isnan(one['failed'])}
+        results.append(summary(data, references))
+    for result in results:
+        print('RESULT', json.dumps({key: value if isinstance(value, (str, int)) else float(f'{value:.4g}') for key, value in result.items()}))
+    os.makedirs(args.output, exist_ok=True)
+    with open(os.path.join(args.output, 'comparison.json'), 'w') as stream:
+        json.dump(results, stream, indent=1)
+
+
+def main():
+    """Parse the command line."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+    one = commands.add_parser('run')
+    one.add_argument('--case', required=True, choices=CASES)
+    one.add_argument('--cells', type=int, required=True)
+    one.add_argument('--variant', required=True, choices=VARIANTS)
+    one.add_argument('--alpha-s', type=float, default=1.0, help='upwinding of the densities, as shipped: 1; 0 = centred')
+    one.add_argument('--no-limiter', action='store_true')
+    one.add_argument('--steps-factor', type=float, default=1.0, help='multiplies the number of steps')
+    one.add_argument('--max-steps', type=int, help='stop early (timing runs)')
+    one.add_argument('--rtol', type=float, help="relative tolerance of the stage solves; default: the model's")
+    one.add_argument('--label', help='appended to the file name')
+    one.add_argument('--output', default='runs')
+    one.set_defaults(function=run)
+    both = commands.add_parser('compare')
+    both.add_argument('files', nargs='+')
+    both.add_argument('--output', default='comparison')
+    both.set_defaults(function=compare)
+    args = parser.parse_args()
+    sys.path.insert(0, os.getcwd())
+    args.function(args)
+
+
+if __name__ == '__main__':
+    main()
