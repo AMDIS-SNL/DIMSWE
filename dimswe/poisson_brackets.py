@@ -22,6 +22,7 @@ Both inherit from ``PoissonBracket`` (and thereby ``BracketBase``). The main ent
 time-stepping is ``rhs``; ``compute_q_expressions`` is called first by ``MetriplecticDynamics``
 to solve for auxiliary variables.
 """
+import dataclasses
 import warnings
 
 from firedrake import Constant, Function, inner
@@ -35,6 +36,7 @@ from .operators import BracketBase
 from .positivity_limiter import (LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
                                  make_bound, shallow_water_limiter)
 from .ratio_limiter import RATIO_DENSITIES, TransportRatioLimiter, check_ratio_limiter_config
+from .split_form import ratio_expressions, ratio_name, split_cell_terms, split_form_densities
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 # The velocity and momentum components are grad-curl 1-form proxies; the variable spaces use the
 # curl-div complex (both conventions are defined in dimswe.variables).
@@ -42,6 +44,36 @@ from .variables import COVECTOR_COMPLEX
 
 # Dimensions in which the brackets are enabled (TODO-diff-forms step 6 added 1D and 3D).
 SUPPORTED_DIMENSIONS = (1, 2, 3)
+
+#: Allowed values of spatial-discretization.density_velocity and vorticity_velocity (CF): the velocity of the density
+#: and of the vorticity and Coriolis terms.
+TRANSPORT_VELOCITIES = ('F', 'U')
+#: Name of the dependent aux variable of the U forms: the density-weighted part of the momentum equation.
+WEIGHTED_MOMENTUM = 'momentum_U'
+
+
+def transport_velocity_option(parameters, key):
+    """The validated ``spatial-discretization.<key>`` ('F', the default, or 'U'; key: density_velocity, vorticity_velocity)."""
+    value = parameters['spatial-discretization'].get(key)
+    if value is None:
+        return 'F'
+    if value not in TRANSPORT_VELOCITIES:
+        raise ValueError("spatial-discretization." + key + " must be one of " + str(list(TRANSPORT_VELOCITIES))
+                         + ", got " + repr(value))
+    return value
+
+
+def check_no_u_form(parameters):
+    """Raise ValueError if a U form is requested from a model other than the CF bracket, the only one that has them."""
+    for key in ('density_velocity', 'vorticity_velocity'):
+        if transport_velocity_option(parameters, key) == 'U':
+            raise ValueError("spatial-discretization." + key + ": U is an option of the CF bracket only")
+
+
+def has_exterior_facets(parameters, boundary):
+    """Whether the mesh may have exterior facets: it has registered faces, or is a 'file' mesh (which registers none)."""
+    from .meshes import get_mesh_type_dimension
+    return boundary is not None or get_mesh_type_dimension(parameters['mesh']['type']) is None
 
 
 def _is_zero(value):
@@ -105,7 +137,15 @@ class AdvectedQuantitiesBracket(PoissonBracket):
     (``positivity_limiter.ratio_bounds``, dimswe.ratio_limiter) instead of positivity. ``limited`` lists the
     positivity-limited densities, ``ratio_limited`` the others. Their limited values enter both terms like those of h, so
     the energy still cancels; the bounds are step fields (step_field_levels).
+
+    Split form (``spatial-discretization.use_split_form``, dimswe.split_form): the transport and the diamond term of a
+    density get the same split cell terms, so the bracket stays antisymmetric. When the densities are transported by a
+    mass flux (the F form of CF) they hold its discrete ratio to the total density, a dependent aux variable
+    (get_dependent_aux).
     """
+
+    #: whether the densities are transported by a mass flux divided by the total density (the F form of CF)
+    divides_by_density = False
 
     def __init__(self, spaces, vars, parameters, boundary=None):
         self.spaces = spaces
@@ -114,6 +154,8 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         self.dim = parameters['mesh']['dim']
         self.total_density_func = vars.get_total_density_expr
         self.momentum = vars.momentum
+        # CF: the velocity of the densities ('F': F / rho, 'U': the recovered velocity). LP transports by dH/dm
+        self.density_velocity = 'F'
         self.active = [var for var in vars.variables if var.role == 'active']
         self.inactive = [var for var in vars.variables if var.role == 'inactive']
 #THIS STUFF SHOULD REALLY BE CONFIGURABLE PER ADVECTED QUANTITY I THINK..
@@ -139,6 +181,15 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             check_ratio_limiter_config(self.limiter)
         check_ssp_integrators(parameters, ['model'], chosen)
         self.ratio_limiter = None
+        # densities in split form. The active ones are split together: the diamond terms of a lake at rest cancel
+        # between h and S (or Eta, Qv) only if they are discretized alike
+        self.split_names = split_form_densities(parameters, densities)
+        active = [var.name for var in self.active if var.is_density]
+        if any(name in self.split_names for name in active) and not all(name in self.split_names for name in active):
+            raise ValueError("spatial-discretization.use_split_form: the active densities " + str(active) + " must use the "
+                             "split form together or not at all (a lake at rest is not balanced otherwise)")
+        if spaces is not None and spaces.order <= 1:
+            self.split_names = []   # DG0 densities: the split form equals the plain one
         # inactive limited densities: llf (or sign); active ones: the smooth switch of the bracket (or sign)
         self.limited_switch = limited_flux_switch(self.limiter, self.alpha_s.width)
         self.active_switch = self.alpha_s if self.limiter.active_flux == 'smooth' else UpwindSwitch(1.0, 'sign')
@@ -165,6 +216,44 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             if self.ratio_limited:
                 self.ratio_limiter = TransportRatioLimiter(
                     spaces, {var.name: var for var in self.active if var.name in self.ratio_limited}, self.limiter, self.bounds['h'])
+            # every exterior facet, for the split form
+            self.exterior_measure = self.ds if has_exterior_facets(parameters, boundary) else None
+
+    def density_transport_velocity(self, xvars):
+        """The TransportVelocity of the densities."""
+        raise NotImplementedError
+
+    def ratio_quantities(self):
+        """The split densities whose cell terms hold the discrete ratio to the total density."""
+        return [var for var in self.active + self.inactive if var.name in self.split_names] if self.divides_by_density else []
+
+    def get_dependent_aux(self):
+        """[(name, space)] of the bracket's aux variables that depend on other aux variables (DependentAux)."""
+        return [(ratio_name(var.name), var.space(self.spaces)) for var in self.ratio_quantities()]
+
+    def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
+        """Add the [lhs, rhs] pairs of get_dependent_aux to expressions: here the discrete ratios of the split form."""
+        for var in self.ratio_quantities():
+            expressions[ratio_name(var.name)] = ratio_expressions(var.name, self.transported_value(var, xvars),
+                                                                  self.total_density_func(xvars), xvars, hats, self.dx)
+
+    def transported_value(self, var, xvars):
+        """The transported value of an advected quantity: its limited value if it is limited, else the state's."""
+        if var.name in self.ratio_limited:
+            return self.ratio_limiter.limited(var.name, xvars)
+        if var.name in self.bounds:
+            return self.bounds[var.name].limited(xvars[var.name], xvars)
+        return xvars[var.name]
+
+    def _facet_options(self, var, velocity):
+        """(upwind switch, facet normal velocity) of a quantity's trace, the same in its transport and diamond terms.
+
+        A limited density decides the upwind side on u_n = (facet transport velocity) . n^+, the others on
+        velocity.upwind.
+        """
+        if var.name in self.bounds or var.name in self.ratio_limited:
+            return self.limited_flux(var), normal_component(velocity.facet, self.n('+'))
+        return self.alpha_s, None
 
     def limited_flux(self, var):
         """The UpwindSwitch of a limited density: the bracket's trace (active) or the monotone flux (inactive)."""
@@ -284,23 +373,18 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         diamond operator. So walls conserve energy exactly for densities and 0-forms (which have
         no wall term), while an active k-form with 0 < k < dim has the boundary energy flux
         -int B_{k-1}(i_u a, B_a) of the continuous system.
+
+        With ``density_velocity: U`` the densities are transported by U instead, and their diamond terms are left
+        out here (CurlForm_AdvectedQuantities_Bracket adds them, density-weighted).
         """
         terms = []
         for var in self.active + self.inactive:
-            skip = self.skip_cell_terms(var)
-            a = xvars[var.name]
+            u_form = var.is_density and self.density_velocity == 'U'
+            own_velocity = self.density_transport_velocity(xvars) if u_form else velocity
             trace = None if boundary_state is None else boundary_state.trace(var.name)
-            if var.name in self.bounds or var.name in self.ratio_limited:
-                terms += self._limited_terms(var, xvars, xhats, velocity, test_velocity, trace, skip)
-                continue
-            terms.append(lie_derivative(var.form, velocity, a, xhats[var.name], self.alpha_s, self.n,
-                                        self.dx, self.dS, skip_cell_terms=skip, boundary=trace))
-            wall = self.wall_terms(var, velocity, a, xhats[var.name])
-            if not isinstance(wall, int):
-                terms.append(wall)
-            if var.role == 'active':
-                terms.append(-lie_derivative(var.form, test_velocity, a, xvars[var.dfdx_name], self.alpha_s,
-                                             self.n, self.dx, self.dS, skip_cell_terms=skip))
+            terms += self._transport(var, xvars, xhats[var.name], own_velocity, trace)
+            if var.role == 'active' and not u_form:
+                terms += [-term for term in self._diamond(var, xvars, own_velocity, test_velocity)]
         if not terms:
             return 0
         expr = terms[0]
@@ -308,26 +392,46 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             expr = expr + term
         return expr
 
-    def _limited_terms(self, var, xvars, xhats, velocity, test_velocity, trace, skip):
-        """The transport (and, if active, diamond) terms of a limited density, as a list of forms.
-
-        Both act on Lambda(a) and decide the upwind side on u_n = (facet transport velocity) . n^+: the
-        inactive densities with the LLF (or sign) flux, the active ones with the same trace in both terms
-        (active_switch), so (B_a, L_u Lambda(a)) - (B_a, L_u Lambda(a)) cancels for what = u (energy).
-        Natural faces: the LLF boundary flux with the data (inactive), the boundary trace of the limited
-        interior value (active). Densities have no wall terms.
-        """
-        if var.name in self.ratio_limited:
-            a = self.ratio_limiter.limited(var.name, xvars)
+    def _split_terms(self, var, xvars, velocity, ahat):
+        """The split cell terms of a density for a TransportVelocity (its field, with the discrete ratio, or its cell value)."""
+        if self.divides_by_density:
+            field, a = velocity.field, xvars[ratio_name(var.name)]
         else:
-            a = self.bounds[var.name].limited(xvars[var.name], xvars)
-        un = normal_component(velocity.facet, self.n('+'))
-        switch = self.limited_flux(var)
-        terms = [lie_derivative(var.form, velocity, a, xhats[var.name], switch, self.n, self.dx, self.dS,
-                                skip_cell_terms=skip, boundary=trace, facet_normal_velocity=un)]
-        if var.role == 'active':
-            terms.append(-lie_derivative(var.form, test_velocity, a, xvars[var.dfdx_name], switch, self.n, self.dx,
-                                         self.dS, skip_cell_terms=skip, facet_normal_velocity=un))
+            field, a = velocity.cell, self.transported_value(var, xvars)
+        return split_cell_terms(var.form, field, a, ahat, self.n, self.dx, self.dS, self.exterior_measure)
+
+    def _transport(self, var, xvars, ahat, velocity, trace):
+        """The transport terms (ahat, L_u a) of one quantity, as a list of forms.
+
+        A limited density is transported as Lambda(a), inactive ones with the LLF (or sign) flux and active ones with
+        the same trace as their diamond term (active_switch). Natural faces (trace): the LLF boundary flux with the
+        data (inactive), the boundary trace of the interior value (active). Densities have no wall terms.
+        """
+        a = self.transported_value(var, xvars)
+        switch, un = self._facet_options(var, velocity)
+        split = var.name in self.split_names
+        terms = [lie_derivative(var.form, velocity, a, ahat, switch, self.n, self.dx, self.dS,
+                                skip_cell_terms=split or self.skip_cell_terms(var), boundary=trace, facet_normal_velocity=un)]
+        wall = self.wall_terms(var, velocity, a, ahat)
+        if not isinstance(wall, int):
+            terms.append(wall)
+        if split:
+            terms.append(self._split_terms(var, xvars, velocity, ahat))
+        return terms
+
+    def _diamond(self, var, xvars, velocity, test_velocity):
+        """The terms (B_a, L_what a) of one active quantity, as a list of forms: _transport with B_a as the test function.
+
+        test_velocity holds what in the velocity slot; velocity is the transport velocity, which decides the upwind
+        side. So for what = u the terms equal those of _transport tested with B_a, and the energy cancels.
+        """
+        a = self.transported_value(var, xvars)
+        switch, un = self._facet_options(var, velocity)
+        split = var.name in self.split_names
+        terms = [lie_derivative(var.form, test_velocity, a, xvars[var.dfdx_name], switch, self.n, self.dx, self.dS,
+                                skip_cell_terms=split or self.skip_cell_terms(var), facet_normal_velocity=un)]
+        if split:
+            terms.append(self._split_terms(var, xvars, test_velocity, xvars[var.dfdx_name]))
         return terms
 
 
@@ -344,6 +448,14 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``.
         boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` (see ``AdvectedQuantitiesBracket``).
     """
+
+    def __init__(self, spaces, vars, parameters, boundary=None):
+        check_no_u_form(parameters)
+        AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters, boundary)
+
+    def density_transport_velocity(self, xvars):
+        """u = dH/dm, which transports everything."""
+        return TransportVelocity.from_field(xvars[self.momentum.dfdx_name])
 
     def rhs(self, xvars, t, coeff, xhats):
         """Assemble the LP bracket's right-hand-side contribution.
@@ -396,6 +508,20 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     left-hand side (qhat, rho q) depends on the state, which the time steppers handle by
     reassembling the aux operator and differentiating it in the adjoints (TODO-diff-forms step 8).
 
+    U forms: ``spatial-discretization.density_velocity`` (the density terms) and ``vorticity_velocity`` (the vorticity and
+    Coriolis terms) are each ``F`` (default, as above) or ``U``: the flow velocity recovered from the mass flux, of Wimmer,
+    Cotter and Bauer (2020). U(w) in H(div) solves (rho z, U(w)) = (z, w) for all z, a discrete division by rho. F / rho
+    and vtest / rho are replaced by U(F) and U(vtest), so the bracket stays antisymmetric.
+
+    - F is the projection of rho v with the same measure, so U(F) = v to round-off. The densities are simply transported by
+      v, whose normal component is single valued, so that the fluxes a U are polynomials.
+    - U(vtest) needs no solve per test function. The terms of the momentum equation are G(U(vtest)), with
+      G(z) = (omega + f, i_v^*(rho z)) - sum_a (B_a, L_z a) (the parts in U form). The dependent aux variable ``momentum_U``
+      is P in H(div) with (rho z, P) = G(z) for all z, and then G(U(vtest)) = (rho P, U(vtest)) = (P, vtest).
+    - Energy: (P, F) = (rho P, v) = G(v). The diamond part cancels the transport terms, and i_v^*(rho v) = 0.
+
+    ``vorticity_velocity: U`` needs ``upwind_v: true``: the q variant has no division by rho to replace.
+
     Boundaries: on natural faces the weak vorticity gets the boundary term of the velocity data;
     on essential faces (walls, v . n = F . n = 0) it gets that of the interior velocity (free
     slip), and the advected quantities the wall terms of ``AdvectedQuantitiesBracket``.
@@ -411,6 +537,11 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     def __init__(self, spaces, vars, parameters, boundary=None):
         AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters, boundary)
         self.upwind_v = parameters['spatial-discretization']['upwind_v']
+        self.density_velocity = transport_velocity_option(parameters, 'density_velocity')
+        self.vorticity_velocity = transport_velocity_option(parameters, 'vorticity_velocity')
+        self.divides_by_density = self.density_velocity == 'F'
+        if self.vorticity_velocity == 'U' and (self.dim < 2 or not self.upwind_v):
+            raise ValueError("spatial-discretization.vorticity_velocity: U needs a vorticity term (2D or 3D) with upwind_v: true")
         # The potential vorticity is stored in the (n-2)-forms of the curl-div complex (CG in 2D,
         # Hcurl in 3D), whose proxies are those of the vorticity 2-form in the grad-curl convention.
         self.vorticity_degree = self.dim - 2
@@ -438,6 +569,73 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             return [self.q_space,] + self.limiter_aux_spaces()
         else:
             return self.limiter_aux_spaces()
+
+    def density_transport_velocity(self, xvars):
+        """U(F) = v (``density_velocity: U``) or F / rho, both upwinded with v."""
+        v = xvars[self.momentum.name]
+        if self.density_velocity == 'U':
+            return TransportVelocity.from_field(v)
+        return TransportVelocity.from_field(xvars[self.momentum.dfdx_name], scale=self.total_density_func(xvars), upwind=v)
+
+    def weighted_diamond_quantities(self):
+        """The active densities whose diamond terms are in U form."""
+        return [var for var in self.active if var.is_density] if self.density_velocity == 'U' else []
+
+    def has_weighted_momentum(self):
+        """Whether the momentum equation has terms in U form, and so the dependent aux variable ``momentum_U``."""
+        return self.vorticity_velocity == 'U' or bool(self.weighted_diamond_quantities())
+
+    def get_dependent_aux(self):
+        """The base class's fields, and with a U form the density-weighted part P of the momentum equation (class doc)."""
+        fields = AdvectedQuantitiesBracket.get_dependent_aux(self)
+        if self.has_weighted_momentum():
+            fields = fields + [(WEIGHTED_MOMENTUM, self.momentum.space(self.spaces))]
+        return fields
+
+    def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
+        """Add the base class's equations and (rho z, P) = G(z), z the test function of P (class doc)."""
+        AdvectedQuantitiesBracket.compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions)
+        if not self.has_weighted_momentum():
+            return
+        z, rho = hats[WEIGHTED_MOMENTUM], self.total_density_func(xvars)
+        velocity = self.density_transport_velocity(xvars)
+        test_velocity = TransportVelocity.from_field(z, upwind=velocity.upwind)
+        # the right-hand side has the signs of rhs (M dv/dt = -rhs)
+        terms = [-term for var in self.weighted_diamond_quantities() for term in self._diamond(var, xvars, velocity, test_velocity)]
+        if self.vorticity_velocity == 'U':
+            terms.append(self.vorticity_terms(xvars, xvars[self.momentum.name], rho * z, self.boundary_state(xvars, t)))
+        expressions[WEIGHTED_MOMENTUM] = [inner(z, rho * xvars[WEIGHTED_MOMENTUM]) * self.dx, sum(terms[1:], terms[0])]
+
+    def vorticity_terms(self, xvars, flow, test, boundary_state):
+        """The upwinded vorticity term and the Coriolis term, (omega + f, i_flow^* test) (2D and 3D, ``upwind_v: true``).
+
+        (test, i_flow(omega)) = (omega, phi) with phi = i_flow^*(test) and the vorticity 2-form omega = d v of the
+        grad-curl 1-form v, computed cellwise with the upwind trace of v (v's normal component is continuous, its
+        tangential one upwinded). It is antisymmetric in (flow, test), so it conserves energy.
+
+        Args:
+            xvars: the state.
+            flow, test: F and vtest / rho (F form), or v and rho z (U form).
+            boundary_state: the BoundaryState of the natural faces, or None.
+        """
+        dim, v = self.dim, xvars[self.momentum.name]
+        phi = interior_product_adjoint(flow, test, 2, dim, COVECTOR_COMPLEX)
+        vtilde = upwind_trace(v, v, self.n, self.alpha_s)
+        expr = cellwise_weak_d(v, vtilde, phi, 1, dim, COVECTOR_COMPLEX, self.n, self.dx, self.dS)
+        # Exterior-facet part of the weak d v (natural faces: upwinded with the velocity data; walls: the interior v)
+        boundary_terms = self.vorticity_boundary_terms(v, phi, boundary_state)
+        if not isinstance(boundary_terms, int):
+            expr = expr + boundary_terms
+        if self.has_coriolis:
+            expr = expr + inner(test, interior_product(flow, self.coriolis, 2, 2, COVECTOR_COMPLEX)) * self.dx
+        return expr
+
+    def boundary_state(self, xvars, t):
+        """As the base class; the U form also transports through homogeneous natural faces with U(F) = v."""
+        state = AdvectedQuantitiesBracket.boundary_state(self, xvars, t)
+        if state is not None and state.homogeneous and self.density_velocity == 'U':
+            state = dataclasses.replace(state, transport_velocity=xvars[self.momentum.name])
+        return state
 
     def vorticity_boundary_terms(self, v, z, boundary_state):
         """Exterior-facet terms of the weak vorticity (d v, z) = sum_K (v, delta z)_K + boundary terms.
@@ -524,21 +722,9 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
 
         rhs_expr = 0
         if dim >= 2 and self.upwind_v:
-#TO DO THIS "RIGHT" SHOULD ACTUALLY COMPUTE FLOW VELOCITY U I THINK IE FOLLOWING GOLO PAPER!
-            # (vtest, i_F(omega) / rho) = (omega, phi) with phi = i_F^*(vtest / rho) and the
-            # vorticity 2-form omega = d v of the grad-curl 1-form v, computed cellwise with the
-            # upwind trace of v (v's normal component is continuous, its tangential one upwinded).
-            phi = interior_product_adjoint(F, vtest / total_dens, 2, dim, COVECTOR_COMPLEX)
-            vtilde = upwind_trace(v, v, self.n, self.alpha_s)
-            rhs_expr = cellwise_weak_d(v, vtilde, phi, 1, dim, COVECTOR_COMPLEX, self.n, self.dx, self.dS)
-            # Exterior-facet part of the weak d v (natural faces: upwinded with the velocity data;
-            # walls: the interior v)
-            boundary_terms = self.vorticity_boundary_terms(v, phi, boundary_state)
-            if not isinstance(boundary_terms, int):
-                rhs_expr = rhs_expr + boundary_terms
-            if self.has_coriolis:
-                coriolis_force = interior_product(F, self.coriolis / total_dens, 2, 2, COVECTOR_COMPLEX)
-                rhs_expr = rhs_expr + inner(vtest, coriolis_force) * self.dx
+            if self.vorticity_velocity == 'F':
+                rhs_expr = self.vorticity_terms(xvars, F, vtest / total_dens, boundary_state)
+            # (vorticity_velocity: U is part of momentum_U, below)
         elif dim >= 2:
             # q = (omega + f) / rho has the Coriolis parameter in it; (F, i_F q) = 0, so the term
             # conserves energy for any q
@@ -549,6 +735,9 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         velocity = TransportVelocity.from_field(F, scale=total_dens, upwind=v)
         test_velocity = TransportVelocity.from_field(vtest, scale=total_dens, upwind=v)
         transport = self.transport_terms(xvars, xhats, velocity, test_velocity, boundary_state)
+        if self.has_weighted_momentum():
+            # the terms in U form: G(U(vtest)) = (P, vtest)
+            transport = transport + inner(vtest, xvars[WEIGHTED_MOMENTUM]) * self.dx
         if isinstance(rhs_expr, int):  # 1D: no vorticity term
             return transport
         return rhs_expr + transport

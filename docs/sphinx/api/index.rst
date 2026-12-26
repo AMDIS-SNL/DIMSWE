@@ -67,6 +67,7 @@ outside the geometric-mechanics framework.
    dimswe.bernstein_basis
    dimswe.limiter_diagnostics
    dimswe.ratio_limiter
+   dimswe.split_form
    dimswe.positivity_limiter
    dimswe.zhang_shu_points
    dimswe.assembly

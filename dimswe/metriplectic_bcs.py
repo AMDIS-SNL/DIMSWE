@@ -337,8 +337,8 @@ class H1Walls:
     """The walls of the H1 model (``advdens-cf-h1``): v . n = 0, strongly, on every face of a non-periodic box.
 
     The velocity is a CG vector field, so on a face normal to a coordinate direction one of its components is 0. The densities
-    are transported by F = h v, whose normal component then vanishes too, and need no boundary term. The aux variables that
-    stand for a velocity (F_v = P(h v) of thermoviscousmetric) or its Laplacian (Q_v of hyperviscosity) get the same condition. The
+    are transported by F = P(h v), whose normal component is constrained as well, and need no boundary term. The aux variables that
+    stand for a velocity (F, and F_v = P(h v) of thermoviscousmetric) or its Laplacian (Q_v of hyperviscosity) get the same condition. The
     tangential velocity has the natural condition of each term: free slip.
 
     It has the part of BoundaryData's interface that the models, the brackets and the statistics use for walls.
@@ -357,7 +357,7 @@ class H1Walls:
     has_essential = True
     measure = None
     #: (state variable, aux variables) with the condition
-    constrained_names = ('v', ('F_v', 'Q_v'))
+    constrained_names = ('v', ('F', 'F_v', 'Q_v'))
 
     def __init__(self, config, initcond, mesh):
         """Check the faces and the initial velocity."""

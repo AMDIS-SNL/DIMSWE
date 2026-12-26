@@ -44,6 +44,7 @@
  "tests/unit/test_cfl_time_step.py": 4.7,
  "tests/unit/test_compare_runs.py": 0,
  "tests/unit/test_convert_state.py": 0.1,
+ "tests/unit/test_density_advection.py": 1493.6,
  "tests/unit/test_derham_families.py": 43.6,
  "tests/unit/test_dg_forms.py": 73.1,
  "tests/unit/test_differential_forms.py": 128.1,

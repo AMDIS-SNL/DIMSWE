@@ -44,6 +44,8 @@ from .models import Model
 from .positivity_limiter import (InitialStateLimiter, LimiterConfig, PositivityLimiter, check_boundary_data,
                                  check_positivity_limiter_entry, check_ssp_integrators, density_degree, limiter_report,
                                  make_bound, warn_small_densities)
+from .poisson_brackets import check_no_u_form, has_exterior_facets
+from .split_form import split_cell_terms, split_form_densities
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 from .variables import FormVariable, VariablesBase
 
@@ -201,6 +203,10 @@ class AdvectionDynamics(Dynamics):
             self.initial_state_limiter = InitialStateLimiter(
                 self.bounds, {name: quantities.get_variable(name).space(spaces) for name in self.limited}, spaces.dx)
         self.forcing_terms = self._make_forcing_terms(parameters, spaces, quantities)
+        check_no_u_form(parameters)
+        # densities in split form (dimswe.split_form). Order 1: DG0 densities, for which it equals the plain form
+        self.split_names = split_form_densities(parameters, quantities.density_names) if spaces.order > 1 else []
+        self.exterior_measure = spaces.ds if has_exterior_facets(parameters, boundary) else None
         # no trainable parameters: no coefficients and no network weights (sets coeffspacelist,
         # coefflist, network_weights, ... as the other dynamics do, so the parameter-vector API of
         # Dynamics works unchanged)
@@ -313,6 +319,10 @@ class AdvectionDynamics(Dynamics):
             if self._selects(terms, term.name):
                 term.compute_aux_expressions(x, t, coeff, xhats, expressions)
         return expressions
+
+    def transported_value(self, name, xvars):
+        """The transported value of a quantity: its limited value if it is limited, else the state's."""
+        return self.bounds[name].limited(xvars[name], xvars) if name in self.bounds else xvars[name]
 
     def compute_q_expressions(self, x, t, coeff, xhats, terms='all'):
         """No bracket aux equations."""
@@ -453,14 +463,16 @@ class AdvectionDynamics(Dynamics):
         if self._model_terms(terms):
             velocity = self.transport_velocity(xvars)
             for var in self.vars.variables:
-                a = xvars[var.name]
-                switch = self.switch
-                if var.name in self.bounds:
-                    # limited density: transport its limited value with the monotone flux
-                    a = self.bounds[var.name].limited(a, xvars)
-                    switch = self.limited_switch
+                # limited density: transport its limited value with the monotone flux
+                a = self.transported_value(var.name, xvars)
+                switch = self.limited_switch if var.name in self.bounds else self.switch
+                split = var.name in self.split_names
                 term = lie_derivative(var.form, velocity, a, xhats[var.name], switch, self.spaces.n,
-                                      self.spaces.dx, self.spaces.dS, boundary=self.boundary_trace(var.name, a, t))
+                                      self.spaces.dx, self.spaces.dS, skip_cell_terms=True if split else None,
+                                      boundary=self.boundary_trace(var.name, a, t))
+                if split:
+                    term = term + split_cell_terms(var.form, velocity.cell, a, xhats[var.name], self.spaces.n, self.spaces.dx,
+                                                   self.spaces.dS, self.exterior_measure)
                 rhs = term if isinstance(rhs, int) else rhs + term
         for term in self.forcing_terms:
             if self._selects(terms, term.name):
