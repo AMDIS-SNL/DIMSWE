@@ -293,6 +293,31 @@ def variable_weights(model: Any, states: list[list[Any]]) -> dict[str, float]:
     return weights
 
 
+def energy_norm_weight(model: Any, states: list[list[Any]], casimir: float) -> float:
+    """Return 1/max_k of the squared energy norm of the given truth states' deviation from their domain means.
+
+    The norm is workflows.losses.energy_form. The means of h and S are subtracted because the norm measures a
+    perturbation: the energy of the layer at rest would make every error look small.
+    """
+    from firedrake import Constant, assemble, inner
+
+    from workflows.losses import energy_form
+
+    names = list(model.get_x_var_list())
+    weights, couplings = energy_form(names, casimir)
+    dx = model.spaces.dx
+    area = float(assemble(Constant(1.0) * dx(domain=model.mesh)))
+    largest = 0.0
+    for state in states:
+        fields = {name: state[0].subfunctions[names.index(name)] for name in weights}
+        for name in ("h", "S"):
+            fields[name] = fields[name] - Constant(float(assemble(fields[name] * dx)) / area)
+        form = sum(value * inner(fields[name], fields[name]) for name, value in weights.items())
+        form = form + sum(2.0 * value * inner(fields[a], fields[b]) for (a, b), value in couplings.items())
+        largest = max(largest, float(assemble(form * dx)))
+    return 1.0 / largest if largest > 0 else 1.0
+
+
 def save_state(path: str | Path, mesh: Any, state: Any, name: str) -> None:
     """Save a state Function and its mesh to a new checkpoint file."""
     from firedrake import CheckpointFile

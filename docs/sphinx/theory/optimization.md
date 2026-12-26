@@ -36,6 +36,22 @@ unweighted final-state case). The three loss types of the workflow are choices o
 steps: *final* (one block, the last step), *windowed* (several blocks restarted from the data, each compared at
 its end) and *trajectory* (one block, every $K$ steps).
 
+For the thermal shallow-water models the workflow also offers an **energy norm** for the velocity (or momentum), $h$ and
+$S$. The energy $\tfrac12\int h|v|^2 + hS$ is no norm by itself: about the layer at rest ($h = S = 1$) its second variation is
+$\tfrac12\int |\delta v|^2 + \delta h\,\delta S$, which is indefinite. The conserved functionals $\int h\,f(s)$ of the buoyancy
+$s = S/h$ (Casimirs) can be added without changing the dynamics. With $\delta s = \delta S - \delta h$ this gives
+
+```{math}
+:label: opt-energy-norm
+
+\ell(e) = \frac{\sigma w}{2}\int |\delta v|^2 + \delta h^2 + \delta h\,\delta s + c\,\delta s^2
+        = \frac{\sigma w}{2}\int |\delta v|^2 + c\,\delta h^2 + c\,\delta S^2 + (1 - 2c)\,\delta h\,\delta S,
+```
+
+which is positive definite for $c > 1/4$. The product term is a coupling of two variables
+(`var_couplings` of {py:class}`~dimswe.optimize_common.ObservationL2Objective`). Water enters the energy linearly, so it has no
+part in the norm and keeps its own weights.
+
 The **optimization type** selects the parameters:
 
 | `opt_type` | Parameters | Initial states |

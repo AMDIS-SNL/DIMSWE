@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from workflows.common import PROJECT_ROOT, load_yaml
+from workflows.common import PROJECT_ROOT, dump_yaml, load_yaml
 from workflows.physics_stage import cell_projectors, physics_stage_substeps
 from workflows.pretrain_nn import (
     check_block,
@@ -20,6 +20,7 @@ from workflows.pretrain_nn import (
     join_physics_stage_points,
     load_pretrain_spec,
     physics_stage_loss,
+    stage_parameters,
     truth_outputs,
 )
 
@@ -117,6 +118,32 @@ def test_spec(tmp_path):
             load_pretrain_spec(path)
     path.write_text("block: neuralthreewayphysics\n", encoding="utf-8")
     assert load_pretrain_spec(path)["target"] == "analytic"
+
+
+def test_target_changes(tmp_path):
+    """target_changes turn the truth cfg into the model whose physics stage is fitted; the truth itself is untouched."""
+    truth = load_yaml(PROJECT_ROOT / "mtswe-h1-threewaymetric.cfg")
+    run = {"run_name": "run", "parameters": truth}
+    fast = load_yaml(PROJECT_ROOT / "mtswe-h1-physics.cfg")
+    changes = {"overrides": {"model.metric_bracket": "none", "model.forcing_terms": fast["model"]["forcing_terms"],
+                             **{f"timestepping.{key}": fast["timestepping"][key]
+                                for key in ("termlist", "timestepper_list", "subcycle_list")}},
+               "blocks": {"threewayphysics": fast["threewayphysics"]}}
+    path = tmp_path / "spec.cfg"
+    dump_yaml({"block": "neuralthreewayphysics", "target": "truth", "target_changes": changes}, path)
+    parameters = stage_parameters(load_pretrain_spec(path), run)
+    assert physics_stage_substeps(parameters) == (6, 7) and physics_stage_substeps(truth) == (6, 8)
+    assert parameters["threewayphysics"] == fast["threewayphysics"] and "threewayphysics" not in truth
+    # without changes it is the truth's cfg
+    dump_yaml({"block": "neuralthreewayphysics", "target": "truth"}, path)
+    assert stage_parameters(load_pretrain_spec(path), run) == truth
+
+    dump_yaml({"block": "neuralthreewayphysics", "target_changes": changes}, path)
+    with pytest.raises(ValueError, match="need target: truth"):
+        load_pretrain_spec(path)
+    other = {"target_changes": {"overrides": {"model.type": "metriplectic", "model.poisson_bracket": "lp"}}}
+    with pytest.raises(ValueError, match="target_changes on run"):
+        stage_parameters(other, run)
 
 
 def test_truth_outputs():

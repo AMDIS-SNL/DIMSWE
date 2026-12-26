@@ -85,12 +85,14 @@ def build_model(cfg=DEFAULT_CFG, mesh=None, parameters=None):
     )
 
 
-def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG, prepare=None, parameters=None):
+def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG, prepare=None, parameters=None,
+                  var_couplings=None):
     """Build an adjoint optimization problem whose truth is the unperturbed model trajectory.
 
     The truth is integrated for nsteps from the cfg's initial condition and coefficients. With
     obs_steps None, the loss is the final-state L2Objective; otherwise it is an
-    ObservationL2Objective comparing at obs_steps, optionally with per-variable weights.
+    ObservationL2Objective comparing at obs_steps, optionally with per-variable weights
+    and couplings.
 
     prepare(setup), if given, is called on the build_model namespace before the truth is
     integrated, for example to replace the initial state (setup.x0_sub) by one away from the
@@ -108,7 +110,7 @@ def setup_problem(nsteps, obs_steps=None, var_weights=None, cfg=DEFAULT_CFG, pre
     else:
         data_blocks = [[xns[0]] + [xns[step] for step in obs_steps]]
         objective = ObservationL2Objective(data_blocks, [[setup.t0]], nsteps, obs_steps, setup.model.spaces.dx,
-            var_weights=var_weights)
+            var_weights=var_weights, var_couplings=var_couplings)
     optimizer = Lagrangian_ODEConstrainedOptimization(setup.model, setup.timestepper, objective, setup.dt)
     optimizer.verbose = False
     setup.objective = objective

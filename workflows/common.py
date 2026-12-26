@@ -597,11 +597,23 @@ def loss_label(loss: dict[str, Any]) -> str:
     if "label" in loss:
         return format_value_for_name(loss["label"])
     loss_type = loss.get("type", "loss")
+    label = str(loss_type)
     if loss_type == "windowed":
-        return f"windowed-{loss.get('window_steps')}"
-    if loss_type == "trajectory":
-        return f"trajectory-{loss.get('obs_every')}"
-    return str(loss_type)
+        label = f"windowed-{loss.get('window_steps')}"
+    elif loss_type == "trajectory":
+        label = f"trajectory-{loss.get('obs_every')}"
+    # what is compared, when it is not all variables by their own size
+    if loss.get("norm", "L2") != "L2":
+        label += f"-{loss['norm']}"
+    if loss.get("weights") is not None:
+        label += "-weights"
+    if loss.get("variables") is not None:
+        label += "-" + "-".join(str(name).lower() for name in loss["variables"])
+    return label
+
+
+# keys of a loss specification: when it compares (type and its settings) and what (losses.check_loss_options)
+LOSS_KEYS = {"type", "label", "window_steps", "obs_every", "variables", "weights", "norm", "casimir"}
 
 
 TARGET_LOSS_COMPATIBILITY = {
@@ -621,6 +633,9 @@ def validate_target_and_losses(target: str, losses: list[dict[str, Any]], truth_
     if not losses:
         raise ValueError("At least one loss must be listed")
     for loss in losses:
+        unknown = set(loss) - LOSS_KEYS
+        if unknown:
+            raise ValueError(f"unknown loss keys {sorted(unknown)}; allowed: {sorted(LOSS_KEYS)}")
         if loss.get("type") not in TARGET_LOSS_COMPATIBILITY[target]:
             raise ValueError(
                 f"Loss type {loss.get('type')!r} is not supported for target {target!r}; windowed "
