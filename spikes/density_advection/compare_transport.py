@@ -63,9 +63,11 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter):
         parameters['mesh']['diagonal'] = 'left'
     space = parameters['spatial-discretization']
     space.update(order=setup['order'], family=setup['family'], alpha_s=alpha_s, upwind_v=True, **VARIANTS[variant])
+    if os.environ.get('UPWIND_V') == '0':
+        space['upwind_v'] = False
     if not limiter:
         space['positivity_limiter'] = {'densities': []}
-    outputs = setup['outputs']
+    outputs = setup['outputs'] * int(os.environ.get('MORE_OUTPUTS', 1))
     steps = outputs * math.ceil(setup['steps'] * steps_factor * cells / setup['cells'] / outputs)
     parameters['timestepping'].update(method='SSPKG64', dt_type='direct', dt=setup['end'] / steps, num_steps=steps)
     parameters['output'].update(output_freq=steps // outputs, stat_freq=steps // outputs, output_aux_vars=False, loglevel=0)
@@ -161,6 +163,11 @@ def run(args):
             print(f"{args.case} {args.cells} {args.variant}: step {step}, t = {float(t):.4f}, ok = {good}, "
                   f"{np.median(step_seconds) if step_seconds else 0:.3f} s per step", flush=True)
         holder['step'] = step
+        if COMM_WORLD.rank == 0:
+            peak = np.unravel_index(np.argmax(np.abs(values['div'])), values['div'].shape)
+            print('TRACE', args.label, args.cells, args.variant, f"{float(t):.4f}", ' '.join(f"{name}[{field.min():.3g},{field.max():.3g}]" for name, field in values.items()),
+                  'noise', ' '.join(f"{name}={small_scale_rms(field, args.cells):.2e}" for name, field in values.items() if np.isfinite(field).all()),
+                  'divpeak', peak, flush=True)
         if not good:
             raise Stop
         times.append(float(t))

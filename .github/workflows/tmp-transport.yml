@@ -1,9 +1,9 @@
-name: Temporary transport study
+name: Temporary transport blowup
 on:
   push:
-    branches: [ tmp-transport-study ]
+    branches: [ tmp-transport-blowup ]
 concurrency:
-  group: tmp-transport
+  group: tmp-transport-blowup
   cancel-in-progress: true
 env:
   OMP_NUM_THREADS: "1"
@@ -18,24 +18,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {name: dw, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go densitywave 32 $v ; done; for v in F Uh Uhv F-split Uh-split Uhv-split; do go densitywave 64 $v ; done; for v in F Uh Uhv; do go densitywave 32 $v --alpha-s 0 --label centred; done; for v in F Uh Uhv; do go densitywave 64 $v --alpha-s 0 --label centred; done"}
-        - {name: dw128-F, runs: "for v in F; do go densitywave 128 $v ; done"}
-        - {name: dw256-F, runs: "for v in F; do go densitywave 256 $v --until-output 10; done"}
-        - {name: tc5-128-F, runs: "for v in F; do go tc5 128 $v ; done"}
-        - {name: dw128-Uhv, runs: "for v in Uhv; do go densitywave 128 $v ; done"}
-        - {name: dw256-Uhv, runs: "for v in Uhv; do go densitywave 256 $v --until-output 10; done"}
-        - {name: tc5-128-Uhv, runs: "for v in Uhv; do go tc5 128 $v ; done"}
-        - {name: tri32, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go densitywave-tri 32 $v ; done; for v in F Uh Uhv; do go densitywave-tri 32 $v --alpha-s 0 --label centred; done"}
-        - {name: tri64, runs: "for v in F Uh Uhv; do go densitywave-tri 64 $v ; done"}
-        - {name: tc2a, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc2 16 $v ; done; for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc2 32 $v ; done"}
-        - {name: tc2b, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc2 64 $v ; done"}
-        - {name: tc5, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc5 32 $v ; done; for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc5 64 $v ; done"}
-        - {name: gal64, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go galewsky 64 $v ; done; for v in F Uh Uhv; do go galewsky 128 $v ; done"}
-        - {name: gal128s, runs: "for v in F-split Uh-split Uhv-split; do go galewsky 128 $v ; done"}
-        - {name: gal128x, runs: "for v in F Uhv; do go galewsky 128 $v --alpha-s 0 --label centred; done; for v in F Uhv; do go galewsky 128 $v --steps-factor 2 --label halfdt; done"}
-        - {name: gal256-F, runs: "for v in F; do go galewsky 256 $v ; done"}
-        - {name: gal256-Uh, runs: "for v in Uh; do go galewsky 256 $v ; done"}
-        - {name: gal256-Uhv, runs: "for v in Uhv; do go galewsky 256 $v ; done"}
+        - {name: a, runs: "export MORE_OUTPUTS=10; go densitywave 64 F --until-output 103 --label base; go densitywave 64 Uhv --until-output 103 --label base; go densitywave 64 Uh --until-output 103 --label base; go densitywave 128 F --until-output 103 --label base"}
+        - {name: b, runs: "export MORE_OUTPUTS=10; go densitywave 128 F --steps-factor 3 --until-output 103 --label dt3; go densitywave 128 F --no-limiter --until-output 103 --label nolimiter"}
+        - {name: c, runs: "export MORE_OUTPUTS=10; go densitywave 128 Uh --until-output 103 --label base; go densitywave 128 F-split --until-output 103 --label base; go densitywave 128 Uhv --until-output 103 --label base"}
+        - {name: d, runs: "export MORE_OUTPUTS=10; go densitywave 128 F --alpha-s 0 --until-output 103 --label centred; export UPWIND_V=0; go densitywave 128 F --until-output 103 --label qform; go densitywave 128 Uh --until-output 103 --label qform"}
     container:
       image: firedrakeproject/firedrake:latest
       options: --user root
@@ -51,21 +37,10 @@ jobs:
         go() {
           c=$1; n=$2; v=$3; shift 3
           mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --rtol 1e-10 "$@" > log.txt 2>&1 || { status=1; tail -40 log.txt; }
-          grep "s per step\|FAILED" log.txt | tail -2
+          grep "TRACE\|FAILED" log.txt | awk 'NR%4==1 || /FAILED/ || $5>1.75'
         }
         ${{ matrix.runs }}
         exit $status
     - uses: actions/upload-artifact@v7
       if: ${{ !cancelled() }}
       with: {name: "runs-${{ matrix.name }}", path: runs/*.npz, retention-days: 14}
-  compare:
-    needs: run
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v5
-    - uses: actions/download-artifact@v5
-      with: {path: all, merge-multiple: true}
-    - run: pip install numpy && python3 spikes/density_advection/compare_transport.py compare all/*.npz
-    - uses: actions/upload-artifact@v7
-      with: {name: comparison, path: comparison}
