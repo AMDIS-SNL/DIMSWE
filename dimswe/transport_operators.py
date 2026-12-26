@@ -71,6 +71,9 @@ class TransportVelocity:
         """
         if scale is None:
             return cls(cell=w, facet=avg(w), upwind=w if upwind is None else upwind, field=w)
+        import os
+        if os.environ.get('FACET_AVERAGE') == 'ratio':  # temporary study: avg(F/D) of Wimmer, Cotter and Bauer (2.3.5)
+            return cls(cell=w / scale, facet=avg(w / scale), upwind=w if upwind is None else upwind, field=w)
         return cls(cell=w / scale, facet=avg(w) / avg(scale), upwind=w if upwind is None else upwind, field=w)
 
 

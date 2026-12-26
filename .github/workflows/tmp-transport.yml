@@ -1,0 +1,73 @@
+name: Temporary transport paper
+on:
+  push:
+    branches: [ tmp-transport-paper ]
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {name: q-F-a, runs: "for n in 32 48 64 80 96; do go densitywave $n F --steps-factor 3.8462 --label small; done"}
+        - {name: q-Fa-a, runs: "for n in 32 48 64 80 96; do go densitywave $n Fa --steps-factor 3.8462 --label small; done"}
+        - {name: q-Uh-a, runs: "for n in 32 48 64 80 96; do go densitywave $n Uh --steps-factor 3.8462 --label small; done"}
+        - {name: q-Uv-a, runs: "for n in 32 48 64 80 96; do go densitywave $n Uv --steps-factor 3.8462 --label small; done"}
+        - {name: q-Uhv-a, runs: "for n in 32 48 64 80 96; do go densitywave $n Uhv --steps-factor 3.8462 --label small; done"}
+        - {name: q-Fq-a, runs: "for n in 32 48 64 80 96; do go densitywave $n Fq --steps-factor 3.8462 --label small; done"}
+        - {name: q-Uhq-a, runs: "for n in 32 48 64 80 96; do go densitywave $n Uhq --steps-factor 3.8462 --label small; done"}
+        - {name: t-F, runs: "for n in 32 48 64; do go densitywave-tri $n F --steps-factor 1.9231 --label small; done"}
+        - {name: t-Fa, runs: "for n in 32 48 64; do go densitywave-tri $n Fa --steps-factor 1.9231 --label small; done"}
+        - {name: t-Uh, runs: "for n in 32 48 64; do go densitywave-tri $n Uh --steps-factor 1.9231 --label small; done"}
+        - {name: t-Uv, runs: "for n in 32 48 64; do go densitywave-tri $n Uv --steps-factor 1.9231 --label small; done"}
+        - {name: t-Uhv, runs: "for n in 32 48 64; do go densitywave-tri $n Uhv --steps-factor 1.9231 --label small; done"}
+        - {name: t-Fq, runs: "for n in 32 48 64; do go densitywave-tri $n Fq --steps-factor 1.9231 --label small; done"}
+        - {name: t-Uhq, runs: "for n in 32 48 64; do go densitywave-tri $n Uhq --steps-factor 1.9231 --label small; done"}
+        - {name: d-Fa, runs: "for n in 48 64 80 96 112 128 144 160; do go densitywave $n Fa; done"}
+        - {name: d-Uv, runs: "for n in 48 64 80 96 112 128 144 160; do go densitywave $n Uv; done"}
+        - {name: d-Fq, runs: "for n in 48 64 80 96 112 128 144 160; do go densitywave $n Fq; done"}
+        - {name: d-Uhq, runs: "for n in 48 64 80 96 112 128 144 160; do go densitywave $n Uhq; done"}
+        - {name: q-F-b, runs: "for n in 112 128; do go densitywave $n F --steps-factor 3.8462 --label small; done"}
+        - {name: q-Fa-b, runs: "for n in 112 128; do go densitywave $n Fa --steps-factor 3.8462 --label small; done"}
+        - {name: q-Uh-b, runs: "for n in 112 128; do go densitywave $n Uh --steps-factor 3.8462 --label small; done"}
+        - {name: q-Uv-b, runs: "for n in 112 128; do go densitywave $n Uv --steps-factor 3.8462 --label small; done"}
+        - {name: q-Uhv-b, runs: "for n in 112 128; do go densitywave $n Uhv --steps-factor 3.8462 --label small; done"}
+        - {name: q-Fq-b, runs: "for n in 112 128; do go densitywave $n Fq --steps-factor 3.8462 --label small; done"}
+        - {name: q-Uhq-b, runs: "for n in 112 128; do go densitywave $n Uhq --steps-factor 3.8462 --label small; done"}
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pyyaml jax
+    - name: Runs
+      shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR" runs
+        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
+        go() {
+          c=$1; n=$2; v=$3; shift 3; code=0
+          timeout -k 30 12000 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --rtol 1e-10 --until-output 20 "$@" > log.txt 2>&1 || code=$?
+          echo "SURVIVAL $c $n $v $* exit=$code failed=$(grep -c '^FAILED' log.txt) last: $(grep 's per step' log.txt | tail -1)"
+          [ $code = 0 ] || tail -25 log.txt
+        }
+        ${{ matrix.runs }}
+        ls runs/*.npz
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() }}
+      with: {name: "runs-${{ matrix.name }}", path: runs/*.npz, retention-days: 14}
+  compare:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v5
+      with: {path: all, merge-multiple: true}
+    - run: pip install numpy && python3 spikes/density_advection/compare_transport.py compare all/*.npz
