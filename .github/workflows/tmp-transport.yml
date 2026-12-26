@@ -17,22 +17,55 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [densitywave 32, densitywave-tri 32, tc2 32, tc5 64, galewsky 128]
+        include:
+        - {name: dw, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go densitywave 32 $v ; done; for v in F Uh Uhv F-split Uh-split Uhv-split; do go densitywave 64 $v ; done; for v in F Uh Uhv; do go densitywave 32 $v --alpha-s 0 --label centred; done; for v in F Uh Uhv; do go densitywave 64 $v --alpha-s 0 --label centred; done"}
+        - {name: dw128-F, runs: "for v in F; do go densitywave 128 $v ; done"}
+        - {name: dw256-F, runs: "for v in F; do go densitywave 256 $v --until-output 10; done"}
+        - {name: tc5-128-F, runs: "for v in F; do go tc5 128 $v ; done"}
+        - {name: dw128-Uhv, runs: "for v in Uhv; do go densitywave 128 $v ; done"}
+        - {name: dw256-Uhv, runs: "for v in Uhv; do go densitywave 256 $v --until-output 10; done"}
+        - {name: tc5-128-Uhv, runs: "for v in Uhv; do go tc5 128 $v ; done"}
+        - {name: tri32, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go densitywave-tri 32 $v ; done; for v in F Uh Uhv; do go densitywave-tri 32 $v --alpha-s 0 --label centred; done"}
+        - {name: tri64, runs: "for v in F Uh Uhv; do go densitywave-tri 64 $v ; done"}
+        - {name: tc2a, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc2 16 $v ; done; for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc2 32 $v ; done"}
+        - {name: tc2b, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc2 64 $v ; done"}
+        - {name: tc5, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc5 32 $v ; done; for v in F Uh Uhv F-split Uh-split Uhv-split; do go tc5 64 $v ; done"}
+        - {name: gal64, runs: "for v in F Uh Uhv F-split Uh-split Uhv-split; do go galewsky 64 $v ; done; for v in F Uh Uhv; do go galewsky 128 $v ; done"}
+        - {name: gal128s, runs: "for v in F-split Uh-split Uhv-split; do go galewsky 128 $v ; done"}
+        - {name: gal128x, runs: "for v in F Uhv; do go galewsky 128 $v --alpha-s 0 --label centred; done; for v in F Uhv; do go galewsky 128 $v --steps-factor 2 --label halfdt; done"}
+        - {name: gal256-F, runs: "for v in F; do go galewsky 256 $v ; done"}
+        - {name: gal256-Uh, runs: "for v in Uh; do go galewsky 256 $v ; done"}
+        - {name: gal256-Uhv, runs: "for v in Uhv; do go galewsky 256 $v ; done"}
     container:
       image: firedrakeproject/firedrake:latest
       options: --user root
     steps:
     - uses: actions/checkout@v5
     - run: pip install pytest pyyaml jax
-    - name: Pilot
+    - name: Runs
       shell: bash
       run: |
-        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR" runs
         if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
-        nproc; set -- ${{ matrix.case }}; status=0
-        for v in F Uh Uhv Uhv-split; do for tol in "" "--rtol 1e-10 --label tight"; do
-          timeout 2400 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $1 --cells $2 --variant $v --max-steps 40 $tol 2>&1 | grep -v "WARNING" | tail -40
-          [ ${PIPESTATUS[0]} = 0 ] || status=1
-        done; done
-        pip install numpy; python3 spikes/density_advection/compare_transport.py compare runs/*.npz
+        status=0
+        go() {
+          c=$1; n=$2; v=$3; shift 3
+          mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --rtol 1e-10 "$@" > log.txt 2>&1 || { status=1; tail -40 log.txt; }
+          grep "s per step\|FAILED" log.txt | tail -2
+        }
+        ${{ matrix.runs }}
         exit $status
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() }}
+      with: {name: "runs-${{ matrix.name }}", path: runs/*.npz, retention-days: 14}
+  compare:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v5
+      with: {path: all, merge-multiple: true}
+    - run: pip install numpy && python3 spikes/density_advection/compare_transport.py compare all/*.npz
+    - uses: actions/upload-artifact@v7
+      with: {name: comparison, path: comparison}

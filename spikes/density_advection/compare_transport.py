@@ -113,6 +113,9 @@ def run(args):
         # timing only: the same dt, fewer steps, two outputs
         stepping['num_steps'] = args.max_steps
         parameters['output'].update(output_freq=args.max_steps, stat_freq=args.max_steps)
+    if args.until_output:
+        # the same dt and output times, but only the first outputs
+        stepping['num_steps'] = args.until_output * parameters['output']['output_freq']
     for options in overall_solver_parameters.values():
         options.pop('ksp_converged_reason', None)
     if args.rtol:
@@ -184,7 +187,7 @@ def run(args):
             alpha_s=args.alpha_s, times=times, field_times=[times[index] for index in kept], failed=failed, dt=stepping['dt'],
             steps=stepping['num_steps'], rtol=args.rtol or 0.0, ranks=COMM_WORLD.size, step_seconds=step_seconds, integrals=integrals,
             firedrake=str(firedrake.__version__) if hasattr(firedrake, '__version__') else '',
-            **{'field_' + key: np.array([fields[index] for index in kept], dtype=np.float32 if key in ('q', 'div') else np.float64)
+            **{'field_' + key: np.array([fields[index] for index in kept], dtype=np.float32)
                for key, fields in samples.items()},
             **{'stat_' + key: np.asarray(value)[:len(times)] for key, value in statistics.items()})
 
@@ -211,6 +214,12 @@ def error(data, reference, index, name):
     return math.sqrt(sum(rms(a - b) ** 2 for a, b in zip(mine, exact))) / scale
 
 
+def pv_variance(data, index):
+    """0.5 int h (q - q_mean)^2 with the mass-weighted mean of q: the part of the potential enstrophy that can cascade."""
+    potential_enstrophy, circulation = data['integrals'][index, 2:4]
+    return float(potential_enstrophy - 0.5 * circulation ** 2 / data['stat_total_h'][index])
+
+
 def summary(data, references):
     """The numbers of one run at its last output."""
     cells, last = int(data['cells']), len(data['field_times']) - 1
@@ -223,24 +232,22 @@ def summary(data, references):
               'mass change': float(np.abs(data['stat_total_h'] / data['stat_total_h'][0] - 1).max()),
               'S change': float(np.abs(data['stat_total_S'] / data['stat_total_S'][0] - 1).max()),
               'enstrophy left': float(integrals[-1, 1] / integrals[0, 1]), 'potential enstrophy left': float(integrals[-1, 2] / integrals[0, 2]),
+              'PV variance left': pv_variance(data, -1) / pv_variance(data, 0),
               'divergence rms': float(np.sqrt(integrals[-1, 4])),
               'theta min': float(data['field_theta'][last].min()), 'theta max': float(data['field_theta'][last].max())}
     for name in ('u', 'v', 'h', 'theta', 'zeta', 'div'):
         result['small scales ' + name] = small_scale_rms(data['field_' + name][last].astype(float), cells)
-    initial = str(data['case']) == 'tc2'
     for label, reference in references.items():
-        if str(reference['case']) != str(data['case']).replace('-tri', '') or (int(reference['cells']) <= cells and not str(data['case']).endswith('-tri')):
-            continue
-        for index in range(1, min(last, len(reference['field_times']) - 1) + 1):
+        common = min(last, len(reference['field_times']) - 1)
+        for index in range(1, common + 1):
             if abs(float(reference['field_times'][index]) - float(data['field_times'][index])) > 1e-9:
                 raise ValueError('output times differ')
-        moments = [index for index in (2, 5, 10) if index <= min(last, len(reference['field_times']) - 1)]
-        for index in moments:
+        for index in (index for index in (2, 5, 10, 12) if index <= common):
             for name in ('velocity', 'h', 'theta', 'zeta'):
                 if name == 'theta' and rms(reference['field_theta'][index] - reference['field_theta'][index].mean()) < 1e-6:
                     continue
                 result[f'error {name} output {5 * index} vs {label}'] = error(data, reference, index, name)
-    if initial:
+    if str(data['case']) == 'tc2':
         # the initial state is an exact steady state
         for index in (1, last // 2, last):
             for name in ('velocity', 'h', 'theta'):
@@ -252,17 +259,17 @@ def summary(data, references):
 
 
 def compare(args):
-    """Tabulate the runs. References: the complete, unlabelled runs of each case on its finest mesh."""
+    """Tabulate the runs. References: the complete, unlabelled runs of the same case with F and Uhv on every finer mesh.
+
+    Errors against both show whether a variant only looks better because the reference uses it too.
+    """
     runs = [np.load(name) for name in sorted(args.files)]
-    finest = {}
-    for data in runs:
-        if not str(data['label']) and np.isnan(data['failed']):
-            finest[str(data['case'])] = max(finest.get(str(data['case']), 0), int(data['cells']))
     results = []
     for data in runs:
         case = str(data['case']).replace('-tri', '')
         references = {f"{one['variant']} {one['cells']}": one for one in runs
-                      if str(one['case']) == case and int(one['cells']) == finest.get(case) and not str(one['label']) and np.isnan(one['failed'])}
+                      if str(one['case']) == case and str(one['variant']) in ('F', 'Uhv') and int(one['cells']) > int(data['cells'])
+                      and not str(one['label']) and np.isnan(one['failed'])}
         results.append(summary(data, references))
     for result in results:
         print('RESULT', json.dumps({key: value if isinstance(value, (str, int)) else float(f'{value:.4g}') for key, value in result.items()}))
@@ -283,6 +290,7 @@ def main():
     one.add_argument('--no-limiter', action='store_true')
     one.add_argument('--steps-factor', type=float, default=1.0, help='multiplies the number of steps')
     one.add_argument('--max-steps', type=int, help='stop early (timing runs)')
+    one.add_argument('--until-output', type=int, help='stop after this many outputs (fine references of the first part of a run)')
     one.add_argument('--rtol', type=float, help="relative tolerance of the stage solves; default: the model's")
     one.add_argument('--label', help='appended to the file name')
     one.add_argument('--output', default='runs')
