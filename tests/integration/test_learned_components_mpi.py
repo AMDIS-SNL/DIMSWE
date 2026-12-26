@@ -271,6 +271,44 @@ def test_weight_gradient_in_parallel(tmp_path):
     assert_taylor_convergence(rates)
 
 
+def test_running_cost_gradient_in_parallel(tmp_path):
+    """Taylor test on 2 ranks with penalties of a black box along its trajectory, which dominate the loss (H1)."""
+    from tests.unit.test_neural_physics import slightly_supersaturated
+    from workflows.penalties import penalties_on_trajectory
+
+    directory = shared_tmp(tmp_path)
+
+    def black_box(parameters):
+        """The base cfg with a black box as its last stage."""
+        parameters['model']['forcing_terms'] = list(parameters['model']['forcing_terms']) + ['blackboxphysics']
+        for key, value in (('termlist', ['blackboxphysics']), ('timestepper_list', 'Euler'), ('subcycle_list', 1)):
+            parameters['timestepping'][key] = list(parameters['timestepping'][key]) + [value]
+        parameters['blackboxphysics'] = {'hidden': [8], 'seed': 3}
+
+    setup = setup_problem(2, obs_steps=[2], prepare=slightly_supersaturated,
+                          cfg=write_cfg(directory, 'tests/mtswe-h1.cfg', 'running-cost.cfg', black_box))
+    cost = penalties_on_trajectory(setup.model, {'water': 1.0, 'energy': 0.5, 'entropy': 0.2},
+                                   {'water': 1.0e-2, 'energy': 1.0e-4, 'entropy': 2.0e-4})
+    setup.optimizer.set_running_cost(cost)
+    rng = np.random.default_rng(9)  # the same on every rank, like the replicated weights
+    x = 0.3 * rng.standard_normal(setup.model.get_weights_size())
+    total = setup.optimizer.obj(x, None)
+    print('loss', total, 'of which running cost', cost.value())
+    assert cost.value() > 0.5 * total > 0
+    gradient = setup.optimizer.jac(x, None)
+    assert np.array_equal(COMM_WORLD.bcast(gradient, root=0), gradient)
+    direction = rng.standard_normal(x.size)
+
+    def run_test():
+        """One Taylor test on a new problem."""
+        make_problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=np.abs(x) + 1.0e-2)
+        return reduced_taylor_test(make_problem, direction, eps_list=list(2.5e-3 * 0.5 ** np.arange(6)))
+
+    _, remainders, rates = assert_repeatable(run_test)
+    print(remainders, rates)
+    assert_taylor_convergence(rates)
+
+
 def test_weight_hessp_in_parallel(tmp_path):
     """Taylor test of the HVP in the energy network's weights on 2 ranks (no coefficients)."""
     directory = shared_tmp(tmp_path)

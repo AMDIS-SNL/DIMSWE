@@ -1,8 +1,9 @@
 """Black-box moist physics through the workflow: offline fit, then training with and without penalties (Firedrake main).
 
-The truth is a short H1 run with the fast limit (threewayphysics) and a low rain threshold. Two jobs train the same black box
-from the same fit, one with all penalties at 0 and one with strong ones: both must report the defects, and those of the second
-must be smaller, water and energy taken together.
+The truth is a short H1 run with the fast limit (threewayphysics) and a low rain threshold. Three jobs train the same black box
+from the same fit: one with all penalties at 0, and two with strong ones, at the truth's states and along the model's own
+trajectory. All must report the defects at both kinds of states, and those that a job penalizes must be smaller than without
+penalties, water and energy taken together.
 """
 
 import pytest
@@ -55,27 +56,35 @@ def test_fit_then_training_with_penalties(tmp_path, monkeypatch):
 
     changes["blocks"]["blackboxphysics"]["weights_file"] = fit["weights_file"]
     results = {}
-    for strength in (0.0, 1.0e2):
-        name = f"strength-{strength:g}"
-        results[strength] = run_optimization(monkeypatch, tmp_path, {
+    for sampling, strength in (("truth", 0.0), ("truth", 1.0e2), ("trajectory", 1.0e2)):
+        name = f"{sampling}-{strength:g}"
+        results[sampling, strength] = run_optimization(monkeypatch, tmp_path, {
             "optimization_name": name, "truth": {"runs": [str(truth)]}, "target": "coeffs", "model_changes": changes,
-            "penalties": {"water": strength, "energy": strength}, "window": {"start_index": 0, "num_steps": NUM_STEPS},
+            "penalties": {"sampling": sampling, "water": strength, "energy": strength}, "window": {"start_index": 0, "num_steps": NUM_STEPS},
             "losses": [{"type": "trajectory", "obs_every": 2}], "optimizer": {"maxiter": 12}})
     reports = {}
-    for strength, jobs in results.items():
+    for case, jobs in results.items():
         (result,) = jobs.values()
-        report = reports[strength] = result["penalties"]
-        print(strength, result["initial_loss"], result["final_loss"], report)
+        report = result["penalties"]
+        other = report["other_sampling"]
+        assert {case[0], other["sampling"]} == {"truth", "trajectory"}
+        # {sampling: {initial, optimal}}
+        reports[case] = {case[0]: report, other["sampling"]: other}
+        print(case, result["initial_loss"], result["final_loss"], report)
         assert result["final_loss"] < result["initial_loss"]
         assert report["outputs"] == [0, 2, 4, 6, 8] and report["sizes"]["water"] > 0
         assert result["final_loss_without_penalties"] == pytest.approx(result["final_loss"] - report["optimal"]["value"])
-    assert reports[0.0]["optimal"]["value"] == 0.0
+    free = reports["truth", 0.0]
+    assert free["truth"]["optimal"]["value"] == free["trajectory"]["optimal"]["value"] == 0.0
     # the same start
-    assert reports[0.0]["initial"]["relative_defects"] == pytest.approx(reports[1.0e2]["initial"]["relative_defects"])
+    for report in reports.values():
+        for sampling in ("truth", "trajectory"):
+            assert report[sampling]["initial"]["relative_defects"] == pytest.approx(free[sampling]["initial"]["relative_defects"])
 
     def combined(report):
         """Root of the sum of the squared defects in water and energy, which penalties of equal strength reduce."""
         return sum(report["relative_defects"][name] ** 2 for name in ("water", "energy")) ** 0.5
 
     # the few iterations go into the larger defect, that of energy; that of water alone need not fall
-    assert combined(reports[1.0e2]["optimal"]) < 0.6 * combined(reports[0.0]["optimal"])
+    for sampling in ("truth", "trajectory"):
+        assert combined(reports[sampling, 1.0e2][sampling]["optimal"]) < 0.6 * combined(free[sampling]["optimal"])

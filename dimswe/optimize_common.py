@@ -1724,6 +1724,28 @@ class _ODEConstrainedOptimization():
                 options_prefix='opt-proj')
 
 #        self.coeff_scaling_factors = self.model.get_coeff_scaling_factors()
+        # an additional loss term of the states within the steps (set_running_cost)
+        self.running_cost = None
+
+    def set_running_cost(self, cost):
+        """Add a RunningCost (dimswe.running_cost) to the loss, averaged over all its evaluations; None removes it.
+
+        Needs a LieSplit timestepper with a stage of the cost's forcing term. With an active cost there are no
+        Hessian-vector products, so set it before calling reduced_problem. An inactive one only measures.
+        """
+        if cost is not None:
+            if not hasattr(self.timestepper, 'set_running_cost'):
+                raise ValueError('a running cost needs a LieSplit timestepper')
+            per_step = self.timestepper.set_running_cost(cost)
+            cost.set_evaluations(per_step * self.objective.nsteps * self.objective.num_data_blocks)
+        self.running_cost = cost
+        # the stored gradient, if any, is that of another loss
+        self.clear_checkpoint()
+
+    def _attach_running_cost(self):
+        """Give the timestepper this problem's running cost (or none), since problems may share a timestepper."""
+        if hasattr(self.timestepper, 'set_running_cost'):
+            self.timestepper.set_running_cost(self.running_cost)
 
     def reduced_problem(self, initial_guess, opt_type='coeffs', coeffs0=None, bounds=None, scaling_factors=None, free_mask=None, ic_map=None):
         """Build the ReducedProblem for an optimization type.
@@ -1768,7 +1790,7 @@ class _ODEConstrainedOptimization():
         # vector-Jacobian products of their directional derivatives); they cost nothing until
         # scipy calls hessp
         full_hessp = self.full_hessp(opt_type, coeffs0=coeffs0, ic_map=ic_map) \
-            if hasattr(self, 'full_hessp') else None
+            if hasattr(self, 'full_hessp') and not (self.running_cost is not None and self.running_cost.active) else None
         segments = self._segments(opt_type, np.size(initial_guess))
         return ReducedProblem(full_fun, full_jac, initial_guess, free_mask=free_mask, scaling_factors=scaling_factors,
                               bounds=bounds, full_hessp=full_hessp, comm=self.model.mesh.comm, segments=segments)
@@ -1955,9 +1977,13 @@ class _ODEConstrainedOptimization():
 
         coeffs_arr is a flattened numpy array of model coefficients, or None to use coeffs0.
         ics_arr is a (nblocks, local_x_size) array of initial states, or None to use the data
-        start states. Returns the scalar loss value.
+        start states. Returns the scalar loss value, with that of a running cost (set_running_cost),
+        whose means are then those of this run.
         """
         self._set_coeffs(coeffs_arr, coeffs0)
+        self._attach_running_cost()
+        if self.running_cost is not None:
+            self.running_cost.start()
 
         l2loss = 0.0
         for i in range(self.objective.num_data_blocks):
@@ -1969,6 +1995,9 @@ class _ODEConstrainedOptimization():
                 for step in self.obs_steps:
                     self._assign_mismatch(i, step)
                     l2loss += assemble(self.loss_form)
+        if self.running_cost is not None:
+            self.running_cost.stop()
+            l2loss += self.running_cost.value()
         return l2loss
 
 #EVENTUALLY ADD A CLASS WITH REGULARIZATION FOR CONSTRAINTS IE AUGMENTED LAGRANGIAN?
@@ -2005,6 +2034,7 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         self.delta_lambda.assign(0)
 
         self._set_coeffs(coeffs_arr, coeffs0)
+        self._attach_running_cost()
 
         for i in range(self.objective.num_data_blocks):
             self.lambda_np1.assign(0)
@@ -2188,7 +2218,12 @@ class Lagrangian_ODEConstrainedOptimization(_ODEConstrainedOptimization):
         recomputed. Only the tangent and second-order adjoint stages are solved (2 passes per
         substep instead of 6), and the gradient is jac's stored one. At any other point the
         sweep recomputes everything as with 'states'.
+
+        Raises NotImplementedError with an active running cost, which has no second derivatives.
         """
+        if self.running_cost is not None and self.running_cost.active:
+            raise NotImplementedError('Hessian-vector products are not available with a running cost')
+        self._attach_running_cost()
         self._setup_hvp()
         key = self._point_key(coeffs_arr, ics_arr, coeffs0) if self.checkpoint == 'stages' else None
         # collective: every rank must call _checkpoint_matches

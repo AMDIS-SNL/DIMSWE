@@ -1904,6 +1904,33 @@ class LieSplittingIntegrator():
         self.supports_stage_checkpoint = all(getattr(integrator, 'supports_stage_checkpoint', False)
                                              for integrator in self.time_integrators)
 
+        # a cost of the state before one term's stage (dimswe.running_cost), and that stage's index
+        self.running_cost = None
+        self._cost_stage = None
+
+    def set_running_cost(self, cost):
+        """Evaluate a RunningCost whenever the stage of its forcing term starts (None: no cost).
+
+        The forward steps add to its value while it is accumulating; the adjoint steps add its derivatives if it is active.
+
+        Returns:
+            the number of evaluations per time step.
+
+        Raises:
+            ValueError: no stage, or more than one, contains the term.
+        """
+        self.running_cost, self._cost_stage = cost, None
+        if cost is None:
+            return 0
+        stages = [i for i, terms in enumerate(self.termlist)
+                  if cost.term in (terms if isinstance(terms, (list, tuple)) else [terms])]
+        if len(stages) != 1:
+            self.running_cost = None
+            raise ValueError('a running cost needs exactly one LieSplit stage with ' + str(cost.term) + ', got '
+                             + str(self.termlist))
+        self._cost_stage = stages[0]
+        return self.subcycle_list[self._cost_stage]
+
     def _store_substep(self, slot, l, kind, func):
         """Copy a substep state ('x') or tangent ('w') Function into the trajectory store."""
         with region("store stages"):
@@ -1958,6 +1985,8 @@ class LieSplittingIntegrator():
         for i,time_integrator in enumerate(self.time_integrators):
             sub_dt = dt / self.subcycle_list[i]
             for k in range(self.subcycle_list[i]):
+                if i == self._cost_stage and self.running_cost.accumulating:
+                    self.running_cost.add(self.xks[l-1][0][0])
                 with region(self.profile_labels[i]):
                     time_integrator.reset_internal_vars()
                     sub_slot = None if store_slot is None else (store_slot, l)
@@ -1981,6 +2010,9 @@ class LieSplittingIntegrator():
         store_slot=checkpoint_slot: the substep states and stages are restored instead of
         recomputed, and every substep's stage adjoints and lambda are stored for
         take_second_order_adjoint_step(checkpoint_slot=...).
+
+        The derivatives of an active running cost (set_running_cost) at the states of this step are
+        part of all returned increments.
         """
         has_coeff = self.model.has_coeff()
         self.lambda_k.assign(lambda_np1)
@@ -2031,6 +2063,14 @@ class LieSplittingIntegrator():
                         # GeneralRK.take_adjoint_step
                         delta_grad_rhs = accumulate(delta_grad_rhs, _delta_grad_rhs)
                         delta_lambda_rhs = delta_lambda_rhs + _delta_lambda_rhs
+                    if nintegrators-i-1 == self._cost_stage and self.running_cost.active:
+                        # lambda_k is now the adjoint at the state this substep started from, where the
+                        # running cost was evaluated: its derivatives there are further sources
+                        cost_lambda, cost_lambda_rhs, cost_grad_rhs = self.running_cost.gradient(self.xks[lt-l-1][0][0])
+                        self.lambda_k.assign(self.lambda_k + cost_lambda)
+                        delta_lambda.assign(delta_lambda + cost_lambda)
+                        delta_lambda_rhs = delta_lambda_rhs + cost_lambda_rhs
+                        delta_grad_rhs = accumulate(delta_grad_rhs, cost_grad_rhs)
                     #print(i,k,'grad coeff', _delta_grad_rhs)
                     #print(i,k,'delta lambda',_delta_lambda_rhs)
                     l = l + 1
@@ -2118,7 +2158,11 @@ class LieSplittingIntegrator():
         adjoints and increments are solved. The first-order part is skipped as for
         GeneralRK's adjoint_slot: delta_lambda is the stored increment and the first-order
         increments are None.
+
+        Raises NotImplementedError with an active running cost, which has no second derivatives.
         """
+        if self.running_cost is not None and self.running_cost.active:
+            raise NotImplementedError('Hessian-vector products are not available with a running cost')
         self.lambda_k.assign(lambda_np1)
         self.lambda_dot_k.assign(lambda_dot_np1)
         delta_lambda.assign(0)

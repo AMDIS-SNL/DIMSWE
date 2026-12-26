@@ -15,7 +15,7 @@ import pytest
 from workflows.common import PROJECT_ROOT, dump_yaml, load_yaml
 from workflows.learned import active_learned_blocks, add_weights_term, apply_model_changes, coefficient_sections
 from workflows.optimize_params import check_spec_against_truth, load_spec
-from workflows.penalties import PENALTIES, normalize_penalties, source_defects
+from workflows.penalties import PENALTIES, check_penalties, normalize_penalties, source_defects
 from workflows.physics_stage import cell_projectors
 from workflows.pretrain_nn import check_block, load_pretrain_spec
 
@@ -88,6 +88,24 @@ def test_penalties_need_a_trained_black_box():
     outputs = {**spec["penalties"], "outputs": [0, 10**6]}
     with pytest.raises(ValueError, match="penalties.outputs must lie in"):
         check_spec_against_truth(changed(penalties=outputs), truth)
+
+
+def test_trajectory_penalties_need_a_first_order_method():
+    """Along the trajectory there are no Hessian-vector products; inactive penalties do not mind."""
+    spec, truth = load_spec(EXAMPLES / "optimize_black_box.cfg"), truth_cfg()
+    along = {**spec["penalties"], "sampling": "trajectory"}
+
+    def with_optimizer(penalties=along, **optimizer):
+        """The example with other penalties and optimizer entries."""
+        return {**copy.deepcopy(spec), "penalties": penalties, "optimizer": {**spec["optimizer"], **optimizer}}
+
+    check_spec_against_truth(with_optimizer(), truth)
+    for optimizer in ({"method": "trust-ncg"}, {"method": "Newton-CG", "use_hessp": True},
+                      {"stages": [{"method": "L-BFGS-B"}, {"method": "trust-ncg"}]}):
+        with pytest.raises(ValueError, match="no Hessian-vector products"):
+            check_penalties(with_optimizer(**optimizer), truth, apply_model_changes(truth, spec["model_changes"]))
+    for penalties in (spec["penalties"], {**along, **dict.fromkeys(PENALTIES, 0.0)}):
+        check_penalties(with_optimizer(penalties, method="trust-ncg"), truth, apply_model_changes(truth, spec["model_changes"]))
 
 
 def test_pretraining_a_black_box_needs_a_physics_stage(tmp_path):

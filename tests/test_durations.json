@@ -1,6 +1,6 @@
 {
  "tests/integration/test_advection_model.py": 532.3,
- "tests/integration/test_black_box_workflow.py": 530.0,
+ "tests/integration/test_black_box_workflow.py": 800.0,
  "tests/integration/test_cfl_truth_workflow.py": 120.0,
  "tests/integration/test_compare_optimizers.py": 0.7,
  "tests/integration/test_convert_state_runs.py": 300.0,
@@ -129,6 +129,7 @@
  "tests/unit/test_ratio_limiter.py": 659.4,
  "tests/unit/test_reduced_problem_hvp.py": 0,
  "tests/unit/test_rk_tableaux.py": 1.1,
+ "tests/unit/test_running_cost.py": 500.0,
  "tests/unit/test_shallow_water_positivity_limiter.py": 300.0,
  "tests/unit/test_simplex_rules.py": 0.6,
  "tests/unit/test_small_test_config.py": 0,
