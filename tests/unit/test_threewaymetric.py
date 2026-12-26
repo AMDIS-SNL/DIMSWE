@@ -41,7 +41,14 @@ from tests.gradient_helpers import (  # noqa: E402
     reduced_taylor_test,
     setup_problem,
 )
-from tests.moist_helpers import bracket_of, direction, fill_moist_state, physics_integrator, state_with_aux  # noqa: E402
+from tests.moist_helpers import (  # noqa: E402
+    bracket_of,
+    direction,
+    fill_moist_state,
+    physics_integrator,
+    solve_dependent_aux,
+    state_with_aux,
+)
 
 METRIC_CFG = 'tests/mtswe-cf-threewaymetric.cfg'
 PHYSICS_CFG = 'tests/mtswe-cf-physics.cfg'
@@ -226,6 +233,7 @@ def test_terms_and_aux_are_selected_by_name(form, expected):
     assert 'dSdS' not in model_aux and 'dSdQv' not in model_aux
     assert set(model.get_aux_var_list()) == set(model.dynamics.auxvarlist)
     full, full_sub, full_split, xhats = state_with_aux(setup, 'all', form)
+    full_split = {**full_split, **solve_dependent_aux(model, full_split, setup.t0, setup.coeff_sub, 'all')}
     with_bracket = flat(assemble(model.rhs(full_split, setup.t0, setup.coeff_sub, xhats, terms=['model', 'threewaymetric'])))
     without = flat(assemble(model.rhs(full_split, setup.t0, setup.coeff_sub, xhats, terms=['model'])))
     bracket_only = flat(assemble(model.rhs(full_split, setup.t0, setup.coeff_sub, xhats, terms=['threewaymetric'])))
