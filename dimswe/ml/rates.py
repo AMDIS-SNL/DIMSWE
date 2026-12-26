@@ -101,6 +101,27 @@ class PhysicsRate:
         return output
 
 
+def capped_changes(condensation, evaporation, autoconversion, qv, qc, dt):
+    """The net phase change and the autoconversion that one step really makes, from the raw rates.
+
+    The caps of ``NeuralThreeWayPhysics.rates``, in JAX for the offline fit: condensation takes at most the
+    vapour, evaporation at most the cloud (with that condensed in the step), and autoconversion at most the
+    cloud left after the phase change. The arguments may be arrays.
+
+    Args:
+        condensation, evaporation, autoconversion: the nonnegative rates C, E and A.
+        qv, qc: mixing ratios of vapour and cloud before the step.
+        dt: the time step.
+
+    Returns:
+        (C - E, A) after the caps: the change of vapour is ``-(C - E)`` and that of rain ``A``.
+    """
+    condensation = jnp.minimum(condensation, jnp.maximum(0.0, qv / dt))
+    evaporation = jnp.minimum(evaporation, condensation + qc / dt)
+    net = condensation - evaporation
+    return net, jnp.minimum(autoconversion, jnp.maximum(0.0, qc / dt + net))
+
+
 def physics_network(mode, hidden=(32, 32), activation='tanh', features='plain'):
     """The MLP of the physics rates: N_FEATURES inputs, 3 outputs, a zero last layer for 'residual'.
 

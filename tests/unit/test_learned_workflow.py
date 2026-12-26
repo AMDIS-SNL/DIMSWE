@@ -387,7 +387,8 @@ def test_the_h1_transport_truth_has_constant_coefficients(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("name", ["truth_nn_hamiltonian.cfg", "optimize_nn_hamiltonian.cfg", "optimize_nn_physics.cfg",
                                   "optimize_threewaymetric.cfg", "optimize_nn_mobility.cfg",
-                                  "pretrain_nn_hamiltonian.cfg", "optimize_nn_hamiltonian_newton_cg.cfg",
+                                  "pretrain_nn_hamiltonian.cfg", "pretrain_nn_physics.cfg",
+                                  "optimize_nn_hamiltonian_newton_cg.cfg",
                                   "optimize_nn_hamiltonian_trust_constr.cfg"])
 def test_learned_examples_are_valid_yaml(name):
     """The learned-component examples parse."""

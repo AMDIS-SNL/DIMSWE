@@ -11,8 +11,11 @@ network", with no projection error (checked by the spike, plans/jax-nn-plan.md s
 - default: the default rule of degree 2 * order + 2 (or a given degree), i.e. ``dx(degree=q)``;
 - lumped mass (family Q): the GLL rule of the CG degree. FInAT's ``KMV`` scheme on intervals,
   quadrilaterals and their products is that tensor-product GLL rule, so the point space uses
-  ``quad_scheme='KMV'`` and the measure ``dx(scheme='KMV', degree=...)``, which is the same rule as
-  DIMSWE's ``gauss_lobatto_legendre_cube_rule`` measure (spike item 3).
+  the measure ``dx(scheme='KMV', degree=...)``, which is the same rule as DIMSWE's
+  ``gauss_lobatto_legendre_cube_rule`` measure (spike item 3). Its spaces are those of
+  ``NodalPointSpace``, not ``Quadrature`` elements: this rule has points on facets, and the
+  ``Quadrature`` element of the ``KMV`` scheme shares them between the cells. A field that is
+  discontinuous there, such as the water variables of the H1 model, would get the value of one cell for all of them.
 
 This module needs only Firedrake.
 """
@@ -133,7 +136,8 @@ def get_point_space(spaces, lump_mass, degree=None):
             Not allowed with lump_mass, whose rule is fixed by the CG degree.
 
     Returns:
-        PointSpace whose measure is the same rule as the physics measure.
+        PointSpace whose measure is the same rule as the physics measure. Each cell has its own points, also with
+        lump_mass, where neighbours have points at the same places on their common facet.
     """
     if lump_mass:
         if spaces.family != 'Q':
@@ -142,7 +146,7 @@ def get_point_space(spaces, lump_mass, degree=None):
         if degree is not None and int(degree) != int(cg_degree):
             raise ValueError("with lump_mass the point space uses the GLL rule of the CG degree ("
                              + str(cg_degree) + "); a quadrature degree of " + str(degree) + " cannot be set")
-        return point_space(spaces.mesh, cg_degree, 'KMV')
+        return nodal_point_space(spaces.mesh, cg_degree)
     if degree is None:
         degree = 2 * spaces.order + 2
     return point_space(spaces.mesh, degree, 'default')

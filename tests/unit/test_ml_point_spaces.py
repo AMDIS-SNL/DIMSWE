@@ -101,6 +101,25 @@ def test_gll_point_space_matches_dimswe_lumped_measure():
     assert_same(inner(expr, v) * space.measure, inner(expr, v) * dimswe_dx)
 
 
+@pytest.mark.parametrize("lump_mass", [False, True])
+def test_discontinuous_fields_keep_their_own_values_in_every_cell(lump_mass):
+    """A DG field is exact in the point space, although the GLL rule has points on the facets, where it jumps.
+
+    The learned moist physics of the H1 model evaluates its rates in the space for lump_mass, and the water variables are DG
+    fields there. Each cell must have points of its own, or one side of a facet gets the other side's water.
+    """
+    mesh = UnitSquareMesh(3, 3, quadrilateral=True)
+    spaces = SimpleNamespace(mesh=mesh, order=ORDER, family='Q', CG=FunctionSpace(mesh, "Q", ORDER))
+    space = get_point_space(spaces, lump_mass=lump_mass)
+    water = Function(FunctionSpace(mesh, "DG", 1))
+    water.dat.data[:] = np.random.default_rng(0).standard_normal(water.dat.data_ro.shape)
+    point_values = Function(space.space()).interpolate(water)
+    assert point_values.dat.data_ro.size % 9 == 0
+    v = TestFunction(water.function_space())
+    assert_same(inner(point_values, v) * space.measure, inner(water, v) * space.measure)
+    assert_same(exp(point_values) * space.measure, exp(water) * space.measure)
+
+
 def test_get_point_space_defaults_and_errors():
     """Default degree 2 * order + 2, shared instances, and invalid lumped-mass requests."""
     mesh = UnitSquareMesh(2, 2, quadrilateral=True)

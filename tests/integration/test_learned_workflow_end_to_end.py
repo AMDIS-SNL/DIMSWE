@@ -8,7 +8,7 @@ weights (make_teacher_weights: the residual network with a random last layer). T
    network entries are written, and optimal.cfg points at the optimal weights;
 2. validate reruns the trained model from optimal.cfg's weights;
 3. pretrain_nn fits an mlp energy to the analytic hS/2 on the truth states, and learned rates to the
-   analytic ones on the states of a moist run;
+   analytic ones, and to what the truth's own physics did, on the states of moist runs;
 4. a job whose only parameters are the weights, and a Newton-CG job, which uses
    Hessian-vector products in the weights (plans/jax-nn-plan.md section 8).
 
@@ -159,6 +159,49 @@ def test_pretraining_fits_the_moist_physics_rates(tmp_path, monkeypatch):
     plain, _ = block_network(apply_model_changes(parameters, changes), "neuralthreewayphysics")
     with pytest.raises(ValueError, match="different network"):
         load_params(str(output / "weights.npz"), plain)
+
+
+def test_pretraining_fits_the_truths_physics_stage(tmp_path, monkeypatch):
+    """target: truth fits learned rates to the finite-rate phase change of an H1 run, which has substeps.
+
+    The air starts saturated and without cloud. The run is long enough for the flow to make cloud above the
+    low rain threshold set here.
+    """
+    from tests.workflow_runs import make_tswe_truth_run
+    from workflows import pretrain_nn
+    from workflows.common import dump_yaml, load_yaml
+
+    base = load_yaml("mtswe-h1-threewaymetric.cfg")
+    base["mesh"].update({"nx": 10, "ny": 10})
+    # the bracket's time-step rule allows this step with 3 substeps
+    base["timestepping"].update({"dt": 1.37e-2, "subcycle_list": [2, 1, 2, 1, 3]})
+    base["threewaymetric"].update({"k_r": 5.0, "q_p": 0.001})
+    dump_yaml(base, tmp_path / "base.cfg")
+    run_dir = tmp_path / "moist"
+    make_tswe_truth_run(run_dir, 8, base=str(tmp_path / "base.cfg"))
+
+    spec = {"pretrain_name": "rates", "truth": {"runs": [str(run_dir)]}, "block": "neuralthreewayphysics", "target": "truth",
+            "model_changes": {
+                "overrides": {"model.metric_bracket": "none",
+                              "model.forcing_terms": ["hyperviscosity", "dg1limiter", "positivitylimiter",
+                                                      "neuralthreewayphysics"],
+                              "timestepping.termlist": [["model"], ["hyperviscosity"], ["dg1limiter"], ["positivitylimiter"],
+                                                        ["neuralthreewayphysics"]],
+                              "timestepping.timestepper_list": ["RK4", "Euler", "SSPRK43", "Euler", "Euler"],
+                              "timestepping.subcycle_list": [2, 1, 2, 1, 1]},
+                "blocks": {"neuralthreewayphysics": {"mode": "rates", "features": "scaled", "hidden": [16, 16],
+                                                     "rate_scale": 0.1}}},
+            "optimizer": {"maxiter": 400, "ftol": 1.0e-12}, "output_root": str(tmp_path / "pretrain")}
+    dump_yaml(spec, tmp_path / "pretrain.cfg")
+    run_main(monkeypatch, pretrain_nn, tmp_path / "pretrain.cfg")
+
+    report = yaml.safe_load((tmp_path / "pretrain" / "rates" / "pretrain.yaml").read_text())
+    print(report["initial_terms"], report["relative_errors"], report["nit"], report["message"])
+    assert report["target"] == "truth"
+    # 9 saved states of 100 cells with 16 points each
+    assert report["n_points"] == 9 * 100 * 16
+    assert report["relative_errors"]["phase_change"] < 0.3
+    assert report["relative_errors"]["autoconversion"] < 0.3
 
 
 def test_weights_only_job(truth_run, tmp_path, monkeypatch):

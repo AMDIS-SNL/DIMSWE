@@ -12,8 +12,19 @@ part it replaces, so a fully learned component starts close to the analytic mode
 - ``neuralthreewayphysics`` (mode ``rates``): the condensation, evaporation and autoconversion
   rates against the analytic rates of one threewayphysics Newton step (before the caps), with ``k_r``,
   ``q_p`` from ``reference_rates`` (default: the block's values) and the model's ``thermodynamics``.
+  With ``target: truth`` they are fitted to what the physics of the truth run did instead, see below.
 
-Each term is nondimensionalized (energies by g H0^2, h derivatives by g H0, S derivatives by H0,
+``target: truth`` (``neuralthreewayphysics`` only) is the better start for training on the truth run:
+
+- **States:** those the physics stage sees, one step's dynamics and limiters after each saved state
+  (workflows/physics_stage.py), instead of the saved states.
+- **Rates:** what the truth's physics stage did with them, whatever physics that is, instead of the fast limit's rates.
+- **Compared:** the net phase change ``C - E`` and the autoconversion after the caps, projected onto the space of the water
+  variables, as the model applies them. Condensation and evaporation are not compared separately. Where there is no
+  cloud, evaporation has no effect, but in dry air it would be the largest rate by far, and rain would hardly
+  count next to it. Each of the two terms is divided by the mean square of the truth's, so its root is a relative error.
+
+Each term of the other fits is nondimensionalized (energies by g H0^2, h derivatives by g H0, S derivatives by H0,
 rates by rate_scale), and the mean squared misfit over all points is minimized with
 scipy.optimize.minimize (L-BFGS-B) on JAX gradients. Every rank gathers all points and runs the
 same fit; rank 0 writes the outputs.
@@ -25,13 +36,15 @@ Spec::
     outputs: null               # truth output indices to use (default: all)
     model_changes: {...}        # as in the optimization spec: the model with the learned block
     block: neural_hamiltonian   # or neuralthreewayphysics
+    target: analytic            # or truth (physics only): what to fit
     derivative_weight: 1.0      # Hamiltonian only
-    reference_rates: {}         # physics only: k_r, q_p of the target rates
-    optimizer: {maxiter: 500, gtol: 1.0e-10}
+    reference_rates: {}         # physics with target analytic: k_r, q_p of the target rates
+    optimizer: {maxiter: 500, gtol: 1.0e-10, ftol: 2.2e-9}
     output_root: runs/pretrain
 
 Outputs, under <output_root>/<pretrain_name>/: ``weights.npz`` (use it as the block's
-weights_file) and ``pretrain.yaml`` (points, initial and final loss per term, optimizer status).
+weights_file) and ``pretrain.yaml`` (points, initial and final loss per term, optimizer status; with ``target: truth``
+also ``relative_errors``).
 
 Usage: bash workflows/pretrain_nn.sh <mpi-ranks> <pretrain.cfg>
 """
@@ -63,9 +76,11 @@ from workflows.learned import (  # noqa: E402
     apply_model_changes,
     normalize_model_changes,
 )
+from workflows.physics_stage import physics_stage_substeps  # noqa: E402
 from workflows.truth_checks import check_state_variables  # noqa: E402
 
-DEFAULT_OPTIMIZER = {"maxiter": 500, "gtol": 1.0e-10}
+DEFAULT_OPTIMIZER = {"maxiter": 500, "gtol": 1.0e-10, "ftol": 2.220446049250313e-09}  # ftol: scipy's default
+TARGETS = ("analytic", "truth")
 
 
 def parse_args() -> argparse.Namespace:
@@ -79,7 +94,7 @@ def parse_args() -> argparse.Namespace:
 def load_pretrain_spec(path: Path) -> dict[str, Any]:
     """Load, default and validate a pretraining spec (pure Python)."""
     spec = load_yaml(path)
-    allowed = {"pretrain_name", "truth", "outputs", "model_changes", "block", "derivative_weight",
+    allowed = {"pretrain_name", "truth", "outputs", "model_changes", "block", "target", "derivative_weight",
                "reference_rates", "optimizer", "output_root"}
     unknown = set(spec) - allowed
     if unknown:
@@ -95,6 +110,13 @@ def load_pretrain_spec(path: Path) -> dict[str, Any]:
     spec["reference_rates"] = dict(spec.get("reference_rates") or {})
     if set(spec["reference_rates"]) - {"k_r", "q_p"}:
         raise ValueError("reference_rates takes k_r and q_p")
+    spec.setdefault("target", "analytic")
+    if spec["target"] not in TARGETS:
+        raise ValueError(f"target must be one of {list(TARGETS)}, not {spec['target']!r}")
+    if spec["target"] == "truth" and spec["block"] != PHYSICS_BLOCK:
+        raise ValueError(f"target: truth fits the moist physics ({PHYSICS_BLOCK}), not {spec['block']}")
+    if spec["target"] == "truth" and spec["reference_rates"]:
+        raise ValueError("reference_rates are the analytic target's; target: truth takes the rates of the truth runs")
     spec["optimizer"] = {**DEFAULT_OPTIMIZER, **(spec.get("optimizer") or {})}
     spec.setdefault("outputs", None)   # None: all outputs
     if spec["outputs"] is not None:
@@ -114,9 +136,12 @@ def check_block(spec: dict[str, Any], model_parameters: dict[str, Any]) -> None:
     if block == HAMILTONIAN_BLOCK and settings.get("architecture", "residual") == "residual":
         raise ValueError("a residual Hamiltonian network already starts at the analytic energy; pretrain an "
                          "mlp or icnn architecture")
+    if block == PHYSICS_BLOCK and model_parameters.get("model", {}).get("thermo_variable") == "entropy":
+        raise ValueError("pretraining the learned rates reads the buoyancy-form state (h, S); their features are the same in "
+                         "entropy form, so weights pretrained in buoyancy form can be used there")
     if block == PHYSICS_BLOCK and settings.get("mode", "residual") != "rates":
         raise ValueError("a residual physics network already starts at the analytic rates; pretrain mode: rates")
-    if block == PHYSICS_BLOCK:
+    if block == PHYSICS_BLOCK and spec.get("target", "analytic") == "analytic":
         for name in ("k_r", "q_p"):
             if spec["reference_rates"].get(name, settings.get(name)) is None:
                 raise ValueError(f"the target rates need {name}: set reference_rates.{name} or {block}.{name}")
@@ -136,17 +161,33 @@ def point_values(model: Any, owner: Any, block: str, state: Any) -> Any:
     if block == HAMILTONIAN_BLOCK:
         expressions = [h, S] + ([owner.bottom_topography] if owner.config.learns_topography else [])
     else:
-        s = S / h
-        b = owner.hamiltonian.bottom_topography
-        # the model's saturation curve at the pointwise ϖ = h/2 + b (the network feature q_sat)
-        q_sat = owner.thermodynamics.entropy.qsat(s, h / 2. + b)
-        expressions = [fields["Qv"] / h, fields["Qc"] / h, fields["Qr"] / h, s, h, q_sat, b]
+        expressions = physics_expressions(owner, fields)
     columns = []
     for expression in expressions:
         values = Function(owner.point_space.space())
         values.interpolate(expression)
         columns.append(np.asarray(values.dat.data_ro).reshape(-1).copy())
     return np.stack(columns, axis=-1)
+
+
+def physics_expressions(owner: Any, fields: dict[str, Any]) -> list[Any]:
+    """The features (qv, qc, qr, s, h, q_sat, b) of the learned rates in a state, as UFL expressions."""
+    h, S = fields["h"], fields["S"]
+    s = S / h
+    b = owner.hamiltonian.bottom_topography
+    # the model's saturation curve at the pointwise ϖ = h/2 + b (the network feature q_sat)
+    q_sat = owner.thermodynamics.entropy.qsat(s, h / 2. + b)
+    return [fields["Qv"] / h, fields["Qc"] / h, fields["Qr"] / h, s, h, q_sat, b]
+
+
+def truth_outputs(spec: dict[str, Any], run: dict[str, Any]) -> list[int]:
+    """The output indices of a truth run to use: the spec's, or all; checked against what the run saved."""
+    stepping = run["parameters"]["timestepping"]
+    available = stepping["num_steps"] // run["parameters"]["output"]["output_freq"] + 1
+    indices = spec["outputs"] if spec["outputs"] is not None else list(range(available))
+    if not indices or max(indices) >= available or min(indices) < 0:
+        raise ValueError(f"outputs must lie in [0, {available - 1}] for {run['run_name']}")
+    return indices
 
 
 def gather_points(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> tuple[Any, Any, dict[str, Any]]:
@@ -164,11 +205,7 @@ def gather_points(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> tup
         check_block(spec, parameters)
         # the truth states are copied onto this model by position
         check_state_variables(run["parameters"], parameters, f"pretraining on {run['run_name']}")
-        available = parameters["timestepping"]["num_steps"] // parameters["output"]["output_freq"] + 1
-        indices = spec["outputs"] if spec["outputs"] is not None else list(range(available))
-        if not indices or max(indices) >= available or min(indices) < 0:
-            raise ValueError(f"outputs must lie in [0, {available - 1}] for {run['run_name']}")
-        mesh, loaded = load_truth_run(run["checkpoint"], indices)
+        mesh, loaded = load_truth_run(run["checkpoint"], truth_outputs(spec, run))
         model = build_model(parameters, mesh)
         owner = next(o for o in model.dynamics.parameter_owners if getattr(o, "name", None) == spec["block"])
         model_parameters = parameters
@@ -178,6 +215,75 @@ def gather_points(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> tup
     local_points = np.concatenate(local) if local else np.zeros((0, 0))
     points = np.concatenate(MPI.COMM_WORLD.allgather(local_points))
     return points, owner, model_parameters
+
+
+def physics_stage_points(model: Any, owner: Any, pairs: list[tuple[Any, Any]], dt: float) -> dict[str, Any]:
+    """Return what the fit to the truth's physics compares, on this rank, by cell of every state.
+
+    Args:
+        model: the model with the learned rates.
+        owner: its neuralthreewayphysics term.
+        pairs: [(before, after)]: states around the truth's physics stage, on the model's mesh and with its variables.
+        dt: the time step of the truth run.
+
+    Returns:
+        arrays whose first axis runs over all cells of all states: ``points`` (cells, points, features) before the
+        physics; ``changes`` (cells, points, 2), the truth's condensation minus evaporation and its production of
+        rain, per volume and time; the quadrature ``weights`` (cells, points); and ``projector_of`` (cells), the
+        number of each cell's projection onto the water variables' space in ``projectors`` (projections, points,
+        points) (workflows/physics_stage.py). On a uniform mesh all cells share one.
+    """
+    import numpy as np
+
+    from workflows.physics_stage import cell_layout, space_projectors, values_by_cell
+
+    names = model.get_x_var_list()
+    space = owner.point_space.space()
+    layout = cell_layout(space)
+    projectors, weights = space_projectors(pairs[0][0].subfunctions[names.index("Qv")].function_space(), owner.point_space,
+                                           layout)
+    projector_of = np.arange(len(projectors))
+    if len(projectors) and np.allclose(projectors, projectors[:1], rtol=0, atol=1e-12):
+        projectors, projector_of = projectors[:1], np.zeros(len(projectors), dtype=int)
+    points, changes = [], []
+    for before, after in pairs:
+        start = {name: before.subfunctions[k] for k, name in enumerate(names)}
+        end = {name: after.subfunctions[k] for k, name in enumerate(names)}
+        points.append(values_by_cell(space, layout, physics_expressions(owner, start)))
+        changes.append(values_by_cell(space, layout, [(start["Qv"] - end["Qv"]) / dt, (end["Qr"] - start["Qr"]) / dt]))
+    count = len(pairs)
+    return {"points": np.concatenate(points), "changes": np.concatenate(changes),
+            "weights": np.tile(weights, (count, 1)), "projectors": projectors, "projector_of": np.tile(projector_of, count)}
+
+
+def join_physics_stage_points(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Join the arrays of several physics_stage_points (runs or ranks), renumbering their projections."""
+    import numpy as np
+
+    offsets = np.cumsum([0] + [len(part["projectors"]) for part in parts[:-1]])
+    parts = [{**part, "projector_of": part["projector_of"] + offset} for part, offset in zip(parts, offsets)]
+    return {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}
+
+
+def gather_physics_stages(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> tuple[dict[str, Any], Any]:
+    """Run the truth's physics stages and return (physics_stage_points of all runs on every rank, the learned term)."""
+    from mpi4py import MPI
+
+    from workflows.opt_helpers import TRUTH_STATE_NAME, build_model, load_truth_run
+    from workflows.physics_stage import physics_stage_states
+
+    local: list[dict[str, Any]] = []
+    owner = None
+    for run in truth_runs:
+        parameters = apply_model_changes(run["parameters"], spec["model_changes"])
+        check_block(spec, parameters)
+        check_state_variables(run["parameters"], parameters, f"pretraining on {run['run_name']}")
+        mesh, loaded = load_truth_run(run["checkpoint"], truth_outputs(spec, run))
+        model = build_model(parameters, mesh)
+        owner = next(o for o in model.dynamics.parameter_owners if getattr(o, "name", None) == spec["block"])
+        pairs = physics_stage_states(run["parameters"], mesh, loaded[TRUTH_STATE_NAME])
+        local.append(physics_stage_points(model, owner, pairs, float(run["parameters"]["timestepping"]["dt"])))
+    return join_physics_stage_points(MPI.COMM_WORLD.allgather(join_physics_stage_points(local))), owner
 
 
 def hamiltonian_loss(owner: Any, points: Any, derivative_weight: float) -> tuple[Any, dict[str, Any]]:
@@ -251,6 +357,54 @@ def physics_loss(owner: Any, points: Any, reference: dict[str, float]) -> tuple[
     return loss, terms
 
 
+def physics_stage_loss(owner: Any, data: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """Return the loss function of theta and its terms for the learned rates against the truth's physics stage.
+
+    The model's changes are the capped rates (dimswe.ml.rates.capped_changes) times h, projected onto the space of
+    the water variables. Both terms are squared L2 norms of the misfit over those of the truth's change, so a model that does
+    nothing has 1 in each. A process that is absent in the truth is measured in units of rate_scale.
+
+    Args:
+        owner: the neuralthreewayphysics term (its rate functions and time step).
+        data: the arrays of physics_stage_points.
+    """
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from dimswe.ml.rates import capped_changes
+
+    z, changes, weights = (jnp.asarray(data[name]) for name in ("points", "changes", "weights"))
+    projectors = np.asarray(data["projectors"])
+    if np.allclose(projectors, projectors[:1], rtol=0, atol=1e-12):
+        projectors = jnp.asarray(projectors[:1])  # one for all cells: much less memory than one each
+    else:
+        projectors = jnp.asarray(projectors[data["projector_of"]])
+    qv, qc, h = z[..., 0], z[..., 1], z[..., 4]
+    dt = float(owner.dt)
+    # over the points of a cell, then over the cells
+    rates = [jax.vmap(jax.vmap(rate, in_axes=(0, None)), in_axes=(0, None)) for rate in owner.rate_functions()]
+
+    def mean_square(values):
+        """Mean square over the domain, by the quadrature rule of the physics."""
+        return jnp.sum(weights * values ** 2) / jnp.sum(weights)
+
+    sizes = [float(mean_square(changes[..., k])) for k in range(2)]
+    sizes = [size if size > 0 else owner.rate_scale ** 2 for size in sizes]
+
+    def terms(theta):
+        """Relative squared misfit of the net phase change and of the autoconversion."""
+        modelled = capped_changes(*(rate(z, theta) for rate in rates), qv, qc, dt)
+        return {name: mean_square((projectors @ (h * change)[..., None])[..., 0] - changes[..., k]) / sizes[k]
+                for k, (name, change) in enumerate(zip(("phase_change", "autoconversion"), modelled))}
+
+    def loss(theta):
+        """Sum of the two relative misfits."""
+        return sum(terms(theta).values())
+
+    return loss, terms
+
+
 def fit(loss: Any, terms: Any, theta0: Any, optimizer: dict[str, Any]) -> dict[str, Any]:
     """Minimize loss(theta) with L-BFGS-B from theta0; return the weights and a report."""
     import jax
@@ -265,8 +419,13 @@ def fit(loss: Any, terms: Any, theta0: Any, optimizer: dict[str, Any]) -> dict[s
         return float(value), np.asarray(gradient, dtype=np.float64)
 
     initial_terms = {name: float(value) for name, value in terms(theta0).items()}
+    if not np.any(fun(np.asarray(theta0, dtype=np.float64))[1]):
+        raise ValueError("the gradient is exactly zero at the starting weights, so the fit cannot start. With learned rates this "
+                         "means that no point has cloud and evaporation exceeds condensation everywhere: use truth outputs "
+                         "with cloud, or another seed")
     result = scipy.optimize.minimize(fun, np.asarray(theta0, dtype=np.float64), jac=True, method="L-BFGS-B",
-                                     options={"maxiter": int(optimizer["maxiter"]), "gtol": float(optimizer["gtol"])})
+                                     options={"maxiter": int(optimizer["maxiter"]), "gtol": float(optimizer["gtol"]),
+                                              "ftol": float(optimizer["ftol"])})
     final_terms = {name: float(value) for name, value in terms(result.x).items()}
     return {
         "theta": np.asarray(result.x, dtype=np.float64),
@@ -292,6 +451,9 @@ def main() -> None:
         check_block(spec, parameters)
         # checked here as well as in gather_points, so that a dry run reports it
         check_state_variables(run["parameters"], parameters, f"pretraining on {run['run_name']}")
+        truth_outputs(spec, run)
+        if spec["target"] == "truth":
+            physics_stage_substeps(run["parameters"])
     output_dir = resolve_runs_root(spec.get("output_root", "runs/pretrain")) / spec["pretrain_name"]
     root_print(f"Pretraining {spec['block']} on {[run['run_name'] for run in truth_runs]} -> {output_dir}")
     if args.dry_run:
@@ -303,9 +465,15 @@ def main() -> None:
     from dimswe.ml.networks import save_params
     from dimswe.ml.weights import get_weights
 
-    points, owner, model_parameters = gather_points(spec, truth_runs)
+    if spec["target"] == "truth":
+        data, owner = gather_physics_stages(spec, truth_runs)
+        points = data["points"].reshape(-1, data["points"].shape[-1])
+    else:
+        points, owner, model_parameters = gather_points(spec, truth_runs)
     root_print(f"  {points.shape[0]} points, {points.shape[1]} features")
-    if spec["block"] == HAMILTONIAN_BLOCK:
+    if spec["target"] == "truth":
+        loss, terms = physics_stage_loss(owner, data)
+    elif spec["block"] == HAMILTONIAN_BLOCK:
         loss, terms = hamiltonian_loss(owner, points, spec["derivative_weight"])
     else:
         settings = model_parameters[PHYSICS_BLOCK]
@@ -315,6 +483,9 @@ def main() -> None:
     report = fit(loss, terms, theta0, spec["optimizer"])
     root_print(f"  loss {report['initial_loss']:.6e} -> {report['final_loss']:.6e} in {report['nit']} iterations "
                f"({report['message']})")
+    if spec["target"] == "truth":
+        report["relative_errors"] = {name: float(np.sqrt(value)) for name, value in report["final_terms"].items()}
+        root_print("  relative errors: " + ", ".join(f"{name} {error:.3g}" for name, error in report["relative_errors"].items()))
 
     if MPI.COMM_WORLD.Get_rank() == 0:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -323,6 +494,7 @@ def main() -> None:
             "created_at": timestamp_utc(),
             "source_cfg": spec["_source_path"],
             "block": spec["block"],
+            "target": spec["target"],
             "truth_runs": [run["run_name"] for run in truth_runs],
             "n_points": int(points.shape[0]),
             "n_params": int(owner.network.n_params),

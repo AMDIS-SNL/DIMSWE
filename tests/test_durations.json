@@ -113,6 +113,7 @@
  "tests/unit/test_persistent_assembly.py": 34.5,
  "tests/unit/test_persistent_projection.py": 12.8,
  "tests/unit/test_physics_positivity.py": 6.1,
+ "tests/unit/test_physics_stage.py": 8.0,
  "tests/unit/test_physics_water_conservation.py": 17.8,
  "tests/unit/test_plot_elliptic.py": 0.3,
  "tests/unit/test_poisson_brackets.py": 873.7,
