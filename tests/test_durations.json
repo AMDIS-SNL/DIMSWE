@@ -22,7 +22,7 @@
  "tests/integration/test_optimizer_backends_workflow.py": 1269.8,
  "tests/integration/test_optimizer_end_to_end.py": 63.3,
  "tests/integration/test_profile_hvp.py": 165.6,
- "tests/integration/test_relaxation_factors_workflow.py": 90.0,
+ "tests/integration/test_relaxation_factors_workflow.py": 450.0,
  "tests/integration/test_run_model_cfl.py": 176.5,
  "tests/integration/test_run_model_time_integrators.py": 584.7,
  "tests/integration/test_shallow_water_references.py": 900.0,
