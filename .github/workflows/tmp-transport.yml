@@ -2,39 +2,14 @@ name: Temporary transport blowup
 on:
   push:
     branches: [ tmp-transport-blowup ]
-env:
-  OMP_NUM_THREADS: "1"
-  OPENBLAS_NUM_THREADS: "1"
-  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
-  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+permissions: {actions: read, contents: read}
 jobs:
-  run:
+  compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - {name: s48, runs: "for n in 48 64 80; do for v in F Uh Uhv; do go densitywave $n $v; done; done"}
-        - {name: s96, runs: "for n in 96 112; do for v in F Uh Uhv; do go densitywave $n $v; done; done"}
-        - {name: s128, runs: "for n in 128; do for v in F Uh Uhv; do go densitywave $n $v; done; done"}
-        - {name: s144, runs: "for n in 144; do for v in F Uh Uhv; do go densitywave $n $v; done; done"}
-        - {name: s160, runs: "for n in 160; do for v in F Uh Uhv; do go densitywave $n $v; done; done"}
-    container:
-      image: firedrakeproject/firedrake:latest
-      options: --user root
     steps:
     - uses: actions/checkout@v5
-    - run: pip install pytest pyyaml jax
-    - name: Runs
-      shell: bash
-      run: |
-        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR" runs
-        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
-        go() {
-          code=0
-          timeout -k 30 5400 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $1 --cells $2 --variant $3 --rtol 1e-10 --until-output 20 > log.txt 2>&1 || code=$?
-          echo "SURVIVAL $1 $2 $3 exit=$code failed=$(grep -c '^FAILED' log.txt) last: $(grep 's per step' log.txt | tail -1)"
-          [ $code = 0 ] || tail -5 log.txt
-        }
-        ${{ matrix.runs }}
+    - uses: actions/download-artifact@v5
+      with: {path: all, merge-multiple: true, pattern: "runs-*", run-id: 51882291294, github-token: "${{ secrets.GITHUB_TOKEN }}"}
+    - uses: actions/download-artifact@v5
+      with: {path: all, merge-multiple: true, pattern: "runs-*", run-id: 51900810784, github-token: "${{ secrets.GITHUB_TOKEN }}"}
+    - run: pip install numpy && python3 spikes/density_advection/compare_transport.py compare all/*.npz

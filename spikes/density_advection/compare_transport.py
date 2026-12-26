@@ -273,7 +273,14 @@ def compare(args):
         references = {f"{one['variant']} {one['cells']}": one for one in runs
                       if str(one['case']) == case and str(one['variant']) in ('F', 'Uhv') and int(one['cells']) > int(data['cells'])
                       and not str(one['label']) and np.isnan(one['failed'])}
-        results.append(summary(data, references))
+        result = summary(data, references)
+        # how much the choice of variant changes the result at all: the difference to the F run of the same mesh and label
+        for one in runs:
+            same = all(str(one[key]) == str(data[key]) for key in ('case', 'cells', 'label'))
+            if same and str(one['variant']) == 'F' and str(data['variant']) != 'F' and len(one['field_times']) == len(data['field_times']):
+                for name in ('velocity', 'h', 'zeta'):
+                    result['from F ' + name] = error(data, one, -1, name)
+        results.append(result)
     for result in results:
         print('RESULT', json.dumps({key: value if isinstance(value, (str, int)) else float(f'{value:.4g}') for key, value in result.items()}))
     os.makedirs(args.output, exist_ok=True)
@@ -289,7 +296,7 @@ def main():
     one.add_argument('--case', required=True, choices=CASES)
     one.add_argument('--cells', type=int, required=True)
     one.add_argument('--variant', required=True, choices=VARIANTS)
-    one.add_argument('--alpha-s', type=float, default=1.0, help='upwinding of the densities, as shipped: 1; 0 = centred')
+    one.add_argument('--alpha-s', type=float, default=1.0, help='upwinding weight of the densities and of the velocity in the vorticity term: 1 = full, 0 = centred')
     one.add_argument('--no-limiter', action='store_true')
     one.add_argument('--steps-factor', type=float, default=1.0, help='multiplies the number of steps')
     one.add_argument('--max-steps', type=int, help='stop early (timing runs)')
