@@ -216,10 +216,14 @@ class ObservationL2Objective(_Objective):
     t_blocks[i][0] is the start time of block i.
 
     The loss for one observation is loss_scale * 0.5 * sum_var w_var * ||x_var - d_var||^2. When
-    var_weights is None, the unweighted mixed inner product is used instead.
+    var_weights is None, the unweighted mixed inner product is used instead. var_couplings
+    {(a, b): c} adds loss_scale * c * (x_a - d_a, x_b - d_b) for pairs of different scalar variables, for a
+    quadratic form that is not diagonal, such as the energy norm of the thermal shallow-water
+    models. The caller must see to it that the whole form is not negative.
     """
 
-    def __init__(self, data_blocks, t_blocks, nsteps, obs_steps, dx, var_weights=None, loss_scale=1.0):
+    def __init__(self, data_blocks, t_blocks, nsteps, obs_steps, dx, var_weights=None, loss_scale=1.0,
+                 var_couplings=None):
         self.data_blocks = data_blocks
         self.t_blocks = t_blocks
         self.num_data_blocks = len(self.data_blocks)
@@ -228,6 +232,9 @@ class ObservationL2Objective(_Objective):
         self.dx = dx
         self.var_weights = var_weights
         self.loss_scale = loss_scale
+        self.var_couplings = dict(var_couplings or {})
+        if self.var_couplings and var_weights is None:
+            raise ValueError('var_couplings need var_weights: the unweighted loss has no separate variables')
 
         if len(self.obs_steps) == 0:
             raise ValueError('at least one observation step is required')
@@ -262,6 +269,10 @@ class ObservationL2Objective(_Objective):
             weight = Constant(self.var_weights.get(var, 1.0))
             loss_form = loss_form + scale*weight*0.5*inner(residual, residual)*dx
             source_form = source_form + scale*weight*inner(xtest_subs[var], residual)*dx
+        for (a, b), value in self.var_couplings.items():
+            coupling = scale*Constant(value)
+            loss_form = loss_form + coupling*inner(mismatch_split[a], mismatch_split[b])*dx
+            source_form = source_form + coupling*(inner(xtest_subs[a], mismatch_split[b]) + inner(xtest_subs[b], mismatch_split[a]))*dx
         return loss_form, source_form
 
 

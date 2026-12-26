@@ -15,6 +15,8 @@ weights (make_teacher_weights: the residual network with a random last layer). T
 Serial, and skipped where learned components are unsupported.
 """
 
+import copy
+
 import numpy as np
 import pytest
 import yaml
@@ -165,7 +167,7 @@ def test_pretraining_fits_the_truths_physics_stage(tmp_path, monkeypatch):
     """target: truth fits learned rates to the finite-rate phase change of an H1 run, which has substeps.
 
     The air starts saturated and without cloud. The run is long enough for the flow to make cloud above the
-    low rain threshold set here.
+    low rain threshold set here. With target_changes the same call fits the physics stage of another model, here the fast limit.
     """
     from tests.workflow_runs import make_tswe_truth_run
     from workflows import pretrain_nn
@@ -202,6 +204,20 @@ def test_pretraining_fits_the_truths_physics_stage(tmp_path, monkeypatch):
     assert report["n_points"] == 9 * 100 * 16
     assert report["relative_errors"]["phase_change"] < 0.3
     assert report["relative_errors"]["autoconversion"] < 0.3
+
+    # the same fit to the fast limit's formula, from the observed states alone (every fourth step)
+    fast = copy.deepcopy(spec["model_changes"])
+    fast["overrides"] = {path: [["threewayphysics"] if entry == ["neuralthreewayphysics"] else
+                                "threewayphysics" if entry == "neuralthreewayphysics" else entry for entry in value]
+                         if isinstance(value, list) else value for path, value in fast["overrides"].items()}
+    fast["blocks"] = {"threewayphysics": {"newton_iterations": 3, "k_r": 5.0, "q_p": 0.001}}
+    dump_yaml({**spec, "pretrain_name": "formula", "outputs": [0, 4, 8], "target_changes": fast}, tmp_path / "formula.cfg")
+    run_main(monkeypatch, pretrain_nn, tmp_path / "formula.cfg")
+    formula = yaml.safe_load((tmp_path / "pretrain" / "formula" / "pretrain.yaml").read_text())
+    print(formula["relative_errors"])
+    assert formula["n_points"] == 3 * 100 * 16
+    assert formula["target_changes"]["blocks"] == fast["blocks"]
+    assert max(formula["relative_errors"].values()) < 0.3
 
 
 def test_weights_only_job(truth_run, tmp_path, monkeypatch):

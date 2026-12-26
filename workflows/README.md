@@ -536,6 +536,21 @@ The losses differ in how often the model output is compared with the truth:
 
 Each observation contributes `0.5 * sum_var w_var * ||x_var - truth_var||^2`. With `normalize: true`, `w_var = 1 / max ||truth_var||^2` over the observed truth states and the loss is averaged over observations. This keeps `h` (~750 m) from dominating `v`, and makes losses comparable across loss types. With `normalize: false`, the plain unweighted L2 misfit is used.
 
+**What is compared.** By default all variables count. A loss of any type can choose:
+
+```yaml
+losses:
+  - {type: trajectory, obs_every: 5}                                    # all variables, each by its size in the truth
+  - {type: trajectory, obs_every: 5, variables: [Qv, Qc, Qr]}           # the others are treated as not observed
+  - {type: trajectory, obs_every: 5, weights: {v: 7.35e3, h: 5.63e5, S: 5.41e7, Qv: 2.25, Qc: 2.25, Qr: 2.25}}
+  - {type: trajectory, obs_every: 5, norm: energy, casimir: 1.0}        # energy norm for v (or m), h and S
+```
+
+- `weights` replaces `w_var` for exactly the variables that count. (The example gives an unscaled norm in SI units for `H0` = 750 m, `g` = 9.806 m/s^2 and `q0` = 0.002.)
+- `norm: energy` compares `v` (or `m`), `h` and `S` by `0.5 * integral(|dv|^2 + dh^2 + dh ds + c ds^2)` with `ds = dS - dh` and `c` = `casimir` > 1/4, the energy of a perturbation of the layer at rest made positive with a conserved functional of the buoyancy (derived on the documentation's optimization theory page). With `normalize: true` it is divided as a whole by its largest value for the truth's deviation from its domain means. Water has no quadratic energy and keeps its own weights. Buoyancy form only.
+- Observations that are rare in time need no option: `obs_every`, or `window_steps`, of several outputs. A `windowed` loss restarts from the full truth state, so with `variables` it still uses the variables that do not count, at the start of every window.
+- `result.yaml` records the resulting weights as `loss_weighting`.
+
 ### Outputs
 
 ```
@@ -785,6 +800,7 @@ bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_h1.cfg w
 - an `mlp` or `icnn` energy against `hS/2` (or `hS/2 + S b`) and its `h`, `S` derivatives (never the kinetic energy);
 - `rates`-mode physics against the analytic rates. Use `features: scaled` and a `rate_scale` of the size of the actual rates (about 0.1), or the network does not resolve the phase change.
 - with `target: truth`, `rates`-mode physics against what the physics of the truth run did (`examples/pretrain_nn_physics.cfg`). **Use this before training on that truth.** It takes the truth's own step from every saved state, so the network sees the states that the physics stage sees, and the truth may use any physics (`threewayphysics` or the finite-rate `threewaymetric`). It compares the net phase change and the autoconversion as the model applies them. The analytic target aims at the fast limit's rates, which are not those of a finite-rate truth, and compares condensation and evaporation separately: evaporation in dry, cloudless air is then the largest rate but has no effect, and rain hardly counts. On a finite-rate double vortex the fit to the truth left errors of 2.4 % (phase change) and 1.6 % (rain), the analytic target 33 % and about 90 %. `pretrain.yaml` gives the `relative_errors` of both processes (1 is no better than no physics).
+- with `target_changes` in addition, against the physics stage of another model, given as changes of the truth cfg (like `model_changes`). **Use this as the start when the truth stands for observations**, whose rates nobody knows: with `threewayphysics` in place of the truth's physics, the network learns the fast limit's formula at the observed states (`outputs`), rain included.
 
 Residual networks already start at the analytic model, so they are rejected.
 

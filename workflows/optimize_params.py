@@ -886,7 +886,8 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
         coefficient_sections,
         resolve_networks,
     )
-    from workflows.truth_checks import check_state_variables, check_time_step
+    from workflows.losses import check_loss_options
+    from workflows.truth_checks import check_state_variables, check_time_step, state_variables
 
     model_parameters = apply_model_changes(truth_parameters, spec.get("model_changes"))
     paths = list(spec["parameters"])
@@ -903,6 +904,8 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
     # truth states are copied by position, so the model must have the truth's state variables
     check_state_variables(truth_parameters, effective, f"optimization '{spec['optimization_name']}'")
     check_time_step(effective, f"optimization '{spec['optimization_name']}'")
+    for loss in spec.get("losses", []):
+        check_loss_options(loss, state_variables(effective))
     for path in paths:
         kind = classify_parameter(path, model_parameters)
         # coeffs+ic-field takes both: coefficients, and initial-condition parameters seeding the guess
@@ -1132,7 +1135,7 @@ class Job:
             for run in truth_runs
         ]
         data_blocks, t_blocks = build_data_blocks(self.schedule, self.truth_states, start_times)
-        self.objective = build_objective(self.model, self.schedule, data_blocks, t_blocks, spec["normalize"])
+        self.objective = build_objective(self.model, self.schedule, data_blocks, t_blocks, spec["normalize"], job["loss"])
 
         self.timestepper = get_timestepper(parameters, self.model, EmptyLogger(), optimization_solver_parameters(spec["optimizer"]["mass_inverse"]))
         self.dt = parameters["timestepping"]["dt"]
@@ -1681,6 +1684,11 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         "window": spec["window"],
         "schedule": job["schedule"],
         "normalize": spec["normalize"],
+        # the quadratic form of the loss: 1/2 sum w ||e||^2 + sum c (e_a, e_b); no weights: all 1
+        "loss_weighting": {
+            "weights": state.objective.var_weights,
+            "couplings": {",".join(pair): value for pair, value in state.objective.var_couplings.items()},
+        },
         "optimizer": optimizer_section,
         "initial_loss": initial_loss,
         "final_loss": final_loss,

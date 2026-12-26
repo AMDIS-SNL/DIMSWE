@@ -6,6 +6,7 @@ the parameters are analytic initial-condition parameters differentiated with UFL
 """
 
 import numpy as np
+import pytest
 
 from dimswe.optimize_common import ParametricInitialCondition
 
@@ -33,8 +34,12 @@ def test_trajectory_loss_coefficient_gradient():
     assert_taylor_convergence(rates)
 
 
-def test_trajectory_loss_ic_gradient_with_weights():
-    setup = setup_problem(3, obs_steps=[1, 3], var_weights={'v': 1.0, 'h': 1.0e-4, 'S': 1.0e-6})
+@pytest.mark.parametrize('weights, couplings', [
+    ({'v': 1.0, 'h': 1.0e-4, 'S': 1.0e-6}, None),
+    ({'v': 1.0, 'h': 1.0, 'S': 1.0}, {('h', 'S'): -0.5}),   # the energy norm (workflows.losses.energy_form, c = 1)
+], ids=['weights', 'energy'])
+def test_trajectory_loss_ic_gradient_with_weights(weights, couplings):
+    setup = setup_problem(3, obs_steps=[1, 3], var_weights=weights, var_couplings=couplings)
     x0 = flat(setup.x0[0])
     direction = np.random.default_rng(1).standard_normal(x0.size)
 
