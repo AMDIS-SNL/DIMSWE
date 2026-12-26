@@ -1,0 +1,50 @@
+name: Temporary microphysics reference
+on:
+  push:
+    branches: [ tmp-h1-reference2 ]
+concurrency:
+  group: tmp-h1-reference2
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+jobs:
+  run:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+        - {name: reference, script: x, runs: x}
+    container:
+      image: firedrakeproject/firedrake-vanilla-default:dev-main
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - id: target
+      uses: ./.github/actions/kernel-target
+      with:
+        firedrake: main
+    - uses: actions/cache/restore@v5
+      with:
+        path: .cache
+        key: none-${{ github.run_id }}
+        restore-keys: |
+          firedrake-main-kernels-${{ steps.target.outputs.target }}-
+    - run: pip install pytest pyyaml jax h5py
+    - name: Runs
+      shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE" PYOP3_CACHE_DIR="$GITHUB_WORKSPACE/.cache/pyop2" FIREDRAKE_TSFC_KERNEL_CACHE_DIR="$GITHUB_WORKSPACE/.cache/tsfc"
+        mkdir -p results pilot-runs "$PYOP3_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        python3 -c "
+        import json
+        from tests import shallow_water_references as r
+        for case in [*r.LEARNED_CASES, *r.MOIST_CASES]:
+            new = r.run_summary(case); old = r.read_references()['runs'][case]
+            print('REF', case, 'largest difference %.1e' % max(r.differences(new, old).values()))
+            if case == 'h1-nn-energy-mobility': print('REFJSON', json.dumps(new))
+        "
