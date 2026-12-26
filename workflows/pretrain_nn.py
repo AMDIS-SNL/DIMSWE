@@ -21,8 +21,8 @@ part it replaces, so a fully learned component starts close to the analytic mode
 - **Rates:** what the truth's physics stage did with them, whatever physics that is, instead of the fast limit's rates.
 - **Compared:** the net phase change ``C - E`` and the autoconversion after the caps, projected onto the space of the water
   variables, as the model applies them. Condensation and evaporation are not compared separately. Where there is no
-  cloud, evaporation has no effect, but in dry air it would be the largest rate by far, and a fit to it often misses the
-  phase change. Each of the two terms is divided by the mean square of the truth's, so its root is a relative error.
+  cloud, evaporation has no effect, but in dry air it would be the largest rate by far, and rain would hardly
+  count next to it. Each of the two terms is divided by the mean square of the truth's, so its root is a relative error.
 
 Each term of the other fits is nondimensionalized (energies by g H0^2, h derivatives by g H0, S derivatives by H0,
 rates by rate_scale), and the mean squared misfit over all points is minimized with
