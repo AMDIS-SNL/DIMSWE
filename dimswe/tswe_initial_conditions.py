@@ -72,7 +72,7 @@ class ThermalShallowWaterIC(IC2D):
     - ``DEFAULTS``: dict of the case's cfg keys (in ``initial-conditions``) and their defaults. Each
       becomes an attribute of the instance. A cfg value of ``null`` means the default.
     - ``PARAMETER_BOUNDS``: default bounds of the case's parameters for the ``ic-params`` target;
-      ``subsaturation`` is bounded to [0, 1] for every case.
+      ``subsaturation`` is bounded to [0, 1] for every case (a supersaturated start needs explicit bounds).
     - ``FLOW_DEFAULTS``: the default ``Bu`` and ``Ro`` (``Bu`` alone for a case that starts from rest). With the method
       ``flow_length`` they give ``self.flow``, the ``FlowNumbers``, and the Coriolis parameter ``f0``.
 
@@ -81,8 +81,8 @@ class ThermalShallowWaterIC(IC2D):
     Shared cfg keys, read for every case:
 
     - ``subsaturation`` (ζ, default 0 = saturated): initial vapour ``Qv = (1 - ζ) h qsat``, so the
-      initial relative humidity is ``1 - ζ`` everywhere. ζ must be in [0, 1); above 0.1 a warning
-      says it is no longer slightly subsaturated.
+      initial relative humidity is ``1 - ζ`` everywhere. ζ must be in [−0.1, 1); above 0.1 a warning
+      says it is no longer slightly subsaturated, below 0 that the air starts supersaturated.
     - ``Bu``, ``Ro``, ``Fr``: two of the flow numbers (``nondimensional.read_flow_numbers``).
     - ``beta`` (default 0): the β-plane ``f = f0 + beta (y - y_mid)`` (``coriolis``). A nonzero
       ``beta`` needs a mesh that is not periodic in ``y``. Cases whose balance uses ``f`` use the

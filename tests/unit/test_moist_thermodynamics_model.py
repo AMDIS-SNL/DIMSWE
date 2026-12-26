@@ -2,7 +2,8 @@
 ``metriplectic-moist-tswe-plan.md`` phase 2).
 
 - ``threewayphysics`` (the consistent fast limit): one physics stage conserves water and the moist energy
-  ``∫ ϖ S − L Q_v`` to round-off on CF, LP and H1, for 1 and 3 Newton iterations; in entropy form the
+  ``∫ ϖ S − L Q_v`` to round-off on CF, LP and H1, for 1 and 3 Newton iterations and when only a fraction
+  of the adjustment is made (``r_c``, ``r_e``); in entropy form the
   converged step does not decrease the total entropy;
 - the entropy form (``model.thermo_variable: entropy``, CF and LP): the Hamiltonian's raw derivatives are
   the derivatives of its energy; the initial state agrees with the buoyancy form's; a run without physics
@@ -117,11 +118,14 @@ def total(model, state_sub, names):
 # threewayphysics: the consistent fast limit
 # ---------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize('newton_iterations', [1, 3])
-@pytest.mark.parametrize('kind', ['cf', 'lp', 'h1'])
-def test_physics_stage_conserves_moist_energy_and_water(kind, newton_iterations):
+@pytest.mark.parametrize('kind, newton_iterations, factors', [
+    *((kind, iterations, {}) for kind in ('cf', 'lp', 'h1') for iterations in (1, 3)),
+    ('lp', 3, {'r_c': 0.85, 'r_e': 0.4}), ('h1', 3, {'r_c': 0.85, 'r_e': 0.4})])
+def test_physics_stage_conserves_moist_energy_and_water(kind, newton_iterations, factors):
     """One physics stage changes ∫ ϖ S − L Q_v and ∫ (Qv + Qc + Qr) by round-off only (the discrete B_S)."""
-    setup = build_model(parameters=parameters_for(PHYSICS_CFGS[kind], newton_iterations=newton_iterations))
+    parameters = parameters_for(PHYSICS_CFGS[kind], newton_iterations=newton_iterations)
+    parameters['threewayphysics'].update(factors)
+    setup = build_model(parameters=parameters)
     model = setup.model
     state, state_sub = moist_state(setup)
     new = physics_stage(setup, state)
@@ -136,6 +140,23 @@ def test_physics_stage_conserves_moist_energy_and_water(kind, newton_iterations)
     assert depth_change <= 1e-12 * float(assemble(state_sub['h'] * model.spaces.dx))
     change = moist_energy_change(setup, state_sub, new)
     assert abs(change) <= 1e-11 * exchanged, (change, exchanged)
+
+
+def test_relaxation_factors_scale_the_phase_change():
+    """On H1, r_c = r_e = r gives r times the phase change; as coefficients they give the same as fixed values."""
+    changes = {}
+    for name, block in (('full', {}), ('fraction', {'r_c': 0.6, 'r_e': 0.6}),
+                        ('coefficients', {'r_c': 0.6, 'r_e': 0.6, 'treat_as_coeffs': True, 'coeffs': ['r_c', 'r_e']})):
+        parameters = parameters_for(PHYSICS_CFGS['h1'], newton_iterations=3)
+        parameters['threewayphysics'].update(block)
+        setup = build_model(parameters=parameters)
+        assert setup.model.get_coeff_list() == block.get('coeffs', [])
+        state, state_sub = moist_state(setup)
+        changes[name] = physics_stage(setup, state)['Qv'].dat.data_ro - state_sub['Qv'].dat.data_ro
+    size = np.max(np.abs(changes['full']))
+    assert size > 0
+    assert np.allclose(changes['fraction'], 0.6 * changes['full'], rtol=0, atol=1e-12 * size)
+    assert np.allclose(changes['coefficients'], changes['fraction'], rtol=0, atol=1e-12 * size)
 
 
 def test_physics_stage_solves_only_B_S():
@@ -256,10 +277,22 @@ def away_from_kinks(setup):
     x['Qr'].interpolate(0.025 * h)
 
 
-def test_gradient_in_latent_energy_and_rates():
-    """Taylor test of the gradient in [L, alpha, k_r, q_p] through three steps with physics (CF)."""
+def subsaturated_cloud(setup):
+    """As away_from_kinks, with subsaturated air (0.9 q_sat) and more cloud than evaporates: r_e acts, not r_c."""
+    away_from_kinks(setup)
+    setup.x0_sub['Qv'].dat.data[:] *= 0.9 / 1.2
+
+
+@pytest.mark.parametrize('factors, prepare', [((), away_from_kinks), (('r_c', 'r_e'), away_from_kinks),
+                                              (('r_c', 'r_e'), subsaturated_cloud)],
+                         ids=['rates', 'condensing', 'evaporating'])
+def test_gradient_in_latent_energy_and_rates(factors, prepare):
+    """Taylor test of the gradient in [L, alpha, k_r, q_p] (and r_c, r_e) through three steps with physics (CF)."""
     parameters = parameters_for(PHYSICS_CFGS['cf'], newton_iterations=2, coefficients=True)
-    setup = setup_problem(3, obs_steps=[1, 3], parameters=parameters, prepare=away_from_kinks)
+    if factors:
+        parameters['threewayphysics'].update(r_c=0.7, r_e=0.6, coeffs=['k_r', 'q_p', *factors])
+    setup = setup_problem(3, obs_steps=[1, 3], parameters=parameters, prepare=prepare)
+    assert setup.model.get_coeff_list() == ['L', 'alpha', 'k_r', 'q_p', *factors]
     x = flat(setup.coeff) * 1.05
     scale = np.abs(x)
     rng = np.random.default_rng(11)
@@ -286,6 +319,17 @@ def test_removed_physics_keys_name_their_replacement(key, match):
     block = {'k_r': 0.146, 'q_p': 0.05, key: 1.0}
     with pytest.raises(ValueError, match=match):
         parse_threewayphysics_config({'threewayphysics': block})
+
+
+@pytest.mark.parametrize('changes, match', [({'r_c': 1.1}, 'r_c must be in'), ({'r_e': -0.1}, 'r_e must be in'),
+                                            ({'coeffs': ['r_v']}, 'coeffs may contain')])
+def test_invalid_relaxation_factors(changes, match):
+    """The factors are fractions; the default is the whole adjustment, and they are coefficients only when named."""
+    block = {'k_r': 0.146, 'q_p': 0.05}
+    config = parse_threewayphysics_config({'threewayphysics': block})
+    assert (config.r_c, config.r_e, config.coeffs) == (1.0, 1.0, ())
+    with pytest.raises(ValueError, match=match):
+        parse_threewayphysics_config({'threewayphysics': {**block, **changes}})
 
 
 @pytest.mark.parametrize('iterations', [0, 1.5, True])

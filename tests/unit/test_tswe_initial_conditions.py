@@ -365,7 +365,8 @@ def test_plane_wave_has_the_requested_amplitude():
 
 
 # ----------------------------------------------------------------- saturation
-@pytest.mark.parametrize('zeta', [0.0, 0.01])
+@pytest.mark.filterwarnings('ignore:initial-conditions.subsaturation')
+@pytest.mark.parametrize('zeta', [0.0, 0.01, -0.06])
 @pytest.mark.parametrize('case', sorted(NEW_CASES))
 def test_vapour_is_the_requested_fraction_of_saturation(case, zeta):
     """Qv = (1 - ζ) h qsat(h, s, B) for every new case, so the initial relative humidity is 1 - ζ;
@@ -381,12 +382,15 @@ def test_vapour_is_the_requested_fraction_of_saturation(case, zeta):
 
 @pytest.mark.parametrize('case', sorted(NEW_CASES))
 def test_subsaturation_range_and_warning(case):
-    """ζ < 0 or ζ ≥ 1 raise; ζ = 0.2 warns that it is no longer slight; ζ = 0.05 is silent."""
-    for bad in (-0.01, 1.0):
+    """ζ < −0.1 or ζ ≥ 1 raise; ζ = 0.2 warns that it is no longer slight, ζ = −0.05 that it is supersaturated; ζ = 0.05
+    is silent."""
+    for bad in (-0.11, 1.0):
         with pytest.raises(ValueError, match='subsaturation'):
             make_ic(case, subsaturation=bad)
     with pytest.warns(UserWarning, match='slightly'):
         make_ic(case, subsaturation=0.2)
+    with pytest.warns(UserWarning, match='supersaturated'):
+        make_ic(case, subsaturation=-0.05)
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         make_ic(case, subsaturation=0.05)
