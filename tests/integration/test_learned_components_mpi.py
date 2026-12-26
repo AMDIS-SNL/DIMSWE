@@ -6,7 +6,8 @@ not depend on the partition (as tests/integration/test_elliptic_iterative_solver
 - a JAX copy of the analytic energy (hS/2) or of the analytic rates, run through the learned
   Hamiltonian or physics, integrates exactly like the analytic model on the same partition; a
   wrong treatment of quadrature-point values across ranks would break the match;
-- the offline fit of learned rates to a truth's physics stage has no misfit for the truth's own rates;
+- the offline fit of learned rates to a truth's physics stage has no misfit for the truth's own rates, nor that of a
+  black box for the truth's own sources, which also have no defect in water and energy;
 - the same on the H1 model (``advdens-cf-h1``), where the learned parts of ``B_h``, ``B_S`` are CG
   projections (``dB_h``, ``dB_S``) assembled over the ranks' quadrature points;
 - the gradient and the Hessian-vector product in the network weights pass Taylor tests on 2
@@ -219,6 +220,27 @@ def test_fit_to_the_truths_physics_stage_in_parallel(monkeypatch):
 
     terms, _ = physics_stage_misfit(monkeypatch, 'tests/mtswe-h1.cfg')
     assert max(terms.values()) < 1e-18, terms
+
+
+def test_black_box_fit_and_penalties_in_parallel(monkeypatch):
+    """The fit of free sources is exact for the truth's own sources on 2 ranks (H1), and these have no defect.
+
+    The source of S is averaged over cells that may be on different ranks, so the ranks must agree on the numbers of the
+    shared nodes once their points are gathered.
+    """
+    from tests.moist_helpers import physics_stage_data
+    from workflows.penalties import SourcePenalties
+    from workflows.pretrain_nn import black_box_loss, join_physics_stage_points
+
+    owner, local = physics_stage_data(monkeypatch, 'tests/mtswe-h1.cfg', 'blackboxphysics')
+    theta = np.zeros(owner.network.n_params)
+    gathered = join_physics_stage_points(COMM_WORLD.allgather(local))
+    terms = {name: float(value) for name, value in black_box_loss(owner, gathered)[1](theta).items()}
+    print(terms)
+    assert max(terms.values()) < 1e-18, terms
+    report = SourcePenalties(owner, local, {'water': 1.0, 'energy': 1.0, 'entropy': 1.0}, COMM_WORLD).report(theta)
+    assert report == COMM_WORLD.bcast(report, root=0)
+    assert max(report['relative_defects'][name] for name in ('water', 'energy')) < 1e-10, report
 
 
 def test_weight_gradient_in_parallel(tmp_path):

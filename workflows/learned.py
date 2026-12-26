@@ -3,7 +3,8 @@
 A learned component is a cfg block whose model part has network weights:
 
 - ``neural_hamiltonian``: active when ``model.hamiltonian`` is ``tswe-nn`` or ``mtswe-nn``;
-- ``neuralthreewayphysics``: active when it is listed in ``model.forcing_terms``;
+- ``neuralthreewayphysics`` (learned rates) and ``blackboxphysics`` (free learned sources): active when listed in
+  ``model.forcing_terms``;
 - ``threewaymetric``: the learned mobility of the metric bracket, active when ``model.metric_bracket`` contains
   ``threewaymetric`` and the block has a ``networks.mobility`` entry (its weights file is
   ``threewaymetric.networks.mobility.weights_file``);
@@ -41,11 +42,12 @@ from workflows.common import check_paths_exist, metric_bracket_names, set_by_dot
 
 HAMILTONIAN_BLOCK = "neural_hamiltonian"
 PHYSICS_BLOCK = "neuralthreewayphysics"
+BLACK_BOX_BLOCK = "blackboxphysics"
 METRIC_BLOCK = "threewaymetric"
 TRANSPORT_BLOCK = "thermoviscousmetric"
 # The network of each metric bracket: the key below its networks entry
 METRIC_NETWORKS = {METRIC_BLOCK: "mobility", TRANSPORT_BLOCK: "transport"}
-LEARNED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, METRIC_BLOCK, TRANSPORT_BLOCK)
+LEARNED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, BLACK_BOX_BLOCK, METRIC_BLOCK, TRANSPORT_BLOCK)
 LEARNED_HAMILTONIAN_SUFFIX = "-nn"
 
 
@@ -67,7 +69,7 @@ def active_learned_blocks(parameters: dict[str, Any]) -> list[str]:
     metric_blocks = [name for name in metric_bracket_names(parameters) if has_metric_network(parameters, name)]
     if model.get("type") != "advdens-cf-h1":
         blocks += metric_blocks
-    blocks += [term for term in model.get("forcing_terms", []) or [] if term == PHYSICS_BLOCK]
+    blocks += [term for term in model.get("forcing_terms", []) or [] if term in (PHYSICS_BLOCK, BLACK_BOX_BLOCK)]
     if model.get("type") == "advdens-cf-h1":
         blocks += metric_blocks
     return blocks
@@ -270,6 +272,12 @@ def block_network(parameters: dict[str, Any], block: str) -> tuple[Any, Any]:
         config = parse_neural_physics_config(parameters)
         return physics_network(config.mode, hidden=config.hidden, activation=config.activation,
                                features=config.features), config
+    if block == BLACK_BOX_BLOCK:
+        from dimswe.black_box_physics import parse_black_box_config
+        from dimswe.ml.sources import source_network
+
+        config = parse_black_box_config(parameters)
+        return source_network(hidden=config.hidden, activation=config.activation, features=config.features), config
     if block == METRIC_BLOCK:
         from dimswe.metric_brackets import parse_threewaymetric_config
         from dimswe.ml.mobilities import mobility_network
@@ -290,6 +298,7 @@ def block_network(parameters: dict[str, Any], block: str) -> tuple[Any, Any]:
         moist = str(parameters.get("model", {}).get("hamiltonian", "")).startswith("mtswe")
         return transport_network(config, moist), config
     raise ValueError(f"{block!r} is not a learned component; use one of {list(LEARNED_BLOCKS)}")
+
 
 def network_layout(model: Any) -> list[dict[str, Any]]:
     """Return the networks of a model in weights-vector order: [{block, owner, offset, size}].
@@ -340,26 +349,42 @@ def add_weight_decay(problem: Any, weight_mask: Any, theta0: Any, decay: float) 
 
     if decay == 0.0:
         return
-    mask = np.asarray(weight_mask, dtype=bool)
     theta0 = np.asarray(theta0, dtype=float)
-    fun, jac, hessp = problem.full_fun, problem.full_jac, problem.full_hessp
+    add_weights_term(problem, weight_mask, lambda theta: 0.5 * decay * float(np.sum((theta - theta0) ** 2)),
+                     lambda theta: decay * (theta - theta0), lambda theta, direction: decay * direction)
+
+
+def add_weights_term(problem: Any, weight_mask: Any, value: Any, gradient: Any, hessp: Any) -> None:
+    """Add a function of the masked entries of a ReducedProblem's vector, such as a penalty, to its objective.
+
+    Args:
+        problem: the ReducedProblem, not evaluated yet. Several terms can be added.
+        weight_mask: boolean mask of the entries theta the term depends on.
+        value: theta -> float, the same on every rank.
+        gradient: theta -> array.
+        hessp: (theta, direction) -> array, the product with the term's Hessian.
+    """
+    import numpy as np
+
+    mask = np.asarray(weight_mask, dtype=bool)
+    fun, jac, product = problem.full_fun, problem.full_jac, problem.full_hessp
 
     def full_fun(x):
-        """Loss plus the weight penalty."""
-        return float(fun(x)) + 0.5 * decay * float(np.sum((np.asarray(x)[mask] - theta0) ** 2))
+        """Loss plus the term."""
+        return float(fun(x)) + float(value(np.asarray(x)[mask]))
 
     def full_jac(x):
-        """Gradient plus decay * (theta - theta0) on the weights."""
-        gradient = np.array(jac(x), dtype=float)
-        gradient[mask] += decay * (np.asarray(x)[mask] - theta0)
-        return gradient
+        """Gradient plus the term's on the weights."""
+        total = np.array(jac(x), dtype=float)
+        total[mask] += gradient(np.asarray(x)[mask])
+        return total
 
     problem.full_fun, problem.full_jac = full_fun, full_jac
-    if hessp is not None:
+    if product is not None:
         def full_hessp(x, v):
-            """HVP plus decay * v on the weights."""
-            product = np.array(hessp(x, v), dtype=float)
-            product[mask] += decay * np.asarray(v)[mask]
-            return product
+            """HVP plus the term's on the weights."""
+            total = np.array(product(x, v), dtype=float)
+            total[mask] += hessp(np.asarray(x)[mask], np.asarray(v)[mask])
+            return total
 
         problem.full_hessp = full_hessp

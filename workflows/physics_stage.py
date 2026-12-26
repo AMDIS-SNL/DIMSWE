@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 
 # terms that are a model's moist physics: forcing terms and the phase-change bracket
-PHYSICS_TERMS = ("threewayphysics", "neuralthreewayphysics", "threewaymetric")
+PHYSICS_TERMS = ("threewayphysics", "neuralthreewayphysics", "blackboxphysics", "threewaymetric")
 
 
 def physics_stage_substeps(parameters: dict[str, Any]) -> tuple[int, int]:
@@ -121,6 +121,37 @@ def values_by_cell(space: Any, layout: np.ndarray, expressions: list[Any]) -> np
         values.interpolate(expression)
         columns.append(np.asarray(values.dat.data_ro).reshape(-1)[layout])
     return np.stack(columns, axis=-1)
+
+
+def shared_nodes(target: Any, points: Any, layout: np.ndarray) -> np.ndarray:
+    """Return the number of the continuous space's node at each quadrature point, by cell, shape (cells, points per cell).
+
+    With a lumped mass matrix the quadrature points are the nodes of a continuous (CG) space, and a node on an edge belongs
+    to several cells. A model then adds at each node the average of its pointwise source over these cells. The numbers
+    are the same on all ranks, so contributions to one node can be found after gathering.
+
+    Args:
+        target: the scalar CG space, such as that of ``S`` on H1.
+        points: the PointSpace of the physics (dimswe.ml.point_spaces).
+        layout: its cell_layout.
+
+    Raises:
+        ValueError: the points are not the nodes of the space, as without lumped mass.
+    """
+    from firedrake import Function
+    from mpi4py import MPI
+
+    number = Function(target)
+    owned = number.dat.data_ro.size
+    comm = target.mesh().comm
+    first = comm.exscan(owned) or 0  # None on the first rank
+    number.dat.data[:] = first + np.arange(owned)
+    values = values_by_cell(points.space(), layout, [number])[..., 0]
+    nodes = np.rint(values)
+    if comm.allreduce(float(np.max(np.abs(values - nodes), initial=0.0)), op=MPI.MAX) > 1e-6:
+        raise ValueError(f"the quadrature points of the physics are not the nodes of {target}; the sources of a continuous "
+                         "density can only be compared with spatial-discretization.lump_mass: true")
+    return nodes.astype(int)
 
 
 def cell_projectors(samples: np.ndarray, weights: np.ndarray, tolerance: float = 1e-10) -> np.ndarray:

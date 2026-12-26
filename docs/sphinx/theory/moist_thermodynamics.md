@@ -407,6 +407,8 @@ $q_0 = 0.002$, i.e. $\varpi_0 = H_0/2$) and $k_r = \gamma_r/\Delta t$ (0.146 for
   limit `threewayphysics` uses the analytic equation of state and is not used with them.
 - **Learned rates** (`neuralthreewayphysics`) keep the structure of `threewayphysics` (energy and water for any network),
   but rates that are not of the form $\Lambda\mathcal A$ do not guarantee the second law ({ref}`metri-learned-physics`).
+- **Black-box sources** (`blackboxphysics`) guarantee nothing; conservation can be asked for with penalties in training
+  ({ref}`metri-black-box`).
 
 (moist-references)=
 ## References

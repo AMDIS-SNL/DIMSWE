@@ -14,7 +14,9 @@ part it replaces, so a fully learned component starts close to the analytic mode
   ``q_p`` from ``reference_rates`` (default: the block's values) and the model's ``thermodynamics``.
   With ``target: truth`` they are fitted to what the physics of the truth run did instead, see below.
 
-``target: truth`` (``neuralthreewayphysics`` only) is the better start for training on the truth run:
+- ``blackboxphysics``: the four free sources, only with ``target: truth``.
+
+``target: truth`` (moist physics only) is the better start for training on the truth run:
 
 - **States:** those the physics stage sees, one step's dynamics and limiters after each saved state
   (workflows/physics_stage.py), instead of the saved states.
@@ -23,6 +25,7 @@ part it replaces, so a fully learned component starts close to the analytic mode
   variables, as the model applies them. Condensation and evaporation are not compared separately. Where there is no
   cloud, evaporation has no effect, but in dry air it would be the largest rate by far, and rain would hardly
   count next to it. Each of the two terms is divided by the mean square of the truth's, so its root is a relative error.
+  For ``blackboxphysics`` the terms are the four sources of ``S``, ``Qv``, ``Qc`` and ``Qr``, in the same way.
 
 With ``target_changes`` (as ``model_changes``, applied to the truth cfg) the physics stage is that of the changed model
 instead: from the same saved states, its step and its physics. With ``threewayphysics`` in place of the truth's physics this is a
@@ -40,7 +43,7 @@ Spec::
     truth: {manifest: ../generated/truth-tswe-nn/manifest.yaml}   # and/or runs: [...]
     outputs: null               # truth output indices to use (default: all)
     model_changes: {...}        # as in the optimization spec: the model with the learned block
-    block: neural_hamiltonian   # or neuralthreewayphysics
+    block: neural_hamiltonian   # or neuralthreewayphysics, blackboxphysics
     target: analytic            # or truth (physics only): what to fit
     target_changes: {...}       # target truth only: the model whose physics stage is fitted, as changes of the truth cfg
     derivative_weight: 1.0      # Hamiltonian only
@@ -76,6 +79,7 @@ from workflows.common import (  # noqa: E402
     to_builtin,
 )
 from workflows.learned import (  # noqa: E402
+    BLACK_BOX_BLOCK,
     HAMILTONIAN_BLOCK,
     PHYSICS_BLOCK,
     active_learned_blocks,
@@ -87,6 +91,7 @@ from workflows.truth_checks import check_state_variables  # noqa: E402
 
 DEFAULT_OPTIMIZER = {"maxiter": 500, "gtol": 1.0e-10, "ftol": 2.220446049250313e-09}  # ftol: scipy's default
 TARGETS = ("analytic", "truth")
+PRETRAINED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, BLACK_BOX_BLOCK)
 
 
 def parse_args() -> argparse.Namespace:
@@ -108,8 +113,8 @@ def load_pretrain_spec(path: Path) -> dict[str, Any]:
     spec["_source_path"] = str(path)
     spec.setdefault("pretrain_name", path.stem)
     spec["model_changes"] = normalize_model_changes(spec.get("model_changes"))
-    if spec.get("block") not in (HAMILTONIAN_BLOCK, PHYSICS_BLOCK):
-        raise ValueError(f"block must be {HAMILTONIAN_BLOCK} or {PHYSICS_BLOCK}, not {spec.get('block')!r}")
+    if spec.get("block") not in PRETRAINED_BLOCKS:
+        raise ValueError(f"block must be one of {', '.join(PRETRAINED_BLOCKS)}, not {spec.get('block')!r}")
     spec["derivative_weight"] = float(spec.get("derivative_weight", 1.0))
     if spec["derivative_weight"] < 0:
         raise ValueError("derivative_weight must be nonnegative")
@@ -119,8 +124,11 @@ def load_pretrain_spec(path: Path) -> dict[str, Any]:
     spec.setdefault("target", "analytic")
     if spec["target"] not in TARGETS:
         raise ValueError(f"target must be one of {list(TARGETS)}, not {spec['target']!r}")
-    if spec["target"] == "truth" and spec["block"] != PHYSICS_BLOCK:
-        raise ValueError(f"target: truth fits the moist physics ({PHYSICS_BLOCK}), not {spec['block']}")
+    if spec["target"] == "truth" and spec["block"] == HAMILTONIAN_BLOCK:
+        raise ValueError(f"target: truth fits the moist physics ({PHYSICS_BLOCK}, {BLACK_BOX_BLOCK}), not {spec['block']}")
+    if spec["target"] == "analytic" and spec["block"] == BLACK_BOX_BLOCK:
+        raise ValueError(f"{BLACK_BOX_BLOCK} is fitted with target: truth; add target_changes with threewayphysics for the "
+                         "fast limit's sources")
     if spec["target"] == "truth" and spec["reference_rates"]:
         raise ValueError("reference_rates are the analytic target's; target: truth takes the rates of the truth runs")
     if spec.get("target_changes") and spec["target"] != "truth":
@@ -145,6 +153,8 @@ def check_block(spec: dict[str, Any], model_parameters: dict[str, Any]) -> None:
     if block == HAMILTONIAN_BLOCK and settings.get("architecture", "residual") == "residual":
         raise ValueError("a residual Hamiltonian network already starts at the analytic energy; pretrain an "
                          "mlp or icnn architecture")
+    if block == BLACK_BOX_BLOCK and model_parameters.get("model", {}).get("thermo_variable") == "entropy":
+        raise ValueError(f"{block} is for models in buoyancy form")
     if block == PHYSICS_BLOCK and model_parameters.get("model", {}).get("thermo_variable") == "entropy":
         raise ValueError("pretraining the learned rates reads the buoyancy-form state (h, S); their features are the same in "
                          "entropy form, so weights pretrained in buoyancy form can be used there")
@@ -244,21 +254,27 @@ def physics_stage_points(model: Any, owner: Any, pairs: list[tuple[Any, Any]], d
 
     Args:
         model: the model with the learned rates.
-        owner: its neuralthreewayphysics term.
+        owner: its neuralthreewayphysics or blackboxphysics term.
         pairs: [(before, after)]: states around the truth's physics stage, on the model's mesh and with its variables.
         dt: the time step of the truth run.
 
     Returns:
-        arrays whose first axis runs over all cells of all states: ``points`` (cells, points, features) before the
-        physics; ``changes`` (cells, points, 2), the truth's condensation minus evaporation and its production of
-        rain, per volume and time; the quadrature ``weights`` (cells, points); and ``projector_of`` (cells), the
-        number of each cell's projection onto the water variables' space in ``projectors`` (projections, points,
-        points) (workflows/physics_stage.py). On a uniform mesh all cells share one.
+        arrays whose first axis runs over all cells of all states:
+
+        - ``points`` (cells, points, features) before the physics;
+        - ``changes`` per volume and time: (cells, points, 2), the truth's condensation minus evaporation and its
+          production of rain, or for a black box (cells, points, 4), its sources of S, Qv, Qc and Qr;
+        - ``weights`` (cells, points), the quadrature weights;
+        - ``projector_of`` (cells), the number of each cell's projection onto the water variables' space in
+          ``projectors`` (projections, points, points) (workflows/physics_stage.py). On a uniform mesh all cells share one;
+        - for a black box on a model with continuous S (H1) ``thermo_nodes`` (cells, points), the number of the node of S at
+          each point, different for different states (shared_nodes).
     """
     import numpy as np
 
-    from workflows.physics_stage import cell_layout, space_projectors, values_by_cell
+    from workflows.physics_stage import cell_layout, shared_nodes, space_projectors, values_by_cell
 
+    black_box = owner.name == BLACK_BOX_BLOCK
     names = model.get_x_var_list()
     space = owner.point_space.space()
     layout = cell_layout(space)
@@ -272,14 +288,27 @@ def physics_stage_points(model: Any, owner: Any, pairs: list[tuple[Any, Any]], d
         start = {name: before.subfunctions[k] for k, name in enumerate(names)}
         end = {name: after.subfunctions[k] for k, name in enumerate(names)}
         points.append(values_by_cell(space, layout, physics_expressions(owner, start)))
-        changes.append(values_by_cell(space, layout, [(start["Qv"] - end["Qv"]) / dt, (end["Qr"] - start["Qr"]) / dt]))
+        if black_box:
+            changed = [(end[name] - start[name]) / dt for name in owner.output_functions()]
+        else:
+            changed = [(start["Qv"] - end["Qv"]) / dt, (end["Qr"] - start["Qr"]) / dt]
+        changes.append(values_by_cell(space, layout, changed))
     count = len(pairs)
-    return {"points": np.concatenate(points), "changes": np.concatenate(changes),
+    data = {"points": np.concatenate(points), "changes": np.concatenate(changes),
             "weights": np.tile(weights, (count, 1)), "projectors": projectors, "projector_of": np.tile(projector_of, count)}
+    if black_box:
+        S_space, Qv_space = (pairs[0][0].subfunctions[names.index(name)].function_space() for name in ("S", "Qv"))
+        if S_space.ufl_element() != Qv_space.ufl_element():
+            nodes = shared_nodes(S_space, owner.point_space, layout)
+            data["thermo_nodes"] = np.concatenate([nodes + index * S_space.dim() for index in range(count)])
+    return data
 
 
 def join_physics_stage_points(parts: list[dict[str, Any]]) -> dict[str, Any]:
-    """Join the arrays of several physics_stage_points (runs or ranks), renumbering their projections."""
+    """Join the arrays of several physics_stage_points (runs or ranks), renumbering their projections.
+
+    The nodes of S (thermo_nodes) keep their numbers, since ranks share nodes.
+    """
     import numpy as np
 
     offsets = np.cumsum([0] + [len(part["projectors"]) for part in parts[:-1]])
@@ -296,6 +325,7 @@ def gather_physics_stages(spec: dict[str, Any], truth_runs: list[dict[str, Any]]
 
     local: list[dict[str, Any]] = []
     owner = None
+    first_node = 0  # nodes of S of different runs get different numbers
     for run in truth_runs:
         parameters = apply_model_changes(run["parameters"], spec["model_changes"])
         check_block(spec, parameters)
@@ -305,7 +335,11 @@ def gather_physics_stages(spec: dict[str, Any], truth_runs: list[dict[str, Any]]
         owner = next(o for o in model.dynamics.parameter_owners if getattr(o, "name", None) == spec["block"])
         stage = stage_parameters(spec, run)
         pairs = physics_stage_states(stage, mesh, loaded[TRUTH_STATE_NAME])
-        local.append(physics_stage_points(model, owner, pairs, float(stage["timestepping"]["dt"])))
+        part = physics_stage_points(model, owner, pairs, float(stage["timestepping"]["dt"]))
+        if "thermo_nodes" in part:
+            part["thermo_nodes"] = part["thermo_nodes"] + first_node
+            first_node += len(pairs) * pairs[0][0].subfunctions[model.get_x_var_list().index("S")].function_space().dim()
+        local.append(part)
     return join_physics_stage_points(MPI.COMM_WORLD.allgather(join_physics_stage_points(local))), owner
 
 
@@ -380,6 +414,86 @@ def physics_loss(owner: Any, points: Any, reference: dict[str, float]) -> tuple[
     return loss, terms
 
 
+def water_projection(data: dict[str, Any]) -> Any:
+    """Return the L2 projection onto the space of the water variables, acting on values (cells, points) of a fit's data."""
+    import jax.numpy as jnp
+    import numpy as np
+
+    projectors = np.asarray(data["projectors"])
+    if np.allclose(projectors, projectors[:1], rtol=0, atol=1e-12):
+        projectors = jnp.asarray(projectors[:1])  # one for all cells: much less memory than one each
+    else:
+        projectors = jnp.asarray(projectors[data["projector_of"]])
+    return lambda values: (projectors @ values[..., None])[..., 0]
+
+
+def thermo_projection(data: dict[str, Any]) -> Any:
+    """Return what a model does with pointwise sources of S, acting on values (cells, points) of a fit's data.
+
+    With continuous S and lumped mass (H1) that is the average over the cells that share a node, weighted by their
+    volumes; else the projection of the water variables, whose space S then has.
+    """
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    if "thermo_nodes" not in data:
+        return water_projection(data)
+    # consecutive numbers of the nodes that occur
+    present, nodes = np.unique(data["thermo_nodes"], return_inverse=True)
+    nodes = jnp.asarray(nodes.reshape(np.shape(data["thermo_nodes"])))
+    weights = jnp.asarray(data["weights"])
+
+    def node_sums(values):
+        """Sum of values (cells, points) over the points at each node."""
+        return jax.ops.segment_sum(values.reshape(-1), nodes.reshape(-1), num_segments=len(present))
+
+    volumes = node_sums(weights)
+    return lambda values: (node_sums(weights * values) / volumes)[nodes]
+
+
+def black_box_loss(owner: Any, data: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """Return the loss function of theta and its terms for free sources against the truth's physics stage.
+
+    One term per source: the squared L2 norm of the misfit, as the model applies the source, over that of the truth's change.
+    A model that does nothing has 1 in each. A density that the truth does not change is measured in units of the
+    source's scale.
+
+    Args:
+        owner: the blackboxphysics term (its pointwise sources).
+        data: the arrays of physics_stage_points.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    z, changes, weights = (jnp.asarray(data[name]) for name in ("points", "changes", "weights"))
+    h = z[..., 4]
+    project_water, project_thermo = water_projection(data), thermo_projection(data)
+    functions = owner.output_functions()
+    # over the points of a cell, then over the cells
+    sources = {name: jax.vmap(jax.vmap(function, in_axes=(0, None)), in_axes=(0, None)) for name, function in functions.items()}
+
+    def mean_square(values):
+        """Mean square over the domain, by the quadrature rule of the physics."""
+        return jnp.sum(weights * values ** 2) / jnp.sum(weights)
+
+    sizes = [float(mean_square(changes[..., k])) or function.scale ** 2 for k, function in enumerate(functions.values())]
+
+    def terms(theta):
+        """Relative squared misfit of each source."""
+        misfits = {}
+        for k, (name, source) in enumerate(sources.items()):
+            project = project_thermo if name == "S" else project_water
+            misfits[name] = mean_square(project(h * source(z, theta)) - changes[..., k]) / sizes[k]
+        return misfits
+
+    def loss(theta):
+        """Sum of the relative misfits."""
+        return sum(terms(theta).values())
+
+    return loss, terms
+
+
 def physics_stage_loss(owner: Any, data: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
     """Return the loss function of theta and its terms for the learned rates against the truth's physics stage.
 
@@ -393,16 +507,11 @@ def physics_stage_loss(owner: Any, data: dict[str, Any]) -> tuple[Any, dict[str,
     """
     import jax
     import jax.numpy as jnp
-    import numpy as np
 
     from dimswe.ml.rates import capped_changes
 
     z, changes, weights = (jnp.asarray(data[name]) for name in ("points", "changes", "weights"))
-    projectors = np.asarray(data["projectors"])
-    if np.allclose(projectors, projectors[:1], rtol=0, atol=1e-12):
-        projectors = jnp.asarray(projectors[:1])  # one for all cells: much less memory than one each
-    else:
-        projectors = jnp.asarray(projectors[data["projector_of"]])
+    project = water_projection(data)
     qv, qc, h = z[..., 0], z[..., 1], z[..., 4]
     dt = float(owner.dt)
     # over the points of a cell, then over the cells
@@ -418,7 +527,7 @@ def physics_stage_loss(owner: Any, data: dict[str, Any]) -> tuple[Any, dict[str,
     def terms(theta):
         """Relative squared misfit of the net phase change and of the autoconversion."""
         modelled = capped_changes(*(rate(z, theta) for rate in rates), qv, qc, dt)
-        return {name: mean_square((projectors @ (h * change)[..., None])[..., 0] - changes[..., k]) / sizes[k]
+        return {name: mean_square(project(h * change) - changes[..., k]) / sizes[k]
                 for k, (name, change) in enumerate(zip(("phase_change", "autoconversion"), modelled))}
 
     def loss(theta):
@@ -495,7 +604,7 @@ def main() -> None:
         points, owner, model_parameters = gather_points(spec, truth_runs)
     root_print(f"  {points.shape[0]} points, {points.shape[1]} features")
     if spec["target"] == "truth":
-        loss, terms = physics_stage_loss(owner, data)
+        loss, terms = (black_box_loss if spec["block"] == BLACK_BOX_BLOCK else physics_stage_loss)(owner, data)
     elif spec["block"] == HAMILTONIAN_BLOCK:
         loss, terms = hamiltonian_loss(owner, points, spec["derivative_weight"])
     else:

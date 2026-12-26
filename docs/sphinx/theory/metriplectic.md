@@ -801,6 +801,8 @@ Forcing terms listed in `model.forcing_terms` add their own `rhs` to {eq}`metri-
 - `neuralthreewayphysics` ({py:class}`~dimswe.neural_physics.NeuralThreeWayPhysics`, moist model, Firedrake
   main): the same exchange with learned condensation, evaporation and autoconversion rates, see
   {ref}`metri-learned-physics`;
+- `blackboxphysics` ({py:class}`~dimswe.black_box_physics.BlackBoxPhysics`, moist model, Firedrake main): four free
+  learned sources, see {ref}`metri-black-box`;
 - `hyperviscosity` and `dg1limiter` are written for the H1 formulation, see {doc}`advdens_h1`.
 - `positivitylimiter` applies the positivity limiter to the inactive densities ({doc}`positivity_limiter`).
 
@@ -820,6 +822,20 @@ $q_c^+ = q_c + \Delta t(C - E)$, keep $q_v, q_c \ge 0$; the heating is $L/B_S\,(
 $S_v = E - C$, $S_c = C - E - A$, $S_r = A$ and the $S$ source are one integrand on one quadrature rule, so
 total water is conserved discretely.
 See {doc}`neural_operators` for the rate networks and how they are differentiated.
+
+(metri-black-box)=
+### Black-box moist physics
+
+{py:class}`~dimswe.black_box_physics.BlackBoxPhysics` is the counterpart without structure: a network with the same inputs
+gives the sources $s_S, s_v, s_c, s_r$ of $S, Q_v, Q_c, Q_r$ themselves. Its defects at a point are
+
+$$
+d_w = s_v + s_c + s_r, \qquad d_e = B_S\, s_S - L\, s_v, \qquad \sigma = \eta_\theta\, s_S + \eta_{q_v} s_v .
+$$
+
+Water is conserved where $d_w = 0$, moist energy where $d_e = 0$, and the second law asks for $\sigma \ge 0$. Learned rates have
+$d_w = d_e = 0$ for any weights. A black box can only be trained towards it, with the penalties of
+{ref}`opt-penalties`.
 
 ## Time integration
 

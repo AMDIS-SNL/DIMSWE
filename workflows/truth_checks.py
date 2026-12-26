@@ -21,6 +21,7 @@ from typing import Any
 
 from workflows.common import deep_copy_parameters, set_by_dotted_path
 from workflows.learned import (
+    BLACK_BOX_BLOCK,
     HAMILTONIAN_BLOCK,
     LEARNED_HAMILTONIAN_SUFFIX,
     METRIC_BLOCK,
@@ -40,7 +41,7 @@ THERMO_VARIABLES = {"buoyancy": "S", "entropy": "Eta"}
 NON_MODEL_SECTIONS = ("output", "plot", "physical_scales", "initial-conditions")
 # Blocks of optional components, which the model ignores unless they are active (coefficient_sections). Blocks
 # with a treat_as_coeffs flag are recognized as well, such as hyperviscosity.
-OPTIONAL_BLOCKS = (HAMILTONIAN_BLOCK, METRIC_BLOCK, PHYSICS_BLOCK, "threewayphysics", "thermoviscousmetric")
+OPTIONAL_BLOCKS = (HAMILTONIAN_BLOCK, METRIC_BLOCK, PHYSICS_BLOCK, BLACK_BOX_BLOCK, "threewayphysics", "thermoviscousmetric")
 
 _MISSING = object()
 

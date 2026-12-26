@@ -49,6 +49,26 @@ SCALED_INPUT_SHIFT = (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
 SCALED_INPUT_SCALE = (1.0e-3, 1.0e-2, 1.0e-2, 0.05, 0.1, 1.0, 0.1)
 
 
+def nondimensional_features(z, feature_set, q0, H0, g):
+    """The nondimensional inputs of a moist-physics network at one point (before the network's own shift and scale).
+
+    Args:
+        z: (qv, qc, qr, s, h, q_sat, b).
+        feature_set: 'plain' or 'scaled' (see the module docstring).
+        q0, H0, g: the fixed scales.
+    """
+    qv, qc, qr, s, h, q_sat, b = (z[i] for i in range(N_FEATURES))
+    vapour = (qv - q_sat) if feature_set == 'scaled' else qv
+    return jnp.stack([vapour / q0, qc / q0, qr / q0, s / g - 1.0, h / H0 - 1.0, q_sat / q0, b / H0])
+
+
+def input_normalization(feature_set):
+    """The network's input shift and scale for a feature set, as keyword arguments of MLP (none for 'plain')."""
+    if feature_set not in FEATURE_SETS:
+        raise ValueError("features must be one of " + str(FEATURE_SETS) + ", got " + repr(feature_set))
+    return {'input_shift': SCALED_INPUT_SHIFT, 'input_scale': SCALED_INPUT_SCALE} if feature_set == 'scaled' else {}
+
+
 @dataclasses.dataclass(frozen=True)
 class PhysicsRate:
     """One rate of the physics network at one point, r_k(z, theta).
@@ -88,10 +108,7 @@ class PhysicsRate:
 
     def features(self, z):
         """The nondimensional network inputs at one point (before the network's own shift and scale)."""
-        qv, qc, qr, s, h, q_sat, b = (z[i] for i in range(N_FEATURES))
-        vapour = (qv - q_sat) if self.feature_set == 'scaled' else qv
-        return jnp.stack([vapour / self.q0, qc / self.q0, qr / self.q0, s / self.g - 1.0, h / self.H0 - 1.0,
-                          q_sat / self.q0, b / self.H0])
+        return nondimensional_features(z, self.feature_set, self.q0, self.H0, self.g)
 
     def __call__(self, z, theta):
         """The rate (or the residual exponent) of this component at one point."""
@@ -134,9 +151,5 @@ def physics_network(mode, hidden=(32, 32), activation='tanh', features='plain'):
     """
     if mode not in MODES:
         raise ValueError("mode must be one of " + str(MODES) + ", got " + repr(mode))
-    if features not in FEATURE_SETS:
-        raise ValueError("features must be one of " + str(FEATURE_SETS) + ", got " + repr(features))
-    normalization = ({'input_shift': SCALED_INPUT_SHIFT, 'input_scale': SCALED_INPUT_SCALE}
-                     if features == 'scaled' else {})
     return MLP(n_inputs=N_FEATURES, hidden=tuple(hidden), n_outputs=len(RATE_NAMES), scalar_output=False,
-               activation=activation, zero_last_layer=(mode == 'residual'), **normalization)
+               activation=activation, zero_last_layer=(mode == 'residual'), **input_normalization(features))

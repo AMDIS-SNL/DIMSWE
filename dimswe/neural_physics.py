@@ -94,6 +94,34 @@ class NeuralPhysicsConfig:
 _FIELDS = tuple(field.name for field in dataclasses.fields(NeuralPhysicsConfig))
 
 
+def check_network_entries(block, block_name):
+    """Check and convert (in place) the entries that the blocks of all moist-physics networks have.
+
+    These are ``features``, ``hidden``, ``seed``, ``quadrature_degree`` and the scales of the outputs.
+
+    Args:
+        block: the cfg block (a copy; it is changed).
+        block_name: its name, for the messages.
+
+    Raises:
+        ValueError: an unknown feature set, a scale that is not positive, or empty hidden layers.
+    """
+    if block.get('features', FEATURE_SETS[0]) not in FEATURE_SETS:
+        raise ValueError(block_name + ".features must be one of " + str(FEATURE_SETS) + ", got " + repr(block['features']))
+    for name in ('rate_scale', 'heating_scale'):
+        if block.get(name) is not None:
+            block[name] = float(block[name])
+            if not block[name] > 0:
+                raise ValueError(block_name + "." + name + " must be positive")
+    if 'hidden' in block:
+        block['hidden'] = tuple(int(width) for width in block['hidden'])
+        if not block['hidden'] or min(block['hidden']) < 1:
+            raise ValueError(block_name + ".hidden must be a nonempty list of positive widths")
+    for name in ('seed', 'quadrature_degree'):
+        if block.get(name) is not None:
+            block[name] = int(block[name])
+
+
 def parse_neural_physics_config(parameters):
     """Parse and check the ``neuralthreewayphysics`` block of a configuration.
 
@@ -116,27 +144,16 @@ def parse_neural_physics_config(parameters):
     mode = block.get('mode', 'residual')
     if mode not in MODES:
         raise ValueError(BLOCK_NAME + ".mode must be one of " + str(MODES) + ", got " + repr(mode))
-    if block.get('features', 'plain') not in FEATURE_SETS:
-        raise ValueError(BLOCK_NAME + ".features must be one of " + str(FEATURE_SETS) + ", got "
-                         + repr(block['features']))
     required = COEFFS if mode == 'residual' else ()
     missing = [name for name in required if block.get(name) is None]
     if missing:
         raise ValueError(BLOCK_NAME + " needs " + str(missing) + " in mode " + mode)
-    for name in ('k_r', 'q_p', 'rate_scale'):
+    for name in COEFFS:
         if block.get(name) is not None:
             block[name] = float(block[name])
-    if block.get('rate_scale') is not None and block['rate_scale'] <= 0:
-        raise ValueError(BLOCK_NAME + ".rate_scale must be positive")
-    if 'hidden' in block:
-        block['hidden'] = tuple(int(width) for width in block['hidden'])
-        if not block['hidden'] or min(block['hidden']) < 1:
-            raise ValueError(BLOCK_NAME + ".hidden must be a nonempty list of positive widths")
-    for name, kind in (('seed', int), ('treat_as_coeffs', bool)):
-        if name in block:
-            block[name] = kind(block[name])
-    if block.get('quadrature_degree') is not None:
-        block['quadrature_degree'] = int(block['quadrature_degree'])
+    if 'treat_as_coeffs' in block:
+        block['treat_as_coeffs'] = bool(block['treat_as_coeffs'])
+    check_network_entries(block, BLOCK_NAME)
     return NeuralPhysicsConfig(**block)
 
 
@@ -179,7 +196,7 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
         from .ml.networks import load_params
         from .ml.point_spaces import get_point_space
         from .ml.pointwise_operator import operator_factory
-        from .ml.rates import N_FEATURES, RATE_NAMES, physics_network
+        from .ml.rates import N_FEATURES
         from .ml.weights import set_weights, weights_function
 
         mesh = spaces.mesh
@@ -189,17 +206,16 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
         self.physics_dx = self.point_space.measure
         self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
 
-        self.network = physics_network(config.mode, hidden=config.hidden, activation=config.activation,
-                                       features=config.features)
-        self.weights = weights_function(mesh, self.network.n_params, name=BLOCK_NAME + '_weights')
+        self.network = self.make_network()
+        self.weights = weights_function(mesh, self.network.n_params, name=self.name + '_weights')
         if config.weights_file is not None:
             set_weights(self.weights, load_params(config.weights_file, self.network))
         else:
             set_weights(self.weights, self.network.init_params(config.seed))
-        # one scalar operator per rate, all on the same weights
+        # one scalar operator per output (rate), all on the same weights
         self.rate_operators = []
-        for rate_name, rate in zip(RATE_NAMES, self.rate_functions()):
-            kernels = PointwiseKernels(rate, N_FEATURES, (), 'physics_' + rate_name)
+        for output_name, function in self.output_functions().items():
+            kernels = PointwiseKernels(function, N_FEATURES, (), 'physics_' + output_name)
             self.rate_operators.append(operator_factory(kernels, self.point_space))
 
     # --- configuration and parameters ----------------------------------------------------------
@@ -224,6 +240,17 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
         """
         super().set_timestep(dt)
 
+    def make_network(self):
+        """The network of the three rates."""
+        from .ml.rates import physics_network
+        return physics_network(self.config.mode, hidden=self.config.hidden, activation=self.config.activation,
+                               features=self.config.features)
+
+    def output_functions(self):
+        """{name: function} of the network's outputs as pointwise JAX functions, one operator each: the three rates."""
+        from .ml.rates import RATE_NAMES
+        return dict(zip(RATE_NAMES, self.rate_functions()))
+
     def rate_functions(self):
         """The three rates as pointwise JAX functions r_k(z, theta) (dimswe.ml.rates.PhysicsRate), in RATE_NAMES order.
 
@@ -235,7 +262,7 @@ class NeuralThreeWayPhysics(ThreeWayPhysics):
                             feature_set=self.config.features) for k in range(len(RATE_NAMES))]
 
     def get_network_weights(self):
-        """The rate network's weights."""
+        """The network's weights."""
         return [('weights', self.weights)]
 
     def save_weights(self, path):

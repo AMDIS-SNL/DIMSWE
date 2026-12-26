@@ -46,7 +46,7 @@ their own blocks (`runs`, `fixed`, `parameters`, `optimizer`, `truth`, …); the
 | {ref}`cfg-output` | yes | yes | yes |
 | {ref}`cfg-plot` | `plot_model.py` only | `plot_model.py` only | no |
 | {ref}`cfg-initial-conditions` | yes | yes ({ref}`cfg-advection-ics`) | no |
-| {ref}`cfg-hyperviscosity`, {ref}`cfg-threewayphysics`, {ref}`cfg-neuralthreewayphysics` | when listed in `model.forcing_terms` | no | no |
+| {ref}`cfg-hyperviscosity`, {ref}`cfg-threewayphysics`, {ref}`cfg-neuralthreewayphysics`, {ref}`cfg-blackboxphysics` | when listed in `model.forcing_terms` | no | no |
 | {ref}`cfg-neural-hamiltonian` | with `model.hamiltonian` `tswe-nn` or `mtswe-nn` | no | no |
 | {ref}`cfg-elliptic` | no | no | yes |
 | {ref}`cfg-elliptic-problem` | no | no | yes (optional) |
@@ -127,9 +127,9 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other mo
 | `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). `tswe-nn` and `mtswe-nn` (Firedrake main): the same with a learned potential or internal energy, configured by {ref}`cfg-neural-hamiltonian`; on `advdens-cf-h1` the learned parts of $B_h$, $B_S$ are projected into CG ({ref}`h1-learned-hamiltonians`). |
 | `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
 | `thermo_variable` | string | `buoyancy` | `tswe`, `mtswe`: the prognostic thermodynamic density, `buoyancy` ($S = h\theta$) or `entropy` ($\eta$-density `Eta` $= h\eta(\theta, q_v)$; `metriplectic` only, analytic Hamiltonians only). The other density is a diagnostic. In entropy form $Q_v$ is an active density of the Poisson bracket. Initial conditions may supply either density; the prognostic one is computed when missing. |
-| `metric_bracket` | string or list | `none` | The metric brackets, one name or a list: `threewaymetric` (`mtswe`; `metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form), the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics` or `neuralthreewayphysics`); `thermoviscousmetric` (`tswe` and `mtswe` on `metriplectic` CF/LP, and `advdens-cf-h1`; nondimensional runs), viscosity, conduction and diffusion ({ref}`cfg-thermoviscousmetric`). Each is selected by its name in `timestepping.termlist` (they are not part of `model`). |
+| `metric_bracket` | string or list | `none` | The metric brackets, one name or a list: `threewaymetric` (`mtswe`; `metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form), the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics`, `neuralthreewayphysics` or `blackboxphysics`); `thermoviscousmetric` (`tswe` and `mtswe` on `metriplectic` CF/LP, and `advdens-cf-h1`; nondimensional runs), viscosity, conduction and diffusion ({ref}`cfg-thermoviscousmetric`). Each is selected by its name in `timestepping.termlist` (they are not part of `model`). |
 | `entropy` | string | `dimswe` | `tswe`, `mtswe`: the entropy $\eta(\theta, q_v)$, `dimswe` (reproduces DIMSWE's saturation curve, {ref}`cfg-thermodynamics`) or `idealgas`. |
-| `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers, with the positivity limiter where it is on; H1 formulation), `positivitylimiter` (the positivity limiter applied to the state, {ref}`cfg-positivity-limiter`), `ratiolimiter` (entropy form of CF/LP: bounds on `Eta/h` and `Qv/h` of the state, {ref}`pl-ratio`). Each needs its block below. |
+| `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `blackboxphysics` (moist physics with free learned sources, `mtswe` in buoyancy form only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers, with the positivity limiter where it is on; H1 formulation), `positivitylimiter` (the positivity limiter applied to the state, {ref}`cfg-positivity-limiter`), `ratiolimiter` (entropy form of CF/LP: bounds on `Eta/h` and `Qv/h` of the state, {ref}`pl-ratio`). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
 | `dg_tracer_names` | list of strings | *required* (time-dependent) | Names of additional DG tracers (H1 formulation; use `[]` otherwise), with entries in `initial-conditions.dg_tracer_init_conds`. |
 | `tracer_degrees` | mapping | `{}` | CF/LP only. Form degree `k` (0 to the dimension) of tracers in `tracer_names`; tracers not listed are densities (degree = dimension, DG). Other degrees live in the conforming space of `k`-forms: CG for 0-forms, H(div) or H(curl) for 2D 1-forms, H(curl)/H(div) for 3D 1-/2-forms. 0-forms are transported by centred Galerkin advection (no upwinding). Non-density tracers get an `l2norm_<name>` statistic instead of `total_<name>` and positivity. Rejected by `advdens-cf-h1`. |
@@ -714,6 +714,26 @@ Unknown keys are rejected.
 | `features` | string | `plain` | The network's inputs: `plain`, or `scaled`, with the supersaturation $q_v - q_\text{sat}$ in place of $q_v$ and every input divided by its typical size ({ref}`nn-rate-architectures`). Use `scaled` for new networks in `rates` mode. A weights file loads only into a network with the same features. |
 | `rate_scale` | float | $q_0/\Delta t$ | Scale of the learned rates in `rates` mode. The default is the largest rate the caps allow, usually far above the actual rates; set it to their size (about 0.1 for the shallow-water test cases). |
 | `quadrature_degree` | int | $2r+2$ | Quadrature degree of all physics sources. Ignored with `lump_mass: true` (the GLL rule is used). |
+
+(cfg-blackboxphysics)=
+## `blackboxphysics`
+
+Needed when `model.forcing_terms` contains `blackboxphysics`: moist physics whose sources of `S`, `Qv`, `Qc` and `Qr` are
+four free outputs of a network ({ref}`metri-black-box`). **It conserves neither water nor energy**, and nothing keeps the
+water variables nonnegative. It exists to be compared with the learned physics that has this structure built in. List it in
+place of `threewayphysics` (also in `timestepping.termlist`). It works on H1, CF and LP in buoyancy form and needs Firedrake
+main with JAX ({doc}`../install_firedrake_main`). Unknown keys are rejected.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `hidden` | list of ints | `[32, 32]` | Hidden-layer widths. |
+| `activation` | string | `tanh` | Activation (`tanh`, `softplus`, `swish`, `sigmoid`). |
+| `seed` | int | `0` | Seed of the weight initialization. The last layer starts at zero, so an untrained black box does nothing. |
+| `weights_file` | string | none | `.npz` weights; must match the network configuration. |
+| `features` | string | `scaled` | The network's inputs, as in {ref}`cfg-neuralthreewayphysics`. |
+| `rate_scale` | float | `0.1` | Scale of the water sources per unit mass. |
+| `heating_scale` | float | `0.02` | Scale of the buoyancy source relative to `rate_scale`. The default is $L/B_S$ at rest for $L = 0.01$. |
+| `quadrature_degree` | int | $2r+2$ | Quadrature degree of the sources. Ignored with `lump_mass: true`. |
 
 (cfg-neural-hamiltonian)=
 ## `neural_hamiltonian`

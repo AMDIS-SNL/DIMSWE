@@ -729,6 +729,7 @@ Models with learned components (`dimswe.ml`, Firedrake main with JAX only) are t
 
 - `neural_hamiltonian`: a learned internal or potential energy, selected by `model.hamiltonian: tswe-nn` or `mtswe-nn`;
 - `neuralthreewayphysics`: learned condensation, evaporation and autoconversion rates, listed in `model.forcing_terms`;
+- `blackboxphysics`: moist physics with four free learned sources, listed in `model.forcing_terms`. It conserves nothing by construction, see *Penalties* below;
 - `threewaymetric`: learned mobilities of the metriplectic phase change, active with `model.metric_bracket: threewaymetric` and a `threewaymetric.networks.mobility` entry. Its weights file is `threewaymetric.networks.mobility.weights_file`; the workflow sets it there. It is not pretrained: the residual mode starts at the analytic bracket.
 
 Their parameter vector is the named coefficients followed by the network weights. Two spec sections describe them:
@@ -762,6 +763,24 @@ Outputs, in addition to the usual ones:
 - `summary.csv`: a `<block>__weights_change` column.
 
 Coefficients of a block added by `model_changes` have no true value.
+
+**Penalties** for `blackboxphysics` (`penalties.py`). The section adds the squared relative defects of its sources in water, energy and entropy to the loss:
+
+```yaml
+penalties:
+  sampling: truth      # at the states the physics sees one step after observed truth states
+  water: 1.0           # strengths; 1 counts a defect of 100 % like an error of 100 % in one variable
+  energy: 1.0
+  entropy: 0.0
+  outputs: null        # truth outputs to use; null: those the loss uses
+```
+
+- `result.yaml` has a `penalties` section with the `relative_defects` before and after training, and `final_loss_without_penalties`, which can be compared between strengths. With all strengths at 0 the loss is unchanged and the defects are still reported.
+- The penalty depends on the weights only, so it costs almost nothing and works with every optimizer method. It does not see states that only the trained model reaches.
+- The sizes that make the defects relative are taken from the truth's physics at the same states: three numbers of the truth, even when the rest of the job only uses observations.
+- The defects are measured with the cfg's `thermodynamics`, so its coefficients cannot be trained at the same time.
+
+`examples/pretrain_black_box.cfg` and `examples/optimize_black_box.cfg` show the two steps.
 
 **Twin experiments.**
 
@@ -802,11 +821,12 @@ bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_h1.cfg w
 - with `target: truth`, `rates`-mode physics against what the physics of the truth run did (`examples/pretrain_nn_physics.cfg`). **Use this before training on that truth.** It takes the truth's own step from every saved state, so the network sees the states that the physics stage sees, and the truth may use any physics (`threewayphysics` or the finite-rate `threewaymetric`). It compares the net phase change and the autoconversion as the model applies them. The analytic target aims at the fast limit's rates, which are not those of a finite-rate truth, and compares condensation and evaporation separately: evaporation in dry, cloudless air is then the largest rate but has no effect, and rain hardly counts. On a finite-rate double vortex the fit to the truth left errors of 2.4 % (phase change) and 1.6 % (rain), the analytic target 33 % and about 90 %. `pretrain.yaml` gives the `relative_errors` of both processes (1 is no better than no physics).
 - with `target_changes` in addition, against the physics stage of another model, given as changes of the truth cfg (like `model_changes`). **Use this as the start when the truth stands for observations**, whose rates nobody knows: with `threewayphysics` in place of the truth's physics, the network learns the fast limit's formula at the observed states (`outputs`), rain included.
 
-Residual networks already start at the analytic model, so they are rejected.
+`blackboxphysics` is fitted with `target: truth` only; the relative errors are then those of its four sources. Residual networks already start at the analytic model, so they are rejected.
 
 ```bash
 bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_nn_hamiltonian.cfg
 bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_nn_physics.cfg
+bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_black_box.cfg
 ```
 
 This writes `runs/pretrain/<pretrain_name>/weights.npz`, to use as the block's `weights_file`, and `pretrain.yaml` with the loss before and after.
