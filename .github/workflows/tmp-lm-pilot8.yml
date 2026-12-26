@@ -1,9 +1,9 @@
-name: Temporary microphysics pilot 7
+name: Temporary microphysics pilot 8
 on:
   push:
-    branches: [ tmp-lm-pilot7 ]
+    branches: [ tmp-lm-pilot8 ]
 concurrency:
-  group: tmp-lm-pilot7
+  group: tmp-lm-pilot8
   cancel-in-progress: true
 env:
   OMP_NUM_THREADS: "1"
@@ -18,9 +18,8 @@ jobs:
       max-parallel: 12
       matrix:
         include:
-        - {name: fits, script: fits, runs: "6"}
-        - {name: train4 seed 0, script: train4, runs: "pretrained new 0 300"}
-        - {name: train4 seed 1, script: train4, runs: "pretrained new 1 300"}
+        - {name: sparse trajectory, script: sparse, runs: "trajectory 0 300"}
+        - {name: sparse windowed, script: sparse, runs: "windowed 0 300"}
     container:
       image: firedrakeproject/firedrake-vanilla-default:dev-main
       options: --user root
