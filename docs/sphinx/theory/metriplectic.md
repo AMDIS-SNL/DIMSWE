@@ -465,12 +465,24 @@ with $\zeta$ in the same upwinded weak form as in $\mathcal{Q}$.
 - **The momentum equation needs one solve per stage.** Let $-G(z)$ be its U-form terms with $z$ for $U(\hat v)$, and let
   $P\in H(\mathrm{div})$ solve $\ip{h\,z}{P} = G(z)$ for all $z$. Then $G(U(\hat v)) = \ip{h P}{U(\hat v)} = \ip{P}{\hat v}$. $P$ is the
   dependent auxiliary variable `momentum_U` ({ref}`ts-dependent`), with $P\cdot n = 0$ on walls. Both options share it. Its mass matrix
-  depends on $h$ and is assembled and factored at every stage, so a U form costs more per step than the F form.
+  depends on $h$, so it is assembled at every stage (and solved with Jacobi-preconditioned CG). A step costs 1.2 to 1.5 times as much as with the F form.
 - **Energy.** Testing with $\hat v = F$ and $\hat a = B_a$ gives $\ip{P}{F} = \ip{h P}{v} = G(v)$. Its density part cancels the transport
   terms, and its vorticity part vanishes since $v\cdot v^\perp = 0$.
 - `vorticity_velocity: U` needs `upwind_v: true`: the $q$ variant has no division by $h$ to replace.
 
 The U forms can be combined with the split form.
+
+**When to use them.** `F` is the default. In full runs of the test cases of Wimmer, Cotter and Bauer (the density wave, and planar versions of
+Williamson 2 and 5 and of the Galewsky jet) the U forms are as accurate as the F form, with the same conservation and enstrophy.
+They differ once gravity waves steepen into bores. In the density wave the F form then breaks down on 6 of 8 quadrilateral meshes (48 to 160 cells), and
+the U form of both the densities and the vorticity on 1 of 8. So:
+
+- for flows that form bores, set both `density_velocity: U` and `vorticity_velocity: U`. This is a gain in robustness, not in accuracy: without
+  dissipation no variant converges behind a bore;
+- `density_velocity: U` alone is not recommended: it costs as much as both, and breaks down as often as the F form (7 of 8);
+- otherwise keep `F`.
+
+Numbers and script: `spikes/density_advection/README.md`.
 
 (metri-lp)=
 ### LP: discrete Lie–Poisson bracket
