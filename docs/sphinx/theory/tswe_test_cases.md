@@ -242,7 +242,7 @@ the saturation curve of the model's entropy ({ref}`moist-dimswe-entropy`). Witho
 Zerroukat–Allen function $q_0 H_0 e^{20(1 - s/g)}/(h + B)$; over topography the thermodynamically consistent depth is
 $h + 2B$, so a lake at rest with uniform $s$ starts with non-uniform vapour (as `vortexovertopography` does).
 
-with $\zeta$ = `initial-conditions.subsaturation` in $[0, 1)$, so the initial relative humidity is
+with $\zeta$ = `initial-conditions.subsaturation` in $[-0.1, 1)$, so the initial relative humidity is
 $1 - \zeta$ everywhere (the `rh` diagnostic shows $100 (1 - \zeta)$). $\zeta = 0$, the default, is exactly
 saturated, as before.
 
@@ -255,6 +255,10 @@ $10^{-5}$ relative. One physics step of the double vortex then makes a cloud, wi
 cell values. $\zeta = 10^{-3}$ already removes the excess everywhere, and $\zeta = 0.01$ keeps the first
 step cloud-free. **For runs that should start cloud-free, use $\zeta \geq 10^{-3}$.** Above 0.1 a warning
 says the state is no longer slightly subsaturated.
+
+**Supersaturated starts.** $\zeta < 0$ starts all air above saturation. The first physics steps condense about
+$\gamma|\zeta|q_{sat}$ everywhere ($\gamma$ is the moist-adiabatic factor), much more than the flow makes later. This is no
+model of a real situation. It is useful to test or to fit condensation, since the whole domain takes part.
 
 $q_{sat}$ depends exponentially on $s$: a 5% buoyancy anomaly changes it by a factor of about 2.7, and 10% by
 about 7. The cases keep $|s/g - 1|$ to a few percent at their defaults, and warn when a buoyancy
