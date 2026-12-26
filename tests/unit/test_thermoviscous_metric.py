@@ -299,7 +299,7 @@ def test_h1_metric_brackets_share_the_entropy_derivatives():
     parameters['timestepping'].update(termlist=[TERMS, ['threewaymetric']], timestepper_list=['SSPRK33', 'SSPRK33'])
     both = build_model(parameters=parameters)
     names = both.model.dynamics.auxvarlist
-    assert sorted(names) == ['F_v', 'dSdQv', 'dSdS'] and len(both.model.dynamics.auxspacelist) == 3
+    assert sorted(names) == ['B_h', 'F', 'F_v', 'dSdQv', 'dSdS'] and len(both.model.dynamics.auxspacelist) == 5
     assert both.model.get_aux_var_list(terms=TERMS) == ['F_v', 'dSdS', 'dSdQv']
     assert both.model.get_aux_var_list(terms=['threewaymetric']) == ['dSdS', 'dSdQv']
     np.testing.assert_allclose(assembled(both)[0], assembled(alone)[0], rtol=0, atol=1e-15)
@@ -309,7 +309,9 @@ def test_h1_solves_only_what_it_reads():
     """Conduction alone reads dSdS only, viscosity F_v and dSdS, and neutral diffusion nothing."""
     for block, names in (({'kappa': 1e-3}, ['dSdS']), ({'nu': 1e-3}, ['F_v', 'dSdS']), ({'D_c': 1e-3}, [])):
         setup = build_model(parameters=parameters_for('h1', **block))
-        assert setup.model.get_aux_var_list(terms=TERMS) == setup.model.dynamics.auxvarlist == names
+        assert setup.model.get_aux_var_list(terms=TERMS) == names
+        # F and B_h belong to the model term
+        assert setup.model.dynamics.auxvarlist == ['F', 'B_h'] + names
         if names:  # (the helper solves for the aux variables, which a model without any does not have)
             assert np.abs(assembled(setup)[0]).max() > 0
 
@@ -740,11 +742,11 @@ def test_gradient_in_the_couplings(bracket, form):
 
 
 def test_gradient_without_auxiliary_variables():
-    """Neutral diffusion alone on H1: the model has no aux variables, which the adjoint must handle."""
+    """Neutral diffusion alone on H1: its stage reads no aux variables, which the adjoint must handle."""
     parameters = parameters_for('h1', D_c=1e-3, D_r=5e-4, treat_as_coeffs=True)
     parameters['timestepping'].update(termlist=[TERMS], timestepper_list=['SSPRK33'], subcycle_list=[1])
     setup = setup_problem(3, obs_steps=[1, 3], parameters=parameters, prepare=lambda setup: fill_smooth(setup.model, setup.x0_sub, 'S'))
-    assert setup.model.dynamics.auxvarlist == [] and setup.model.get_coeff_list() == ['D_c', 'D_r']
+    assert setup.model.get_aux_var_list(terms=TERMS) == [] and setup.model.get_coeff_list() == ['D_c', 'D_r']
     x, scale = 1.2 * flat(setup.coeff), setup.model.get_coeff_scaling_factors()
     problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale)
     _, _, rates = reduced_taylor_test(problem, np.array([1.0, -0.7]), eps_list=list(5e-2 * 0.5 ** np.arange(5)))

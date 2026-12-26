@@ -5,6 +5,8 @@
 - **Initial conditions:** every field of every case.
 - **Sensitivity:** changing one value of a cfg must exceed the tolerance, which shows that the references would notice it.
 """
+import json
+
 import numpy as np
 import pytest
 
@@ -29,7 +31,8 @@ def stored():
 
 
 def check(results, reference):
-    """All values are finite and equal the reference ones."""
+    """All values are finite and equal the reference ones. A failed test shows the new values, for an intended change."""
+    print(json.dumps(results))
     assert all(np.all(np.isfinite(values)) for values in results.values()), results
     differences = references.differences(results, reference)
     assert max(differences.values()) < TOLERANCE, {name: value for name, value in differences.items() if value >= TOLERANCE}

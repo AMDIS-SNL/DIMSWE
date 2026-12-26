@@ -64,19 +64,19 @@ jobs:
           - group: unit-1
             paths: tests/unit
             markers: "not slow and not mpi"
-            file_group: 1/4
+            file_group: 1/8 2/8
           - group: unit-2
             paths: tests/unit
             markers: "not slow and not mpi"
-            file_group: 2/4
+            file_group: 3/8 4/8
           - group: unit-3
             paths: tests/unit
             markers: "not slow and not mpi"
-            file_group: 3/4
+            file_group: 5/8 6/8
           - group: unit-4
             paths: tests/unit
             markers: "not slow and not mpi"
-            file_group: 4/4
+            file_group: 7/8 8/8
           - group: integration-1
             paths: tests/integration
             markers: "not slow and not mpi"
@@ -86,9 +86,9 @@ jobs:
             markers: "not slow and not mpi"
             file_group: 3/4 4/4
           # The memory of a test worker grows with every form it compiles, by several GB in a run. Without a
-          # kernel cache the slow and the integration tests filled a runner that way, which was then killed (exit code
-          # 137) before it could save its cache. So each of these jobs runs two file groups one after the other, in
-          # new worker processes.
+          # kernel cache the slow, the integration and the unit tests filled a runner that way, which was then killed
+          # (exit code 137) before it could save its cache. So each of these jobs, and the unit jobs above, runs two
+          # file groups one after the other, in new worker processes.
           - group: slow-1
             paths: tests
             markers: "slow and not mpi"

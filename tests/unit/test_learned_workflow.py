@@ -362,6 +362,29 @@ def test_thermoviscous_example_specs_against_their_truth(name, truth, learned, t
     assert (config.network is not None) == bool(learned)
 
 
+def test_the_h1_transport_truth_has_constant_coefficients(tmp_path, monkeypatch):
+    """The truth of optimize_nn_transport.cfg: twice the coefficients the network starts from, no eddy viscosity, although its template
+    mtswe-h1-thermoviscous.cfg has one; hyperviscosity in every place that switches it on."""
+    from dimswe.nondimensional import FlowNumbers
+    from dimswe.thermoviscous import parse_thermoviscous_config
+    from tests.workflow_runs import run_workflow_main
+    from workflows import generate_cfgs
+
+    run_workflow_main(monkeypatch, generate_cfgs, EXAMPLES / "truth_thermoviscous_h1.cfg", "--output-dir", tmp_path)
+    (path,) = tmp_path.glob("*.cfg")
+    parameters = load_yaml(path)
+    config = parse_thermoviscous_config(parameters, FlowNumbers(Bu=13.8, Ro=0.84, Fr=0.226, flow_length=0.075))
+    nonzero = {name: value for name, value in config.values.items() if value != 0}
+    assert nonzero == pytest.approx({"nu": 3.4e-4, "lam": 6.8e-4, "kappa": 3.4e-4, "D_v": 1.7e-4, "D_c": 1.7e-4, "D_r": 1.7e-4})
+    assert "hyperviscosity" in parameters["model"]["forcing_terms"]
+    timestepping = parameters["timestepping"]
+    assert ["hyperviscosity"] in timestepping["termlist"]
+    assert len(timestepping["termlist"]) == len(timestepping["timestepper_list"]) == len(timestepping["subcycle_list"])
+    spec = load_spec(EXAMPLES / "optimize_nn_transport.cfg")
+    check_spec_against_truth(spec, parameters)
+    assert active_learned_blocks(apply_model_changes(parameters, spec["model_changes"])) == ["thermoviscousmetric"]
+
+
 @pytest.mark.parametrize("name", ["truth_nn_hamiltonian.cfg", "optimize_nn_hamiltonian.cfg", "optimize_nn_physics.cfg",
                                   "optimize_threewaymetric.cfg", "optimize_nn_mobility.cfg",
                                   "pretrain_nn_hamiltonian.cfg", "pretrain_nn_physics.cfg",

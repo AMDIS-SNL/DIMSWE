@@ -211,7 +211,9 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | `upwind_v` | bool | *required* (CF) | `true`: the vorticity term uses the upwinded velocity on facets. `false`: the potential vorticity `q` is an auxiliary variable (2D and 3D), with a state-dependent left-hand side whose solves are reassembled every time (slower). |
 | `boundary_quadrature_degree` | int | `2 * order + 2` | CF/LP with `model.boundary_conditions`: quadrature degree of the natural-face integrals. It is fixed (not estimated) so that every boundary term, inside the bracket or in the `boundary_flux_<dens>` statistics, uses the same rule; the statistics then equal the bracket's mass rate to round-off. |
 | `well_balanced_init` | bool | `true` (CF, LP) | CF/LP with `tswe` or `mtswe`: initialize $h$ from the analytic free surface minus the discrete (CG-interpolated) topography, $h + B - b$, and rescale $S$, `Qv`, `Qc` and `Qr` with the new depth, so a lake at rest is discretely steady to round-off (to the solver tolerance with iterative auxiliary solves). It changes $h$ by $P(B - b)$ and nothing without topography. `false` projects the analytic fields as before. Rejected for `advdens-cf-h1`. See {ref}`tswe-well-balanced`. |
-| `use_split_form` | mapping | *required* (`advdens-cf-h1`) | One bool per advected density of the H1 formulation (`h`, `S`, tracers, DG tracers): `true` uses the split (skew-symmetric) form of its advection terms. |
+| `use_split_form` | bool or mapping | `false`; *required* (`advdens-cf-h1`) | The densities whose transport uses the split form: `true` or `false` for all, or one bool per density. CF, LP and advection ({ref}`metri-split-form`): densities without an entry use the plain form, and the active densities of CF/LP must be split together; energy and mass are conserved either way. H1 ({ref}`h1-split`): a mapping needs an entry for every CG density (`h`, `S`, `tracer_names`); the DG tracers (`Qv`, `Qc`, `Qr`, `dg_tracer_names`) default to `false`. |
+| `density_velocity` | string | `F` | CF only: the velocity that transports the densities. `F`: the mass flux over the density, $F/h$. `U`: the velocity recovered from the mass flux by a density-weighted projection, with the matching momentum term ({ref}`metri-u-form`); it needs one more $H(\mathrm{div})$ solve per stage, whose matrix depends on $h$. Energy and mass are conserved with both. |
+| `vorticity_velocity` | string | `F` | CF only: the same choice for the vorticity and Coriolis terms ({ref}`metri-u-form`). `U` needs `upwind_v: true`. With `density_velocity: U` it shares the one extra solve. |
 | `positivity_limiter` | mapping | on (see below) | The positivity limiter of the DG densities ({ref}`cfg-positivity-limiter`). |
 
 (cfg-positivity-limiter)=
@@ -634,6 +636,10 @@ $\Delta$ is the spacing of the nodes, $\sqrt{\text{cell area}}$ over the order, 
 - $S$ is taken inside the cells; the jumps of the velocity between cells do not add to it.
 - The time-step check uses $\nu_t$ at the strain rate $\mathrm{Fr}/\ell_*$ of the initial flow. The statistic `eddy_viscosity_max` records the largest value
   of a run. For $C_s$ up to about 0.2 it limits the step only if $S\,\Delta t$ is of order one, which the advective limit excludes.
+- **Instead of `hyperviscosity` on H1:** `C_s: 0.2` with `Pr_t: 1`, `Sc_t: 1` kept the full-length double vortex stable at the accuracy of `hyperviscosity`
+  (50² and 100² cells, order 3), with the lost energy returned as heat. It leaves small ripples in the divergence, which a small constant `lam`
+  (4e-5 on 50² cells) reduces. `C_s: 0.1` was too weak and `0.4` less accurate.
+  `mtswe-h1-thermoviscous.cfg` is set up this way. Numbers: `spikes/thermoviscous_metric/README.md`.
 
 **Cross effects.** The viscosities and diffusivities are what remains without coupling: a slope also adds to the coefficient of the
 species it moves, so with `s_v_theta` vapour diffuses faster than `D_v`. The setup log prints the full matrices and the reaction rates

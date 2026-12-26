@@ -7,6 +7,7 @@ there against the forms themselves. For a LieSplit timestepper, each sub-integra
 
 from firedrake import derivative
 
+from dimswe.timestepping import depends_on
 from tests.gradient_helpers import assert_taylor_convergence, build_model, form_taylor_test, random_direction
 
 
@@ -29,6 +30,8 @@ def derivative_cases(setup, integrator):
     integrator.reset_internal_vars()
     integrator.take_forward_step(x1, x1_sub, setup.x0, setup.t0, setup.dt)
     integrator.xk[0].assign(setup.x0[0])
+    if integrator.dependent_aux is not None:
+        integrator.dependent_aux.placeholder.assign(integrator.Zi[0])
 
     xtrial, _ = model.get_full_trial_vars(split_x_and_aux=True)
     rhs_F, rhs_W, _, _ = integrator.get_rhs_expr()
@@ -53,7 +56,8 @@ def derivative_cases(setup, integrator):
         # dW/dW and dW/dcoeff are identically zero for the current forcing terms, but UFL does not
         # simplify them to empty forms, so they are not tested here
 
-    return [case for case in cases if not case[2].empty()]
+    # a sub-integrator's terms need not depend on the state, the coefficients or the aux variables
+    return [case for case in cases if depends_on(case[1], case[3]) and not case[2].empty()]
 
 
 def test_residual_form_derivatives():

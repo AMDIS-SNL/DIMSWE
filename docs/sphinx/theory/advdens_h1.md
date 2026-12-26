@@ -39,9 +39,10 @@ tracer needs an entry in `spatial-discretization.use_split_form`.
 ## Equations
 
 The functional derivatives of the curl-form Hamiltonian, $F = hv$, $B_h = \tfrac12 v\cdot v + \tfrac12 S$
-and $B_S = \tfrac12 h + b$, are **evaluated pointwise** as UFL expressions
-({py:meth}`~dimswe.hamiltonians.ThermalShallowWater_Hamiltonian_CF.compute_raw_dfdx_expressions`). Unlike CF
-and LP, they are not projected, so the analytic H1 dynamics have no auxiliary variables of their own (a learned energy adds two, see {ref}`h1-learned-hamiltonians`). With the same
+and $B_S = \tfrac12 h + b$, are **projected** into the CG spaces of $v$, $h$ and $S$, as on CF and LP, so they are the
+derivatives of the discrete energy. $F$ and $B_h$ are auxiliary variables of `model` (`F`, `B_h`; diagonal solves with
+`lump_mass`). $B_S$ needs no projection, since $h$ and $b$ are in the space of $S$. A learned energy adds two more, see
+{ref}`h1-learned-hamiltonians`. With the same
 sign convention as the other models, $\ip{\hat x}{\partial_t x} = -\mathrm{rhs}(x; \hat x)$, and with
 $F^\perp = k\times F$, $\zeta = \curltwo v$ and Coriolis parameter $f$:
 
@@ -55,12 +56,18 @@ $F^\perp = k\times F$, $\zeta = \curltwo v$ and Coriolis parameter $f$:
 ```{math}
 :label: h1-density
 
-\ip{\hat a}{\partial_t a} = -\ip{\hat a}{\div\!\left(\frac{a}{h}\,F\right)}, \qquad a \in \{h, S\} \cup \texttt{tracer\_names}.
+\ip{\hat a}{\partial_t a} = \Big\langle \nabla\hat a,\, \frac{a}{h}\,F\Big\rangle, \qquad a \in \{h, S\} \cup \texttt{tracer\_names}.
 ```
 
-Since every field is continuous, all derivatives are taken directly, with no integration by parts and no
-facet terms. For $a = h$, $a/h = 1$ and {eq}`h1-density` is the continuity equation $\partial_t h + \div F = 0$,
-and the pressure term of {eq}`h1-momentum` is $\nabla B_h$.
+{eq}`h1-density` is the weak form of $\partial_t a + \div(aF/h) = 0$. Since every field is continuous there are no facet
+terms. For $a = h$ it is the continuity equation $\partial_t h + \div F = 0$.
+
+**Conservation.** Both equations use one form, $T(u, a, b) = -\ip{\tfrac{a}{h}u}{\nabla b}$: the density equations have
+$T(F, a, \hat a)$ and the momentum equation $-T(\hat v, a, B_a)$. So, before time discretization and for any quadrature
+rule:
+
+- the **energy** is conserved: with $\hat v = F$ and $\hat a = B_a$ the terms cancel, and $F\cdot F^\perp = 0$;
+- the **total of every density** is conserved, since $T(F, a, 1) = 0$.
 
 (h1-learned-hamiltonians)=
 ### Learned Hamiltonians
@@ -74,7 +81,7 @@ B_a = B_a^\mathrm{analytic} + \mathrm{d}B_a, \qquad
 \ip{q}{\mathrm{d}B_a} = \int \varepsilon\,\partial_a e_\theta\, q\,\mathrm{d}x_P \quad \text{for all } q \in \mathrm{CG}_r .
 $$
 
-$B_a^\mathrm{analytic}$ is evaluated pointwise as above (the kinetic part, and the analytic potential parts the
+$B_a^\mathrm{analytic}$ is computed as above (from the kinetic part, and the analytic potential parts the
 architecture keeps), and the learned part $\mathrm{d}B_a$ is its CG projection, an auxiliary variable of `model`
 (`dB_h`, `dB_S`; diagonal with `lump_mass`). For CG states, $\ip{q}{\mathrm{d}B_a}$ is exactly the derivative of the
 discrete learned energy in the direction $q$, so the learned part enters with its exact discrete variational derivative
@@ -86,35 +93,31 @@ energy budget to round-off. Weights trained on CF or LP load on H1 (same network
 The passive CG tracers ($a$ in `model.tracer_names`) obey the same equation {eq}`h1-density` but are not in
 the Hamiltonian, so they have no term in {eq}`h1-momentum`. Transporting them with the mass flux $F$ (rather
 than with $v$) makes their equation the continuity equation times the mixing ratio $a/h$: if $a = c\,h$ with
-a constant $c$, both the plain and the split form reduce to $c\,\ip{\hat a}{\div F}$, so the `model` term keeps
+a constant $c$, both the plain and the split form reduce to $c$ times those of $h$, so the `model` term keeps
 $a = c\,h$ exactly. (The `hyperviscosity` term acts on $v$, $h$ and $S$ only, so its stage does not.)
 
 (h1-split)=
 ### Split form
 
 For each density, `spatial-discretization.use_split_form` selects between the form above and a split
-form. With $\chi = a/h$:
+form, which averages the conservative and the advective form of the transport. It uses the **discrete ratio** $s_a$, the projection
+of $a/h$ into the CG space (with `lump_mass` its nodal values), instead of the pointwise one:
 
 $$
-\ip{\hat a}{\partial_t a} = -\tfrac12\ip{\hat a}{\div(\chi F) + \nabla\chi\cdot F + \chi\,\div F},
+T^{\mathrm{split}}(u, a, b) = \tfrac12\Big[\ip{b}{\div(s_a u)} - \ip{s_a u}{\nabla b}\Big], \qquad
+\ip{\hat s}{s_a} = \ip{\hat s}{a/h} \quad \forall\hat s \in \mathrm{CG}_r .
 $$
 
-$$
--\ip{\hat v}{\chi\nabla B_a} \;\longrightarrow\;
--\tfrac12\ip{\hat v}{\chi\nabla B_a + \nabla(B_a\chi)} - \tfrac12\ip{\chi}{\div(\hat v B_a)}.
-$$
-
-In the continuum both are identical to the plain forms, since $\div(\chi F) = \nabla\chi\cdot F + \chi\div F$,
-and after integrating the last term by parts the momentum term is again $-\ip{\hat v}{\chi\nabla B_a}$. The
-discrete forms differ: the split form averages the advective and conservative forms, so that the density
-and momentum terms are discrete transposes of each other. For $a = h$, $\chi = 1$ and the two forms coincide.
+The split form replaces $T$ in both equations, so the energy is conserved for any quadrature. The totals are conserved because $s_a F$ is
+a polynomial, for which the quadrature of $\int\div(s_a F)$ is exact (on affine cells also with `lump_mass`); with the pointwise ratio
+it is not. For $a = h$, $s_h = 1$. The ratios are dependent auxiliary variables ({ref}`ts-dependent`). See also {ref}`metri-split-form`.
 
 (h1-walls)=
 ### Walls
 
 A non-periodic box needs `essential` in `model.boundary_conditions` for each of its faces, which makes them walls. The component of $v$ normal to the wall is 0,
-imposed strongly on the CG field ({py:class}`~dimswe.metriplectic_bcs.H1Walls`). Then $F\cdot n = 0$ as well, so no equation needs a boundary term: with
-the split form energy is conserved as on periodic meshes, and mass is exact. The auxiliary fields that stand for a velocity, $F_v$ of
+imposed strongly on the CG field ({py:class}`~dimswe.metriplectic_bcs.H1Walls`). The same condition is imposed on $F$, so no equation needs a boundary term:
+energy and mass are conserved as on periodic meshes. The auxiliary fields that stand for a velocity, $F_v$ of
 `thermoviscousmetric` and the Laplacian $Q_v$ of `hyperviscosity`, get the same condition. The velocity along the wall slips freely, unless
 `thermoviscousmetric.walls` is `no-slip`. The DG1 water is transported by $v$, so none crosses a wall.
 
@@ -153,7 +156,8 @@ a weak form of $\partial_t d + \div(d\,v) = 0$, with the upwinded facet value $\
 {ref}`metri-transport` ($\alpha_s$ = `spatial-discretization.alpha_s`). The DG
 tracers are limited by default: the term then transports $\Lambda(d)$ with the smooth local Lax–Friedrichs flux, and
 the `positivitylimiter` step can limit the state after it ({doc}`positivity_limiter`). Unlimited tracers
-(`positivity_limiter.densities: []`) keep the form above.
+(`positivity_limiter.densities: []`) keep the form above. A DG tracer with a `true` entry in `use_split_form` uses the
+split form of {ref}`metri-split-form`.
 
 **Moist physics** ({py:class}`~dimswe.physics.ThreeWayPhysics`, `threewayphysics`, moist model only)
 exchanges water between $Q_v$, $Q_c$ and $Q_r$ and adds the matching source to $S$, heating by $L/B_S$ with the
