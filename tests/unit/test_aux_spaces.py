@@ -29,19 +29,19 @@ def test_hamiltonian_aux_spaces_match_aux_variables(cfg):
 
 def test_split_integrators_give_unowned_aux_variables_an_identity_equation():
     """An integrator gets identity equations for exactly the aux variables owned by other stages."""
-    setup = build_model('tests/tswe.cfg')  # LieSplit [[model], [hyperviscosity]], aux owned by hyperviscosity
+    setup = build_model('tests/tswe.cfg')  # LieSplit [[model], [hyperviscosity]]
     model = setup.model
     xhat, xhat_subs = model.get_full_test_vars(split_x_and_aux=True)
     model_stage, hyperviscosity_stage = setup.timestepper.time_integrators
-
-    owned = model.get_aux_var_list(terms=hyperviscosity_stage.terms)
-    assert owned and set(owned) == set(model.get_aux_var_list())
-    # the hyperviscosity stage owns every aux variable, so it needs no identity terms
-    assert hyperviscosity_stage.unowned_aux_identity(hyperviscosity_stage.terms, xhat_subs) == 0
-    # the model stage owns none, so every aux block gets an identity (mass) equation
-    identity = model_stage.unowned_aux_identity(model_stage.terms, xhat_subs)
-    assert not (identity == 0)  # same emptiness check timestepping uses for forms
-    model_stage.xk[1].assign(1.0)
-    blocks = assemble(identity).dat.data_ro
-    assert all(np.sum(np.abs(block)) > 0 for block in blocks), 'every aux block should get an equation'
-
+    owned = {stage: set(model.get_aux_var_list(terms=stage.terms)) for stage in (model_stage, hyperviscosity_stage)}
+    assert owned[model_stage] == {'F', 'B_h'} and owned[hyperviscosity_stage] == {'Q_v', 'Q_h', 'Q_S'}
+    names = model.get_aux_var_list()
+    for stage in (model_stage, hyperviscosity_stage):
+        identity = stage.unowned_aux_identity(stage.terms, xhat_subs)
+        assert not (identity == 0)  # same emptiness check timestepping uses for forms
+        stage.xk[1].assign(1.0)
+        blocks = [block.dat.data_ro for block in assemble(identity).subfunctions]
+        # exactly the blocks of the other stage get an identity (mass) equation
+        assert {name for name, block in zip(names, blocks, strict=True) if np.sum(np.abs(block)) > 0} == set(names) - owned[stage]
+    # a stage that owns every aux variable needs no identity terms
+    assert model_stage.unowned_aux_identity('all', xhat_subs) == 0

@@ -21,7 +21,10 @@ auxiliary space.  ``linear_rhs`` raises ``NotImplementedError``.
 """
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF
 from firedrake import Function, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
+from .differential_forms import FormType
+from .poisson_brackets import check_no_u_form
 from .positivity_limiter import warn_small_densities
+from .split_form import ratio_expressions, ratio_name, split_cell_terms
 from .ufl_helpers import skewgrad, curl2D, rot2D
 from .variables import (WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
                         well_balanced_expressions)
@@ -306,6 +309,29 @@ class Dynamics():
             return coeff_test, coeff_test_subs, coeff_trial, coeff_trial_subs
         else:
             return None, {}, None, {}
+
+    def _dependent_aux_owners(self, terms):
+        """The brackets selected by terms that have dependent aux variables (none by default)."""
+        return []
+
+    def get_dependent_aux(self, terms='all'):
+        """[(name, space)] of the aux variables that depend on other aux variables (dimswe.timestepping.DependentAux)."""
+        return [field for owner in self._dependent_aux_owners(terms) for field in owner.get_dependent_aux()]
+
+    def compute_dependent_aux_expressions(self, x, t, coeff, hats, terms='all'):
+        """{name: [lhs_form, rhs_form]} of get_dependent_aux.
+
+        Args:
+            x: dict of the state, the aux variables and the dependent aux variables.
+            t: current time (a Firedrake ``Constant``).
+            coeff: dict of coefficient functions.
+            hats: {name: test function} of the dependent aux variables.
+            terms: ``'all'`` or a list of term name strings.
+        """
+        expressions = {}
+        for owner in self._dependent_aux_owners(terms):
+            owner.compute_dependent_aux_expressions(x, t, coeff, hats, expressions)
+        return expressions
 
     def get_x_spaces(self,):
         """Return the list of state-variable function spaces."""
@@ -738,16 +764,20 @@ class AdvDensCF_H1_Dynamics(Dynamics):
     using continuous-Galerkin velocity ``v`` (the H1 formulation).  The momentum
     equation uses a vorticity-flux term assembled directly from the Hamiltonian
     functional derivatives (no Poisson bracket object), and each density is
-    advected via a divergence form with an optional split-form stabilization.
+    advected in weak divergence form, plain or split.
     The active densities (``h``, ``S``) and the passive CG tracers
     (``model.tracer_names``) are all transported by the mass flux ``F``; only the
     active densities enter the momentum equation. DG tracers are transported by
     the ``dg1limiter`` forcing term.
 
+    Structure: the density and momentum equations use one form T(u, a, b), linear in u and b, with (F, test function) and
+    (velocity test function, B_a) (``_density_form``), and F and the B_a are the discrete energy derivatives: ``F = P(h v)``
+    and ``B_h = P(|v|^2/2 + S/2)`` are aux variables of ``'model'`` (diagonal solves with ``lump_mass``), and ``B_S = h/2 + b``
+    lies in the S space. So the semi-discrete energy is conserved for any quadrature, and so is the total of every density.
+
     Auxiliary variables are collected from the ``forcing_terms`` list (the metric terms
     share the entropy derivatives, which then exist once); the
-    Hamiltonian's functional derivatives are computed on the fly in ``_rhs``
-    rather than stored as auxiliary variables. A learned Hamiltonian adds the CG
+    projected derivatives ``F`` and ``B_h`` come first. A learned Hamiltonian adds the CG
     projections of its learned parts, ``dB_h`` and ``dB_S`` (``hamiltonian.h1_derivatives``,
     plan ``metriplectic-moist-tswe-plan.md`` section 8.2), as aux variables of ``'model'``;
     the moist physics terms read ``dB_S`` too.
@@ -786,6 +816,10 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         self.dim = parameters['mesh']['dim']
         self.total_density_func = self.variableset.get_total_density_expr
         self.use_split_form = parameters['spatial-discretization']['use_split_form']
+        if isinstance(self.use_split_form, bool):
+            # one value for every density
+            self.use_split_form = dict.fromkeys(self.density_names + self.cg_tracer_names, self.use_split_form)
+        check_no_u_form(parameters)
         missing = [name for name in self.density_names + self.cg_tracer_names
                    if name not in (self.use_split_form or {})]
         if missing:
@@ -802,6 +836,11 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
         self.xvarlist += self.variableset.get_varlist()
         self.xspacelist += self.variableset.get_spacelist()
+        # the discrete energy derivatives of the model's own terms (B_S needs no projection)
+        self.derivative_names = ['F', 'B_h']
+        if spaces is not None:
+            self.auxvarlist += self.derivative_names
+            self.auxspacelist += [spaces.CGV, spaces.CG]
         # the learned Hamiltonian's projected learned parts dB_h, dB_S (None for the analytic one)
         self.hamiltonian_derivatives = getattr(self.hamiltonian, 'h1_derivatives', None)
         if self.hamiltonian_derivatives is not None:
@@ -891,7 +930,7 @@ class AdvDensCF_H1_Dynamics(Dynamics):
     def get_aux_var_list(self, terms='all'):
         """Return the auxiliary variable names of the selected terms.
 
-        ``'model'`` selects the learned Hamiltonian's ``dB_h``, ``dB_S``; a forcing term its own aux and the
+        ``'model'`` selects ``F``, ``B_h`` and the learned Hamiltonian's ``dB_h``, ``dB_S``; a forcing term its own aux and the
         Hamiltonian aux it reads (``hamiltonian_aux_names``: ``dB_S`` for the moist physics with a learned energy).
         Names are listed once.
 
@@ -909,6 +948,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
                 if name not in names:
                     names.append(name)
 
+        if terms == 'all' or 'model' in terms:
+            add(self.derivative_names)
         provided = self.hamiltonian_derivatives.get_aux_vars_list() if self.hamiltonian_derivatives else []
         if self.hamiltonian_derivatives is not None and (terms == 'all' or 'model' in terms):
             add(provided)
@@ -923,8 +964,24 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         return names
 
 
+    def split_densities(self):
+        """The CG densities whose transport uses the split form."""
+        return [name for name in self.density_names + self.cg_tracer_names if self.use_split_form[name]]
+
+    def get_dependent_aux(self, terms='all'):
+        """[(name, space)] of the discrete ratios s_a = P(a/h) of the split densities (``'model'``; dimswe.split_form)."""
+        if not (terms == 'all' or 'model' in terms):
+            return []
+        return [(ratio_name(name), self.spaces.CG) for name in self.split_densities()]
+
+    def compute_dependent_aux_expressions(self, x, t, coeff, hats, terms='all'):
+        """The equations of get_dependent_aux."""
+        return {ratio_name(name): ratio_expressions(name, x[name], self.total_density_func(x), x, hats, self.dx)
+                for name in self.split_densities()}
+
     def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
-        """Collect auxiliary-variable weak-form pairs from the selected forcing terms.
+        """Collect the auxiliary-variable weak-form pairs of the selected terms: F and B_h (``'model'``), the learned
+        projections, and those of the forcing terms.
 
         Args:
             x: dict of current state variables.
@@ -937,6 +994,13 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             A dict mapping auxiliary variable names to ``[lhs_form, rhs_form]`` pairs.
         """
         expressions = {}
+        if terms == 'all' or 'model' in terms:
+            # the pointwise parts are projected; the learned parts of B_h and B_S are projections already (dB_h, dB_S)
+            pointwise = {**x, 'dB_h': 0., 'dB_S': 0.}
+            raw = {}
+            self.hamiltonian.compute_raw_dfdx_expressions(pointwise, t, coeff, raw)
+            for name in self.derivative_names:
+                expressions[name] = [inner(xhats[name], x[name]) * self.dx, inner(xhats[name], raw[name]) * self.dx]
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:
                 term.compute_aux_expressions(x, t, coeff, xhats, expressions)
@@ -960,9 +1024,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         Computes the vorticity/rotation flux term for the velocity equation and the
         advection terms of the active densities and of the passive CG tracers (the
         latter without a momentum term).  For 1-D and 3-D meshes this raises
-        ``NotImplementedError``.  Uses ``hamiltonian.compute_raw_dfdx_expressions``
-        to obtain ``F``, ``B_h``, and ``B_S`` without a separate auxiliary-variable
-        solve.
+        ``NotImplementedError``.  Uses the aux variables ``F`` and ``B_h`` (the projected energy
+        derivatives, and ``dB_h`` of a learned Hamiltonian) and the pointwise ``B_S``, which lies in the S space.
 
         Args:
             xvars: dict of state UFL functions; reads ``'v'``, the density fields,
@@ -979,9 +1042,11 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         total_dens = self.total_density_func(xvars)
         vtest = xhats['v']
 
-        dfdx_expressions = {}
-        self.hamiltonian.compute_raw_dfdx_expressions(xvars, t, coeff, dfdx_expressions)
-        F = dfdx_expressions['F']
+        F = xvars['F']
+        # the raw derivatives without the projected B_h: only B_S is read
+        raw = {}
+        self.hamiltonian.compute_raw_dfdx_expressions(xvars, t, coeff, raw)
+        B = {'h': xvars['B_h'] if self.hamiltonian_derivatives is None else xvars['B_h'] + xvars['dB_h'], 'S': raw['B_S']}
 
         if self.dim == 1:
             raise NotImplementedError
@@ -991,49 +1056,41 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         elif self.dim == 3:
             raise NotImplementedError
 
-        # Active densities (h, S): transported by the mass flux F, and coupled back into the
-        # momentum equation through their Bernoulli potentials B_a.
-        for dens_name in self.density_names:
-            denstest = xhats[dens_name]
-            Bdens = dfdx_expressions['B_' + dens_name]
-            dens = xvars[dens_name]
-            rhs_expr = rhs_expr + self._density_transport(dens_name, dens, denstest, total_dens, F)
-            if self.use_split_form[dens_name]:
-                rhs_expr = rhs_expr + inner(vtest, 0.5 *( dens/total_dens*grad(Bdens) + grad(Bdens*dens/total_dens)))*self.dx + 0.5 * inner(dens/total_dens, div(vtest*Bdens))*self.dx
-            else:
-                rhs_expr = rhs_expr + inner(vtest, dens/total_dens*grad(Bdens))*self.dx
+        # Active densities (h, S): transported by the mass flux F, and coupled back into the momentum equation by the same
+        # form with their Bernoulli potentials B_a as the test function (the diamond terms), so the energy cancels
+        for name in self.density_names:
+            rhs_expr = rhs_expr + self._density_form(name, F, xhats[name], xvars) - self._density_form(name, vtest, B[name], xvars)
 
         # Passive CG tracers (model.tracer_names): transported by the same mass flux F as the
         # active densities, but with no momentum term (they do not enter the Hamiltonian).
         # Using F (not v) makes the tracer equation the discrete continuity equation times the
         # mixing ratio a/h, so a tracer with a/h constant stays constant (consistency).
-        for dens_name in self.cg_tracer_names:
-            rhs_expr = rhs_expr + self._density_transport(dens_name, xvars[dens_name], xhats[dens_name], total_dens, F)
+        for name in self.cg_tracer_names:
+            rhs_expr = rhs_expr + self._density_form(name, F, xhats[name], xvars)
 
         return rhs_expr
 
-    def _density_transport(self, dens_name, dens, denstest, total_dens, F):
-        """Weak form of the transport of one CG density by the mass flux, div((a/h) F).
+    def _density_form(self, name, flux, b, xvars):
+        """The weak form T(flux, a, b) of (b, div((a/h) flux)) for one CG density (docs/sphinx/theory/advdens_h1.md).
 
-        This is equation (h1-density) of docs/sphinx/theory/advdens_h1.md, in the plain form or,
-        when ``spatial-discretization.use_split_form[dens_name]`` is true, in the split form
-        0.5 * (div(chi F) + grad(chi) . F + chi div(F)) with chi = a/h. The two are identical in
-        the continuum; the split form averages the conservative and advective forms.
+        It is linear in flux and in b: with (F, test function) it is the transport of the density, and with (velocity test
+        function, B_a) minus its momentum term. All fields are continuous and flux . n = 0 on walls, so there are no facet
+        terms. With b = 1 it vanishes: the total of a is conserved.
+
+        - plain: -((a/h) flux, grad b), which gives the momentum term (vhat, (a/h) grad B_a);
+        - split (``use_split_form[name]``): [(b, div(s flux)) - (s flux, grad b)] / 2 with the discrete ratio s = P(a/h)
+          (dimswe.split_form).
 
         Args:
-            dens_name: the density's name (the key into ``use_split_form``).
-            dens: the density a (a UFL function).
-            denstest: its test function.
-            total_dens: the total density h.
-            F: the mass flux dH/dv = h v.
-
-        Returns:
-            The UFL form <denstest, div(a/h F)> (or its split version).
+            name: the density's name.
+            flux: the mass flux F or the velocity test function.
+            b: the density's test function or B_a.
+            xvars: dict of the state and aux variables.
         """
-        chi = dens/total_dens
-        if self.use_split_form[dens_name]:
-            return inner(denstest, 0.5 *( div(chi*F) + dot(grad(chi),F) + chi * div(F)))*self.dx
-        return inner(denstest, div(chi*F))*self.dx
+        if self.use_split_form[name]:
+            form = FormType(self.dim, self.dim, 'S', 'curl-div')
+            return split_cell_terms(form, flux, xvars[ratio_name(name)], b, self.spaces.n, self.dx)
+        return -inner(xvars[name] / self.total_density_func(xvars) * flux, grad(b)) * self.dx
 
     def rhs(self, xvars, t, coeff, xhats, terms='all'):
         """Assemble the full H1 dynamics RHS, including all selected forcing terms.
@@ -1314,6 +1371,11 @@ class MetriplecticDynamics(Dynamics):
             # every aux variable of the model (an entropy whose aux no selected term reads included)
             add(self.entropy.get_aux_vars_list())
         return names
+
+    def _dependent_aux_owners(self, terms):
+        """The Poisson brackets with dependent aux variables, if 'model' is selected (split form, density_velocity: U)."""
+        brackets = self.poisson_brackets if terms == 'all' or 'model' in terms else []
+        return [bracket for bracket in brackets if getattr(bracket, 'get_dependent_aux', list)()]
 
     def _step_field_terms(self, terms):
         """The selected brackets and terms that have step fields (dimswe.timestepping.StepFields)."""
