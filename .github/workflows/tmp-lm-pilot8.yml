@@ -18,8 +18,10 @@ jobs:
       max-parallel: 12
       matrix:
         include:
-        - {name: sparse trajectory, script: sparse, runs: "trajectory 0 300"}
-        - {name: sparse windowed, script: sparse, runs: "windowed 0 300"}
+        - {name: trajectory from old, script: sparse, runs: "prep trajectory old 0 300;train trajectory old 0 300;validate trajectory old 0 300;rates trajectory old 0 300"}
+        - {name: trajectory from formula, script: sparse, runs: "prep trajectory formula 0 300;train trajectory formula 0 300;validate trajectory formula 0 300;rates trajectory formula 0 300"}
+        - {name: windowed from formula, script: sparse, runs: "prep windowed formula 0 300;train windowed formula 0 300;validate windowed formula 0 300;rates windowed formula 0 300"}
+        - {name: dense from reference, script: sparse, runs: "prep dense reference 0 1;train dense reference 0 1;validate dense reference 0 1;rates dense reference 0 1"}
     container:
       image: firedrakeproject/firedrake-vanilla-default:dev-main
       options: --user root
@@ -54,7 +56,7 @@ jobs:
         IFS=';' read -ra runs <<< "${{ matrix.runs }}"
         for r in "${runs[@]}"; do
           if [ "${{ matrix.script }}" = forward ]; then args="results $r"; else args="$r"; fi
-          mpiexec $F -n 4 python3 tmp_pilot/${{ matrix.script }}.py $args 2>&1 | grep -a -v "Linear.*converged" || { echo "FAILED: $r"; status=1; }
+          mpiexec $F -n 4 python3 tmp_pilot/${{ matrix.script }}.py $args 2>&1 | grep -a -v "Linear.*converged" || { echo "FAILED: $r"; status=1; break; }
         done
         find pilot-runs -name "sim*" -delete 2>/dev/null || true
         exit $status
