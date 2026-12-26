@@ -71,7 +71,7 @@ def test_gaussian_1d_gets_moisture():
     assert norm(fields['Qv'] - 0.98 * saturated['Qv'], mesh1) <= 1e-12 * norm(saturated['Qv'], mesh1)
 
 
-@pytest.mark.parametrize('bad', [-0.01, 1.0, 2.0])
+@pytest.mark.parametrize('bad', [-0.11, 1.0, 2.0])
 def test_subsaturation_out_of_range_raises(bad):
     """ζ must lie in [0, 1)."""
     with pytest.raises(ValueError, match='subsaturation'):

@@ -33,6 +33,8 @@ from .nondimensional import check_removed_keys
 
 #: ζ above this is no longer "slightly" subsaturated; it is accepted with a warning.
 SUBSATURATION_WARN_ABOVE = 0.1
+#: the largest supersaturation accepted (ζ = −0.1: 110 % relative humidity)
+SUPERSATURATION_LIMIT = 0.1
 
 
 # --------------------------------------------------------------------------- parameters
@@ -105,21 +107,26 @@ def warn_rank0(message):
 def check_subsaturation(zeta):
     """Validate ``initial-conditions.subsaturation`` (ζ) when it is a plain number.
 
-    ζ must lie in [0, 1): 0 is saturated, and values above ``SUBSATURATION_WARN_ABOVE`` are accepted
-    with a rank-0 warning that they are no longer slightly subsaturated. Symbolic values (R-space
+    ζ must lie in [−0.1, 1): 0 is saturated, and values above ``SUBSATURATION_WARN_ABOVE`` are accepted
+    with a rank-0 warning that they are no longer slightly subsaturated. Negative values start supersaturated, with a
+    warning: the excess condenses in the first physics steps everywhere at once, an artificial start that tests
+    condensation. Symbolic values (R-space
     Functions) are not checked; the ``ic-params`` target bounds them instead.
 
     Args:
         zeta: the subsaturation value.
 
     Raises:
-        ValueError: ζ is a number outside [0, 1).
+        ValueError: ζ is a number outside [−0.1, 1).
     """
     if not is_number(zeta):
         return
-    if not 0.0 <= zeta < 1.0:
-        raise ValueError('initial-conditions.subsaturation must be in [0, 1) (0 = saturated), got '
+    if not -SUPERSATURATION_LIMIT <= zeta < 1.0:
+        raise ValueError('initial-conditions.subsaturation must be in [-0.1, 1) (0 = saturated, negative = supersaturated), got '
                          + repr(zeta))
+    if zeta < 0.0:
+        warn_rank0('initial-conditions.subsaturation = %g starts supersaturated (initial relative humidity %.0f%%): the '
+                    'excess condenses everywhere in the first physics steps' % (zeta, 100.0 * (1.0 - zeta)))
     if zeta > SUBSATURATION_WARN_ABOVE:
         warn_rank0('initial-conditions.subsaturation = %g is more than slightly subsaturated '
                     '(initial relative humidity %.0f%%)' % (zeta, 100.0 * (1.0 - zeta)))
@@ -138,7 +145,7 @@ def read_subsaturation(parameters):
         ζ.
 
     Raises:
-        ValueError: ζ is a number outside [0, 1), or the section has one of ``nondimensional.REMOVED_KEYS``.
+        ValueError: ζ is a number outside [−0.1, 1), or the section has one of ``nondimensional.REMOVED_KEYS``.
     """
     section = ic_section(parameters)
     check_removed_keys(section, str(section.get('name', 'initial condition')))

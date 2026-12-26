@@ -10,7 +10,8 @@ twins of the UFL forms. The checks are mathematical facts:
   topography), with a linear condensation affinity;
 - the saturation adjustment conserves energy and water exactly, converges quadratically to the
   constrained entropy maximiser, and its first step is today's ThreeWayPhysics step with
-  ``β² = L/ϖ``;
+  ``β² = L/ϖ``; a fraction of it conserves the same and does not lower the entropy; it is what a
+  finite-rate phase change makes in one step (``relaxation_factor``);
 - the condensate switches vanish without condensate and stay in [0, 1];
 - the configuration parser.
 """
@@ -20,7 +21,7 @@ import pytest
 from dimswe.thermodynamics import (DimsweEntropy, IdealGasEntropy, REACTIONS, build_entropy, buoyancy_density,
                                    check_entropy_range, condensate_factor, condensing_weight, entropy_density,
                                    latent_energies, latent_energy_change, latent_energy_from_dimswe,
-                                   mobility_switch, parse_thermodynamics_config, saturation_adjustment,
+                                   mobility_switch, parse_thermodynamics_config, relaxation_factor, saturation_adjustment,
                                    saturation_adjustment_gamma)
 
 G, Q0, H0, L = 9.80616, 0.02, 750.0, 3.68e4
@@ -265,6 +266,65 @@ def test_adjustment_converges_quadratically_to_the_projection(name):
     np.testing.assert_allclose(qv1[cloudy], qs1[cloudy], rtol=1e-10)
     assert np.all(qv1[~cloudy] <= qs1[~cloudy] * (1 + 1e-10))
     assert np.all(entropy.eta(theta1, qv1) - entropy.eta(theta, qv) >= -1e-12 * np.abs(entropy.eta(theta, qv)))
+
+
+@pytest.mark.parametrize("name", sorted(ENTROPIES))
+def test_a_fraction_of_the_adjustment(name):
+    """(r_c, r_e) scale condensation and evaporation; energy and water stay exact and the entropy does not decrease."""
+    entropy = ENTROPIES[name]()
+    varpi, theta, qv, qc = adjustment_cases(entropy)
+    full = saturation_adjustment(entropy, theta, qv, qc, varpi, 3)
+    for part, whole in zip(saturation_adjustment(entropy, theta, qv, qc, varpi, 3, relaxation=(1.0, 1.0)), full):
+        np.testing.assert_array_equal(part, whole)
+    condensing = full[2] > 0
+    assert 0 < np.count_nonzero(condensing) < condensing.size
+    for relaxation in ((0.8, 0.3), (0.0, 1.0), (1.0, 0.0)):
+        d_theta, d_qv, d_qc = saturation_adjustment(entropy, theta, qv, qc, varpi, 3, relaxation=relaxation)
+        np.testing.assert_allclose(d_qc, np.where(condensing, *relaxation) * full[2], rtol=1e-14)
+        np.testing.assert_allclose(varpi * d_theta - L * d_qv, 0.0, atol=1e-12 * np.max(np.abs(varpi * full[0])))
+        np.testing.assert_array_equal(d_qv + d_qc, 0.0)
+        before = entropy.eta(theta, qv)
+        assert np.all(entropy.eta(theta + d_theta, qv + d_qv) - before >= -1e-12 * np.abs(before))
+
+
+def finite_rate_column(entropy, theta, qv, qc, varpi, k_cv, dt, q_eps, substeps=400):
+    """The cloud made in dt by the pointwise phase change of threewaymetric (its rate and switch), by RK4."""
+    def rates(state):
+        """d(θ, q_v, q_c)/dt."""
+        th, v, c = state
+        excess = v - entropy.qsat(th, varpi)
+        rate = k_cv * excess * mobility_switch(excess, 0.0, c, q_eps)
+        return np.array([-L / varpi * rate, -rate, rate])
+
+    state, step = np.array([theta, qv, qc], dtype=float), dt / substeps
+    for _ in range(substeps):
+        k1 = rates(state)
+        k2 = rates(state + 0.5 * step * k1)
+        k3 = rates(state + 0.5 * step * k2)
+        state = state + step / 6. * (k1 + 2. * k2 + 2. * k3 + rates(state + step * k3))
+    return state[2] - qc
+
+
+@pytest.mark.parametrize("ratio", [0.3, 1.33, 5.3])
+def test_relaxation_factor_is_what_a_finite_rate_makes_of_the_adjustment(ratio):
+    """Condensation makes 1 − exp(−dt/(γτ)) of the adjustment in a step; evaporation less, the less the thinner the cloud.
+
+    ratio is dt/τ. The states are those of a cloud edge: within 0.1 % of q0 of saturation.
+    """
+    entropy = dimswe_entropy()
+    varpi, theta = 0.5 * H0, G * 1.01
+    q_sat = float(entropy.qsat(theta, varpi))
+    predicted = relaxation_factor(ratio, 1.0, float(saturation_adjustment_gamma(entropy, theta, varpi)))
+    assert 0 < predicted < 1
+
+    def factor(excess, cloud):
+        """The share of the converged adjustment made at a finite rate."""
+        full = saturation_adjustment(entropy, theta, q_sat + excess, cloud, varpi, 4)[2]
+        return finite_rate_column(entropy, theta, q_sat + excess, cloud, varpi, 1.0, ratio, 5e-5 * Q0) / full
+
+    assert factor(1e-3 * Q0, 0.0) == pytest.approx(predicted, rel=5e-3)
+    thick, thin = factor(-1e-3 * Q0, 2e-2 * Q0), factor(-1e-3 * Q0, 2e-3 * Q0)
+    assert 0 < thin < thick < predicted
 
 
 def threewayphysics_step_today(h, s, B, qv, qc, beta2):

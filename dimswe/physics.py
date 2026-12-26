@@ -10,6 +10,9 @@ metriplectic phase change (plan ``plans/metriplectic-moist-tswe-plan.md`` sectio
   (1: one step, the structure of the former ThreeWayPhysics; more: the converged projection). It heats
   by ``L/B_S`` with the **discrete** ``B_S`` (the projected aux on CF/LP, the pointwise ``h/2 + b`` on H1),
   so each physics step conserves the moist energy ``∫ B_S S − L Q_v`` to round-off;
+- ``r_c`` and ``r_e`` (default 1) are the fractions of that adjustment made in a step when condensing and when
+  evaporating. A finite-rate phase change of relaxation time ``τ`` makes about ``1 − exp(−dt/(γτ))`` of it
+  (:func:`dimswe.thermodynamics.relaxation_factor`), so they let the fast limit imitate one; they depend on the time step;
 - autoconversion ``c -> r`` at the physical rate ``k_r (q_c − q_p)_+`` (1/s), after the adjustment;
 - in entropy form (``model.thermo_variable: entropy``) the ``Eta`` source is the entropy change of the same
   step, ``h [η(θ⁺, q_v⁺) − η(θ, q_v)]/dt``, so both forms give the same state pointwise.
@@ -33,8 +36,11 @@ from .thermodynamics import saturation_adjustment
 BLOCK_NAME = 'threewayphysics'
 #: coefficient names (the block's keys) and their scales for the optimizer
 COEFFS = ('k_r', 'q_p')
-_COEFF_LOWER = {'k_r': 0.0, 'q_p': 0.0}
-_COEFF_SCALE = {'k_r': 0.15, 'q_p': 0.05}
+#: the fractions of the saturation adjustment made per step: coefficients only when named in ``coeffs``
+RELAXATION_FACTORS = ('r_c', 'r_e')
+_COEFF_LOWER = {'k_r': 0.0, 'q_p': 0.0, 'r_c': 0.0, 'r_e': 0.0}
+_COEFF_UPPER = {'k_r': np.inf, 'q_p': np.inf, 'r_c': 1.0, 'r_e': 1.0}
+_COEFF_SCALE = {'k_r': 0.15, 'q_p': 0.05, 'r_c': 1.0, 'r_e': 1.0}
 #: keys of the former ThreeWayPhysics, with the replacement each error message names
 REMOVED_KEYS = {
     'L': "the latent energy moved to thermodynamics.L (energy units): L = L_v q0/(g H0), which is q0 L_D/2 for the old L_D",
@@ -72,13 +78,16 @@ class ThreeWayPhysicsConfig:
         k_r: autoconversion rate (1/s).
         q_p: autoconversion threshold (cloud mixing ratio).
         quadrature_degree: degree of the physics quadrature (None: 2 * order + 2).
-        treat_as_coeffs: k_r and q_p (or the subset ``coeffs``) are optimizable.
-        coeffs: the optimizable subset of ``('k_r', 'q_p')`` (empty: both).
+        r_c, r_e: fractions of the saturation adjustment made per step when condensing and evaporating, in [0, 1].
+        treat_as_coeffs: k_r and q_p (or those named in ``coeffs``) are optimizable.
+        coeffs: the optimizable subset of ``('k_r', 'q_p', 'r_c', 'r_e')`` (empty: k_r and q_p).
     """
 
     newton_iterations: int = 1
     k_r: float = None
     q_p: float = None
+    r_c: float = 1.0
+    r_e: float = 1.0
     quadrature_degree: int = None
     treat_as_coeffs: bool = False
     coeffs: tuple = ()
@@ -98,8 +107,8 @@ def parse_threewayphysics_config(parameters):
     """Parse and check the ``threewayphysics`` block.
 
     Raises:
-        ValueError: removed or unknown keys, missing or negative k_r/q_p, a bad iteration count, unknown
-            coefficients.
+        ValueError: removed or unknown keys, missing or negative k_r/q_p, r_c/r_e outside [0, 1], a bad iteration
+            count, unknown coefficients.
     """
     block = dict(parameters.get(BLOCK_NAME) or {})
     check_removed_keys(block, BLOCK_NAME)
@@ -112,15 +121,20 @@ def parse_threewayphysics_config(parameters):
         block[name] = float(block[name])
         if not block[name] >= 0:
             raise ValueError(BLOCK_NAME + "." + name + " must be >= 0, got " + repr(block[name]))
+    for name in RELAXATION_FACTORS:
+        block[name] = float(block.get(name, 1.0))
+        if not 0.0 <= block[name] <= 1.0:
+            raise ValueError(BLOCK_NAME + "." + name + " must be in [0, 1], got " + repr(block[name]))
     iterations = block.get('newton_iterations', 1)
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
         raise ValueError(BLOCK_NAME + ".newton_iterations must be an integer >= 1, got " + repr(iterations))
     block['newton_iterations'] = iterations
     block['treat_as_coeffs'] = bool(block.get('treat_as_coeffs', False))
     block['coeffs'] = tuple(block.get('coeffs') or ())
-    bad = [name for name in block['coeffs'] if name not in COEFFS]
+    allowed = COEFFS + RELAXATION_FACTORS
+    bad = [name for name in block['coeffs'] if name not in allowed]
     if bad:
-        raise ValueError(BLOCK_NAME + ".coeffs may contain " + str(list(COEFFS)) + ", got " + str(bad))
+        raise ValueError(BLOCK_NAME + ".coeffs may contain " + str(list(allowed)) + ", got " + str(bad))
     return ThreeWayPhysicsConfig(**block)
 
 
@@ -178,6 +192,8 @@ class ThreeWayPhysics(ForcingBase):
         self.dt = parameters['timestepping']['dt']
         self.newton_iterations = self.config.newton_iterations
         self.k_r, self.q_p = self.config.k_r, self.config.q_p
+        # learned rates (dimswe.neural_physics) have a configuration of their own, without these
+        self.r_c, self.r_e = (getattr(self.config, name, 1.0) for name in RELAXATION_FACTORS)
         self.coeff_names = self.optimizable_coefficients()
         self.treat_as_coeffs = bool(self.coeff_names)
         self.coeff_scale = _COEFF_SCALE
@@ -228,7 +244,7 @@ class ThreeWayPhysics(ForcingBase):
     # --- coefficients ---------------------------------------------------------------------
 
     def has_coeff(self):
-        """True when k_r and/or q_p are optimizable."""
+        """True when some coefficients are optimizable."""
         return self.treat_as_coeffs
 
     def get_coeff(self):
@@ -238,15 +254,15 @@ class ThreeWayPhysics(ForcingBase):
     def set_coeffs(self, parameters, coeff):
         """Assign the optimizable coefficients from the block (a dict)."""
         for name in self.coeff_names:
-            coeff[name].assign(float(parameters[name]))
+            coeff[name].assign(float(parameters.get(name, getattr(self, name))))
 
     def get_coeff_bounds(self):
-        """Bounds ``[0, inf)`` (a rate of 0 switches autoconversion off)."""
+        """Bounds: ``[0, inf)`` for k_r and q_p (a rate of 0 switches autoconversion off), ``[0, 1]`` for r_c and r_e."""
         return (np.array([_COEFF_LOWER[name] for name in self.coeff_names]),
-                np.full(len(self.coeff_names), np.inf))
+                np.array([_COEFF_UPPER[name] for name in self.coeff_names]))
 
     def get_coeff_scaling_factors(self):
-        """Typical sizes of k_r and q_p, in the units of the run."""
+        """Typical sizes of the coefficients, in the units of the run."""
         return np.array([self.coeff_scale[name] for name in self.coeff_names])
 
     def _coefficient(self, name, coeff):
@@ -254,6 +270,12 @@ class ThreeWayPhysics(ForcingBase):
         if name in self.coeff_names and coeff:
             return coeff[name]
         return getattr(self, name)
+
+    def relaxation(self, coeff):
+        """``(r_c, r_e)`` for the saturation adjustment, or None when all of it is made (no coefficients, both 1)."""
+        if not set(RELAXATION_FACTORS) & set(self.coeff_names) and self.r_c == self.r_e == 1.0:
+            return None
+        return tuple(self._coefficient(name, coeff) for name in RELAXATION_FACTORS)
 
     # --- thermodynamic state --------------------------------------------------------------
 
@@ -278,14 +300,15 @@ class ThreeWayPhysics(ForcingBase):
     def increments(self, xvars, coeff):
         """Per-step increments ``(dθ, dq_v, dq_c, dq_r)`` of one physics step, and the entropy and state.
 
-        The saturation adjustment conserves ``ϖ θ − L q_v`` and water; autoconversion then moves
+        The saturation adjustment (its fraction r_c or r_e) conserves ``ϖ θ − L q_v`` and water; autoconversion then moves
         ``min(k_r (q_c⁺ − q_p)_+ dt, q_c⁺)`` from cloud to rain, so ``q_c`` stays nonnegative.
 
         Returns:
             (dtheta, dqv, dqc, dqr, entropy, h, theta, qv)
         """
         entropy, h, varpi, theta, qv, qc, _ = self.thermo_state(xvars, coeff)
-        dtheta, dqv, dqc = saturation_adjustment(entropy, theta, qv, qc, varpi, self.newton_iterations)
+        dtheta, dqv, dqc = saturation_adjustment(entropy, theta, qv, qc, varpi, self.newton_iterations,
+                                                 relaxation=self.relaxation(coeff))
         qc_adjusted = qc + dqc
         k_r, q_p = self._coefficient('k_r', coeff), self._coefficient('q_p', coeff)
         rain = ufl.min_value(k_r * ufl.max_value(qc_adjusted - q_p, 0.0) * self.dt, qc_adjusted)
