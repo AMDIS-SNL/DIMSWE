@@ -255,7 +255,7 @@ def noisy_state(setup, amplitude=0.2, seed=4):
 
 def stage_values(model, state, t, coeff):
     """Everything that the model term's right-hand side reads at a state: the state, its step fields and its aux variables."""
-    from tests.moist_helpers import LU
+    from tests.moist_helpers import LU, solve_dependent_aux
     fields = solve_step_fields(model, state, ['model'])
     full, full_sub, full_split = model.get_full_var('aux_state', split_x_and_aux=True)
     for name, function in state.items():
@@ -267,7 +267,7 @@ def stage_values(model, state, t, coeff):
     residual = sum((expressions[name][0] - expressions[name][1] if name in needed
                     else inner(hats[name], full_split[name]) * model.spaces.dx) for name in model.get_aux_var_list())
     solve(residual == 0, full[1], solver_parameters=LU)
-    return values
+    return {**values, **solve_dependent_aux(model, values, t, coeff, ['model'])}
 
 
 @pytest.mark.parametrize('bracket,active_flux', [('lp', 'smooth'), ('cf', 'smooth'), ('cf', 'sign')])

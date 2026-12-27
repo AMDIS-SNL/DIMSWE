@@ -46,7 +46,10 @@ def mesh_parameters(dim, simplicial, n=4, order=2, bcs='natural', **model):
     model_cfg.update(model)
     return {'mesh': {'type': BOUNDED_TYPES[dim], 'nx': n, 'ny': n, 'nz': n, 'simplicial_cells': simplicial},
             'spatial-discretization': {'family': 'P-' if simplicial else 'Q', 'order': order, 'lump_mass': False,
-                                       'alpha_s': 1.0, 'upwind_v': True, 'positivity_limiter': {'densities': []}},
+                                       'alpha_s': 1.0, 'upwind_v': True,
+                                       # rhs alone holds the whole momentum equation only in F form (CF)
+                                       'density_velocity': 'F', 'vorticity_velocity': 'F',
+                                       'positivity_limiter': {'densities': []}},
             'model': model_cfg}
 
 

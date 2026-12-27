@@ -32,6 +32,9 @@ VARIANTS = {
     'Uh-split': dict(density_velocity='U', vorticity_velocity='F', use_split_form=True),
     'Uhv': dict(density_velocity='U', vorticity_velocity='U', use_split_form=False),
     'Uhv-split': dict(density_velocity='U', vorticity_velocity='U', use_split_form=True),
+    'Uv': dict(density_velocity='F', vorticity_velocity='U', use_split_form=False),
+    'Fq': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False),
+    'Uhq': dict(density_velocity='U', vorticity_velocity='F', use_split_form=False, upwind_v=False),
 }
 #: seconds per L/c of the planar Earth cases, for the end times in days
 _TC_TIME = 2 * math.pi * 6371120.0 / math.sqrt(9.80616 * 5960.0)
@@ -65,7 +68,7 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter):
     if setup['family'] == 'P+':
         parameters['mesh']['diagonal'] = 'left'
     space = parameters['spatial-discretization']
-    space.update(order=setup['order'], family=setup['family'], alpha_s=alpha_s, upwind_v=True, **VARIANTS[variant])
+    space.update(order=setup['order'], family=setup['family'], alpha_s=alpha_s, **{'upwind_v': True, **VARIANTS[variant]})
     if not limiter:
         space['positivity_limiter'] = {'densities': []}
     outputs = setup['outputs']

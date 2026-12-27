@@ -33,10 +33,11 @@ from tests.unit.test_well_balanced import lake_parameters, speed_after_one_step 
 
 CFGS = {'cf': 'tests/mtswe-cf.cfg', 'lp': 'tests/mtswe-lp.cfg', 'cf-walls': 'tests/tswe-cf-walls.cfg',
         'h1': 'tests/mtswe-h1.cfg', 'h1-walls': 'tests/tswe-cf-walls.cfg'}
-#: option name: its spatial-discretization keys. U: the densities; UU: the vorticity and Coriolis terms as well
-OPTIONS = {'plain': {}, 'split': {'use_split_form': True},
-           'U': {'density_velocity': 'U'}, 'U-split': {'density_velocity': 'U', 'use_split_form': True},
-           'U-vorticity': {'vorticity_velocity': 'U'}, 'UU': {'density_velocity': 'U', 'vorticity_velocity': 'U'},
+F_FORM = {'density_velocity': 'F', 'vorticity_velocity': 'F'}
+#: option name: its spatial-discretization keys. U: the densities; UU: the vorticity and Coriolis terms as well (the CF default)
+OPTIONS = {'plain': F_FORM, 'split': {**F_FORM, 'use_split_form': True},
+           'U': {**F_FORM, 'density_velocity': 'U'}, 'U-split': {**F_FORM, 'density_velocity': 'U', 'use_split_form': True},
+           'U-vorticity': {**F_FORM, 'vorticity_velocity': 'U'}, 'UU': {'density_velocity': 'U', 'vorticity_velocity': 'U'},
            'UU-split': {'density_velocity': 'U', 'vorticity_velocity': 'U', 'use_split_form': True}}
 LU = {'ksp_type': 'preonly', 'pc_type': 'lu'}
 
@@ -119,13 +120,15 @@ def test_split_form_densities_reads_every_form_of_the_option():
 
 
 def test_transport_velocity_option_is_validated():
-    """F is the default, and anything but F and U is an error."""
+    """Unset: the caller's default. Anything but F and U is an error."""
     for key in ('density_velocity', 'vorticity_velocity'):
-        assert transport_velocity_option({'spatial-discretization': {}}, key) == 'F'
+        for default in ('F', 'U'):
+            assert transport_velocity_option({'spatial-discretization': {}}, key, default) == default
+            assert transport_velocity_option({'spatial-discretization': {key: None}}, key, default) == default
         for value in ('F', 'U'):
-            assert transport_velocity_option({'spatial-discretization': {key: value}}, key) == value
+            assert transport_velocity_option({'spatial-discretization': {key: value}}, key, 'F') == value
         with pytest.raises(ValueError, match=key + ' must be one of'):
-            transport_velocity_option({'spatial-discretization': {key: 'v'}}, key)
+            transport_velocity_option({'spatial-discretization': {key: 'v'}}, key, 'F')
 
 
 def test_invalid_models_raise():
