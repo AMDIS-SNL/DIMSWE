@@ -660,6 +660,8 @@ def build_job_problem(spec: dict[str, Any], job: dict[str, Any], recompute_stage
     """
     from workflows.optimize_params import Job
 
+    if spec["truth"]["mode"] == "joint-models":
+        raise ValueError("a joint-models job has a model for each truth run; profile one of them with truth.mode: per-run")
     if checkpoint is not None:
         spec = {**spec, "optimizer": {**spec["optimizer"], "checkpoint": checkpoint}}
     state = Job(spec, job)
