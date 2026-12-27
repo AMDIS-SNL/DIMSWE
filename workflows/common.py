@@ -641,10 +641,10 @@ def validate_target_and_losses(target: str, losses: list[dict[str, Any]], truth_
                 f"Loss type {loss.get('type')!r} is not supported for target {target!r}; windowed "
                 "losses restart every window from the truth, so they cannot identify an initial condition"
             )
-    if truth_mode not in ("per-run", "joint"):
-        raise ValueError("truth.mode must be 'per-run' or 'joint'")
-    if truth_mode == "joint" and target != "coeffs":
-        raise ValueError("truth.mode 'joint' is only supported for the coeffs target")
+    if truth_mode not in ("per-run", "joint", "joint-models"):
+        raise ValueError("truth.mode must be 'per-run', 'joint' or 'joint-models'")
+    if truth_mode != "per-run" and target != "coeffs":
+        raise ValueError(f"truth.mode '{truth_mode}' is only supported for the coeffs target")
     labels = [loss_label(loss) for loss in losses]
     if len(set(labels)) != len(labels):
         raise ValueError(f"Loss labels must be unique, got {labels}; add a 'label' to distinguish them")

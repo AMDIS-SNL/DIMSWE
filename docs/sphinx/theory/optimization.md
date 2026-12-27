@@ -65,6 +65,18 @@ For `ic-params`, {py:class}`~dimswe.optimize_common.ParametricInitialCondition` 
 `initial-conditions` cfg block by real-valued Functions and projects the initial-condition expressions onto
 the state space, so $x_0(p)$ and its derivatives in $p$ come from UFL.
 
+**Several flows.** The blocks above belong to one model $N$. Data of $R$ flows with different models $N_r$ (another topography,
+Coriolis parameter or mesh) can still share $\theta$. The workflow then minimizes the mean
+
+```{math}
+:label: opt-joint-models
+
+J(\theta) = \frac{1}{R}\sum_{r=1}^{R} J_r(\theta),
+```
+
+where $J_r$ is {eq}`opt-objective` for flow $r$ with its own model and weights $w$. Gradients and Hessian-vector products are the
+means of those of the $J_r$ (`truth.mode: joint-models`, `workflows/joint_models.py`).
+
 (opt-penalties)=
 ### Penalties for black-box physics
 

@@ -8,10 +8,10 @@ from copy import deepcopy
 
 import pytest
 
-from workflows.common import PROJECT_ROOT, WORKFLOWS_DIR, dump_yaml, load_yaml
+from workflows.common import PROJECT_ROOT, WORKFLOWS_DIR, dump_yaml, load_yaml, validate_target_and_losses
 from workflows.learned import normalize_model_changes
 from workflows.optimize_params import load_spec, plan_jobs
-from workflows.truth_checks import check_state_variables, state_variables
+from workflows.truth_checks import check_joint_networks, check_state_variables, state_variables
 
 EXAMPLES = WORKFLOWS_DIR / "examples"
 
@@ -190,6 +190,63 @@ def test_separate_runs_may_be_different_models(tmp_path):
     """With truth.mode: per-run every run has its own model."""
     runs = truth_runs(moist_truth(), moist_truth(mesh={"nx": 7}))
     assert len(plan_jobs(write_spec(tmp_path, mode="per-run"), runs, tmp_path)) == 2
+
+
+def flow_truths(**seamount):
+    """The two flows of the joint-models example, with changes to the second."""
+    runs = []
+    for name in ("truth_flow_vortices.cfg", "truth_flow_seamount.cfg"):
+        sweep = load_yaml(EXAMPLES / name)
+        parameters = load_yaml((EXAMPLES / sweep["template_cfg"]).resolve())
+        for path, value in {**sweep["fixed"], "initial-conditions.subsaturation": 0.01}.items():
+            section, key = path.split(".")
+            parameters[section][key] = value
+        runs.append(parameters)
+    for section, changes in seamount.items():
+        runs[1][section].update(changes)
+    return truth_runs(*runs)
+
+
+def test_joint_models_may_be_different_models(capsys):
+    """The example's flows, and one with another mesh, make one job; the difference is printed."""
+    spec = load_spec(EXAMPLES / "optimize_nn_physics_flows.cfg")
+    for changes in ({}, {"mesh": {"nx": 20}}):
+        (job,) = plan_jobs(spec, flow_truths(**changes), EXAMPLES)
+        assert job["name"] == "joint-models__trajectory-2" and len(job["truth_runs"]) == 2
+        assert ("also differ in mesh.nx (25 and 20)" in capsys.readouterr().out) == bool(changes)
+
+
+def test_joint_models_must_share_the_time_step_and_the_networks():
+    """Another time step, or other settings of a network, stop the planning."""
+    spec = load_spec(EXAMPLES / "optimize_nn_physics_flows.cfg")
+    with pytest.raises(ValueError, match="dt is"):
+        plan_jobs(spec, flow_truths(timestepping={"dt": 1.0e-2}), EXAMPLES)
+
+    # networks that come from the truth cfgs themselves
+    def learned_truths(**block):
+        """Two runs with a learned energy whose settings differ in the given ones."""
+        runs = [cfg("tswe-nn.cfg"), cfg("tswe-nn.cfg", neural_hamiltonian=block)]
+        for parameters in runs:
+            parameters["output"]["output_freq"] = 1
+        return truth_runs(*runs)
+
+    spec = {**spec, "model_changes": normalize_model_changes(None), "parameters": {}, "networks": {}}
+    assert check_joint_networks(spec, learned_truths()) is None
+    with pytest.raises(ValueError, match=r"weights of neural_hamiltonian, but its settings \['seed'\] differ"):
+        check_joint_networks(spec, learned_truths(seed=5))
+    # a coefficient of the block may differ if the spec sets it
+    scale = {"residual_scale": 0.5}
+    with pytest.raises(ValueError, match="residual_scale"):
+        check_joint_networks(spec, learned_truths(**scale))
+    given = {"neural_hamiltonian.residual_scale": {"initial": 1.0e-3, "fixed": False}}
+    check_joint_networks({**spec, "parameters": given}, learned_truths(**scale))
+
+
+def test_joint_models_are_only_for_coefficients():
+    """As joint mode: an initial state belongs to one run."""
+    with pytest.raises(ValueError, match="'joint-models' is only supported for the coeffs target"):
+        validate_target_and_losses("ic-params", [{"type": "final"}], "joint-models")
+    validate_target_and_losses("coeffs", [{"type": "final"}], "joint-models")
 
 
 # ---------------------------------------------------------------------------------------------

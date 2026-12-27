@@ -938,14 +938,15 @@ def check_spec_against_truth(spec: dict[str, Any], truth_parameters: dict[str, A
 def plan_jobs(spec: dict[str, Any], truth_runs: list[dict[str, Any]], output_dir: Path) -> list[dict[str, Any]]:
     """Expand a spec into one job per (truth group, loss) with its observation schedule.
 
-    Every truth run is checked against the spec, and the runs of a joint job against each other
-    (truth_checks.check_joint_parameters), since they share one model.
+    Every truth run is checked against the spec, and the runs of a joint job against each other: with mode joint
+    they share one model (truth_checks.check_joint_parameters), with joint-models the networks (check_joint_networks).
     """
-    from workflows.truth_checks import check_joint_parameters
+    from workflows.truth_checks import check_joint_networks, check_joint_parameters
 
     window = spec["window"]
-    if spec["truth"]["mode"] == "joint":
-        groups = [{"name": spec["truth"].get("label", "joint"), "runs": truth_runs}]
+    mode = spec["truth"]["mode"]
+    if mode != "per-run":
+        groups = [{"name": spec["truth"].get("label", mode), "runs": truth_runs}]
     else:
         groups = [{"name": run["run_name"], "runs": [run]} for run in truth_runs]
 
@@ -962,7 +963,7 @@ def plan_jobs(spec: dict[str, Any], truth_runs: list[dict[str, Any]], output_dir
                                      "their initial condition; use dt_type: direct)")
             if run["parameters"]["output"]["output_freq"] != reference["output"]["output_freq"]:
                 raise ValueError("Jointly optimized truth runs must share output.output_freq")
-        check_joint_parameters(spec, group["runs"])
+        (check_joint_networks if mode == "joint-models" else check_joint_parameters)(spec, group["runs"])
         output_freq = reference["output"]["output_freq"]
         available = reference["timestepping"]["num_steps"] // output_freq + 1
         for loss in spec["losses"]:
@@ -1082,6 +1083,15 @@ class History:
             row["stage"] = self.stage
         self.rows.append(row)
         root_print(f"  iteration {iteration}: loss={row['loss']:.6e} |grad|={row['grad_norm']:.3e}")
+
+
+def build_job(spec: dict[str, Any], job: dict[str, Any]) -> Any:
+    """Return the Job of a planned job, or a JointModelsJob for truth.mode: joint-models."""
+    if spec["truth"]["mode"] == "joint-models":
+        from workflows.joint_models import JointModelsJob
+
+        return JointModelsJob(spec, job)
+    return Job(spec, job)
 
 
 class Job:
@@ -1311,6 +1321,25 @@ class Job:
             mask = np.zeros(problem.x0_full.size, dtype=bool)
             mask[self.penalty_slice] = True
             add_weights_term(problem, mask, self.penalties.value, self.penalties.gradient, self.penalties.hessp)
+
+    def loss_weighting(self) -> dict[str, Any]:
+        """The quadratic form of the loss, 1/2 sum w ||e||^2 + sum c (e_a, e_b), for result.yaml; no weights: all 1."""
+        return {"weights": self.objective.var_weights,
+                "couplings": {",".join(pair): value for pair, value in self.objective.var_couplings.items()}}
+
+    def penalty_summary(self, vectors: dict[str, Any]) -> tuple[dict[str, Any], float]:
+        """Return (the penalties section of result.yaml, the penalty in the loss at vectors['optimal']).
+
+        Args:
+            vectors: the full parameter vectors {'initial': ..., 'optimal': ...} (penalty_reports).
+        """
+        reports = self.penalty_reports(vectors)
+        used = self.spec["penalties"]["sampling"]
+        other = "trajectory" if used == "truth" else "truth"
+        # initial and optimal: at the states of the loss; other_sampling: at the others, not part of the loss
+        return ({**self.spec["penalties"], "outputs": self.penalty_outputs, "sizes": self.penalties.sizes,
+                 **reports[used], "other_sampling": {"sampling": other, **reports[other]}},
+                reports[used]["optimal"]["value"])
 
     def penalty_reports(self, vectors: dict[str, Any]) -> dict[str, dict[str, Any]]:
         """Return {sampling: {name: report}} of the defects at the given parameter vectors (collective).
@@ -1731,7 +1760,7 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
     MPI.COMM_WORLD.barrier()
 
     root_print(f"Job: {describe_job(job)}")
-    state = Job(spec, job)
+    state = build_job(spec, job)
     problem, names, resolved = state.build_problem()
 
     if check_gradient or spec["optimizer"]["check_gradient"]:
@@ -1763,11 +1792,10 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
         "window": spec["window"],
         "schedule": job["schedule"],
         "normalize": spec["normalize"],
-        # the quadratic form of the loss: 1/2 sum w ||e||^2 + sum c (e_a, e_b); no weights: all 1
-        "loss_weighting": {
-            "weights": state.objective.var_weights,
-            "couplings": {",".join(pair): value for pair, value in state.objective.var_couplings.items()},
-        },
+        # joint-models: per truth run
+        "loss_weighting": state.loss_weighting(),
+        # runs of the model in one evaluation of the loss
+        "models": len(state.parts) if hasattr(state, "parts") else 1,
         "optimizer": optimizer_section,
         "initial_loss": initial_loss,
         "final_loss": final_loss,
@@ -1827,14 +1855,11 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
             set_by_dotted_path(initial_parameters, name, entry["initial"])
 
     if state.penalties is not None:
-        reports = state.penalty_reports({"initial": problem.x0_full, "optimal": x_opt})
-        used = spec["penalties"]["sampling"]
-        other = "trajectory" if used == "truth" else "truth"
-        # initial and optimal: at the states of the loss; other_sampling: at the others, not part of the loss
-        summary["penalties"] = {**spec["penalties"], "outputs": state.penalty_outputs, "sizes": state.penalties.sizes,
-                                **reports[used], "other_sampling": {"sampling": other, **reports[other]}}
+        summary["penalties"], penalty = state.penalty_summary({"initial": problem.x0_full, "optimal": x_opt})
         # comparable between penalty strengths (weight decay is still in it)
-        summary["final_loss_without_penalties"] = final_loss - reports[used]["optimal"]["value"]
+        summary["final_loss_without_penalties"] = final_loss - penalty
+    if hasattr(state, "run_losses"):
+        summary["run_losses"] = state.run_losses({"initial": problem.x0_full, "optimal": x_opt})
     if stages:
         summary["stages"] = [{key: value for key, value in entry.items() if key != "x_full"} for entry in stages]
     # the trained model relative to the truth cfg, which validate.py applies again

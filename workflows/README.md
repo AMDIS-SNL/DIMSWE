@@ -325,6 +325,7 @@ truth:
   manifest: ../generated/truth-physics/manifest.yaml   # and/or runs: [...]
   mode: per-run                         # per-run: one optimization per truth run
                                         # joint: one optimization over all truth runs (coeffs only)
+                                        # joint-models: the same with a model for each run
 target: coeffs                          # coeffs | ic-params | ic-field | coeffs+ic-field
 parameters:
   threewayphysics.k_r: {initial: 0.22, bounds: [1.5e-3, 1.5], scale: 0.15}
@@ -583,6 +584,14 @@ Optimizer fields in `result.yaml`:
 `history.csv` appends cumulative `nfev`, `njev` and `nhvp` columns after the parameter columns. Results written before HVP support lack `nhvp`, `hessp_used` and `optimize_seconds`. The readers use defaults for them (0, false, NaN).
 
 In `joint` mode the job directory is named `joint__<loss-label>` (or `<truth.label>__<loss-label>`), and true values are reported only when all truth runs share them. All jointly optimized truth runs must share the mesh, discretization, time step and output frequency, and be loaded with the same MPI rank count that wrote them. They also share **one model**, built from the first run. So the job stops with an error if the runs differ in any other setting the model uses, unless the spec's `parameters` or `model_changes` set it. It also stops if their initial conditions give the model a different topography, Coriolis parameter or constants (`g`, `H0`, `q0`), or a different exterior state on natural faces. Different initial states, such as two vortex positions, are fine. The first check already runs with `--dry-run`.
+
+**Different flows: `joint-models`.** With `truth.mode: joint-models`, every truth run has a model of its own, built from its own cfg as in `per-run` mode (`joint_models.py`). Only the coefficients and network weights are shared. So the runs may differ in topography, Coriolis parameter, mesh and any other setting. This is the mode for training one physics network on several test cases; `examples/optimize_nn_physics_flows.cfg` does it.
+
+- **Loss.** The mean of the losses the runs would have on their own; gradient, Hessian-vector products and penalties likewise. With `normalize: true` each run is normalized by its own fields, so every flow counts the same. (`joint` normalizes all runs by the largest field of any of them.)
+- **What must agree.** The time step, number of steps and output frequency; the learned components and their settings; and every coefficient. A coefficient that the spec does not list keeps its truth value, so give it in `parameters` if the runs differ. Other differences between the models are printed when the jobs are planned.
+- **Cost.** One evaluation runs every model once, and all models are in memory together: three runs take about three times the time and memory of one. If the stage checkpoints do not fit, use `optimizer.checkpoint: states`.
+- **Output.** `result.yaml` has `models`, the number of runs, and `run_losses`, each run's loss before and after training. `loss_weighting` and the defects in `penalties.runs` are per run. `optimal.cfg` is the first run's cfg with the trained values; `validate.py` puts them into each run's own cfg.
+- `profile_hvp.py` takes one model at a time, so profile the same spec with `per-run`.
 
 ### When the optimizer stops immediately
 
