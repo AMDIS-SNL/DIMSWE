@@ -162,8 +162,9 @@ def test_gradient_in_weights_and_initial_state(tmp_path):
     optimizer.set_running_cost(cost)
     rng = np.random.default_rng(8)
     initial = np.concatenate([flat(kept[0][0]), flat(kept[1][0])])
-    # changes of the state of up to about 1e-4, a tenth of the unit of the supersaturation
-    direction = np.concatenate([rng.standard_normal(x.size), 0.03 * rng.standard_normal(initial.size)])
+    # changes of the state of up to about 2e-5, a fiftieth of the unit of the supersaturation: with five times that
+    # the first two steps are not in the asymptotic range yet (rates 2.4, 2.2, then 1.98)
+    direction = 0.2 * np.concatenate([rng.standard_normal(x.size), 0.03 * rng.standard_normal(initial.size)])
     scale = np.concatenate([np.abs(x) + 1.0e-2, np.ones(initial.size)])
     assert_gradient(optimizer, np.concatenate([x, initial]), scale, direction, opt_type='coeffs+ics')
 
@@ -176,11 +177,17 @@ def test_inactive_cost_and_second_derivatives(tmp_path):
 
     setup, x, cost = black_box_problem(tmp_path)
     optimizer = setup.optimizer
-    loss, gradient = optimizer.obj(x, None), optimizer.jac(x, None)
+    # the persistent assemblers validate themselves in their first calls, which may change round-off: start after these
+    loss, gradient = optimizer.obj(x, None), [optimizer.jac(x, None) for _ in range(5)][-1]
+    again = optimizer.jac(x, None)
+    print('repeated without a cost:', np.max(np.abs(again - gradient)))
+    assert np.array_equal(again, gradient)
     measured = penalties_on_trajectory(setup.model, dict.fromkeys(STRENGTHS, 0.0), SIZES)
     optimizer.set_running_cost(measured)
     assert not measured.active
-    assert optimizer.obj(x, None) == loss and np.array_equal(optimizer.jac(x, None), gradient)
+    changed = optimizer.jac(x, None)
+    print('with an inactive cost:', np.max(np.abs(changed - gradient)))
+    assert optimizer.obj(x, None) == loss and np.array_equal(changed, gradient)
     assert measured.means()['water'] > 0 and optimizer.reduced_problem(x).has_hessp()
 
     optimizer.set_running_cost(cost)
