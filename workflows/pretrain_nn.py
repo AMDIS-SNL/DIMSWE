@@ -572,12 +572,12 @@ def fit(loss: Any, terms: Any, theta0: Any, optimizer: dict[str, Any]) -> dict[s
     }
 
 
-def main() -> None:
-    """Load the spec, gather the points, fit and write the weights."""
-    args = parse_args()
-    spec_path = resolve_path(args.pretrain_cfg)
-    spec = load_pretrain_spec(spec_path)
-    truth_runs = resolve_truth_runs(spec.get("truth") or {}, spec_path.parent)
+def check_pretrain_runs(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> None:
+    """Check a pretraining spec against its truth runs, without loading any state (pure Python).
+
+    Raises:
+        ValueError: a block that cannot be fitted, or truth runs that do not suit the model or the target.
+    """
     for run in truth_runs:
         parameters = apply_model_changes(run["parameters"], spec["model_changes"])
         check_block(spec, parameters)
@@ -586,6 +586,15 @@ def main() -> None:
         truth_outputs(spec, run)
         if spec["target"] == "truth":
             stage_parameters(spec, run)
+
+
+def main() -> None:
+    """Load the spec, gather the points, fit and write the weights."""
+    args = parse_args()
+    spec_path = resolve_path(args.pretrain_cfg)
+    spec = load_pretrain_spec(spec_path)
+    truth_runs = resolve_truth_runs(spec.get("truth") or {}, spec_path.parent)
+    check_pretrain_runs(spec, truth_runs)
     output_dir = resolve_runs_root(spec.get("output_root", "runs/pretrain")) / spec["pretrain_name"]
     root_print(f"Pretraining {spec['block']} on {[run['run_name'] for run in truth_runs]} -> {output_dir}")
     if args.dry_run:
