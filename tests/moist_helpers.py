@@ -67,6 +67,24 @@ def fill_moist_state(model, sub, thermo_variable='S'):
     sub['Qr'].interpolate(h * q_p * 0.5)
 
 
+def solve_dependent_aux(model, values, t, coeff, terms):
+    """``{name: value}`` of the aux variables that depend on the others (the CF U forms' ``momentum_U``), empty without them.
+
+    Args:
+        model: the model.
+        values: state and aux variables, with the other aux variables already solved for.
+        t, coeff: time and coefficients.
+        terms: the terms of the right-hand side.
+    """
+    from dimswe.timestepping import DependentAux
+    dependent = DependentAux.create(model, terms)
+    if dependent is None:
+        return {}
+    lhs, rhs = dependent.lhs_and_rhs({**values, **dependent.values}, t, coeff)
+    solve(lhs - rhs == 0, dependent.placeholder, bcs=dependent.bcs, solver_parameters=LU)
+    return dependent.values
+
+
 def state_with_aux(setup, terms, thermo_variable='S', fill=fill_moist_state, bcs=()):
     """A moist state and the aux variables of terms, solved from the dynamics' own aux equations.
 

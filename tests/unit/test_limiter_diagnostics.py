@@ -278,6 +278,8 @@ def limited_bracket(kind, bound, negative=False):
     parameters = {'mesh': {'type': 'rectangle', 'nx': 4, 'ny': 4, 'simplicial_cells': False, 'dim': 2},
                   'spatial-discretization': {'family': 'Q', 'order': 2, 'lump_mass': False, 'alpha_s': 1.0,
                                              'upwind_v': True, 'upwind_width': 0.05,
+                                             # rhs alone holds the whole momentum equation only in F form (CF)
+                                             'density_velocity': 'F', 'vorticity_velocity': 'F',
                                              'positivity_limiter': {'densities': 'auto', 'bound': bound, 'width': 0.05}},
                   'model': {'boundary_conditions': {face: 'natural' for face in ('left', 'right', 'bottom', 'top')}}}
     domain = SimpleNamespace(Lx=1.0, Ly=0.8, Lz=1.0, xc=0.5, yc=0.4, zc=0.5)

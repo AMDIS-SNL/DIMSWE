@@ -51,7 +51,9 @@ def make_parameters(dim=2, simplicial=False, order=2, alpha_s=1.0, switch='sign'
     return {'mesh': {'type': mesh_type, 'nx': 4, 'ny': 4, 'nz': 3, 'simplicial_cells': simplicial, 'dim': dim},
             'spatial-discretization': {'family': 'P-' if simplicial else 'Q', 'order': order, 'lump_mass': False,
                                        'alpha_s': alpha_s, 'upwind_v': True, 'positivity_limiter': {'densities': []},
-                                       'upwind_switch': switch, 'upwind_width': width}}
+                                       'upwind_switch': switch, 'upwind_width': width,
+                                       # rhs alone holds the whole momentum equation only in F form (CF)
+                                       'density_velocity': 'F', 'vorticity_velocity': 'F'}}
 
 
 def random_function(V, rng, shift=0.0, scale=1.0):
@@ -149,6 +151,17 @@ def test_upwind_v_false_has_q_aux_variable():
         parameters['spatial-discretization']['upwind_v'] = False
         bracket = CurlForm_AdvectedQuantities_Bracket(None, ThermalShallowWaterVariables_CF(None, [], dim=dim), parameters)
         assert bracket.get_aux_vars_list() == expected
+
+
+def test_cf_transports_with_the_recovered_velocity_by_default():
+    """U is the default of both transport options, and the vorticity falls back to F in 1D and in the q variant."""
+    for dim, upwind_v, vorticity in ((1, True, 'F'), (2, True, 'U'), (3, True, 'U'), (2, False, 'F'), (3, False, 'F')):
+        parameters = make_parameters(dim)
+        discretization = parameters['spatial-discretization']
+        del discretization['density_velocity'], discretization['vorticity_velocity']
+        discretization['upwind_v'] = upwind_v
+        bracket = CurlForm_AdvectedQuantities_Bracket(None, ThermalShallowWaterVariables_CF(None, [], dim=dim), parameters)
+        assert (bracket.density_velocity, bracket.vorticity_velocity) == ('U', vorticity), (dim, upwind_v)
 
 
 @pytest.mark.parametrize("bracket_name", ['cf', 'lp'])

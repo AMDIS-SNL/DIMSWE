@@ -172,6 +172,8 @@ def bracket_setup(bracket_name, simplicial, limiter):
     parameters = {'mesh': {'type': 'rectangle-periodic', 'nx': 4, 'ny': 4, 'simplicial_cells': simplicial, 'dim': 2},
                   'spatial-discretization': {'family': 'P-' if simplicial else 'Q', 'order': 2, 'lump_mass': False,
                                              'alpha_s': 1.0, 'upwind_v': True, 'upwind_switch': 'tanh',
+                                             # rhs alone holds the whole momentum equation only in F form (CF)
+                                             'density_velocity': 'F', 'vorticity_velocity': 'F',
                                              'upwind_width': 0.5, 'positivity_limiter': limiter}}
     domain = SimpleNamespace(Lx=1.0, Ly=1.0, Lz=1.0, xc=0.5, yc=0.5, zc=0.5)
     mesh, spaces = get_mesh_and_spaces(parameters, domain)

@@ -1373,7 +1373,7 @@ class MetriplecticDynamics(Dynamics):
         return names
 
     def _dependent_aux_owners(self, terms):
-        """The Poisson brackets with dependent aux variables, if 'model' is selected (split form, density_velocity: U)."""
+        """The Poisson brackets with dependent aux variables, if 'model' is selected (split form, U forms of CF)."""
         brackets = self.poisson_brackets if terms == 'all' or 'model' in terms else []
         return [bracket for bracket in brackets if getattr(bracket, 'get_dependent_aux', list)()]
 

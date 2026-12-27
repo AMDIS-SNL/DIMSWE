@@ -6,7 +6,8 @@ nondimensional code that had passed that comparison, just before the dimensional
 a changed default, unit or formula shows up as a difference (``tests/integration/test_shallow_water_references.py``).
 The cases with ``threewaymetric`` were computed again when its switch began to read the discrete affinity, and the H1 cases
 when the density and momentum equations of H1 became one antisymmetric form. ``h1-nn-energy-mobility`` was computed once
-more when the learned mobility on H1 began to see every cell's own water at the points on its edges.
+more when the learned mobility on H1 began to see every cell's own water at the points on its edges. The CF cases were computed
+again when the recovered velocity U became the default of ``density_velocity`` and ``vorticity_velocity``.
 
 What is stored are the minimum, the maximum and the root mean square of every field at its nodes. They do not depend on the
 numbering of the mesh, so they hold for every Firedrake version. All solves are direct, because the iterates of a CG solve
