@@ -80,9 +80,25 @@ with $\langle\cdot\rangle$ the mean over the domain and over a set of states. Th
 $D_w$ is the root mean square of its vapour source $s_v$, $D_e = L D_w$, and $D_s$ that of $\eta_\theta L s_v/B_S$, the entropy of the heating alone.
 So $\lambda = 1$ counts a defect of 100 % like an error of 100 % in one variable of the normalized loss.
 
-The states are fixed: those that the physics stage sees one step after observed truth states. So the penalty is a function
-of the weights only, and its gradient and Hessian come from JAX without an adjoint model. It does not see states that only the
-trained model reaches.
+There are two choices of states:
+
+- **Fixed states** (`sampling: truth`): those that the physics stage sees one step after observed truth states. The penalty is
+  then a function of the weights only, and its gradient and Hessian come from JAX without an adjoint model. It does not see
+  states that only the trained model reaches.
+- **The model's own states** (`sampling: trajectory`): the state $y_n$ that the physics stage receives in every step $n$.
+
+The second is a *running cost* ({py:class}`~dimswe.running_cost.RunningCost`), $\frac1N \sum_n c(y_n, \theta)$. A time step is
+$y_n = D(x_n)$, the dynamics and limiters, then $x_{n+1} = P(y_n, \theta)$, the physics. The adjoint sweep gets one more
+source at $y_n$, between the adjoints of the two:
+
+$$
+\lambda_{y_n} = \Big(\frac{\partial P}{\partial y}\Big)^{*} \lambda_{n+1} + \frac1N M^{-1} \frac{\partial c}{\partial y}, \qquad
+\lambda_n = \Big(\frac{\partial D}{\partial x}\Big)^{*} \lambda_{y_n} + \text{observation source},
+$$
+
+and the gradient in the weights gets $\frac1N\, \partial c/\partial \theta$. Here $^{*}$ is the adjoint in the inner product of the mass
+matrix $M$. Second derivatives of a running cost are not implemented, so Hessian-vector products are refused with one.
+The sizes $D$ stay those at the truth's states, so a strength means the same for both choices.
 
 (opt-reduced)=
 ## Reduced problem

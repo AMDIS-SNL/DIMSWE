@@ -1122,8 +1122,9 @@ class Job:
                                              if not path.startswith("initial-conditions.")])
         self.parameters = parameters
         self.networks = resolve_networks(spec, parameters)
-        # built by add_penalties for a spec with penalties
+        # built by add_penalties for a spec with penalties: at the truth's states, and along the trajectory
         self.penalties = None
+        self.running_penalties = None
         # filled by build_problem for models with network weights
         self.layout: list[dict[str, Any]] = []
         self.history_networks: list[tuple] = []
@@ -1271,6 +1272,9 @@ class Job:
     def add_penalties(self, problem: Any, coefficients: int) -> None:
         """Add the spec's penalties on the defects of a black box's sources (no-op without a penalties section).
 
+        With sampling: truth they are a function of the weights, added to the problem; with sampling: trajectory a
+        running cost of the optimizer's forward and adjoint runs. The other kind is built as well, for the report.
+
         Args:
             problem: the ReducedProblem, not evaluated yet.
             coefficients: number of named coefficients, which precede the network weights in the problem's vector.
@@ -1282,7 +1286,7 @@ class Job:
             return
         from workflows.learned import BLACK_BOX_BLOCK, add_weights_term
         from workflows.opt_helpers import load_truth_run, truth_states_on_model
-        from workflows.penalties import penalties_on_truth
+        from workflows.penalties import penalties_on_trajectory, penalties_on_truth
 
         self.penalty_outputs = spec["outputs"]
         if self.penalty_outputs is None:
@@ -1295,10 +1299,41 @@ class Job:
         entry = next(entry for entry in self.layout if entry["block"] == BLACK_BOX_BLOCK)
         start = coefficients + entry["offset"]
         self.penalty_slice = slice(start, start + entry["size"])
-        if self.penalties.active:
+        self.running_penalties = penalties_on_trajectory(self.model, spec, self.penalties.sizes)
+        # runs the model; the report reads the defects of the run, not this value
+        self.run_loss = problem.full_fun
+        if not self.penalties.active:
+            return
+        if spec["sampling"] == "trajectory":
+            self.optimizer.set_running_cost(self.running_penalties)
+            problem.full_hessp = None  # a running cost has no second derivatives
+        else:
             mask = np.zeros(problem.x0_full.size, dtype=bool)
             mask[self.penalty_slice] = True
             add_weights_term(problem, mask, self.penalties.value, self.penalties.gradient, self.penalties.hessp)
+
+    def penalty_reports(self, vectors: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Return {sampling: {name: report}} of the defects at the given parameter vectors (collective).
+
+        Args:
+            vectors: {name: full parameter vector}. The model keeps the weights of the last one. Each costs one run.
+        """
+        import numpy as np
+
+        from workflows.penalties import trajectory_report
+
+        reports: dict[str, dict[str, Any]] = {"truth": {}, "trajectory": {}}
+        attached = self.optimizer.running_cost
+        self.optimizer.set_running_cost(self.running_penalties)
+        try:
+            for name, vector in vectors.items():
+                vector = np.asarray(vector, dtype=float)
+                self.run_loss(vector)
+                reports["trajectory"][name] = trajectory_report(self.running_penalties)
+                reports["truth"][name] = self.penalties.report(vector[self.penalty_slice])
+        finally:
+            self.optimizer.set_running_cost(attached)
+        return reports
 
     def ic_field_arrays(self) -> tuple:
         """Return the initial-state part of the problem: (initial, scale, bounds or None).
@@ -1792,12 +1827,14 @@ def run_job(spec: dict[str, Any], job: dict[str, Any], check_gradient: bool) -> 
             set_by_dotted_path(initial_parameters, name, entry["initial"])
 
     if state.penalties is not None:
-        initial_report, optimal_report = (state.penalties.report(np.asarray(vector, dtype=float)[state.penalty_slice])
-                                          for vector in (problem.x0_full, x_opt))
+        reports = state.penalty_reports({"initial": problem.x0_full, "optimal": x_opt})
+        used = spec["penalties"]["sampling"]
+        other = "trajectory" if used == "truth" else "truth"
+        # initial and optimal: at the states of the loss; other_sampling: at the others, not part of the loss
         summary["penalties"] = {**spec["penalties"], "outputs": state.penalty_outputs, "sizes": state.penalties.sizes,
-                                "initial": initial_report, "optimal": optimal_report}
+                                **reports[used], "other_sampling": {"sampling": other, **reports[other]}}
         # comparable between penalty strengths (weight decay is still in it)
-        summary["final_loss_without_penalties"] = final_loss - optimal_report["value"]
+        summary["final_loss_without_penalties"] = final_loss - reports[used]["optimal"]["value"]
     if stages:
         summary["stages"] = [{key: value for key, value in entry.items() if key != "x_full"} for entry in stages]
     # the trained model relative to the truth cfg, which validate.py applies again

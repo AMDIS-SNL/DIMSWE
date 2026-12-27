@@ -141,6 +141,7 @@ forward-over-adjoint Hessian-vector products, and the pieces every optimizer bac
    :nosignatures:
 
    dimswe.optimize_common
+   dimswe.running_cost
    dimswe.optimize_scipy
    dimswe.optimize_tao
    dimswe.optimize_optax

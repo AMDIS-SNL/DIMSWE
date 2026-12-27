@@ -768,15 +768,17 @@ Coefficients of a block added by `model_changes` have no true value.
 
 ```yaml
 penalties:
-  sampling: truth      # at the states the physics sees one step after observed truth states
+  sampling: truth      # at the states the physics sees one step after observed truth states, or
+                       # trajectory: at those it sees in every step of the model's own run
   water: 1.0           # strengths; 1 counts a defect of 100 % like an error of 100 % in one variable
   energy: 1.0
   entropy: 0.0
-  outputs: null        # truth outputs to use; null: those the loss uses
+  outputs: null        # truth outputs for the truth's states and sizes; null: those the loss uses
 ```
 
-- `result.yaml` has a `penalties` section with the `relative_defects` before and after training, and `final_loss_without_penalties`, which can be compared between strengths. With all strengths at 0 the loss is unchanged and the defects are still reported.
-- The penalty depends on the weights only, so it costs almost nothing and works with every optimizer method. It does not see states that only the trained model reaches.
+- `result.yaml` has a `penalties` section with the `relative_defects` before and after training (`initial`, `optimal`), the same at the other kind of states (`other_sampling`), and `final_loss_without_penalties`, which can be compared between strengths. With all strengths at 0 the loss is unchanged and the defects are still reported.
+- `sampling: truth` depends on the weights only, so it costs almost nothing and works with every optimizer method. It does not see states that only the trained model reaches.
+- `sampling: trajectory` sees them. Its derivative in the state goes through the adjoint model. It has no Hessian-vector products, so use a first-order method such as `L-BFGS-B`.
 - The sizes that make the defects relative are taken from the truth's physics at the same states: three numbers of the truth, even when the rest of the job only uses observations.
 - The defects are measured with the cfg's `thermodynamics`, so its coefficients cannot be trained at the same time.
 

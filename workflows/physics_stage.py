@@ -42,12 +42,12 @@ def physics_stage_substeps(parameters: dict[str, Any]) -> tuple[int, int]:
     """
     stepping = parameters["timestepping"]
     if stepping.get("method") != "LieSplit":
-        raise ValueError("the moist physics of the truth can only be separated with timestepping.method: LieSplit, not "
+        raise ValueError("the moist physics can only be separated with timestepping.method: LieSplit, not "
                          f"{stepping.get('method')!r}")
     stages = [list(terms) if isinstance(terms, (list, tuple)) else [terms] for terms in stepping["termlist"]]
     physics = [index for index, terms in enumerate(stages) if set(terms) & set(PHYSICS_TERMS)]
     if len(physics) != 1 or len(stages[physics[0]]) != 1:
-        raise ValueError("the truth needs exactly one stage in timestepping.termlist with moist physics and nothing else "
+        raise ValueError("the run needs exactly one stage in timestepping.termlist with moist physics and nothing else "
                          f"(one of {list(PHYSICS_TERMS)}), got {stages}")
     subcycles = [int(count) for count in stepping["subcycle_list"]]
     before = sum(subcycles[:physics[0]])

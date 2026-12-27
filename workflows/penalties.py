@@ -17,20 +17,27 @@ of the heating alone. So each mean is the square of a relative defect, and λ = 
 normalized loss counts an error of 100 % in one variable. (The truth's entropy production itself would be no useful size: it
 is the small difference of two large terms, so an energy error of 1 % would already exceed it.)
 
-The states are those that the physics stage sees one step after observed truth states (``sampling: truth``,
-workflows/physics_stage.py), so the penalties depend on the network weights only and cost next to nothing.
-They say nothing about states that only the trained model reaches.
+The states are one of (``sampling``):
+
+- ``truth``: those that the physics stage sees one step after observed truth states (workflows/physics_stage.py). The
+  penalties then depend on the network weights only and cost next to nothing, but say nothing about states that only
+  the trained model reaches.
+- ``trajectory``: those that the physics sees in every step of the model's own run. The loss then has a running cost
+  (dimswe.running_cost), whose derivative in the state goes through the adjoint model. No Hessian-vector products.
+
+The sizes ``D`` are those at the truth's states in both cases, so the same strengths mean the same.
 
 .. code-block:: yaml
 
     penalties:
-      sampling: truth
+      sampling: truth   # or trajectory
       water: 1.0        # λ_w
       energy: 1.0       # λ_e
       entropy: 0.0      # λ_s
-      outputs: null     # truth output indices; null: those the loss uses
+      outputs: null     # truth output indices for the truth's states and sizes; null: those the loss uses
 
-With all three at 0 the loss is unchanged and the defects are still reported in ``result.yaml``.
+With all three at 0 the loss is unchanged. ``result.yaml`` always has the defects at both kinds of states, before and
+after training.
 
 ``normalize_penalties``, ``check_penalties`` and ``source_defects`` need neither JAX nor Firedrake.
 """
@@ -44,7 +51,7 @@ from workflows.learned import BLACK_BOX_BLOCK, LEARNED_HAMILTONIAN_SUFFIX, activ
 from workflows.physics_stage import physics_stage_substeps
 
 PENALTIES = ("water", "energy", "entropy")
-SAMPLINGS = ("truth",)
+SAMPLINGS = ("truth", "trajectory")
 
 
 def normalize_penalties(penalties: Any) -> dict[str, Any] | None:
@@ -87,7 +94,8 @@ def check_penalties(spec: dict[str, Any], truth_parameters: dict[str, Any], mode
 
     Raises:
         ValueError: no trained black box, optimized or learned thermodynamics that the defects would depend on, a truth
-            whose physics cannot be separated, or outputs that the run does not have.
+            or model whose physics cannot be separated, outputs that the run does not have, or an optimizer that needs
+            Hessian-vector products with penalties along the trajectory.
     """
     penalties = spec.get("penalties")
     if penalties is None:
@@ -102,10 +110,27 @@ def check_penalties(spec: dict[str, Any], truth_parameters: dict[str, Any], mode
         raise ValueError("penalties measure the defects with the cfg's thermodynamics and energy, so these cannot be optimized "
                          f"or learned at the same time (free: {free or 'the Hamiltonian'})")
     physics_stage_substeps(truth_parameters)
+    physics_stage_substeps(model_parameters)
+    if penalties["sampling"] == "trajectory" and any(penalties[name] for name in PENALTIES):
+        optimizer = spec["optimizer"]
+        for stage in [optimizer, *(optimizer.get("stages") or [])]:
+            if stage.get("use_hessp") or needs_hessian_products({**optimizer, **stage}):
+                raise ValueError("penalties.sampling: trajectory has no Hessian-vector products; use a first-order method such "
+                                 f"as L-BFGS-B, not {stage.get('method')!r}, and leave optimizer.use_hessp out")
     if penalties["outputs"] is not None:
         available = truth_parameters["timestepping"]["num_steps"] // truth_parameters["output"]["output_freq"]
         if penalties["outputs"][-1] > available:
             raise ValueError(f"penalties.outputs must lie in [0, {available}]")
+
+
+def needs_hessian_products(optimizer: dict[str, Any]) -> bool:
+    """Return True if the optimizer's method cannot run without Hessian-vector products."""
+    from workflows.optimize_params import method_table, normalize_method
+
+    if not isinstance(optimizer.get("method"), str):
+        return False
+    table = method_table(optimizer)
+    return normalize_method(table, optimizer["method"]) in table["hessp_required"]
 
 
 def source_defects(sources: Any, varpi: Any, latent_energy: float, eta_theta: Any, eta_q: Any) -> tuple[Any, Any, Any]:
@@ -224,3 +249,43 @@ def penalties_on_truth(model: Any, truth_runs: list[dict[str, Any]], states_per_
         pairs = physics_stage_states(run["parameters"], model.mesh, {index: state[0] for index, state in states.items()})
         parts.append(physics_stage_points(model, owner, pairs, float(run["parameters"]["timestepping"]["dt"])))
     return SourcePenalties(owner, join_physics_stage_points(parts), {name: penalties[name] for name in PENALTIES}, model.mesh.comm)
+
+
+def penalties_on_trajectory(model: Any, strengths: dict[str, float], sizes: dict[str, float]) -> Any:
+    """Return the penalties at the states that the model's own physics stage receives, as a RunningCost.
+
+    Its densities are the squared relative defects, and ``negative_entropy``, 1 where σ < 0, which is only measured. The
+    features and thermodynamics are those of SourcePenalties, so both agree at equal states.
+
+    Args:
+        model: the trained model with ``blackboxphysics``.
+        strengths: {'water': λ_w, 'energy': λ_e, 'entropy': λ_s}.
+        sizes: the sizes D of SourcePenalties.
+    """
+    import ufl
+
+    from dimswe.running_cost import RunningCost
+    from workflows.pretrain_nn import physics_expressions
+
+    owner = next(o for o in model.dynamics.parameter_owners if getattr(o, "name", None) == BLACK_BOX_BLOCK)
+    entropy = owner.thermodynamics.entropy
+
+    def densities(xvars):
+        """The squared relative defects at a point, as UFL expressions of the state and the weights."""
+        features = physics_expressions(owner, xvars)
+        qv, _, _, s, h, _, b = features
+        sources = [h * operator(*features, owner.weights) for operator in owner.rate_operators]
+        water, energy, sigma = source_defects(sources, h / 2. + b, float(entropy.L), entropy.eta_theta(s), entropy.eta_q("Qv", qv))
+        return {"water": (water / sizes["water"]) ** 2, "energy": (energy / sizes["energy"]) ** 2,
+                "entropy": ufl.min_value(sigma / sizes["entropy"], 0.0) ** 2,
+                # as in SourcePenalties, not where σ is round-off
+                "negative_entropy": ufl.conditional(ufl.lt(sigma, -1e-12 * sizes["entropy"]), 1.0, 0.0)}
+
+    return RunningCost(model, BLACK_BOX_BLOCK, densities, {name: strengths[name] for name in PENALTIES}, owner.physics_dx)
+
+
+def trajectory_report(cost: Any) -> dict[str, Any]:
+    """Return the entries of SourcePenalties.report for the last loss evaluation with a cost of penalties_on_trajectory."""
+    means = cost.means()
+    return {"value": cost.value(), "relative_defects": {name: math.sqrt(means[name]) for name in PENALTIES},
+            "negative_entropy_fraction": means["negative_entropy"]}
