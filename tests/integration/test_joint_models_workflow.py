@@ -1,7 +1,8 @@
 """One physics network trained on two flows with different models, and validated on both (Firedrake main).
 
 The truths are short moist runs with the same physics: two vortices over a flat bottom, and a vortex next to a seamount
-with another Coriolis parameter. truth.mode: joint-models gives each its own model and one set of weights.
+with another Coriolis parameter. truth.mode: joint-models gives each its own model and one set of weights. On H1, whose
+adjoint compiles much faster than that of the curl form (the example is in curl form; test_truth_checks.py plans it).
 """
 
 import pytest
@@ -28,8 +29,9 @@ def test_one_network_for_two_flows(tmp_path, monkeypatch):
     from workflows.common import dump_yaml, load_yaml
 
     truths = []
-    for name, template in (("vortices", "mtswe-cf-physics.cfg"), ("seamount", "mtswe-vortexovertopography-physics.cfg")):
-        base = load_yaml(template)
+    for name, flow in (("vortices", "mtswe-h1-physics.cfg"), ("seamount", "mtswe-vortexovertopography-physics.cfg")):
+        base = load_yaml("mtswe-h1-physics.cfg")
+        base["initial-conditions"] = load_yaml(flow)["initial-conditions"]
         base["mesh"].update({"nx": 8, "ny": 8})
         base["timestepping"].update({"dt_type": "direct", "dt": 1.37e-2})
         base["initial-conditions"]["subsaturation"] = 0.0
@@ -39,6 +41,7 @@ def test_one_network_for_two_flows(tmp_path, monkeypatch):
         truths.append(str(tmp_path / name))
 
     spec = load_yaml("workflows/examples/optimize_nn_physics_flows.cfg")
+    spec["model_changes"]["overrides"] = load_yaml("workflows/examples/optimize_nn_physics.cfg")["model_changes"]["overrides"]
     spec["model_changes"]["blocks"]["neuralthreewayphysics"].update({"hidden": [6], "k_r": 2.0, "q_p": 0.0005})
     results = run_optimization(monkeypatch, tmp_path, {
         **spec, "output_root": str(tmp_path / "opt"), "truth": {"runs": truths, "mode": "joint-models"},
