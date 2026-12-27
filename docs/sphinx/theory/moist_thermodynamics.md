@@ -350,6 +350,18 @@ increments of one step over $\Delta t$):
    step is the structure of the earlier scheme, three reach round-off on the test cases;
 2. autoconversion at the physical rate $k_r(q_c^+ - q_p)_+$ on the cloud $q_c^+$ left after the adjustment, capped by it.
 
+With `r_c` and `r_e` below 1 a step makes only a fraction of the adjustment, $\varepsilon \to r_c\varepsilon$ when condensing and
+$r_e\varepsilon$ when evaporating. Energy and water are conserved as before, since the whole increment is scaled, and the
+entropy does not decrease, since it is concave along the adjustment and largest at its end. This imitates a finite
+rate: by {eq}`moist-gamma` with $m = 1$, the excess decays by $e^{-\Delta t/(\gamma\tau)}$ in a step, so
+
+$$
+r = 1 - e^{-\Delta t/(\gamma\tau)}
+$$
+
+({py:func}`~dimswe.thermodynamics.relaxation_factor`). It holds for condensation; evaporation from thin cloud is slower,
+because of the switch $m$. The factors belong to the time step, so values fitted at one step do not carry over to another.
+
 In entropy form the `Eta` source is the entropy change of the same step, $h[\eta(\theta + \Delta\theta, q_v + \Delta q_v) - \eta(\theta, q_v)]/\Delta t$,
 so both forms give the same state. `threewaymetric` with growing $k_{cv}$ approaches the converged `threewayphysics`.
 

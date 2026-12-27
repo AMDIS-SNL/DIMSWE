@@ -298,7 +298,7 @@ class MoistEntropy:
         Args:
             eta: specific entropy (number, array or UFL expression).
             varpi: thermal potential ``h/2 + b``.
-            humidity: relative humidity ``r = 1 − ζ`` (``ζ`` the subsaturation), in [0, 1].
+            humidity: relative humidity ``r = 1 − ζ`` (``ζ`` the subsaturation), above 1 for a supersaturated state.
             newton_iterations: Newton steps of the base version.
 
         Returns:
@@ -544,7 +544,7 @@ def buoyancy_density(entropy, h, Eta, Qv=None):
 # saturation adjustment (the fast-relaxation limit)
 # --------------------------------------------------------------------------------------------
 
-def saturation_adjustment(entropy, theta, qv, qc, varpi, newton_iterations=1):
+def saturation_adjustment(entropy, theta, qv, qc, varpi, newton_iterations=1, relaxation=None):
     """Energy-conserving saturation adjustment by Newton steps (plan section 2; note, "one Newton step").
 
     Finds the condensed amount ε of the projection of ``(θ, q_v, q_c)`` at fixed ``ϖ`` onto
@@ -566,6 +566,9 @@ def saturation_adjustment(entropy, theta, qv, qc, varpi, newton_iterations=1):
         varpi: thermal potential (the discrete ``B_S``).
         newton_iterations: number of Newton steps (≥ 1). The steps are unrolled, so UFL inputs give
             one differentiable expression.
+        relaxation: ``(r_c, r_e)``, the fractions of the adjustment made when condensing (``ε > 0``) and when
+            evaporating, in [0, 1]; None: all of it. The conserved quantities do not depend on them, since they
+            scale ε. The entropy still does not decrease: it is concave along the adjustment and largest at its end.
 
     Returns:
         ``(d_theta, d_qv, d_qc)``, the increments of the adjustment: ``d_qv = −ε``, ``d_qc = ε``,
@@ -584,7 +587,26 @@ def saturation_adjustment(entropy, theta, qv, qc, varpi, newton_iterations=1):
         eps = eps - residual / slope
     # the cloud limit: evaporate at most the cloud there is
     eps = xp.max_value(eps, -qc)
+    if relaxation is not None:
+        condensing, evaporating = relaxation
+        eps = condensing * xp.max_value(eps, 0.) - evaporating * xp.max_value(-eps, 0.)
     return -heating * eps, -eps, eps
+
+
+def relaxation_factor(dt, tau, gamma):
+    """The fraction ``1 − exp(−dt/(γτ))`` of the saturation adjustment that a finite-rate phase change makes in ``dt``.
+
+    Near saturation the excess ``q_v − q_sat`` decays at the rate ``1/(γτ)``: with the relaxation time ``τ = 1/k_cv`` of
+    ``threewaymetric`` and the moist-adiabatic factor γ (``saturation_adjustment_gamma``), since latent heating
+    moves ``q_sat`` towards ``q_v``. It is exact for condensation with fixed γ. Evaporation is slower than this where the
+    cloud is thin, because the bracket's switch reduces its rate.
+
+    Args:
+        dt: the time step.
+        tau: relaxation time of the vapour, in the unit of dt.
+        gamma: moist-adiabatic factor, in (0, 1].
+    """
+    return 1. - np.exp(-dt / (gamma * tau))
 
 
 def saturation_adjustment_gamma(entropy, theta, varpi):
