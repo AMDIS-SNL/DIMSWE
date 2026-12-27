@@ -8,7 +8,8 @@ weights (make_teacher_weights: the residual network with a random last layer). T
    network entries are written, and optimal.cfg points at the optimal weights;
 2. validate reruns the trained model from optimal.cfg's weights;
 3. pretrain_nn fits an mlp energy to the analytic hS/2 on the truth states, and learned rates to the
-   analytic ones, and to what the truth's own physics did, on the states of moist runs;
+   analytic ones, and to what the truth's own physics did, on the states of moist runs, and a learned
+   mobility to the latter;
 4. a job whose only parameters are the weights, and a Newton-CG job, which uses
    Hessian-vector products in the weights (plans/jax-nn-plan.md section 8).
 
@@ -218,6 +219,51 @@ def test_pretraining_fits_the_truths_physics_stage(tmp_path, monkeypatch):
     assert formula["n_points"] == 3 * 100 * 16
     assert formula["target_changes"]["blocks"] == fast["blocks"]
     assert max(formula["relative_errors"].values()) < 0.3
+
+
+def test_pretraining_fits_a_learned_mobility(tmp_path, monkeypatch):
+    """target: truth fits the mobility of threewaymetric to an H1 run with another rate, and training starts from the fit.
+
+    The truth condenses at 60 % of the model's rate, so the fitted factor is about 0.6. Rain has the truth's coefficients.
+    """
+    from tests.workflow_runs import make_tswe_truth_run, run_optimization
+    from workflows import pretrain_nn
+    from workflows.common import dump_yaml, load_yaml
+
+    base = load_yaml("mtswe-h1-threewaymetric.cfg")
+    base["mesh"].update({"nx": 8, "ny": 8})
+    base["timestepping"].update({"dt": 1.37e-2, "subcycle_list": [2, 1, 2, 1, 3]})
+    base["threewaymetric"].update({"k_cv": 58.3, "k_r": 5.0, "q_p": 0.001})
+    dump_yaml(base, tmp_path / "base.cfg")
+    run_dir = tmp_path / "moist"
+    make_tswe_truth_run(run_dir, 6, base=str(tmp_path / "base.cfg"))
+
+    network = {"mode": "rates", "hidden": [8, 8], "seed": 0}
+
+    def changes(weights_file):
+        """The model: a faster phase change with a mobility network."""
+        block = {**base["threewaymetric"], "k_cv": 97.2, "networks": {"mobility": {**network, "weights_file": weights_file}}}
+        return {"blocks": {"threewaymetric": block}}
+
+    dump_yaml({"pretrain_name": "mobility", "truth": {"runs": [str(run_dir)]}, "block": "threewaymetric", "target": "truth",
+               "model_changes": changes(None), "optimizer": {"maxiter": 300, "ftol": 1.0e-12},
+               "output_root": str(tmp_path / "pretrain")}, tmp_path / "pretrain.cfg")
+    run_main(monkeypatch, pretrain_nn, tmp_path / "pretrain.cfg")
+    report = yaml.safe_load((tmp_path / "pretrain" / "mobility" / "pretrain.yaml").read_text())
+    print(report["initial_terms"], report["relative_errors"], report["nit"], report["mobility_factors"])
+    assert report["relative_errors"]["phase_change"] < 0.05
+    assert report["relative_errors"]["rain"] < 0.05
+    assert report["mobility_factors"]["time_step_ratio"] < 1.0
+
+    losses = {}
+    for name, weights_file in (("random", None), ("fitted", str(tmp_path / "pretrain" / "mobility" / "weights.npz"))):
+        (result,) = run_optimization(monkeypatch, tmp_path, {
+            "optimization_name": name, "truth": {"runs": [str(run_dir)]}, "target": "coeffs",
+            "model_changes": changes(weights_file), "window": {"num_steps": 6}, "losses": [{"type": "trajectory", "obs_every": 1}],
+            "optimizer": {"maxiter": 0}}).values()
+        losses[name] = result["initial_loss"]
+    print(losses)
+    assert losses["fitted"] < 0.05 * losses["random"]
 
 
 def test_weights_only_job(truth_run, tmp_path, monkeypatch):

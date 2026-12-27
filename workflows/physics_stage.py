@@ -14,7 +14,7 @@ them (``pretrain_nn.py``, ``target: truth``).
   per cell than the physics has points: a model adds the L2 projection of its pointwise rates, so only
   the projected rates can be compared with what the truth's stage changed.
 
-``physics_stage_substeps`` and ``cell_projectors`` need only Python and NumPy.
+``physics_stage_substeps``, ``physics_stage_method`` and ``cell_projectors`` need only Python and NumPy.
 """
 
 from __future__ import annotations
@@ -52,6 +52,15 @@ def physics_stage_substeps(parameters: dict[str, Any]) -> tuple[int, int]:
     subcycles = [int(count) for count in stepping["subcycle_list"]]
     before = sum(subcycles[:physics[0]])
     return before, before + subcycles[physics[0]]
+
+
+def physics_stage_method(parameters: dict[str, Any]) -> tuple[str, int]:
+    """Return (time integrator, number of substeps) of the moist-physics stage (see physics_stage_substeps)."""
+    before, after = physics_stage_substeps(parameters)
+    stepping = parameters["timestepping"]
+    stages = [set(terms) if isinstance(terms, (list, tuple)) else {terms} for terms in stepping["termlist"]]
+    index = next(index for index, terms in enumerate(stages) if terms & set(PHYSICS_TERMS))
+    return stepping["timestepper_list"][index], after - before
 
 
 def physics_stage_states(parameters: dict[str, Any], mesh: Any, states: dict[int, Any]) -> list[tuple[Any, Any]]:
