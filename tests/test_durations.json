@@ -30,7 +30,7 @@
  "tests/integration/test_shallow_water_references.py": 900.0,
  "tests/integration/test_steady_state_optimization_workflow.py": 59.1,
  "tests/integration/test_thermoviscous_examples.py": 700.0,
- "tests/integration/test_train_sequence_workflow.py": 250.0,
+ "tests/integration/test_train_sequence_workflow.py": 730.0,
  "tests/integration/test_tswe_initial_condition_runs.py": 1099.2,
  "tests/integration/test_workflows.py": 0,
  "tests/unit/test_advection_boundaries.py": 223.3,
