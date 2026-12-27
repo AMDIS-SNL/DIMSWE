@@ -12,6 +12,9 @@ Two mistakes used to go unnoticed and give wrong results without an error:
   (topography, Coriolis parameter, constants) are compared once the model exists, by
   ``opt_helpers.check_joint_initial_conditions``.
 
+``truth.mode: joint-models`` has a model per run, so these may differ. Its runs share the network weights, which must mean the
+same in all of them (``check_joint_networks``).
+
 The checks in this module run when the jobs are planned, so ``optimize_params.py --dry-run`` reports them too.
 """
 
@@ -19,15 +22,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from workflows.common import deep_copy_parameters, set_by_dotted_path
+from workflows.common import deep_copy_parameters, root_print, set_by_dotted_path
 from workflows.learned import (
     BLACK_BOX_BLOCK,
     HAMILTONIAN_BLOCK,
     LEARNED_HAMILTONIAN_SUFFIX,
     METRIC_BLOCK,
     PHYSICS_BLOCK,
+    active_learned_blocks,
     apply_model_changes,
     coefficient_sections,
+    network_settings,
 )
 
 # Momentum variable of each Poisson bracket of the metriplectic model (dimswe.variables).
@@ -163,6 +168,27 @@ def set_by_spec(parameter_specs: dict[str, dict[str, Any]]) -> set[str]:
     return {path for path, entry in parameter_specs.items() if not entry["fixed"] or entry["initial"] is not None}
 
 
+def model_differences(spec: dict[str, Any], first: dict[str, Any], second: dict[str, Any]) -> list[str]:
+    """Return the settings in which the models trained on two truth runs differ, as 'path (value and value)'.
+
+    Compares the cfgs with the spec's model_changes and overrides. Left out are the initial conditions, output, plot and unit
+    settings, blocks that neither model uses, and parameters that the spec sets (``set_by_spec``).
+    """
+    reference, parameters = (effective_parameters(run["parameters"], spec) for run in (first, second))
+    flat_reference, flat = flatten_parameters(reference), flatten_parameters(parameters)
+    given = set_by_spec(spec["parameters"])
+    ignored = ignored_sections(reference) & ignored_sections(parameters)
+    differences = []
+    for path in sorted(set(flat) | set(flat_reference)):
+        keys = path.split(".")
+        if keys[0] in ignored or path in given or keys[-1] == "treat_as_coeffs":
+            continue
+        one, other = flat_reference.get(path, _MISSING), flat.get(path, _MISSING)
+        if one is _MISSING or other is _MISSING or one != other:
+            differences.append(f"{path} ({_show(one)} and {_show(other)})")
+    return differences
+
+
 def check_joint_parameters(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> None:
     """Raise if jointly optimized truth runs would need different models.
 
@@ -177,27 +203,50 @@ def check_joint_parameters(spec: dict[str, Any], truth_runs: list[dict[str, Any]
     Raises:
         ValueError: names the first run that differs, and every setting that does.
     """
-    reference = effective_parameters(truth_runs[0]["parameters"], spec)
-    flat_reference = flatten_parameters(reference)
-    given = set_by_spec(spec["parameters"])
     for run in truth_runs[1:]:
-        parameters = effective_parameters(run["parameters"], spec)
-        flat = flatten_parameters(parameters)
-        ignored = ignored_sections(reference) & ignored_sections(parameters)
-        differences = []
-        for path in sorted(set(flat) | set(flat_reference)):
-            keys = path.split(".")
-            if keys[0] in ignored or path in given or keys[-1] == "treat_as_coeffs":
-                continue
-            first, other = flat_reference.get(path, _MISSING), flat.get(path, _MISSING)
-            if first is _MISSING or other is _MISSING or first != other:
-                differences.append(f"{path} ({_show(first)} and {_show(other)})")
+        differences = model_differences(spec, truth_runs[0], run)
         if differences:
             raise ValueError(
                 f"Joint optimization builds one model for all truth runs, but '{truth_runs[0]['run_name']}' and "
                 f"'{run['run_name']}' differ in {', '.join(differences)}. Use runs that share these settings, "
-                "optimize or fix them in the spec's parameters, set them in model_changes, or use truth.mode: per-run"
+                "optimize or fix them in the spec's parameters, set them in model_changes, or use truth.mode: joint-models "
+                "(a model for each run) or per-run"
             )
+
+
+def check_joint_networks(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) -> None:
+    """Raise if the models of a joint-models job have different networks, since they share the weights.
+
+    The whole settings of each network must agree, with the initial weights (``seed``, ``weights_file``) and the scales,
+    except parameters that the spec sets. Other differences between the models are allowed and printed.
+
+    Args:
+        spec: a loaded optimization spec.
+        truth_runs: the runs of the job.
+
+    Raises:
+        ValueError: names the first run that differs, and what differs.
+    """
+    reference = effective_parameters(truth_runs[0]["parameters"], spec)
+    blocks = active_learned_blocks(reference)
+    given = set_by_spec(spec["parameters"])
+    for run in truth_runs[1:]:
+        names = f"'{truth_runs[0]['run_name']}' and '{run['run_name']}'"
+        parameters = effective_parameters(run["parameters"], spec)
+        others = active_learned_blocks(parameters)
+        if others != blocks:
+            raise ValueError(f"The models of {names} have different learned components, {blocks} and {others}; set them in "
+                             "model_changes")
+        for block in blocks:
+            first, other = network_settings(reference, block), network_settings(parameters, block)
+            different = sorted(key for key in {*first, *other}
+                               if first.get(key) != other.get(key) and f"{block}.{key}" not in given and key != "treat_as_coeffs")
+            if different:
+                raise ValueError(f"The models of {names} share the weights of {block}, but its settings {different} differ; set the "
+                                 "block in model_changes")
+        differences = model_differences(spec, truth_runs[0], run)
+        if differences:
+            root_print(f"  the models of {names} also differ in {', '.join(differences)}")
 
 
 def _show(value: Any) -> str:

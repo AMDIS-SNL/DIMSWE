@@ -180,7 +180,7 @@ def check_joint_initial_conditions(model: Any, names: list[str], runs_parameters
             raise ValueError(
                 f"Joint optimization builds one model for all truth runs, but the initial conditions of "
                 f"'{names[0]}' and '{name}' give it different {', '.join(differences)}. Use runs "
-                "that share them, or truth.mode: per-run"
+                "that share them, or truth.mode: joint-models (a model for each run) or per-run"
             )
 
 
