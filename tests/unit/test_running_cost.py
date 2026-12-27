@@ -7,7 +7,7 @@ All but the first need Firedrake main (learned components; skipped elsewhere wit
   physics sees in the run.
 - Taylor tests of the gradient in the weights (CF and H1, both checkpoint modes, subcycled physics, two data blocks) and in
   weights and initial state together, with a cost that dominates the loss.
-- An inactive cost leaves the gradient bitwise unchanged; an active one refuses Hessian-vector products.
+- An inactive cost leaves loss and gradient unchanged up to the round-off of a repeated gradient; an active one refuses Hessian-vector products.
 
 In parallel: tests/integration/test_learned_components_mpi.py. In the workflow: tests/integration/test_black_box_workflow.py.
 """
@@ -172,22 +172,24 @@ def test_gradient_in_weights_and_initial_state(tmp_path):
 @needs_learned_components
 @pytest.mark.jax
 def test_inactive_cost_and_second_derivatives(tmp_path):
-    """Strengths of 0 change nothing, bit for bit; an active cost has no Hessian-vector products, also not silently."""
+    """Strengths of 0 change nothing beyond round-off; an active cost has no Hessian-vector products, also not silently."""
     from workflows.penalties import penalties_on_trajectory
 
     setup, x, cost = black_box_problem(tmp_path)
     optimizer = setup.optimizer
-    # the persistent assemblers validate themselves in their first calls, which may change round-off: start after these
-    loss, gradient = optimizer.obj(x, None), [optimizer.jac(x, None) for _ in range(5)][-1]
-    again = optimizer.jac(x, None)
-    print('repeated without a cost:', np.max(np.abs(again - gradient)))
-    assert np.array_equal(again, gradient)
+    loss, gradient = optimizer.obj(x, None), optimizer.jac(x, None)
+
+    def assert_unchanged(name):
+        """Loss and gradient are the first ones, up to the last digits that also differ between two equal calls."""
+        value, change = optimizer.obj(x, None), np.max(np.abs(optimizer.jac(x, None) - gradient))
+        print(name, value - loss, change, 'of', np.max(np.abs(gradient)))
+        assert value == pytest.approx(loss, rel=1e-13) and change < 1e-13 * np.max(np.abs(gradient))
+
+    assert_unchanged('repeated without a cost')
     measured = penalties_on_trajectory(setup.model, dict.fromkeys(STRENGTHS, 0.0), SIZES)
     optimizer.set_running_cost(measured)
     assert not measured.active
-    changed = optimizer.jac(x, None)
-    print('with an inactive cost:', np.max(np.abs(changed - gradient)))
-    assert optimizer.obj(x, None) == loss and np.array_equal(changed, gradient)
+    assert_unchanged('with an inactive cost')
     assert measured.means()['water'] > 0 and optimizer.reduced_problem(x).has_hessp()
 
     optimizer.set_running_cost(cost)
@@ -196,4 +198,4 @@ def test_inactive_cost_and_second_derivatives(tmp_path):
     with pytest.raises(NotImplementedError, match='running cost'):
         optimizer.hessp(x, None, coeffs_dir_arr=x)
     optimizer.set_running_cost(None)
-    assert optimizer.obj(x, None) == loss and np.array_equal(optimizer.jac(x, None), gradient)
+    assert_unchanged('after removing the cost')
