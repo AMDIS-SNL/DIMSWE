@@ -22,11 +22,12 @@ This directory contains helper scripts for generating simulation cfg files, runn
 - `profile_hvp.sh`: profile the objective, gradient and Hessian-vector-product evaluations of one optimization job, with an optional PETSc flamegraph (see [Profiling evaluations](#profiling-evaluations)).
 - `verify_hessp.sh`: staged verification of the second-order (Hessian-vector-product) optimization support, from unit tests to an optional full workflow run (see [Checking gradients](#checking-gradients)).
 - `pretrain_nn.py`: fit a learned component offline to the analytic model it replaces, on truth states, as a warm start (see [Learned components](#learned-components)).
+- `train_sequence.py`: run offline fits and optimizations in order, each starting from what the previous one trained (see [Training sequences](#training-sequences)).
 - `make_teacher_weights.py`: write "teacher" network weights, the truth of a learned-component twin experiment (see [Learned components](#learned-components)).
 - `rk_methods/stability_table.py`: regenerate the stability and SSP table of the Runge–Kutta methods in `docs/sphinx/theory/time_stepping.md` from `dimswe.rk_tableaux` (`--write`); a unit test checks that the committed table is current.
 - `rk_methods/optimize_sspkg.py`: provenance of the generated `KG64` and SSP Kinnmark–Gray (`SSPKG..`) coefficients in `dimswe/rk_tableaux.py` (seeded optimization; takes minutes, not run by the tests).
 - `common.py`, `opt_helpers.py`, `losses.py`, `learned.py`: shared helpers (pure-Python, Firedrake-side, loss construction, and learned components).
-- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `convert_state.sh`, `optimize_params.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`, `pretrain_nn.sh`, `make_teacher_weights.sh`: thin Firedrake-environment wrappers for the Python scripts. They activate `~/venv-firedrake`, or the environment in `DIMSWE_VENV` if it is set (for example `export DIMSWE_VENV=~/venv-firedrake-main` for learned components, which need Firedrake main).
+- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `convert_state.sh`, `optimize_params.sh`, `train_sequence.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`, `pretrain_nn.sh`, `make_teacher_weights.sh`: thin Firedrake-environment wrappers for the Python scripts. They activate `~/venv-firedrake`, or the environment in `DIMSWE_VENV` if it is set (for example `export DIMSWE_VENV=~/venv-firedrake-main` for learned components, which need Firedrake main).
 
 The Python entrypoints can also be called directly as scripts from the repository root, for example `python -I workflows/generate_cfgs.py ...`, which keeps imports isolated while still allowing the scripts to add the project root to `sys.path` explicitly.
 
@@ -478,6 +479,35 @@ optimizer:
 - Every stage is validated for its own backend when the spec is loaded, and checked against the problem's layout before the job starts (an optax stage cannot run a distributed `ic-field` job), so a run never fails halfway for a reason known at the start.
 - Outputs: `history.csv` keeps one iteration sequence (each stage's start is not repeated) with a `stage` column. `result.yaml` gets `stages`, one entry per stage with its spec, `gtol_used`, `nit`, outcome, wall time and its own `nfev`, `njev`, `nhvp`; `optimizer.backend` and `optimizer.method` name the chain (`optax+tao`, `adam+bntr`), and the counts are the totals. Network weights are also written after each stage, as `weights/stage<k>__<block>.npz`. `compare_optimizers` labels such a job `<optimization>/optax:adam+tao:bntr`.
 - Example: `examples/optimize_nn_hamiltonian_adam_then_bntr.cfg`, which differs from `examples/optimize_nn_hamiltonian.cfg` only in its name and optimizer section.
+
+### Training sequences
+
+`train_sequence.py` runs several specs in order. What a step has trained, the network weights and the listed parameters, is the start of the next one. Use it when the *problem* changes between steps: the loss, the window, the truth, or what is free. When only the optimizer changes, use `optimizer.stages` above.
+
+```yaml
+sequence_name: curriculum
+base: optimize_black_box.cfg        # an optimization spec: a file, relative to this one, or a mapping
+steps:
+  - {name: offline, pretrain: pretrain_black_box.cfg}        # an offline fit (pretrain_nn.py)
+  - {name: h5, losses: [{type: windowed, window_steps: 5}], optimizer: {maxiter: 50}}
+  - {name: h20, optimizer: {maxiter: 100}}
+output_root: runs/sequences
+```
+
+```bash
+bash workflows/train_sequence.sh 4 workflows/examples/sequence_black_box.cfg --dry-run
+bash workflows/train_sequence.sh 4 workflows/examples/sequence_black_box.cfg
+```
+
+- **Changes.** A step's mappings are merged into the base's. Lists (such as `losses`) and values replace the base's, and `null` removes an entry. An offline fit starts from its own spec and takes `truth` and `model_changes` from the base if it has none.
+- **What is passed on.** The weights of all networks, and the values of the parameters a step lists. A parameter that a later step no longer lists stays fixed at its value. To train scalars first and the network after, set `networks.<block>.fixed: true` in one step and `parameters.<name>.fixed: true` in the other.
+- **What must stay the same.** The networks' settings, `rate_scale` included, since the same weights would mean something else. Changing them, or giving a start value for something that is passed on, is an error.
+- **One job per step:** one loss, and one truth run or `truth.mode: joint`. The targets are `coeffs` and `ic-params`; an optimized initial state is not passed on.
+- **Checks.** All steps are checked before the first job starts, as the jobs themselves would (`--dry-run` stops there).
+- **Continuing.** Every step is an MPI job of its own, so its memory is free again afterwards. After an interruption run the same command: finished steps are skipped. `--from NAME` repeats a step and those after it, which is needed when the spec of a finished step has changed.
+- **Output** in `<output_root>/<sequence_name>/`: per step a directory `01-offline`, `02-h5`, ... with the spec as it ran (`step.cfg`) and the usual outputs, and `sequence.yaml` with every step's losses and evaluations, the totals, and the final weights and parameters. `validate.sh` takes a step's job directory; its initial guess is then the start of that step, not of the sequence.
+- Losses of steps with different windows or observations cannot be compared with each other. `optimizer.weight_decay` pulls the weights towards the start of each step.
+- `--launcher 'mpiexec --bind-to core'` sets the command that starts the jobs.
 
 ### Targets
 
