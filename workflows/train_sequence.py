@@ -23,7 +23,7 @@ What is passed on:
 - the weights of every network, as its ``weights_file``. The networks of all steps must have the same settings;
 - the values of the parameters that a step lists, as ``initial``. If the next step does not list one, it is kept fixed.
 
-A step must be a single job: one loss, and one truth run or ``truth.mode: joint``.
+A step must be a single job: one loss, and one truth run or several with ``truth.mode: joint`` or ``joint-models``.
 
 Output, in ``<output_root>/<sequence_name>/``:
 
@@ -356,7 +356,7 @@ def check_step(step: Step, spec: dict[str, Any]) -> Plan:
             raise ValueError(f"step {step.name!r}: {error}") from error
     if len(jobs) != 1:
         raise ValueError(f"step {step.name!r} is {len(jobs)} jobs ({', '.join(job['name'] for job in jobs)}), but a step must be one: "
-                         "give it one loss, and one truth run or truth.mode: joint")
+                         "give it one loss, and one truth run or truth.mode joint or joint-models")
     model = apply_model_changes(truth_runs[0]["parameters"], loaded["model_changes"])
     return Plan(model, tuple(loaded["parameters"]), jobs[0]["job_dir"], jobs[0]["job_dir"] / "result.yaml")
 
