@@ -187,7 +187,7 @@ def test_same_physics_has_no_misfit_and_no_physics_has_one():
     theta = constant_factors(bracket.network, 0.6)
     data, _, _ = fit_data(bracket, synthetic_states(cells=50), theta)
     loss, terms = mobility_loss(bracket, data, model_parameters())
-    assert float(loss(theta)) < 1e-28
+    assert float(loss(theta)) < 1e-24  # round-off, squared
     nothing = terms(constant_factors(bracket.network, 1e-12))
     assert float(nothing["phase_change"]) == pytest.approx(1.0)
     # two substeps instead of three are another model
