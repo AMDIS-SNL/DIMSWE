@@ -314,7 +314,7 @@ def summary(data, references):
         for index in range(1, common + 1):
             if abs(float(reference['field_times'][index]) - float(data['field_times'][index])) > 1e-9:
                 raise ValueError('output times differ')
-        for index in (index for index in (2, 5, 10, 12) if index <= common):
+        for index in (index for index in (1, 2, 3, 4, 5, 10, 12) if index <= common):
             for name in ('velocity', 'h', 'theta', 'zeta'):
                 if name == 'theta' and rms(reference['field_theta'][index] - reference['field_theta'][index].mean()) < 1e-6:
                     continue
@@ -331,17 +331,18 @@ def summary(data, references):
 
 
 def compare(args):
-    """Tabulate the runs. References: the complete, unlabelled runs of the same case with F and Uhv on every finer mesh.
+    """Tabulate the runs. References: the complete runs of the same case with F, Uhv and LP on every finer mesh, unlabelled or with the
+    label of the run (so runs with a fixed viscosity are compared with finer ones of that viscosity).
 
-    Errors against both show whether a variant only looks better because the reference uses it too.
+    Errors against more than one variant show whether a variant only looks better because the reference uses it too.
     """
     runs = [np.load(name) for name in sorted(args.files)]
     results = []
     for data in runs:
         case = str(data['case']).replace('-tri', '')
-        references = {f"{one['variant']} {one['cells']}": one for one in runs
-                      if str(one['case']) == case and str(one['variant']) in ('F', 'Uhv') and int(one['cells']) > int(data['cells'])
-                      and not str(one['label']) and np.isnan(one['failed'])}
+        references = {f"{one['variant']} {one['cells']} {one['label']}".strip(): one for one in runs
+                      if str(one['case']) == case and str(one['variant']) in ('F', 'Uhv', 'LP') and int(one['cells']) > int(data['cells'])
+                      and str(one['label']) in ('', str(data['label'])) and np.isnan(one['failed'])}
         result = summary(data, references)
         # how much the choice of variant changes the result at all: the difference to the F run of the same mesh and label
         for one in runs:
