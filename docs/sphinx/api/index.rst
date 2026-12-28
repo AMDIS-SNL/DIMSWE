@@ -229,6 +229,8 @@ together.
    workflows.validate
    workflows.learned
    workflows.pretrain_nn
+   workflows.campaign
+   workflows.run_campaign
    workflows.physics_stage
    workflows.make_teacher_weights
    workflows.plot_validation
