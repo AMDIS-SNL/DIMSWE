@@ -33,7 +33,7 @@ from .dg_forms import (BoundaryTrace, UpwindSwitch, cellwise_weak_d, consistent_
                        normal_component, product_trace, shallow_water_upwind_switch, upwind_alpha, upwind_trace, upwind_weight)
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
-from .positivity_limiter import (DepthRatioBound, LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
+from .positivity_limiter import (BernsteinBound, DepthRatioBound, LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
                                  make_bound, shallow_water_limiter)
 from .ratio_limiter import RATIO_DENSITIES, TransportRatioLimiter, check_ratio_limiter_config
 from .split_form import ratio_expressions, ratio_name, split_cell_terms, split_form_densities

@@ -340,6 +340,12 @@ multiplies the analytic mobility of the metric bracket; positivity of the factor
 | `residual` (default) | $\exp(N_\rho)$, zero last layer | the analytic bracket |
 | `rates` | $\mathrm{softplus}(N_\rho)$ | a random positive factor (or a weights file) |
 
+The offline fit (`workflows/pretrain_nn.py`, `target: truth`) cannot compare rates, because a finite rate changes much within
+one time step. It runs the model's whole phase-change stage instead: all substeps of its Runge–Kutta method, with the projected
+entropy derivatives of every stage, from the states before the truth's physics. The misfit is that of the change of vapour, and of
+rain if rain evaporates ({py:class}`~dimswe.ml.metric_stage.MetricStage`). With lumped mass (H1) this stage equals the model's to
+round-off.
+
 (nn-transport-architectures)=
 ### Learned transport coefficients
 

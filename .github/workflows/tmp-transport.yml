@@ -19,11 +19,7 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-        - {name: m-LP-density0-m1, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-density 0 --alpha-m 1 --label density0-m1; done'}
-        - {name: m-LP-density1-m0, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-density 1 --alpha-m 0 --label density1-m0; done'}
-        - {name: m-LP-density05-m1, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-density 0.5 --alpha-m 1 --label density05-m1; done'}
-        - {name: m-LP-density05-v1, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-density 0.5 --alpha-velocity 1 --label density05-v1; done'}
-        - {name: m-LP-density0-m0, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-s 0 --label density0-m0; done'}
+        - {name: tests, runs: 'pip install pytest-xdist; python3 -m pytest -n 4 -q tests/unit/test_shallow_water_positivity_limiter.py tests/unit/test_limiter_diagnostics.py -k "consistent or budget" 2>&1 | tail -60; touch runs/x.npz'}
         - {name: tracers, runs: 'go densitywave 64 Uhv --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 Uhv --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small; go densitywave 64 Uhv --tracer 0.5 --until-output 10 --alpha-density 0 --fluxes "{\"flux\": \"consistent\"}" --label consistent-density0; go densitywave 64 LP --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 LP --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small; go densitywave 64 LP --tracer 0.5 --until-output 10 --alpha-density 0 --fluxes "{\"flux\": \"consistent\"}" --label consistent-density0'}
     container:
       image: firedrakeproject/firedrake:latest
@@ -48,12 +44,3 @@ jobs:
     - uses: actions/upload-artifact@v7
       if: ${{ !cancelled() }}
       with: {name: "runs-${{ matrix.name }}", path: runs/*.npz, retention-days: 14}
-  compare:
-    needs: run
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v5
-    - uses: actions/download-artifact@v5
-      with: {path: all, merge-multiple: true}
-    - run: pip install numpy && python3 spikes/density_advection/compare_transport.py compare all/*.npz

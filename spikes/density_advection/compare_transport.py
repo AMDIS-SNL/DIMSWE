@@ -36,7 +36,11 @@ VARIANTS = {
     'Fq': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False),
     'Uhq': dict(density_velocity='U', vorticity_velocity='F', use_split_form=False, upwind_v=False),
     'LP': dict(use_split_form=False),   # the Lie-Poisson bracket
+<<<<<<< HEAD
     # temporary: the F vorticity term with a single-valued normal component of F / h
+=======
+    # the F vorticity term changed to test why it breaks down; they need vorticity_test.patch (README)
+>>>>>>> consistent-tracers
     'Fs': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False),   # 1 / avg(h) on facets
     'Fc': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False),   # the CG projection of h everywhere
     'Fn': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False),   # v x vtest: standard upwinding, no energy conservation
@@ -82,7 +86,15 @@ def add_viscosity(parameters, setup, cells, nu, C_s):
 
 
 def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0, C_s=0.0, weights=None, tracer=None, fluxes=None):
+<<<<<<< HEAD
     """The full cfg of a run. weights: alpha_density and alpha_velocity; tracer: add the tracer T1; fluxes: positivity_limiter entries."""
+=======
+    """The full cfg of a run.
+
+    nu, C_s: viscosity and Smagorinsky constant (add_viscosity); weights: alpha_density, alpha_velocity, alpha_m;
+    tracer: whether to add the tracer T1; fluxes: positivity_limiter entries.
+    """
+>>>>>>> consistent-tracers
     from dimswe.parameters import get_parameters
     setup, parameters = CASES[case], get_parameters('tswe-galewsky.cfg')
     parameters['initial-conditions'] = {'name': setup['ic'], 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
@@ -95,6 +107,14 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0,
     space.update(order=setup['order'], family=setup['family'], alpha_s=alpha_s, **{'upwind_v': True, **VARIANTS[variant]})
     space.update(weights or {})
     os.environ['VORTICITY_TEST'] = variant if variant in ('Fs', 'Fc', 'Fn') else ''
+<<<<<<< HEAD
+=======
+    if os.environ['VORTICITY_TEST']:
+        from pathlib import Path
+        from dimswe import poisson_brackets
+        if 'VORTICITY_TEST' not in Path(poisson_brackets.__file__).read_text():
+            raise ValueError(f'variant {variant} needs vorticity_test.patch; without it the run would silently be F')
+>>>>>>> consistent-tracers
     if variant == 'LP':
         parameters['model']['poisson_bracket'] = 'lp'
     if tracer:

@@ -1,0 +1,61 @@
+diff --git a/dimswe/poisson_brackets.py b/dimswe/poisson_brackets.py
+index 7a43399..e92b620 100644
+--- a/dimswe/poisson_brackets.py
++++ b/dimswe/poisson_brackets.py
+@@ -590,6 +590,9 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
+         ``'q'`` when ``upwind_v`` is ``False`` and the mesh dimension is at least 2 (the CF path where
+         ``q`` is solved implicitly), followed by the bound aux of the limited densities.
+         """
++        import os
++        if os.environ.get('VORTICITY_TEST') == 'Fc':
++            return ['h_cg'] + self.limiter_aux_names()
+         if self.dim >= 2 and not self.upwind_v:
+             return ['q',] + self.limiter_aux_names()
+         else:
+@@ -601,6 +604,9 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
+         The space of ``q`` (the (n-2)-forms: CG in 2D, Hcurl in 3D) when ``upwind_v`` is ``False``,
+         followed by the spaces of the bound aux.
+         """
++        import os
++        if os.environ.get('VORTICITY_TEST') == 'Fc':
++            return [self.spaces.CG] + self.limiter_aux_spaces()
+         if self.dim >= 2 and not self.upwind_v:
+             return [self.q_space,] + self.limiter_aux_spaces()
+         else:
+@@ -655,9 +661,26 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
+             boundary_state: the BoundaryState of the natural faces, or None.
+         """
+         dim, v = self.dim, xvars[self.momentum.name]
++        import os
++        special = os.environ.get('VORTICITY_TEST')   # temporary study of the F form
++        if special:
++            assert self.vorticity_velocity == 'F'
++            rho = self.total_density_func(xvars)
++            if special == 'Fc':
++                test = test * rho / xvars['h_cg']
++            elif special == 'Fn':
++                flow, test = v, test * rho
+         phi = interior_product_adjoint(flow, test, 2, dim, COVECTOR_COMPLEX)
+         vtilde = upwind_trace(v, v, self.n, self.velocity_switch)
+         expr = cellwise_weak_d(v, vtilde, phi, 1, dim, COVECTOR_COMPLEX, self.n, self.dx, self.dS)
++        if special == 'Fs':
++            # the same cell term, with 1 / avg(rho) instead of the two values of 1 / rho on the facets
++            from ufl import avg
++            from .differential_forms import codifferential as delta
++            from .dg_forms import facet_pairing
++            single = interior_product_adjoint(flow, test * rho, 2, dim, COVECTOR_COMPLEX)
++            expr = (inner(v, delta(phi, 2, dim, COVECTOR_COMPLEX)) * self.dx
++                    + facet_pairing(vtilde, single, 1, dim, COVECTOR_COMPLEX, self.n) / avg(rho) * self.dS)
+         # Exterior-facet part of the weak d v (natural faces: upwinded with the velocity data; walls: the interior v)
+         boundary_terms = self.vorticity_boundary_terms(v, phi, boundary_state)
+         if not isinstance(boundary_terms, int):
+@@ -714,6 +737,9 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
+             expressions: dict updated in-place with key ``'q'``.
+         """
+         AdvectedQuantitiesBracket.compute_q_expressions(self, xvars, t, coeff, xhats, expressions)
++        import os
++        if os.environ.get('VORTICITY_TEST') == 'Fc':
++            expressions['h_cg'] = [inner(xhats['h_cg'], xvars['h_cg']) * self.dx, inner(xhats['h_cg'], self.total_density_func(xvars)) * self.dx]
+         if not self.upwind_v:
+             v = xvars[self.momentum.name]
+             q = xvars['q']
