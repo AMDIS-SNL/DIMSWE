@@ -14,9 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {name: prof-llf, ref: tmp-cost, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-lp.cfg '{\"densities\": \"auto\", \"flux\": \"llf\"}' 2>&1 | grep -E '^(TOTAL|FORM|PROF|RSS)|Error'"}
         - {name: prof-cons, ref: tmp-cost, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-lp.cfg '{\"densities\": \"auto\", \"flux\": \"consistent\"}' 2>&1 | grep -E '^(TOTAL|FORM|PROF|RSS)|Error'"}
-        - {name: fwd, ref: tmp-cost, runs: 'for v in LP Uhv; do for f in llf consistent llf consistent; do go $v 0.5 $f; done; done'}
     container: {image: 'firedrakeproject/firedrake:latest', options: --user root}
     steps:
     - uses: actions/checkout@v5
