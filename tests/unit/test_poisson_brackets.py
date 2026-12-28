@@ -550,6 +550,7 @@ def test_separate_weights_default_to_alpha_s_and_are_checked():
             with pytest.raises(ValueError, match=key):
                 shallow_water_upwind_switch({'spatial-discretization': {'alpha_s': 1.0, key: value}}, key)
     variables = AdvDensVariables_LP(None, ['h', 'S'], ['T'], 2)
+    variables.get_total_density_expr = lambda xvars: xvars['h']
     parameters = make_parameters(2)
     parameters['spatial-discretization'].update({'alpha_density': 0.0, 'positivity_limiter': {}})
     with pytest.warns(UserWarning, match='constant mixing ratio'):
