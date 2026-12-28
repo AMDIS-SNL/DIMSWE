@@ -349,8 +349,8 @@ Equal weights give the upwind trace of $m$. For any weights a uniform velocity g
 velocity gives $\tilde m - u\,\tilde h = \tfrac12(\alpha_m - \alpha_h)\,s\,u\,[h]$, so the jumps of the depth accelerate the flow.
 
 **Consistency with the depth.** A quantity $a = c\,h$ with constant $c$ stays $c\,h$ if its facet value is $c\,\tilde h$, which holds when it has the
-switch and the weight of the depth. That is the case for the active densities and for unlimited tracers. *Limited* tracers and water use the
-monotone flux of {ref}`cfg-positivity-limiter` instead, which has the dissipation speed $\sqrt{u_n^2 + \delta^2}$ rather than $u_n\tanh(u_n/\delta)$. With
+switch and the weight of the depth. That is the case for the active densities and for unlimited tracers. *Limited* tracers and water have a
+monotone flux instead ({ref}`cfg-positivity-limiter`). By default it is consistent with the depth too (next section). `flux: llf` is not: it is that of the density alone, which has the dissipation speed $\sqrt{u_n^2 + \delta^2}$ rather than $u_n\tanh(u_n/\delta)$. With
 $\alpha_h = 1$ the two differ by at most $\delta\,|[a]|/2$, and only where $|u_n|$ is of the order of $\delta$ (`upwind_width`, $10^{-4}$). With $\alpha_h < 1$ they differ by
 $(1 - \alpha_h)|u_n|\,[a]/2$, and a constant mixing ratio does not stay constant. The limited value differs too: $\Lambda(c\,h) \ne c\,\Lambda(h)$ in general, by an amount of the
 order of the limiter's `width`, and by more where the depth itself is limited.
@@ -358,7 +358,7 @@ order of the limiter's `width`, and by more where the depth itself is limited.
 (metri-consistent-tracers)=
 #### Consistent limited tracers
 
-`positivity_limiter.flux: consistent` removes both differences for the limited inactive densities $A$ (tracers and water). With the ratio $\bar\varphi = \bar A/\bar h$ of the cell
+`positivity_limiter.flux: consistent`, the default where the depth is limited with the Bernstein bound, removes both differences for the limited inactive densities $A$ (tracers and water). With the ratio $\bar\varphi = \bar A/\bar h$ of the cell
 means and the limited depth $h_L$ that the bracket transports, the transported value and the facet flux are
 
 $$

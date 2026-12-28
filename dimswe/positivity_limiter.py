@@ -27,7 +27,7 @@ O(d^2) where all bound values are well above d; and Lambda is positively homogen
 The functions of this module take an `ops` argument (UFL_OPS by default, NUMPY_OPS for numeric
 checks), so the same code builds UFL expressions and evaluates numbers.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from math import ceil, log, log1p
 from types import SimpleNamespace
@@ -56,7 +56,8 @@ MIN_EXPONENT, MAX_EXPONENT = 2, 64
 
 BOUNDS = ('bernstein', 'zhang-shu')
 KINDS = ('smooth', 'exact')
-FLUXES = ('llf', 'sign', 'consistent')
+# 'auto' (the default) becomes 'consistent' on CF/LP where that is possible, and 'llf' elsewhere: resolve_flux.
+FLUXES = ('auto', 'llf', 'sign', 'consistent')
 ACTIVE_FLUXES = ('smooth', 'sign')
 EXTRA_POINTS = ('volume',)
 RATIO_BOUNDS = ('relaxed', 'strict', 'none')
@@ -183,6 +184,8 @@ class LimiterConfig:
         kind: 'smooth' or 'exact'.
         flux: the flux of densities without a diamond term: 'llf', 'sign', or 'consistent' (CF/LP only): the depth's mass
             flux times the upwinded ratio to the depth, with a limited value in terms of that ratio (DepthRatioBound).
+            'auto' (default): 'consistent' on CF/LP if h is limited with bound: bernstein and kind: smooth, else 'llf'
+            (resolve_flux).
         active_flux: the flux of CF/LP active densities: 'smooth' or 'sign'.
         extra_points: zhang-shu only; ['volume'] adds the cell quadrature points to the bound.
         initial_condition: limit the projected initial state once (InitialStateLimiter), so that it is
@@ -199,7 +202,7 @@ class LimiterConfig:
     exponent: Union[str, int] = 'auto'
     bound_slack: float = DEFAULT_BOUND_SLACK
     kind: str = 'smooth'
-    flux: str = 'llf'
+    flux: str = 'auto'
     active_flux: str = 'smooth'
     extra_points: List[str] = field(default_factory=list)
     initial_condition: bool = True
@@ -280,6 +283,17 @@ class LimiterConfig:
             raise ValueError('spatial-discretization.positivity_limiter.densities: ' + str(unknown)
                              + ' cannot be limited; eligible densities: ' + str(eligible))
         return [name for name in eligible if name in names]
+
+    def resolve_flux(self, depth_limited):
+        """This config with ``flux: auto`` replaced by the flux it stands for; an explicit flux is kept.
+
+        Args:
+            depth_limited: whether the model limits the depth h in a bracket (CF/LP). False for H1 and advection.
+        """
+        if self.flux != 'auto':
+            return self
+        possible = depth_limited and self.bound == 'bernstein' and self.kind == 'smooth'
+        return replace(self, flux='consistent' if possible else 'llf')
 
     def width_for(self, density):
         """The width d of a density (a dict entry, or the common value)."""
@@ -568,9 +582,16 @@ def warn_small_densities(config, densities, state, factor=1e3):
                           'spatial-discretization.positivity_limiter.width: {' + name + ': ...}')
 
 
-def limiter_report(config, limited):
-    """One setup line that names the limited densities, so that the default-on limiter is visible in every run."""
-    return 'positivity limiter: ' + (', '.join(limited) + ' (bound ' + config.bound + ')' if limited else 'off')
+def limiter_report(config, limited, monotone=()):
+    """One setup line that names the limited densities, so that the default-on limiter is visible in every run.
+
+    monotone: the limited densities without a diamond term (tracers and water). The line names their flux, which
+    ``flux: auto`` chooses.
+    """
+    if not limited:
+        return 'positivity limiter: off'
+    flux = f"; flux {config.flux} for {', '.join(monotone)}" if monotone else ''
+    return 'positivity limiter: ' + ', '.join(limited) + ' (bound ' + config.bound + flux + ')'
 
 
 def shallow_water_limiter(parameters, eligible):
@@ -591,8 +612,9 @@ def shallow_water_limiter(parameters, eligible):
 
 
 def limited_flux_switch(config, width):
-    """The UpwindSwitch of limited densities without a diamond term: 'llf' (width) or exact 'sign' upwinding."""
+    """The UpwindSwitch of limited densities without a diamond term: 'llf' (width; also for 'auto') or exact 'sign' upwinding."""
     from .dg_forms import UpwindSwitch
+    config = config.resolve_flux(depth_limited=False)
     if config.flux == 'consistent':
         raise ValueError("spatial-discretization.positivity_limiter.flux: consistent is an option of the CF and LP brackets (it needs "
                          "the depth's flux and its positivity bound)")
@@ -638,14 +660,14 @@ class PositivityLimiter(ForcingBase):
         parameters: the cfg dict (spatial-discretization.positivity_limiter; timestepping.dt).
         spaces: the DeRhamComplex.
         densities: the densities to limit, with their spaces: a list of (name, space).
-        config: the LimiterConfig.
+        config: the LimiterConfig. For CF/LP that of the bracket, which has resolved ``flux: auto``.
         depth_space: the space of h. With ``flux: consistent`` the densities are limited in terms of their ratios to h
             (DepthRatioBound), so a constant multiple of h does not change; h itself is never limited here.
     """
     name = 'positivitylimiter'
 
     def __init__(self, parameters, spaces, densities, config, depth_space=None):
-        self.config = config
+        self.config = config = config.resolve_flux(depth_limited=False)
         self.densities = [name for name, _ in densities]
         self.dt = parameters.get('timestepping', {}).get('dt')
         self.bounds = {}

@@ -14,6 +14,7 @@ The brackets are now written with the differential-forms operators. The tests ch
 """
 from types import SimpleNamespace
 
+import warnings
 import numpy as np
 import pytest
 from firedrake import (Constant, Function, MixedFunctionSpace, SpatialCoordinate, TestFunction, TestFunctions,
@@ -562,7 +563,7 @@ def test_product_trace_with_equal_weights_is_the_upwind_trace():
 
 
 def test_separate_weights_default_to_alpha_s_and_are_checked():
-    """Unset weights are alpha_s; values outside [0, 1] raise; a limited inactive density with a centred depth warns."""
+    """Unset weights are alpha_s; values outside [0, 1] raise; a tracer limited with flux: llf warns if the depth is centred."""
     from dimswe.dg_forms import shallow_water_upwind_switch
     parameters = {'spatial-discretization': {'alpha_s': 0.4, 'alpha_density': None}}
     for key in ('alpha_density', 'alpha_velocity', 'alpha_m'):
@@ -573,8 +574,12 @@ def test_separate_weights_default_to_alpha_s_and_are_checked():
     variables = AdvDensVariables_LP(None, ['h', 'S'], ['T'], 2)
     variables.get_total_density_expr = lambda xvars: xvars['h']
     parameters = make_parameters(2)
-    parameters['spatial-discretization'].update({'alpha_density': 0.0, 'positivity_limiter': {}})
+    parameters['spatial-discretization'].update({'alpha_density': 0.0, 'positivity_limiter': {'flux': 'llf'}})
     with pytest.warns(UserWarning, match='constant mixing ratio'):
+        LiePoisson_AdvectedQuantities_Bracket(None, variables, parameters)
+    parameters['spatial-discretization']['positivity_limiter'] = {}   # the default flux is consistent with the depth
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
         LiePoisson_AdvectedQuantities_Bracket(None, variables, parameters)
 
 

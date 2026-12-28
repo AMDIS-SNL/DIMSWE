@@ -177,8 +177,8 @@ T1 = c h at the start, 64 cells, largest relative change of T1/h at t = 2.24 (af
 |---|---|---|---|---|
 | no limiter | 1e-16 | 1e-16 | 1e-16 | 1e-16 |
 | limited, `flux: sign` | 4e-14 | 2e-14 | not run | not run |
-| limited, `flux: llf` (default) | 5e-7 | 6e-7 | 9e-3 | 2.7e-2 |
-| limited, `flux: consistent` | 2e-15 | 2e-15 | 3e-15 | 3e-15 |
+| limited, `flux: llf` (the default then) | 5e-7 | 6e-7 | 9e-3 | 2.7e-2 |
+| limited, `flux: consistent` (the default since 2026-12-28) | 2e-15 | 2e-15 | 3e-15 | 3e-15 |
 
 - An unlimited tracer has the trace of the depth, so its ratio is kept for any weight.
 - `llf` is always fully upwinded. With a fully upwinded depth the difference is of the size of `upwind_width`; with a reduced weight of the depth the ratio is lost.
