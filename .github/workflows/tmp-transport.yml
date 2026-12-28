@@ -8,8 +8,11 @@ jobs:
     - uses: actions/checkout@v5
     - env: {GH_TOKEN: "${{ github.token }}"}
       run: |
-        for r in 51930881368 51901993114 52209174111 52215864742; do gh run download $r -D all/$r || echo "MISSING $r"; done
+        for r in 51882291294 51900810784 52209174111 52215864742; do gh run download $r -D all/$r; done
         ls all/*
         pip install numpy
-        mkdir flat; for r in 51901993114 51930881368 52209174111 52215864742; do find all/$r -name '*.npz' -exec cp {} flat/ \;; done
+        mkdir flat
+        find all/51882291294 all/51900810784 -name 'densitywave_*.npz' | tee /dev/stderr | xargs -I{} cp {} flat/
+        for r in 52209174111 52215864742; do find all/$r -name '*.npz' -exec cp {} flat/ \;; done
+        ls flat
         python3 spikes/density_advection/compare_transport.py compare flat/*.npz
