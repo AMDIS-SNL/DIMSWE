@@ -180,12 +180,6 @@ def solve_bounds(bracket, xvars):
         for aux_name, W in zip(bound.aux_names, bound.aux_spaces):
             xvars[aux_name] = Function(W)
             solve(equations[aux_name][0] == equations[aux_name][1], xvars[aux_name])
-    for name in bracket.consistent:   # their scaling factors, which depend on the bound aux
-        bound = bracket.bounds[name]
-        space, theta = bound.theta_space, bound.theta_name
-        lhs, rhs = bound.theta_expressions({**xvars, theta: TrialFunction(space)}, {theta: TestFunction(space)}, bracket.dx)
-        xvars[theta] = Function(space)
-        solve(lhs == rhs, xvars[theta])
 
 
 def bracket_setup(bracket_name, simplicial, limiter, **options):
@@ -262,7 +256,6 @@ def test_consistent_tracer_is_transported_as_the_depth(bracket_name, simplicial,
         xvars['h'].dat.data[:] = 0.5 + 0.5 * rng.standard_normal(xvars['h'].dat.data.shape)
         xvars['T'].assign(ratio * xvars['h'])
         solve_bounds(bracket, xvars)
-        assert [name for name, _ in bracket.get_dependent_aux()] == ([bracket.bounds['T'].theta_name] if flux == 'consistent' else [])
         limited_depth = Function(spaces.DG).interpolate(bracket.transported_value(variables.get_variable('h'), xvars))
         assert np.min(xvars['h'].dat.data_ro) < -0.1 and norm(limited_depth - xvars['h']) > 0.05
         test = Function(spaces.DG)

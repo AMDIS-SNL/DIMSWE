@@ -254,27 +254,18 @@ class AdvectedQuantitiesBracket(PoissonBracket):
 
     def get_dependent_aux(self):
         """[(name, space)] of the bracket's aux variables that depend on other aux variables (DependentAux)."""
-        return ([(ratio_name(var.name), var.space(self.spaces)) for var in self.ratio_quantities()]
-                + [(self.bounds[name].theta_name, self.bounds[name].theta_space) for name in self.consistent if name in self.bounds])
+        return [(ratio_name(var.name), var.space(self.spaces)) for var in self.ratio_quantities()]
 
     def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
-        """Add the [lhs, rhs] pairs of get_dependent_aux to expressions: here the discrete ratios of the split form and the
-        scaling factors of the consistent tracers. These are solved together, so no right-hand side may hold another of them."""
+        """Add the [lhs, rhs] pairs of get_dependent_aux to expressions: here the discrete ratios of the split form."""
         for var in self.ratio_quantities():
-            expressions[ratio_name(var.name)] = ratio_expressions(var.name, self.transported_value(var, xvars, solved_theta=False),
+            expressions[ratio_name(var.name)] = ratio_expressions(var.name, self.transported_value(var, xvars),
                                                                   self.total_density_func(xvars), xvars, hats, self.dx)
-        for name in self.consistent:
-            expressions[self.bounds[name].theta_name] = self.bounds[name].theta_expressions(xvars, hats, self.dx)
 
-    def transported_value(self, var, xvars, solved_theta=True):
-        """The transported value of an advected quantity: its limited value if it is limited, else the state's.
-
-        solved_theta: read the scaling factor of a consistent tracer from its dependent aux variable (False: its expression).
-        """
+    def transported_value(self, var, xvars):
+        """The transported value of an advected quantity: its limited value if it is limited, else the state's."""
         if var.name in self.ratio_limited:
             return self.ratio_limiter.limited(var.name, xvars)
-        if var.name in self.consistent and solved_theta:
-            return self.bounds[var.name].limited(xvars[var.name], xvars, theta=xvars[self.bounds[var.name].theta_name])
         if var.name in self.bounds:
             return self.bounds[var.name].limited(xvars[var.name], xvars)
         return xvars[var.name]
