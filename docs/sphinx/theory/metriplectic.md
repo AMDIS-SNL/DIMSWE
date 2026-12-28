@@ -345,6 +345,9 @@ $$
 
 Equal weights give the upwind trace of $m$. For any weights a uniform velocity gives $\tilde m = u\,\tilde h$, so it stays uniform while the depth is transported.
 
+`alpha_m` ($\alpha_m$) is the alternative without the split, $\tilde m = \{m\} + \tfrac12\alpha_m\,s\,[m]$. The energy cancels as well, but with $\alpha_m \ne \alpha_h$ a uniform
+velocity gives $\tilde m - u\,\tilde h = \tfrac12(\alpha_m - \alpha_h)\,s\,u\,[h]$, so the jumps of the depth accelerate the flow.
+
 **Consistency with the depth.** A quantity $a = c\,h$ with constant $c$ stays $c\,h$ if its facet value is $c\,\tilde h$, which holds when it has the
 switch and the weight of the depth. That is the case for the active densities and for unlimited tracers. *Limited* tracers and water use the
 monotone flux of {ref}`cfg-positivity-limiter` instead, which has the dissipation speed $\sqrt{u_n^2 + \delta^2}$ rather than $u_n\tanh(u_n/\delta)$. With

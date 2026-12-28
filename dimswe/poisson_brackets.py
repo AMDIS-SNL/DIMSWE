@@ -140,7 +140,8 @@ class AdvectedQuantitiesBracket(PoissonBracket):
 
     Upwinding weights: ``alpha_density`` for the advected quantities (the same one for all of them, so that the ratios to the
     depth are transported consistently) and ``alpha_velocity`` for the velocity (CF: its tangential trace in the vorticity term;
-    LP: the velocity factor of the momentum). Both default to ``alpha_s``, and the energy cancels for any values. The
+    LP: the velocity factor of the momentum). Both default to ``alpha_s``, and the energy cancels for any values. On LP
+    ``alpha_m`` instead upwinds the momentum as a whole, without splitting its jump into depth and velocity. The
     monotone flux of the limited inactive densities is always fully upwinded, which their positivity needs.
 
     Split form (``spatial-discretization.use_split_form``, dimswe.split_form): the transport and the diamond term of a
@@ -457,13 +458,20 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     Args:
         spaces: DeRhamComplex (or ``None`` during symbolic tracing).
         vars: the LP ``FormVariableSet`` (see ``AdvectedQuantitiesBracket``).
-        parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``.
+        parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``, ``alpha_density`` and
+            ``alpha_velocity`` or ``alpha_m`` (momentum_traces).
         boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` (see ``AdvectedQuantitiesBracket``).
     """
 
     def __init__(self, spaces, vars, parameters, boundary=None):
         check_no_u_form(parameters)
         AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters, boundary)
+        # alpha_m: the momentum is upwinded as a whole
+        self.whole_momentum = parameters['spatial-discretization'].get('alpha_m') is not None
+        if self.whole_momentum:
+            if parameters['spatial-discretization'].get('alpha_velocity') is not None:
+                raise ValueError("spatial-discretization: give alpha_m (the momentum as a whole) or alpha_velocity (its velocity part), not both")
+            self.velocity_switch = shallow_water_upwind_switch(parameters, 'alpha_m')
 
     def density_transport_velocity(self, xvars):
         """u = dH/dm, which transports everything."""
@@ -474,8 +482,10 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
 
         m = rho u: the depth part of its jump gets the weight of the transported depth itself, the velocity part
         ``alpha_velocity`` (dimswe.dg_forms.product_trace). So a uniform velocity stays uniform for any weights.
+        With ``alpha_m`` there is no split: the plain upwind trace of m (None). Then a uniform velocity stays uniform only
+        where alpha_m equals alpha_density.
         """
-        if self.velocity_switch.alpha_s == self.alpha_s.alpha_s:
+        if self.whole_momentum or self.velocity_switch.alpha_s == self.alpha_s.alpha_s:
             return None
         depth, m = self.vars.get_variable('h'), xvars[self.momentum.name]
         rho = self.transported_value(depth, xvars)
@@ -571,6 +581,8 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
 
     def __init__(self, spaces, vars, parameters, boundary=None):
         AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters, boundary)
+        if parameters['spatial-discretization'].get('alpha_m') is not None:
+            raise ValueError("spatial-discretization.alpha_m is an option of the LP bracket (CF has no momentum variable); use alpha_velocity")
         self.upwind_v = parameters['spatial-discretization']['upwind_v']
         has_u_vorticity = self.dim >= 2 and self.upwind_v
         self.density_velocity = transport_velocity_option(parameters, 'density_velocity', default='U')

@@ -148,7 +148,8 @@ def shallow_water_upwind_switch(parameters, weight='alpha_s'):
     Args:
         parameters: the full cfg dict.
         weight: the key of the upwinding strength. ``alpha_density`` (the advected quantities) and
-            ``alpha_velocity`` (the velocity in the vorticity term of CF and in the momentum of LP) default to ``alpha_s``.
+            ``alpha_velocity`` (the velocity in the vorticity term of CF and in the momentum of LP) default to ``alpha_s``,
+            and so does ``alpha_m`` (the momentum of LP as a whole).
     """
     switch = UpwindSwitch.from_parameters(parameters['spatial-discretization'], SHALLOW_WATER_UPWIND_WIDTH)
     value = parameters['spatial-discretization'].get(weight)

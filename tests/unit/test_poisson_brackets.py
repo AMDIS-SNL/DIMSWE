@@ -503,13 +503,33 @@ def test_separate_weights_conserve_mass_and_energy(bracket_name, dim, weights):
         bracket.alpha_s, bracket.velocity_switch = alpha_s, velocity_switch
 
 
+def test_whole_momentum_weight_conserves_energy_and_is_checked():
+    """alpha_m: energy is conserved, equal weights are the default scheme; it excludes alpha_velocity and is for LP only."""
+    rates = {}
+    for name, given in (('default', {}), ('equal', {'alpha_m': 1.0}), ('whole', {'alpha_m': 0.3}), ('split', {'alpha_velocity': 0.3})):
+        _, _, variables, bracket = general_setup('lp', 2, False, switch='tanh', width=0.5, weights=given)
+        xvars = random_state(variables, np.random.default_rng(140))
+        zero = {key: Function(V) for key, V in zip(variables.varlist, variables.spacelist)}
+        energy_tests = {**zero, 'm': xvars['u'], **{key: xvars[dfdx] for key, dfdx in zip(variables.advected_quantity_names, variables.dhdx_var_list[1:])}}
+        rates[name] = assemble(bracket.rhs(xvars, None, None, {**energy_tests, 'm': xvars['m']}))
+        assert abs(assemble(bracket.rhs(xvars, None, None, energy_tests))) < 1e-11 * abs(rates[name]), name
+    assert np.isclose(rates['equal'], rates['default'], rtol=1e-13)
+    assert abs(rates['whole'] - rates['default']) > 1e-6 and abs(rates['whole'] - rates['split']) > 1e-6
+    with pytest.raises(ValueError, match='not both'):
+        general_setup('lp', 2, False, weights={'alpha_m': 1.0, 'alpha_velocity': 1.0})
+    with pytest.raises(ValueError, match='option of the LP bracket'):
+        general_setup('cf', 2, False, weights={'alpha_m': 1.0})
+
+
 @pytest.mark.parametrize('dim', [1, 2])
-def test_uniform_velocity_stays_uniform_on_lp(dim):
+@pytest.mark.parametrize('momentum_weight, uniform', [({'alpha_velocity': 1.0}, True), ({'alpha_m': 0.2}, True), ({'alpha_m': 1.0}, False)],
+                         ids=['split', 'whole-equal', 'whole-different'])
+def test_uniform_velocity_stays_uniform_on_lp(dim, momentum_weight, uniform):
     """For m = h U with constant U the momentum tendency is U times that of h, also with different weights.
 
-    Without the split of the momentum's jump (dimswe.dg_forms.product_trace) this holds for equal weights only.
+    Without the split of the momentum's jump (dimswe.dg_forms.product_trace), so with alpha_m, this holds for equal weights only.
     """
-    weights = {'alpha_density': 0.2, 'alpha_velocity': 1.0}
+    weights = {'alpha_density': 0.2, **momentum_weight}
     _, spaces, variables, bracket = general_setup('lp', dim, False, switch='tanh', width=0.5, weights=weights)
     rng = np.random.default_rng(130 + dim)
     xvars = random_state(variables, rng)
@@ -526,7 +546,8 @@ def test_uniform_velocity_stays_uniform_on_lp(dim):
     momentum_rate = assemble(bracket.rhs(xvars, None, None, {**zero, 'm': mtest}))
     mass_rate = assemble(bracket.rhs(xvars, None, None, {**zero, 'h': htest}))
     assert abs(mass_rate) > 1e-4
-    assert abs(momentum_rate - mass_rate) < 1e-11 * max(1.0, abs(mass_rate)), (momentum_rate, mass_rate)
+    difference = abs(momentum_rate - mass_rate)
+    assert (difference < 1e-11 * max(1.0, abs(mass_rate))) if uniform else (difference > 1e-5), (momentum_rate, mass_rate)
 
 
 def test_product_trace_with_equal_weights_is_the_upwind_trace():
@@ -544,7 +565,7 @@ def test_separate_weights_default_to_alpha_s_and_are_checked():
     """Unset weights are alpha_s; values outside [0, 1] raise; a limited inactive density with a centred depth warns."""
     from dimswe.dg_forms import shallow_water_upwind_switch
     parameters = {'spatial-discretization': {'alpha_s': 0.4, 'alpha_density': None}}
-    for key in ('alpha_density', 'alpha_velocity'):
+    for key in ('alpha_density', 'alpha_velocity', 'alpha_m'):
         assert shallow_water_upwind_switch(parameters, key) == shallow_water_upwind_switch(parameters)
         for value in (-0.1, 1.5, True, 'full'):
             with pytest.raises(ValueError, match=key):
