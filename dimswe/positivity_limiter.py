@@ -392,11 +392,17 @@ class DepthRatioBound(BernsteinBound):
         self.degree = degree
         self.depth = depth
         self.depth_limited = depth_limited
+        #: Name of the aux variable that may hold theta (see limited), and its space (cellwise constant).
+        self.theta_name, self.theta_space = 'tracer_theta_' + density + suffix, self.aux_spaces[0]
+
+    def _ratio(self, aux):
+        """(phibar, hbar, theta_h), cellwise constant."""
+        h_mean = self.depth.mean(aux)
+        return self.mean(aux) / h_mean, h_mean, self.depth.theta(aux)
 
     def _factors(self, aux):
         """(phibar, hbar, theta_h, theta), cellwise constant."""
-        h_mean, theta_h = self.depth.mean(aux), self.depth.theta(aux)
-        ratio = self.mean(aux) / h_mean
+        ratio, h_mean, theta_h = self._ratio(aux)
         terms = []
         for value, depth in zip(self.values(aux), self.depth.values(aux)):
             limited_depth = h_mean + theta_h * (depth - h_mean)
@@ -412,9 +418,20 @@ class DepthRatioBound(BernsteinBound):
         """The scaling factor of A - phibar h."""
         return self._factors(aux)[3]
 
-    def limited(self, q, aux):
-        """A_L of the density q."""
-        ratio, h_mean, theta_h, theta = self._factors(aux)
+    def theta_expressions(self, aux, hats, dx):
+        """[lhs, rhs] of the equation of the aux variable theta_name: theta, which is cellwise constant, so it is solved exactly."""
+        hat = hats[self.theta_name]
+        return [hat * aux[self.theta_name] * dx, hat * self.theta(aux) * dx]
+
+    def limited(self, q, aux, theta=None):
+        """A_L of the density q.
+
+        theta: the solved scaling factor (the aux variable theta_name), or None: its expression. The expression is long, and the
+        facet terms hold A_L and h_L on both sides, so their derivatives need the solved one: with the expression the generated
+        code of the adjoint takes minutes and gigabytes to compile.
+        """
+        ratio, h_mean, theta_h = self._ratio(aux)
+        theta = self.theta(aux) if theta is None else theta
         h = aux['h']
         carrier = h_mean + theta_h * (h - h_mean) if self.depth_limited else h
         return ratio * carrier + theta * (q - ratio * h)

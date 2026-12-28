@@ -317,6 +317,8 @@ def test_bracket_budget_with_natural_faces(kind, bound, inactive_flux):
     assert bracket.limited == ['h', 'S', 'T']
     for name, density_bound in bracket.bounds.items():
         xvars.update(solve_bound_aux(density_bound, xvars[name]))
+    for name in bracket.consistent:   # the tracers' scaling factors: cellwise constant expressions of the bound aux
+        xvars[bracket.bounds[name].theta_name] = Function(bracket.bounds[name].theta_space).interpolate(bracket.bounds[name].theta(xvars))
     statistics = AdvDensStatistics(spaces, setup.hamiltonian, variables, None, 1, boundary=setup.boundary,
                                    alpha_s=bracket.alpha_s)
     limited = [variables.get_variable(name) for name in bracket.limited]
