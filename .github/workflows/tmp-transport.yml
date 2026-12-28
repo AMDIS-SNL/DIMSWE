@@ -19,7 +19,9 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-        - {name: lpfail, runs: 'go densitywave 64 LP --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; grep -v "^ *\^" log.txt | grep -m1 -n Traceback; grep -n -A70 -m1 Traceback log.txt; grep -n -iE "error|exception" log.txt | head -40'}
+        - {name: seq, runs: 'go densitywave 64 Uhv --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 Uhv --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small; go densitywave 64 Uhv --tracer 0.5 --alpha-density 0 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-density0; go densitywave 64 LP --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 LP --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small'}
+        - {name: seq2, runs: 'go densitywave 64 Uhv --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 Uhv --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small; go densitywave 64 Uhv --tracer 0.5 --alpha-density 0 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-density0; go densitywave 64 LP --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 LP --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small'}
+        - {name: lp, runs: 'go densitywave 64 LP --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label a; go densitywave 64 LP --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label b'}
     container:
       image: firedrakeproject/firedrake:latest
       options: --user root
@@ -36,7 +38,7 @@ jobs:
           timeout -k 30 12000 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --rtol 1e-10 --until-output 20 "$@" > log.txt 2>&1 || code=$?
           echo "SURVIVAL $c $n $v $* exit=$code failed=$(grep -c '^FAILED' log.txt) last: $(grep 's per step' log.txt | tail -1)"
           grep "^TRACER" log.txt | tail -3 || true
-          [ $code = 0 ] || tail -25 log.txt
+          [ $code = 0 ] || tail -400 log.txt
         }
         ${{ matrix.runs }}
         ls runs/*.npz
