@@ -231,6 +231,12 @@ together.
    workflows.pretrain_nn
    workflows.campaign
    workflows.run_campaign
+   workflows.measure
+   workflows.report.collect
+   workflows.report.figures
+   workflows.report.tables
+   workflows.report.style
+   workflows.report.placeholder
    workflows.physics_stage
    workflows.make_teacher_weights
    workflows.plot_validation

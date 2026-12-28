@@ -46,6 +46,9 @@ the cfg of another run.
 - **Truth runs** are given by their names in ``truth.runs``.
 - ``evaluate: true`` makes a job that trains nothing. It runs the model of its spec on its truth runs and compares, like the
   validation of a trained model: for reference lines, held-out flows and weights used in another model.
+- ``measure: {of: last, physics: {...}, losses: {...}, maps: {outputs: [...]}}`` makes a job that measures the model of its spec, or
+  what the job that it starts from has trained, with measure.py: ``of: all`` measures the result of every step of that job, not
+  only of the last. ``maps`` are those of the first truth run and of that job's validation or evaluation on it.
 - ``memory_gb``, ``ranks``: what the job needs. ``may_fail: true``: a failure is a result and not repeated.
 
 A task's directory is ``<output_root>/<campaign>/<task name>``.
@@ -58,6 +61,7 @@ import dataclasses
 import fnmatch
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -71,6 +75,7 @@ from workflows.common import (
     load_yaml,
     resolve_path,
     resolve_runs_root,
+    resolve_truth_runs,
     timestamp_utc,
 )
 from workflows.convert_state import check_convertible, converted_parameters
@@ -80,9 +85,11 @@ from workflows.train_sequence import Carried, Step, check_steps, load_sequence, 
 CAMPAIGN_KEYS = {"campaign", "output_root", "seeds", "ranks", "resources", "truth", "experiments"}
 RUN_KEYS = {"template", "like", "changes", "convert", "target", "ranks", "memory_gb"}
 EXPERIMENT_KEYS = {"experiment", "question", "on_request", "defaults", "jobs"}
-JOB_KEYS = {"name", "grid", "seeds", "base", "changes", "steps", "starts_from", "evaluate", "ranks", "memory_gb", "may_fail"}
+JOB_KEYS = {"name", "grid", "seeds", "base", "changes", "steps", "starts_from", "evaluate", "measure", "ranks", "memory_gb", "may_fail"}
+MEASURE_KEYS = {"of", "physics", "losses", "maps"}
 #: what an evaluation reads from its spec; the rest of a training spec has no meaning for it
 EVALUATION_KEYS = ("truth", "target", "model_changes", "parameters", "window")
+MEASURED_KEYS = ("truth", "model_changes", "parameters", "window", "normalize")
 TRUTH = "truth"
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -93,7 +100,7 @@ class Task:
 
     Attributes:
         name: ``truth/<run>`` or ``<experiment>/<job>``.
-        kind: 'run', 'convert', 'train' or 'evaluate'.
+        kind: 'run', 'convert', 'train', 'evaluate' or 'measure'.
         spec: what defines the task, with truth runs and other jobs by name. For a run, its cfg.
         needs: the tasks whose results it reads.
         ranks, memory_gb: what it needs.
@@ -130,6 +137,8 @@ class Results:
         optimized: whether the last step is an optimization, which can be validated.
         weights: {learned block: (weights file relative to the task's directory, the block's settings)}.
         parameters: paths of the parameters whose values are passed on.
+        steps: [(name, directory of the step's job relative to the task's, whether it is an optimization, its weights, its parameters)]
+            of all steps, the last two as above.
     """
 
     job_dir: str
@@ -137,6 +146,7 @@ class Results:
     optimized: bool
     weights: dict[str, tuple[str, dict[str, Any]]]
     parameters: tuple[str, ...]
+    steps: tuple[tuple[str, str, bool, dict[str, tuple[str, dict[str, Any]]], tuple[str, ...]], ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -292,6 +302,9 @@ def expand_job(job: dict[str, Any], experiment: dict[str, Any], directory: Path,
                 if entry.get("steps"):
                     raise ValueError(f"{name}: an evaluation trains nothing, so it has no steps")
                 spec["base"] = {key: value for key, value in base.items() if key in EVALUATION_KEYS}
+            elif entry.get("measure"):
+                check_keys(entry["measure"], MEASURE_KEYS, f"measure of {name}")
+                spec = {"base": {key: value for key, value in base.items() if key in MEASURED_KEYS}, "measure": entry["measure"]}
             else:
                 spec["steps"] = [{**step, "pretrain": loaded(step["pretrain"])[0]} if "pretrain" in step else step
                                  for step in entry.get("steps") or [{"name": "train"}]]
@@ -299,7 +312,7 @@ def expand_job(job: dict[str, Any], experiment: dict[str, Any], directory: Path,
             needs = [f"{TRUTH}/{run}" for run in referenced_runs(spec)] + ([start] if start else [])
             if start:
                 spec["starts_from"] = start
-            tasks.append(Task(name, "evaluate" if job.get("evaluate") else "train", spec, tuple(needs), int(job.get("ranks", ranks)),
+            tasks.append(Task(name, "evaluate" if job.get("evaluate") else "measure" if job.get("measure") else "train", spec, tuple(needs), int(job.get("ranks", ranks)),
                               float(job.get("memory_gb", 0)), bool(job.get("may_fail")), bool(experiment.get("on_request")), start))
     return tasks
 
@@ -436,9 +449,80 @@ def started(task: Task, tasks: dict[str, Task], root: Path, values: dict[str, fl
     source = tasks[task.starts_from]
     if source.results is None:
         raise ValueError(f"{task.name} starts from {source.name}, which trains nothing")
-    carried = Carried({block: (str(root / source.name / path), settings) for block, (path, settings) in source.results.weights.items()},
-                      {name: None if values is None else values[name] for name in source.results.parameters})
-    return with_carried(Step(task.name, "optimize", base, {}, root / task.name), carried)
+    return with_trained(task, base, root / source.name, source.results.weights, source.results.parameters, values)
+
+
+def with_trained(task: Task, base: dict[str, Any], source: Path, weights: dict[str, tuple[str, dict[str, Any]]],
+                 parameters: tuple[str, ...], values: dict[str, float | None] | None) -> dict[str, Any]:
+    """Return a base spec with trained weights and parameter values as its start.
+
+    Args:
+        task: the job that starts there.
+        base: its base spec, with the directories of the truth runs.
+        source: directory of the task that has trained them.
+        weights, parameters: as in Results.
+        values: the values of the parameters, or None before they are known.
+    """
+    carried = Carried({block: (str(source / path), settings) for block, (path, settings) in weights.items()},
+                      {name: None if values is None else values[name] for name in parameters})
+    return with_carried(Step(task.name, "optimize", base, {}, source), carried)
+
+
+def trained_values(result: Path) -> dict[str, float]:
+    """The optimal values of the parameters in a result.yaml; none if there is no such file, as after an offline fit."""
+    if not result.exists():
+        return {}
+    return {name: entry["optimal"] for name, entry in (load_yaml(result).get("parameters") or {}).items()}
+
+
+def measure_spec(task: Task, tasks: dict[str, Task], root: Path, known: bool) -> dict[str, Any]:
+    """Return the spec of measure.py of a task.
+
+    Args:
+        task: the measurement.
+        tasks: the tasks before it.
+        root: the campaign's directory.
+        known: whether the job that it starts from has finished, so that the values of its parameters are known.
+
+    Raises:
+        ValueError: maps of a job that has neither a validation nor an evaluation on the first truth run.
+    """
+    given, base = task.spec["measure"], with_run_directories(task.spec["base"], root)
+    source = tasks[task.starts_from] if task.starts_from else None
+    if source is None or source.results is None:
+        models = [("model", base)]
+    else:
+        models, values = [], {}
+        for name, job_dir, _, weights, parameters in source.results.steps:
+            values.update(trained_values(root / source.name / job_dir / "result.yaml"))
+            models.append((name, with_trained(task, base, root / source.name, weights, parameters, values if known else None)))
+        if given.get("of", "last") == "last":
+            models = models[-1:]
+    spec = {"truth": {"runs": base["truth"]["runs"]}, "output": str(root / task.name),
+            **{key: given[key] for key in ("physics", "losses") if key in given},
+            **{key: base[key] for key in ("window", "normalize") if key in base},
+            "steps": [{"name": name, "model_changes": model.get("model_changes"), "parameters": start_values(model)}
+                      for name, model in models]}
+    if given.get("maps"):
+        run = task.spec["base"]["truth"]["runs"][0]
+        if source is None or (source.kind == "train" and not source.results.optimized):
+            raise ValueError("maps need starts_from a job with a validation or an evaluation")
+        runs = source.spec["base"]["truth"]["runs"]
+        if run not in runs:
+            raise ValueError(f"{source.name} has not been run on {run}, so there are no maps of it")
+        directory = root / source.name / (source.results.job_dir if source.results else "")
+        # as validate.py names its cases
+        case = "optimal" if len(runs) == 1 else f"optimal__{run}"
+        spec["maps"] = {**given["maps"], "runs": {"truth": str(root / TRUTH / run), "model": str(directory / "validation" / case)}}
+    return spec
+
+
+def start_values(base: dict[str, Any]) -> dict[str, float]:
+    """The values that a spec gives its parameters; one without a value keeps that of the truth."""
+    from workflows.optimize_params import normalize_parameter_specs
+
+    parameters = normalize_parameter_specs("coeffs", base.get("parameters"))
+    return {path: float(entry["initial"]) for path, entry in parameters.items() if entry["initial"] is not None}
 
 
 def sequence_spec(task: Task, base: dict[str, Any], root: Path) -> dict[str, Any]:
@@ -454,19 +538,15 @@ def evaluation_result(task: Task, base: dict[str, Any]) -> dict[str, Any]:
     Raises:
         ValueError: a model that some truth run cannot start, or a parameter without a value.
     """
-    from workflows.common import resolve_truth_runs
-    from workflows.optimize_params import normalize_parameter_specs
     from workflows.truth_checks import check_state_variables
 
     runs = resolve_truth_runs(base["truth"], Path())
     for run in runs:
         check_state_variables(run["parameters"], apply_model_changes(run["parameters"], base.get("model_changes")),
                               f"{task.name} on {run['run_name']}")
-    parameters = {path: entry["initial"] for path, entry in normalize_parameter_specs("coeffs", base.get("parameters")).items()}
     return {"created_at": timestamp_utc(), "job_name": task.name.replace("/", "__"), "target": "coeffs", "loss_label": "none",
             "truth_run_dirs": [str(run["run_dir"]) for run in runs], "model_changes": base.get("model_changes"), "networks": {},
-            # a parameter without a value keeps the one of the truth
-            "parameters": {path: {"initial": value, "optimal": value} for path, value in parameters.items() if value is not None},
+            "parameters": {path: {"initial": value, "optimal": value} for path, value in start_values(base).items()},
             "window": {"start_index": 0, **base["window"]},
             "optimizer": {"success": True, "nit": 0, "nfev": 0, "method": "none"}}
 
@@ -497,6 +577,14 @@ def check_tasks(tasks: dict[str, Task], root: Path) -> None:
                 dump_yaml(cfg, directory / "run.cfg")
                 (directory / "sim.h5").touch()
                 continue
+            if task.kind == "measure":
+                from workflows.measure import check_measures, load_measure_spec
+
+                path = root / "specs" / f"{task.name}.cfg"
+                dump_yaml(measure_spec(task, tasks, root, known=False), path)
+                spec = load_measure_spec(path)
+                check_measures(spec, resolve_truth_runs(spec["truth"], path.parent), root / "specs")
+                continue
             base = started(task, tasks, root, None)
             if task.kind == "evaluate":
                 evaluation_result(task, base)
@@ -504,15 +592,18 @@ def check_tasks(tasks: dict[str, Task], root: Path) -> None:
             path = root / "specs" / f"{task.name}.cfg"
             dump_yaml(sequence_spec(task, base, root), path)
             _, steps = load_sequence(path)
-            plans, carried = check_steps(steps)
-            task.results = Results(
-                job_dir=str(plans[-1].job_dir.relative_to(directory)), first_step=steps[0].name, optimized=steps[-1].kind == "optimize",
-                weights={block: (str(Path(file).relative_to(directory)) if Path(file).is_relative_to(directory) else
-                                 str(Path("..") / Path("..") / Path(file).relative_to(root)), settings)
-                         for block, (file, settings) in carried.weights.items()},
-                parameters=tuple(carried.parameters))
+            plans, trained = check_steps(steps)
+            rows = tuple((step.name, str(plan.job_dir.relative_to(directory)), step.kind == "optimize", relative_weights(carried, directory),
+                          tuple(carried.parameters)) for step, plan, carried in zip(steps, plans, trained))
+            _, job_dir, optimized, weights, parameters = rows[-1]
+            task.results = Results(job_dir, steps[0].name, optimized, weights, parameters, rows)
         except (ValueError, KeyError, FileNotFoundError) as error:
             raise ValueError(f"{task.name}: {error}") from error
+
+
+def relative_weights(carried: Carried, directory: Path) -> dict[str, tuple[str, dict[str, Any]]]:
+    """Return the trained weights with their files relative to a task's directory."""
+    return {block: (os.path.relpath(file, directory), settings) for block, (file, settings) in carried.weights.items()}
 
 
 def fingerprints(tasks: dict[str, Task]) -> dict[str, str]:
