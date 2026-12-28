@@ -298,6 +298,16 @@ def test_consistent_flux_is_checked():
         get_model(h1_parameters({'densities': 'auto', 'flux': 'consistent'}), EmptyLogger(), has_dynamics_statistics=False)
 
 
+@pytest.mark.parametrize('limiter, flux', [({'densities': 'auto'}, 'consistent'), ({'densities': ['T']}, 'llf'),
+                                           ({'densities': 'auto', 'bound': 'zhang-shu'}, 'llf'), ({'densities': 'auto', 'kind': 'exact'}, 'llf'),
+                                           ({'densities': 'auto', 'flux': 'llf'}, 'llf'), ({'densities': 'auto', 'flux': 'sign'}, 'sign')])
+def test_default_flux_is_consistent_where_possible(limiter, flux):
+    """flux: auto is consistent on CF/LP if h is limited with the smooth Bernstein bound, else llf; an explicit flux is kept."""
+    bracket = bracket_setup('lp', False, limiter)[0]
+    assert bracket.limiter.flux == flux and bracket.consistent == (['T'] if flux == 'consistent' else [])
+    assert LimiterConfig(**limiter).resolve_flux(depth_limited=False).flux in ('llf', limiter.get('flux', 'llf'))
+
+
 @pytest.mark.parametrize('bracket_name', ['cf', 'lp'])
 def test_unlimited_bracket_has_no_bounds(bracket_name):
     """densities: [] adds no auxiliary variables (the values are checked by tests/shallow_water_references.py)."""
@@ -337,8 +347,7 @@ def test_h1_block_tracer_stays_positive(limiter):
             assert np.min(states[-1][name].dat.data_ro) >= -1e-12
 
 
-@pytest.mark.parametrize('limiter', RUN_LIMITERS + [pytest.param({'densities': 'auto', 'flux': 'consistent'}, id='consistent',
-                                                                 marks=pytest.mark.slow)])
+@pytest.mark.parametrize('limiter', RUN_LIMITERS)
 @pytest.mark.parametrize('cfg', ['tests/mtswe-cf.cfg', 'tests/mtswe-lp.cfg'])
 def test_metriplectic_block_tracer_stays_positive(cfg, limiter):
     """CF and LP: SSPKG64 with the limited bracket and positivitylimiter keep the block tracer >= 0."""
@@ -370,7 +379,7 @@ def test_consistent_tracer_keeps_a_constant_ratio_in_a_run(cfg):
 def test_gradient_taylor_through_limited_brackets(cfg, options):
     """The adjoint gradient with respect to the initial state, through the limited CF/LP time steppers.
 
-    Few densities are limited: with 'auto' the forms take at least twice as long to compile (with llf too) and up to 6 GB of memory.
+    Few densities are limited: with 'auto' the forms take at least twice as long to compile (more with the consistent flux) and up to 6 GB of memory.
     """
     from dimswe.optimize_common import taylor_test
     from tests.gradient_helpers import assert_taylor_convergence, flat, setup_problem

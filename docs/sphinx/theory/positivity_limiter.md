@@ -102,7 +102,7 @@ integrator still applies and can be the stricter of the two.
 (pl-fluxes)=
 ## Fluxes
 
-**Densities without a diamond term** (advection densities, H1 tracers, CF/LP inactive densities) use the smooth
+**Densities without a diamond term.** Advection densities and H1 tracers, and CF/LP inactive densities with `flux: llf`, use the smooth
 local Lax–Friedrichs flux on the facet normal velocity $u_n = u_f\cdot n^+$
 (`flux: llf`, {py:func}`~dimswe.dg_forms.llf_facet_flux`):
 
@@ -112,7 +112,9 @@ $$
 $$
 
 with $\delta_u$ = `upwind_width`. It is monotone and smooth, so the cell means stay non-negative exactly and the
-scheme stays differentiable. `flux: sign` uses exact upwinding instead.
+scheme stays differentiable. `flux: sign` uses exact upwinding instead. The CF/LP inactive densities (tracers and water) use by default the
+flux of the depth times the upwinded ratio to the depth, which is also monotone and smooth and keeps constant mixing ratios
+(`flux: consistent`, {ref}`metri-consistent-tracers`).
 
 **CF/LP active densities** ($h$, $S$; $h$ and $Q_v$ in entropy form) cannot have a flux that is both smooth and
 monotone. The diamond term is linear in the momentum test function, and the energy cancels only if it uses the
