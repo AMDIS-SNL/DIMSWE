@@ -35,7 +35,14 @@ VARIANTS = {
     'Uv': dict(density_velocity='F', vorticity_velocity='U', use_split_form=False),
     'Fq': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False),
     'Uhq': dict(density_velocity='U', vorticity_velocity='F', use_split_form=False, upwind_v=False),
+    'LP': dict(use_split_form=False),   # the Lie-Poisson bracket
+    # the F vorticity term changed to test why it breaks down; they need vorticity_test.patch (README)
+    'Fs': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False),   # 1 / avg(h) on facets
+    'Fc': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False),   # the CG projection of h everywhere
+    'Fn': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False),   # v x vtest: standard upwinding, no energy conservation
 }
+#: largest eigenvalue of the viscous stage times dx^2 / nu, with lam = 2 nu, order 2 on quadrilaterals (docs: cfg-thermoviscousmetric)
+VISCOUS_EIGENVALUE = {'cf': 274 + 2 * 120, 'lp': 180 + 2 * 72}
 #: seconds per L/c of the planar Earth cases, for the end times in days
 _TC_TIME = 2 * math.pi * 6371120.0 / math.sqrt(9.80616 * 5960.0)
 _GALEWSKY_TIME = 2 * math.pi * 6371220.0 * math.cos(math.pi / 4) / math.sqrt(9.80616 * 1.0e4)
@@ -57,8 +64,29 @@ FIELDS = ('u', 'v', 'h', 'theta', 'zeta', 'q', 'div')
 OFFSET = (0.57, 0.46)
 
 
-def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter):
-    """The full cfg of a run."""
+def add_viscosity(parameters, setup, cells, nu, C_s):
+    """Add the thermoviscous bracket (viscosity nu, Smagorinsky constant C_s, no conduction) as an SSPRK33 stage after each step.
+
+    The substeps keep dt_sub times the largest eigenvalue below 0.8 of the limit 2.51, for nu plus the eddy viscosity
+    (C_s Delta)^2 S, Delta = dx / order, at S = 0.5 / Delta: a velocity jump of 0.5 (more than the bores have) over one node spacing.
+    """
+    assert setup['family'] == 'Q' and setup['order'] == 2, 'the eigenvalues are those of order 2 on quadrilaterals'
+    model, stepping = parameters['model'], parameters['timestepping']
+    model['metric_bracket'] = 'thermoviscousmetric'
+    parameters['thermoviscousmetric'] = {'nu': nu, 'C_s': C_s}
+    spacing = 1.0 / cells
+    largest = nu + C_s ** 2 * 0.5 * spacing / setup['order']
+    substeps = math.ceil(stepping['dt'] * VISCOUS_EIGENVALUE[model['poisson_bracket']] * largest / spacing ** 2 / (0.8 * 2.51))
+    stepping.update(method='LieSplit', termlist=[['model'], ['thermoviscousmetric']], timestepper_list=['SSPKG64', 'SSPRK33'],
+                    subcycle_list=[1, substeps])
+
+
+def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0, C_s=0.0, weights=None, tracer=None, fluxes=None):
+    """The full cfg of a run.
+
+    nu, C_s: viscosity and Smagorinsky constant (add_viscosity); weights: alpha_density, alpha_velocity, alpha_m;
+    tracer: whether to add the tracer T1; fluxes: positivity_limiter entries.
+    """
     from dimswe.parameters import get_parameters
     setup, parameters = CASES[case], get_parameters('tswe-galewsky.cfg')
     parameters['initial-conditions'] = {'name': setup['ic'], 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
@@ -69,12 +97,28 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter):
         parameters['mesh']['diagonal'] = 'left'
     space = parameters['spatial-discretization']
     space.update(order=setup['order'], family=setup['family'], alpha_s=alpha_s, **{'upwind_v': True, **VARIANTS[variant]})
+    space.update(weights or {})
+    os.environ['VORTICITY_TEST'] = variant if variant in ('Fs', 'Fc', 'Fn') else ''
+    if os.environ['VORTICITY_TEST']:
+        from pathlib import Path
+        from dimswe import poisson_brackets
+        if 'VORTICITY_TEST' not in Path(poisson_brackets.__file__).read_text():
+            raise ValueError(f'variant {variant} needs vorticity_test.patch; without it the run would silently be F')
+    if variant == 'LP':
+        parameters['model']['poisson_bracket'] = 'lp'
+    if tracer:
+        parameters['model']['tracer_names'] = ['T1']
+        parameters['initial-conditions']['tracer_init_conds'] = ['gaussian']
+    if fluxes:
+        space['positivity_limiter'] = dict(fluxes)
     if not limiter:
         space['positivity_limiter'] = {'densities': []}
     outputs = setup['outputs']
     steps = outputs * math.ceil(setup['steps'] * steps_factor * cells / setup['cells'] / outputs)
     parameters['timestepping'].update(method='SSPKG64', dt_type='direct', dt=setup['end'] / steps, num_steps=steps)
     parameters['output'].update(output_freq=steps // outputs, stat_freq=steps // outputs, output_aux_vars=False, loglevel=0)
+    if nu or C_s:
+        add_viscosity(parameters, setup, cells, nu, C_s)
     return parameters
 
 
@@ -113,7 +157,11 @@ def run(args):
     from firedrake import COMM_WORLD, ConvergenceError, assemble, div, inner
     import run_model as runner
     from dimswe.parameters import overall_solver_parameters
-    parameters = parameters_for(args.case, args.cells, args.variant, args.steps_factor, args.alpha_s, not args.no_limiter)
+    parameters = parameters_for(args.case, args.cells, args.variant, args.steps_factor, args.alpha_s, not args.no_limiter,
+                                nu=args.nu or (args.nu_cells or 0.0) / args.cells, C_s=args.smagorinsky,
+                                weights={key: value for key, value in (('alpha_density', args.alpha_density), ('alpha_velocity', args.alpha_velocity), ('alpha_m', args.alpha_m))
+                                         if value is not None},
+                                tracer=args.tracer, fluxes=json.loads(args.fluxes) if args.fluxes else None)
     setup, stepping = CASES[args.case], parameters['timestepping']
     if args.max_steps:
         # timing only: the same dt, fewer steps, two outputs
@@ -149,6 +197,18 @@ def run(args):
         return stepper
     runner.get_timestepper = timed_timestepper
 
+    if args.tracer:
+        # the tracer starts as a constant multiple of the depth, in the depth's own space: it should stay that
+        from dimswe import models
+        initialize = models.MetriplecticModel.initialize
+
+        def initialize_with_tracer(model, state, *a, **k):
+            """The model's initialization, then T1 = c h."""
+            result = initialize(model, state, *a, **k)
+            state['T1'].dat.data[:] = args.tracer * state['h'].dat.data_ro
+            return result
+        models.MetriplecticModel.initialize = initialize_with_tracer
+
     samples, integrals, times, holder = {name: [] for name in FIELDS}, [], [], {}
 
     def store(model, xn, xn_sub, t, step, output_step):
@@ -157,7 +217,13 @@ def run(args):
             holder.update(sampler=PointSampler(model.mesh, setup['grid'], setup['aspect']), model=model)
         sampler, dx = holder['sampler'], model.spaces.dx
         diagnostics = model.diagnostics.get_diagnostics()
-        v, h, S, q, zeta = xn_sub['v'], xn_sub['h'], xn_sub['S'], diagnostics['q'], diagnostics['zeta']
+        h, S, q, zeta = xn_sub['h'], xn_sub['S'], diagnostics['q'], diagnostics['zeta']
+        v = xn_sub['m'] / h if args.variant == 'LP' else xn_sub['v']
+        if args.tracer:
+            ratio = sampler(xn_sub['T1'] / h)
+            if COMM_WORLD.rank == 0:
+                print('TRACER', args.label, args.cells, args.variant, f"c = {args.tracer:g} t = {float(t):.3f} largest relative change of T1/h: "
+                      f"{np.abs(ratio / args.tracer - 1).max():.3e}, rms {np.sqrt(np.mean((ratio / args.tracer - 1) ** 2)):.3e}", flush=True)
         values = {name: sampler(expression) for name, expression in
                   (('u', v[0]), ('v', v[1]), ('h', h), ('theta', S / h), ('zeta', zeta), ('q', q), ('div', div(v)))}
         good = COMM_WORLD.bcast(all(np.isfinite(field).all() for field in values.values()) and values['h'].min() > 0
@@ -301,6 +367,14 @@ def main():
     one.add_argument('--variant', required=True, choices=VARIANTS)
     one.add_argument('--alpha-s', type=float, default=1.0, help='upwinding weight of the densities and of the velocity in the vorticity term: 1 = full, 0 = centred')
     one.add_argument('--no-limiter', action='store_true')
+    one.add_argument('--alpha-density', type=float, help='weight of the densities alone (default: alpha-s)')
+    one.add_argument('--alpha-velocity', type=float, help='weight of the velocity alone (default: alpha-s)')
+    one.add_argument('--alpha-m', type=float, help='LP: weight of the momentum as a whole, instead of --alpha-velocity')
+    one.add_argument('--nu', type=float, help='viscosity of the thermoviscous bracket')
+    one.add_argument('--nu-cells', type=float, help='viscosity times the number of cells: a viscosity proportional to the cell size')
+    one.add_argument('--smagorinsky', type=float, default=0.0, help='Smagorinsky constant of the thermoviscous bracket')
+    one.add_argument('--tracer', type=float, help='add a tracer that starts as this multiple of the depth, and report how far its ratio to the depth drifts')
+    one.add_argument('--fluxes', help='positivity_limiter entries as JSON')
     one.add_argument('--steps-factor', type=float, default=1.0, help='multiplies the number of steps')
     one.add_argument('--max-steps', type=int, help='stop early (timing runs)')
     one.add_argument('--until-output', type=int, help='stop after this many outputs (fine references of the first part of a run)')
