@@ -34,7 +34,7 @@ or vanishes. Mass and energy conservation hold for any alpha; the dissipation al
 stays non-negative, and is weaker only where abs(v . n) < delta. The functions below take either a
 plain number alpha_s (sign switch, as before) or an UpwindSwitch.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from firedrake import dot, inner, max_value, min_value, sign, sqrt, tanh
@@ -142,13 +142,21 @@ class UpwindSwitch:
         return self.alpha_s * self.switch(un)
 
 
-def shallow_water_upwind_switch(parameters):
+def shallow_water_upwind_switch(parameters, weight='alpha_s'):
     """The UpwindSwitch of a shallow-water cfg, with the default width of these models.
 
     Args:
         parameters: the full cfg dict.
+        weight: the key of the upwinding strength. ``alpha_density`` (the advected quantities) and
+            ``alpha_velocity`` (the velocity in the vorticity term of CF and in the momentum of LP) default to ``alpha_s``.
     """
-    return UpwindSwitch.from_parameters(parameters['spatial-discretization'], SHALLOW_WATER_UPWIND_WIDTH)
+    switch = UpwindSwitch.from_parameters(parameters['spatial-discretization'], SHALLOW_WATER_UPWIND_WIDTH)
+    value = parameters['spatial-discretization'].get(weight)
+    if value is None or weight == 'alpha_s':
+        return switch
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError("spatial-discretization." + weight + " must be a number between 0 (central) and 1 (upwind), got " + repr(value))
+    return replace(switch, alpha_s=float(value))
 
 
 def upwind_alpha(alpha_s, un):
@@ -182,6 +190,29 @@ def upwind_trace(a, v, n, alpha_s, facet_normal_velocity=None):
     """
     alpha = upwind_weight(v, n, alpha_s, facet_normal_velocity)
     return 0.5 * ((1. + alpha) * a('+') + (1. - alpha) * a('-'))
+
+
+def product_trace(a, scale, alpha_scale, alpha_ratio):
+    """Facet value of a = scale (a / scale) with separate upwind weights for scale and for the ratio r = a / scale.
+
+    {a} + (alpha_scale {r} [scale] + alpha_ratio {scale} [r]) / 2, with [x] = x^+ - x^-. Since [a] = {r} [scale] +
+    {scale} [r] exactly, equal weights give the upwind trace of a, and a constant r gives r times the trace of scale
+    for any weights. The Lie-Poisson momentum m = rho u uses it (scale = rho), so that uniform velocities stay uniform.
+
+    Args:
+        a: the two-valued field (scalar or vector); scale: a positive scalar field.
+        alpha_scale, alpha_ratio: the weights (upwind_weight).
+    """
+    ratio = a / scale
+    return (0.5 * (a('+') + a('-')) + 0.25 * alpha_scale * (scale('+') - scale('-')) * (ratio('+') + ratio('-'))
+            + 0.25 * alpha_ratio * (scale('+') + scale('-')) * (ratio('+') - ratio('-')))
+
+
+def exterior_product_trace(a, a_exterior, scale, scale_exterior, alpha_scale, alpha_ratio):
+    """Boundary counterpart of product_trace: the interior value is the '+' side, the data the '-' side."""
+    ratio, ratio_exterior = a / scale, a_exterior / scale_exterior
+    return (0.5 * (a + a_exterior) + 0.25 * alpha_scale * (scale - scale_exterior) * (ratio + ratio_exterior)
+            + 0.25 * alpha_ratio * (scale + scale_exterior) * (ratio - ratio_exterior))
 
 
 def llf_speed(un, width):

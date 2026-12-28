@@ -927,11 +927,11 @@ class MetriplecticModel(AdvDensModel):
         if has_dynamics_statistics:
             if parameters['model']['poisson_bracket'] == 'cf':
                 self.statistics = AdvDensStatistics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
-                                                       boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters))
+                                                       boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters, 'alpha_density'))
                 self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             elif parameters['model']['poisson_bracket'] == 'lp':
                 self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
-                                                       boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters))
+                                                       boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters, 'alpha_density'))
                 self.diagnostics = AdvDensDiagnostics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
             # the entropy production of the metric brackets (plan section 3.3)
             self.statistics.set_dissipative_terms(metric_brackets)
