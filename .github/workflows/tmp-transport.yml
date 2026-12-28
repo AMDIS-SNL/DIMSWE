@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
         - {name: new-taylor, ref: consistent-tracers, runs: 'peak python3 -m pytest -q -m slow -s "tests/unit/test_shallow_water_positivity_limiter.py::test_gradient_taylor_through_limited_brackets[lp-consistent]"'}
-        - {name: old-taylor, ref: 261a91f, runs: 'peak python3 -m pytest -q -m slow -s "tests/unit/test_shallow_water_positivity_limiter.py::test_gradient_taylor_through_limited_brackets[lp-consistent]"'}
+        - {name: old-taylor, ref: 261a91f5581008c3397c7810fb52c144f413c4ac, runs: 'peak python3 -m pytest -q -m slow -s "tests/unit/test_shallow_water_positivity_limiter.py::test_gradient_taylor_through_limited_brackets[lp-consistent]"'}
         - {name: new-run, ref: consistent-tracers, runs: 'go Uhv 0.5; go LP 0.5; go LP 1e-3; go LP 0.5 --alpha-density 0; go Uhv 0.5 --alpha-density 0'}
-        - {name: old-run, ref: 261a91f, runs: 'go LP 0.5; go LP 1e-3'}
+        - {name: old-run, ref: 261a91f5581008c3397c7810fb52c144f413c4ac, runs: 'go LP 0.5; go LP 1e-3'}
     container: {image: 'firedrakeproject/firedrake:latest', options: --user root}
     steps:
     - uses: actions/checkout@v5
