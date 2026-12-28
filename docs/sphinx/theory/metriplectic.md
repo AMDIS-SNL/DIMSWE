@@ -373,7 +373,8 @@ where $\tilde h\,u_n$ is the flux of the depth itself, with its switch and its w
 - The flux is monotone in $r$, since $\tilde h > 0$. So the cell means stay non-negative under a time-step condition: the usual one times $\tilde h/h_L$ on the outflow side, which is 1
   for full upwinding. With $\alpha_h < 1$ it is stricter where the depth rises steeply downstream, and the positivity Courant number of the statistics does not include this factor.
 - The densities stay independent of the energy: they have no diamond term.
-- A time step takes 2 to 5 % longer than with `llf` (one tracer, 64 x 64 cells, CF and LP).
+- A time step takes 2 to 5 % longer than with `llf` (one tracer, 64 x 64 cells, CF and LP). The first gradient takes longer to compile: with every density of the moist LP model limited, about 1.7
+  times the work of `llf`, and 6.7 GB of memory instead of 4.7 GB. Later runs use the cached kernels.
 
 The `positivitylimiter` step uses the same formula with the depth of the state in place of $h_L$, because the depth itself is never changed there. The initial state is limited density by density
 as with `llf`. A tracer must use the split form if the depth does, and the plain form if it does not.
