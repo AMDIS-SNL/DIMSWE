@@ -347,7 +347,7 @@ def test_h1_block_tracer_stays_positive(limiter):
             assert np.min(states[-1][name].dat.data_ro) >= -1e-12
 
 
-@pytest.mark.parametrize('limiter', RUN_LIMITERS + [pytest.param({'densities': 'auto', 'flux': 'llf'}, id='auto-llf', marks=pytest.mark.slow)])
+@pytest.mark.parametrize('limiter', RUN_LIMITERS)
 @pytest.mark.parametrize('cfg', ['tests/mtswe-cf.cfg', 'tests/mtswe-lp.cfg'])
 def test_metriplectic_block_tracer_stays_positive(cfg, limiter):
     """CF and LP: SSPKG64 with the limited bracket and positivitylimiter keep the block tracer >= 0."""

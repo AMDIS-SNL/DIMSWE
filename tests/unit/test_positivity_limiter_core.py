@@ -132,7 +132,7 @@ def test_config_defaults_and_resolution():
     config = LimiterConfig.from_parameters({})
     assert DEFAULT_DENSITIES == 'auto'
     assert config.densities == 'auto' and config.bound == 'bernstein' and config.kind == 'smooth'
-    assert config.flux == 'llf' and config.active_flux == 'smooth' and config.initial_condition is True
+    assert config.flux == 'auto' and config.active_flux == 'smooth' and config.initial_condition is True
     assert config.resolve_densities(['h', 'S', 'Qc']) == ['h', 'S', 'Qc']
     assert config.exponent_for_size(4) == 15 and config.width_for('h') == DEFAULT_WIDTH
     auto = LimiterConfig.from_parameters({'positivity_limiter': {'densities': 'auto'}})
