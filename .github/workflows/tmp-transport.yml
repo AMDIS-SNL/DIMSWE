@@ -1,0 +1,43 @@
+name: Temporary bores memory
+on: {push: {branches: [tmp-cost]}}
+concurrency: {group: tmp-cost, cancel-in-progress: true}
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {name: prof-llf, ref: tmp-cost, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-lp.cfg '{\"densities\": \"auto\", \"flux\": \"llf\"}' 2>&1 | grep -E '^(TOTAL|FORM|PROF|RSS)|Error'"}
+        - {name: prof-cons, ref: tmp-cost, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-lp.cfg '{\"densities\": \"auto\", \"flux\": \"consistent\"}' 2>&1 | grep -E '^(TOTAL|FORM|PROF|RSS)|Error'"}
+        - {name: fwd, ref: tmp-cost, runs: 'for v in LP Uhv; do for f in llf consistent llf consistent; do go $v 0.5 $f; done; done'}
+    container: {image: 'firedrakeproject/firedrake:latest', options: --user root}
+    steps:
+    - uses: actions/checkout@v5
+      with: {ref: "${{ matrix.ref }}", fetch-depth: 0}
+    - run: pip install pytest pyyaml jax psutil
+    - shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR" runs
+        cat > /tmp/peak.py <<'P'
+        import subprocess, sys, time, psutil
+        t = time.time(); p = psutil.Popen(sys.argv[1:]); peak = {}; low = 1e18
+        while p.poll() is None:
+            total = {}
+            for q in [p] + p.children(recursive=True):
+                try: total[q.name()] = total.get(q.name(), 0) + q.memory_info().rss
+                except psutil.Error: pass
+            for k, v in total.items(): peak[k] = max(peak.get(k, 0), v)
+            peak['all'] = max(peak.get('all', 0), sum(total.values())); low = min(low, psutil.virtual_memory().available); time.sleep(0.5)
+        print('PEAK', p.returncode, f'{time.time()-t:.0f} s', {k: round(v / 1e9, 2) for k, v in sorted(peak.items(), key=lambda x: -x[1])[:5]}, 'least available GB', round(low / 1e9, 2), 'of', round(psutil.virtual_memory().total / 1e9, 1))
+        P
+        peak() { python3 /tmp/peak.py "$@" 2>&1 | tail -40; }
+        F="--allow-run-as-root --use-hwthread-cpus"
+        go() { v=$1; c=$2; f=$3; shift 3; python3 /tmp/peak.py mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case densitywave --cells 64 --variant $v --rtol 1e-10 --until-output 10 --tracer $c --fluxes "{\"flux\": \"$f\"}" --label x "$@" > log.txt 2>&1; echo "RUN $v $f"; grep -E "^PEAK" log.txt; grep ^TRACER log.txt | tail -1; grep 's per step' log.txt | tail -1; grep -m3 -iE "killed|MemoryError|CompilationError" log.txt || true; }
+        ${{ matrix.runs }}
