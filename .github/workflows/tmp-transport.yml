@@ -14,10 +14,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {name: new-taylor, ref: consistent-tracers, runs: 'peak python3 -m pytest -q -m slow -s "tests/unit/test_shallow_water_positivity_limiter.py::test_gradient_taylor_through_limited_brackets[lp-consistent]"'}
-        - {name: old-taylor, ref: 261a91f5581008c3397c7810fb52c144f413c4ac, runs: 'peak python3 -m pytest -q -m slow -s "tests/unit/test_shallow_water_positivity_limiter.py::test_gradient_taylor_through_limited_brackets[lp-consistent]"'}
-        - {name: new-run, ref: consistent-tracers, runs: 'go Uhv 0.5; go LP 0.5; go LP 1e-3; go LP 0.5 --alpha-density 0; go Uhv 0.5 --alpha-density 0'}
-        - {name: old-run, ref: 261a91f5581008c3397c7810fb52c144f413c4ac, runs: 'go LP 0.5; go LP 1e-3'}
+        - {name: lp-T1, ref: tmp-memory, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-lp.cfg '{\"densities\": [\"T1\"]}' 2>&1 | tail -40"}
+        - {name: lp-auto, ref: tmp-memory, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-lp.cfg '{\"densities\": \"auto\"}' 2>&1 | tail -40"}
+        - {name: lp-cons, ref: tmp-memory, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-lp.cfg '{\"densities\": \"auto\", \"flux\": \"consistent\"}' 2>&1 | tail -40"}
+        - {name: lp-cons-T1, ref: tmp-memory, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-lp.cfg '{\"densities\": [\"h\", \"S\", \"T1\"], \"flux\": \"consistent\"}' 2>&1 | tail -40"}
+        - {name: cf-auto, ref: tmp-memory, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-cf.cfg '{\"densities\": \"auto\"}' 2>&1 | tail -40"}
+        - {name: cf-cons, ref: tmp-memory, runs: "python3 spikes/tmp_time_forms.py tests/mtswe-cf.cfg '{\"densities\": \"auto\", \"flux\": \"consistent\"}' 2>&1 | tail -40"}
     container: {image: 'firedrakeproject/firedrake:latest', options: --user root}
     steps:
     - uses: actions/checkout@v5
