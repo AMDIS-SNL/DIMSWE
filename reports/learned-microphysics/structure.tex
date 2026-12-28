@@ -1,0 +1,23 @@
+% F2: what is learned and what is fixed in each model. Used by the report and the slides.
+\begin{tikzpicture}[
+    x=1cm, y=1cm, font=\sffamily\scriptsize, >=stealth,
+    fixed/.style={draw=inksecondary, fill=fixedcolor, rounded corners=1.5pt, align=center, minimum height=0.82cm, inner sep=2.5pt},
+    learned/.style={draw=learnedcolor, fill=learnedcolor!14, rounded corners=1.5pt, align=center, minimum height=0.82cm, inner sep=2.5pt},
+    modelname/.style={align=left, anchor=west, font=\sffamily\scriptsize\bfseries}]
+  \foreach \y/\title/\learnedpart/\structure/\law in {
+    0/{Fast limit}/{relaxation factors\\$r_c$, $r_e$ (E3)}/{saturation adjustment,\\heating $L/\varpi$}/{water, energy,\\second law},
+    -1.2/{Learned\\mobility}/{factor $f > 0$\\of the mobility}/{affinity, switch,\\heating $L/\varpi$}/{water, energy,\\second law},
+    -2.4/{Learned\\rates}/{rates $C$, $E$, $A$\\$\ge 0$}/{water exchange, caps,\\heating $L/\varpi$}/{water, energy},
+    -3.6/{Black box}/{sources $s_\Theta$,\\$s_v$, $s_c$, $s_r$}/{none; penalties\\in the loss (E5)}/{none}}
+  {
+    \node[modelname] at (0,\y) {\title};
+    \node[learned, minimum width=2.9cm] (l) at (3.6,\y) {\learnedpart};
+    \node[fixed, minimum width=3.5cm] (s) at (7.6,\y) {\structure};
+    \node[align=left, anchor=west] (g) at (10.4,\y) {\law};
+    \draw[->, inksecondary] (l) -- (s);
+    \draw[->, inksecondary] (s) -- (g.west);
+  }
+  \node[anchor=south, text=inksecondary] at (3.6,0.5) {learned};
+  \node[anchor=south, text=inksecondary] at (7.6,0.5) {fixed};
+  \node[anchor=south west, text=inksecondary] at (10.4,0.5) {exact for any weights};
+\end{tikzpicture}

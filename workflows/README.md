@@ -803,6 +803,23 @@ python -m workflows.report.tables $D/data $D/tables     # tables, and numbers.te
 - Before there are results, `python -m workflows.report.placeholder $C --output-root /tmp/made-up` writes made-up ones to check the layout. They carry a marker, and everything made from them is stamped PLACEHOLDER.
 - `collect.py` works for any campaign. The figures and tables are those of `learned-microphysics`.
 
+### Report and slides
+
+`reports/learned-microphysics` has the LaTeX sources. `make` there runs the figures and tables on the collected data and builds `build/report.pdf` and `build/slides.pdf`:
+
+```bash
+cd reports/learned-microphysics
+make placeholder        # from made-up results, before the campaign has run
+make                    # from the collected data; other data: make DATA=/path/to/report/data
+make check              # undefined references, unknown figures or runs, tables that are too wide
+make final              # the same, and nothing left to write, made-up or incomplete
+```
+
+- Results enter the text only as `\result{<key>}` or `\range{<key>}` (with the range over the seeds). `\whenresult{<key>}{...}{...}` is for experiments that may not have run yet.
+- `\pending{...}` marks what has to be written once the results are there.
+- `BEST=e5/blackbox-...` chooses the penalized black box that the figures of E5 show.
+- CI (`report.yml`) builds both from made-up results, complete and as after the first pass, and keeps the PDFs for review.
+
 ## Learned components
 
 Models with learned components (`dimswe.ml`, Firedrake main with JAX only) are trained with the same workflow and the `coeffs` target. The learned components are:

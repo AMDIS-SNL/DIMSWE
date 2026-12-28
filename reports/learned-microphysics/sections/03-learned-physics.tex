@@ -1,0 +1,42 @@
+\section{Learned physics}
+\label{sec:learned-physics}
+
+Four models replace the moist physics of the truth. They differ in what is learned and in what is guaranteed (Figure~\ref{fig:structure}). All networks are
+the same small one, with two hidden layers of 16 units and $\tanh$, evaluated at every quadrature point.
+
+\begin{figure}[ht]
+  \centering
+  \input{structure}
+  \caption{The learned models: what is learned (blue), what stays analytic (gray), and which laws hold for any value of the learned part.}
+  \label{fig:structure}
+\end{figure}
+
+\paragraph{Fast limit with relaxation factors.} The adjustment $\varepsilon$ of a step is multiplied by $\rc$ when vapour condenses and by $\re$ when cloud evaporates, both in
+$[0, 1]$. This imitates a finite rate. The excess decays by $e^{-\dt/(\gamma\taucv)}$ in a step, so theory predicts
+\begin{equation}
+  \rc = 1 - e^{-\dt/(\gamma\taucv)} .
+  \label{eq:relaxation}
+\end{equation}
+For evaporation the switch $m$ makes the process slower, and no single factor is exact.
+
+\paragraph{Learned rates.} A network gives the rates of condensation, evaporation and conversion to rain, per unit mass,
+\begin{equation}
+  C, E, A = r_0\,\mathrm{softplus}(N), \qquad s_v = h(E - C), \quad s_c = h(C - E - A), \quad s_r = hA, \quad s_\Theta = \tfrac L\varpi s_v .
+\end{equation}
+Caps keep a step from using more water than there is. So water, energy and positivity hold for any weights, but the second law does not. A variant, the
+\emph{learned correction}, multiplies the rates of the fast limit by $e^N$, so that it starts at the analytic scheme.
+
+\paragraph{Learned mobility.} In the finite-rate form~\eqref{eq:finite-rate} the mobility is multiplied by a positive factor $f = \mathrm{softplus}(N)$. The affinity and the
+switch stay analytic. Water, energy and the second law hold for any weights. This network shares the form of the truth, with the truth's $\kcv$ and rain conversion, and it needs only $f = 1$ to be exact. That is an advantage which
+the comparisons have to keep in mind.
+
+\paragraph{Black box.} A network gives the four sources directly. Nothing is guaranteed. At each point it leaves the defects
+\begin{equation}
+  d_w = s_v + s_c + s_r, \qquad d_e = \varpi s_\Theta - Ls_v, \qquad \sigma = \eta_\theta s_\Theta + \eta_{q_v}s_v .
+  \label{eq:defects}
+\end{equation}
+Water is conserved where $d_w = 0$, energy where $d_e = 0$, and the second law asks for $\sigma \ge 0$.
+
+\paragraph{Inputs.} Condensation depends on $q_v - \qsat$, a difference of about $10^{-3}$ between two numbers near 1. A network that gets the two numbers does not
+find it. The rates and the black box therefore get $(q_v - \qsat)/10^{-3}$, together with $\qsat$, cloud, rain, buoyancy, depth and
+topography, each shifted and scaled to order one. The mobility network gets $\qsat - q_v$ without this scaling.

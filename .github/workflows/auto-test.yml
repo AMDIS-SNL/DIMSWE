@@ -7,12 +7,14 @@ on:
       - 'docs/**'
       - 'README.md'
       - 'scripts/**'
+      - 'reports/**'        # built and tested by report.yml
   pull_request:
     branches: [ main ]
     paths-ignore:
       - 'docs/**'
       - 'README.md'
       - 'scripts/**'
+      - 'reports/**'        # built and tested by report.yml
 
 # Cancel superseded runs of the same branch/PR.
 concurrency:

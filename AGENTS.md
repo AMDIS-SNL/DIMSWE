@@ -8,6 +8,7 @@
 - `tests/` is split into `tests/unit/` and `tests/integration/`.
 - `runs/` contains data from various simulations, and is not part of the GitHub repository
 - `workflows/` contains scripts and helpers for running, plotting and evaluating sets of simulations
+- `reports/` contains the LaTeX sources of reports and slides, built from the results of campaigns (`workflows/report`)
 - `docs/` contains the Sphinx-based documentation, including theory behind major code features
 
 ## Build, Test, and Development Commands

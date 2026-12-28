@@ -237,6 +237,7 @@ together.
    workflows.report.tables
    workflows.report.style
    workflows.report.placeholder
+   workflows.report.check
    workflows.physics_stage
    workflows.make_teacher_weights
    workflows.plot_validation

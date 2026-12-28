@@ -1,0 +1,73 @@
+\section{Truth runs}
+\label{sec:truth-runs}
+
+Table~\ref{tab:truth-runs} lists the runs by the names that they have in the campaign.
+
+\begin{table}[ht]
+  \centering\small
+  \caption{All truth runs. Unless stated otherwise: \Hone, full physics with $\taucv = 600$\,s, vortex pair, $25\times25$ cells, $\dt = 800$\,s.}
+  \label{tab:truth-runs}
+  \begin{tabular}{p{0.4\linewidth}p{0.36\linewidth}l}
+    \toprule
+    run & differs in & used in \\
+    \midrule
+    \run{t-full} & --- & E1, E3, E4, E5 \\
+    \run{t-full-150}, \run{t-full-2400} & $\taucv = 150$\,s, 2400\,s & E3 \\
+    \run{t-full-dt400}, \run{t-full-150-dt400}, \newline\run{t-full-2400-dt400} & the same three with $\dt = 400$\,s & E3 \\
+    \run{t-full-super} & 6\,\% supersaturated at the start & E3 \\
+    \run{t-fast} & fast limit & E3 \\
+    \run{t-full-wave} & gravity wave & E4, tests \\
+    \run{t-full-topo} & vortex over topography & E4, tests \\
+    \run{t-rainevap} & rain evaporates ($\tau_{rv} = 2400$\,s) & E5 \\
+    \addlinespace
+    \run{t-fast-50} & fast limit, $50\times50$ cells, $\dt = 400$\,s & E2 \\
+    \run{t-fast-lp}, \run{t-fast-lpeta} & the same in \LP, buoyancy and entropy form & E2 \\
+    \run{t-fast-as-lp}, \run{t-fast-as-lpeta} & \run{t-fast-50}, converted to these forms & E2 \\
+    \addlinespace
+    \run{t-test-offset}, \run{t-test-ro} & vortices at another offset; $\mathrm{Ro} = 0.6$ & tests \\
+    \run{t-test-cyclones} & two cyclones & tests \\
+    \run{t-test-tc5} & flow over a mountain & tests \\
+    \run{t-test-density} & density wave & tests \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Settings and cost}
+\label{sec:settings}
+
+Table~\ref{tab:settings} lists what the trainings share, Table~\ref{tab:cost} what they cost.
+
+\begin{table}[ht]
+  \centering\small
+  \caption{Training settings.}
+  \label{tab:settings}
+  \begin{tabular}{lp{0.72\linewidth}}
+    \toprule
+    networks & 2 hidden layers of 16 units, $\tanh$; $r_0 = 0.1$ \\
+    optimizer & L-BFGS-B, at most 300 gradients (scalar coefficients: 60), weight decay $10^{-8}$ (networks) \\
+    training window & steps 0--20 (E2: 0--40 of half the size) \\
+    observations & every 5th step (E2: every 2nd; E3: every step) \\
+    time step, \Hone & RK4 (2 substeps), hyperviscosity, transport of water, limiter, physics \\
+    time step, \LP & SSPKG64 (2 substeps), limiter, physics \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[ht]
+  \centering\small
+  \caption{Tasks, cost in gradients, and computing time by experiment. The campaign has \result{count/tasks} tasks, of which \result{count/trainings} are trainings and offline fits.}
+  \label{tab:cost}
+  \generatedtable{cost}
+\end{table}
+
+\section{Gradient checks}
+\label{sec:gradient-checks}
+
+The test suite of the code compares the gradient of every loss, penalty and learned component with finite differences (Taylor tests), and Hessian-vector products with differences of gradients. A penalty along the trajectory has no second derivatives, and
+second-order methods refuse it. \pending{one table with the convergence orders for the models and losses of this report}
+
+\section{Reproducing the results}
+\label{sec:reproducing}
+
+The campaign is defined in \code{workflows/campaigns/learned-microphysics} of the DIMSWE repository. \code{workflows/run\_campaign.sh} runs it, and \code{make} in \code{reports/learned-microphysics} turns its files into this
+document. \pending{tag, Firedrake version and machine}

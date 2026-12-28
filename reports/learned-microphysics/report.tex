@@ -1,0 +1,49 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\newcommand{\figuredirectory}{generated/figures}
+\newcommand{\figureheight}{0.8\textheight}
+\newcommand{\tableheight}{0.8\textheight}
+\input{preamble}
+\usepackage{microtype}
+\usepackage[section]{placeins}   % figures and tables stay in their section
+\usepackage[round]{natbib}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[colorlinks,allcolors=learnedcolor]{hyperref}
+
+\title{Data-driven microphysics in moist thermal shallow-water models}
+\author{\pending{authors}}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We ask how the moist physics of a shallow-water model can be learned from data through the model itself. The truth is a moist thermal
+shallow-water model whose phase change is a finite-rate, thermodynamically consistent process. Five experiments vary the training loss, the
+model that is trained, the relaxation coefficients of a fast-limit scheme, the training strategy, and the way conservation of water and energy is
+enforced: exactly by construction, or weakly by penalties. \pending{the main results, in three sentences}
+\end{abstract}
+
+\setcounter{tocdepth}{1}
+\tableofcontents
+
+\input{sections/01-introduction}
+\input{sections/02-model}
+\input{sections/03-learned-physics}
+\input{sections/04-training}
+\input{sections/05-setup}
+\input{sections/06-losses}
+\input{sections/07-other-model}
+\input{sections/08-relaxation}
+\input{sections/09-strategies}
+\input{sections/10-structure}
+\input{sections/11-other-flows}
+\input{sections/12-conclusions}
+
+\clearpage
+\appendix
+\input{sections/appendix}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

@@ -1,0 +1,31 @@
+% Notation, and the commands that bring results into the text.
+
+% --- notation (docs/sphinx/theory/moist_thermodynamics.md) -------------------------------------------------
+\newcommand{\vect}[1]{\boldsymbol{#1}}
+\newcommand{\qsat}{q_\mathrm{sat}}
+\newcommand{\taucv}{\tau_{cv}}
+\newcommand{\kcv}{k_{cv}}
+\newcommand{\dt}{\Delta t}
+\newcommand{\rc}{r_c}
+\newcommand{\re}{r_e}
+\newcommand{\norm}[1]{\lVert #1 \rVert}
+\newcommand{\mean}[1]{\langle #1 \rangle}
+\newcommand{\pd}{\partial}
+\newcommand{\Hone}{H$^1$}
+\newcommand{\LP}{LP}
+\newcommand{\run}[1]{\texttt{#1}}          % a truth run of truth.cfg; workflows/report/check.py compares the names
+\newcommand{\code}[1]{\texttt{#1}}
+
+% --- results -------------------------------------------------------------------------------------------------
+\newcommand{\percent}{\,\%}
+% \range{key}: "median % (smallest-largest %)" over the seeds
+\newcommand{\range}[1]{\result{#1}\percent{} (\result{#1/min}--\result{#1/max}\percent)}
+% \whenresult{key}{text}{otherwise}: text that needs an experiment which may not have run yet
+\newcommand{\whenresult}[3]{\ifcsname result@#1\endcsname#2\else#3\fi}
+% \pending{note}: what has to be written once the results are there. "make final" does not accept any
+\newcommand{\pending}[1]{\textcolor{warningcolor}{[\textbf{To write:} #1]}}
+\newcommand{\notavailable}[1]{\fbox{\parbox[c][3cm][c]{0.7\linewidth}{\centering\textcolor{warningcolor}{\textbf{NO RESULTS YET}\\#1}}}}
+% \generatedfigure{name}, \generatedtable{name}: written by workflows/report/figures.py and tables.py
+\newcommand{\generatedfigure}[1]{\IfFileExists{\figuredirectory/#1.pdf}{\includegraphics[width=\linewidth,height=\figureheight,keepaspectratio]{\figuredirectory/#1.pdf}}{\notavailable{figure \texttt{#1}}}}
+% tables shrink where they would not fit
+\newcommand{\generatedtable}[1]{\IfFileExists{generated/tables/#1.tex}{\begin{adjustbox}{max width=\linewidth,max totalheight=\tableheight}\input{generated/tables/#1.tex}\end{adjustbox}}{\notavailable{table \texttt{#1}}}}

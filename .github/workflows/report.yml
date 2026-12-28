@@ -1,0 +1,78 @@
+name: Report
+
+# Builds the reports and slides in reports/ from made-up results: LaTeX errors, unknown names, results that do not exist and tables
+# that are too wide show here, long before the runs are finished. Needs no Firedrake.
+#
+# - complete: all experiments, as after the last run;
+# - first pass: one seed, without the experiments that run only on request, as at the first review.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'reports/**'
+      - 'workflows/report/**'
+      - 'workflows/campaign.py'
+      - 'workflows/campaigns/**'
+      - '.github/workflows/report.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'reports/**'
+      - 'workflows/report/**'
+      - 'workflows/campaign.py'
+      - 'workflows/campaigns/**'
+      - '.github/workflows/report.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build report (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: complete
+            seeds: "0 1"
+            only: references e1 e2 e3 e4 e5 measures tests e5-best e5-rainevap
+          - name: first pass
+            seeds: "0"
+            only: ""
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v5
+
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: Install LaTeX and Python packages
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends make latexmk lmodern texlive-latex-extra texlive-fonts-recommended texlive-pictures
+        pip install numpy matplotlib pyyaml h5py pytest
+
+    - name: Check the sources
+      run: python -m pytest --noconftest tests/unit/test_report_sources.py
+
+    - name: Build report and slides from made-up results
+      working-directory: reports/learned-microphysics
+      run: |
+        make placeholder SEEDS="${{ matrix.seeds }}" ONLY="${{ matrix.only }}"
+        make check
+
+    - name: Upload the PDFs for review
+      uses: actions/upload-artifact@v6
+      with:
+        name: report-${{ matrix.name }}
+        path: reports/learned-microphysics/build/*.pdf

@@ -29,7 +29,7 @@ STRATEGIES = {
     "e4/s3-horizons": "S3 growing horizons",
     "e4/s4-adam-lbfgs": "S4 Adam, L-BFGS",
     "e4/s5-adam-newton": "S5 Adam, Newton",
-    "e4/s6-coefficients-first": "S6 coefficients first",
+    "e4/s6-coefficients-first": "S6 coeffs. first",
     "e4/s7-three-flows": "S7 three flows",
 }
 #: steps whose own loss is E1's loss on T-full; for all others the loss is measured afterwards (measures.cfg)
@@ -544,7 +544,9 @@ def f12_other_flows(plt: Any, data: Data, width: float, best: str) -> Any:
     for i, job in enumerate(jobs):
         for j, flow in enumerate(FLOWS):
             trained = job == "tests/e4-s7" and flow in ("t-full-wave", "t-full-topo")
-            axis.text(j, i, f"{100 * values[i][j]:.2g} %{'*' if trained else ''}", ha="center", va="center", fontsize="small",
+            percent = 100 * values[i][j]
+            text = f"{percent:.{0 if percent >= 10 else 1}f} %{'*' if trained else ''}"
+            axis.text(j, i, text, ha="center", va="center", fontsize="small",
                       color="white" if values[i][j] > 0.25 else INK)
     axis.set_xticks(range(len(FLOWS)), list(FLOWS.values()), rotation=25, ha="right")
     axis.set_yticks(range(len(jobs)), list(jobs.values()))
