@@ -113,7 +113,7 @@ def test_the_reports_campaign_passes_its_checks(tmp_path, capsys):
     tasks = load_campaign(REPORT).tasks
     counts = {name: sum(entry.experiment == name and entry.kind == "train" for entry in tasks.values()) for name in names}
     assert counts == {"truth": 0, "references": 0, "e1": 33, "e2": 23, "e3": 17, "e4": 18, "e5": 30, "e5-best": 7, "e5-rainevap": 5,
-                      "tests": 0}
+                      "measures": 0, "tests": 0}
     assert not any(entry.name.endswith(("-s1", "-s2")) for entry in load_campaign(REPORT, seeds=[0]).tasks.values())
 
 
