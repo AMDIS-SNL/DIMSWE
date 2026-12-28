@@ -7,6 +7,8 @@ The test cfgs switch the limiter off (densities: []); these tests switch it back
 - Validation: RK4 for limited densities, llf as the global switch of CF/LP, h without S, unequal widths.
 - CF/LP brackets with limited active and inactive densities conserve energy and mass exactly (random
   states, both active fluxes, both bounds).
+- flux: consistent: a tracer that is a constant multiple of h stays one to round-off, in the brackets (any upwinding weights,
+  also where the depth is limited) and in runs with positivitylimiter; its limited value is non-negative and keeps the mean.
 - Runs: a block tracer on a zero background stays non-negative on the whole cell at every step (the
   initial state included) and keeps its mass, in H1 (dg1limiter + positivitylimiter) and in CF and LP
   (SSPKG64 + positivitylimiter).
@@ -24,8 +26,8 @@ import pytest
 
 pytest.importorskip('firedrake')
 
-from firedrake import (Function, MixedFunctionSpace, SpatialCoordinate, TestFunction, TestFunctions,  # noqa: E402
-                       TrialFunction, assemble, pi, sin, solve)
+from firedrake import (Function, FunctionSpace, MixedFunctionSpace, SpatialCoordinate, TestFunction, TestFunctions,  # noqa: E402
+                       TrialFunction, assemble, norm, pi, sin, solve)
 
 from dimswe.logger import EmptyLogger  # noqa: E402
 from dimswe.meshes import get_mesh_and_spaces  # noqa: E402
@@ -99,11 +101,13 @@ def whole_cell_minima(field, space, spaces):
     return np.min(values, axis=0)
 
 
-def run_states(parameters, nsteps):
-    """Build the model, integrate nsteps steps; return (model, list of state dicts)."""
+def run_states(parameters, nsteps, prepare=None):
+    """Build the model, integrate nsteps steps; return (model, list of state dicts). prepare(setup) may change the initial state."""
     from dimswe.optimize_common import compute_states, create_states
     from tests.gradient_helpers import build_model
     setup = build_model(parameters=parameters)
+    if prepare is not None:
+        prepare(setup)
     xns, xn_subs, tns = create_states(setup.model, nsteps)
     compute_states(xns, xn_subs, tns, setup.model, setup.timestepper, nsteps, setup.dt, setup.x0, setup.t0)
     return setup.model, xn_subs
@@ -167,14 +171,28 @@ def test_auto_resolution_and_validation():
 
 
 # ------------------------------------------------------------------------------- bracket identities
-def bracket_setup(bracket_name, simplicial, limiter):
-    """A CF/LP bracket (h, S active, T inactive), a random state with consistent bound aux."""
+def solve_bounds(bracket, xvars):
+    """Solve the bound aux equations of every limited density for the state xvars (in place)."""
+    for name, bound in bracket.bounds.items():
+        hats = {n: TestFunction(W) for n, W in zip(bound.aux_names, bound.aux_spaces)}
+        trials = {n: TrialFunction(W) for n, W in zip(bound.aux_names, bound.aux_spaces)}
+        equations = bound.aux_expressions(xvars[name], hats, trials)
+        for aux_name, W in zip(bound.aux_names, bound.aux_spaces):
+            xvars[aux_name] = Function(W)
+            solve(equations[aux_name][0] == equations[aux_name][1], xvars[aux_name])
+
+
+def bracket_setup(bracket_name, simplicial, limiter, **options):
+    """A CF/LP bracket (h, S active, T inactive), a random state with consistent bound aux.
+
+    options: further spatial-discretization settings.
+    """
     parameters = {'mesh': {'type': 'rectangle-periodic', 'nx': 4, 'ny': 4, 'simplicial_cells': simplicial, 'dim': 2},
                   'spatial-discretization': {'family': 'P-' if simplicial else 'Q', 'order': 2, 'lump_mass': False,
                                              'alpha_s': 1.0, 'upwind_v': True, 'upwind_switch': 'tanh',
                                              # rhs alone holds the whole momentum equation only in F form (CF)
                                              'density_velocity': 'F', 'vorticity_velocity': 'F',
-                                             'upwind_width': 0.5, 'positivity_limiter': limiter}}
+                                             'upwind_width': 0.5, 'positivity_limiter': limiter, **options}}
     domain = SimpleNamespace(Lx=1.0, Ly=1.0, Lz=1.0, xc=0.5, yc=0.5, zc=0.5)
     mesh, spaces = get_mesh_and_spaces(parameters, domain)
     bracket_cls, vars_cls = BRACKETS[bracket_name]
@@ -194,13 +212,7 @@ def bracket_setup(bracket_name, simplicial, limiter):
         f = Function(V)
         f.dat.data[:] = rng.standard_normal(f.dat.data.shape)
         xvars[name] = f
-    for name, bound in bracket.bounds.items():
-        hats = {n: TestFunction(W) for n, W in zip(bound.aux_names, bound.aux_spaces)}
-        trials = {n: TrialFunction(W) for n, W in zip(bound.aux_names, bound.aux_spaces)}
-        equations = bound.aux_expressions(xvars[name], hats, trials)
-        for aux_name, W in zip(bound.aux_names, bound.aux_spaces):
-            xvars[aux_name] = Function(W)
-            solve(equations[aux_name][0] == equations[aux_name][1], xvars[aux_name])
+    solve_bounds(bracket, xvars)
     return bracket, variables, spaces, xvars
 
 
@@ -228,6 +240,62 @@ def test_limited_brackets_conserve_energy_and_mass(case):
     assert scale > 1e-6
     assert abs(assemble(bracket.rhs(xvars, None, None, energy_tests))) < 1e-11 * scale
     assert abs(assemble(bracket.rhs(xvars, None, None, mass_tests))) < 1e-12 * scale
+
+
+@pytest.mark.parametrize('weights', [{}, {'alpha_density': 0.3}], ids=['upwind', 'weighted'])
+@pytest.mark.parametrize('simplicial', [False, True], ids=['quads', 'triangles'])
+@pytest.mark.parametrize('bracket_name', ['cf', 'lp'])
+def test_consistent_tracer_is_transported_as_the_depth(bracket_name, simplicial, weights):
+    """flux: consistent: for T = c h the tendency of T is c times that of h where h is limited, unlike with llf."""
+    ratio, differences = 0.7, {}
+    for flux in ('consistent', 'llf'):
+        limiter = {'densities': 'auto', 'width': 0.05, 'flux': flux}
+        bracket, variables, spaces, xvars = bracket_setup(bracket_name, simplicial, limiter, **weights)
+        rng = np.random.default_rng(77)
+        # the depth dips below zero, so that it is limited
+        xvars['h'].dat.data[:] = 0.5 + 0.5 * rng.standard_normal(xvars['h'].dat.data.shape)
+        xvars['T'].assign(ratio * xvars['h'])
+        solve_bounds(bracket, xvars)
+        limited_depth = Function(spaces.DG).interpolate(bracket.transported_value(variables.get_variable('h'), xvars))
+        assert np.min(xvars['h'].dat.data_ro) < -0.1 and norm(limited_depth - xvars['h']) > 0.05
+        test = Function(spaces.DG)
+        test.dat.data[:] = rng.standard_normal(test.dat.data.shape)
+        rates = {}
+        for name in ('h', 'T'):
+            tests = {other: Function(V) for other, V in zip(variables.varlist, variables.spacelist)}
+            tests[name].assign(test)
+            rates[name] = assemble(bracket.rhs(xvars, None, None, tests))
+        assert abs(rates['h']) > 1e-3
+        differences[flux] = abs(rates['T'] - ratio * rates['h']) / abs(rates['h'])
+        if flux == 'consistent':
+            # a tracer with negative values: mean kept, whole cell non-negative, mass conserved
+            xvars['T'].dat.data[:] = 0.3 + 0.4 * rng.standard_normal(xvars['T'].dat.data.shape)
+            means = Function(FunctionSpace(spaces.mesh, 'DG', 0)).project(xvars['T'])
+            # only cells with positive means can be limited: raise the others
+            lift = np.maximum(0.05 - means.dat.data_ro, 0.0)
+            means.dat.data[:] = lift
+            xvars['T'].interpolate(xvars['T'] + means)
+            solve_bounds(bracket, xvars)
+            limited = Function(spaces.DG).project(bracket.transported_value(variables.get_variable('T'), xvars))
+            assert np.min(whole_cell_minima(xvars['T'], spaces.DG, spaces)) < -0.1
+            assert np.min(whole_cell_minima(limited, spaces.DG, spaces)) > -1e-12
+            change = Function(means.function_space()).project(limited - xvars['T'])
+            assert np.max(np.abs(change.dat.data_ro)) < 1e-12
+            tests = {other: Function(V) for other, V in zip(variables.varlist, variables.spacelist)}
+            tests['T'].assign(1.0)
+            assert abs(assemble(bracket.rhs(xvars, None, None, tests))) < 1e-12
+    assert differences['consistent'] < 1e-11 and differences['llf'] > 1e-4, differences
+
+
+def test_consistent_flux_is_checked():
+    """flux: consistent needs the limited depth and the smooth Bernstein bound, and is for CF and LP."""
+    with pytest.raises(ValueError, match='h .and the other active'):
+        bracket_setup('lp', False, {'densities': ['T'], 'flux': 'consistent'})
+    for setting in ({'bound': 'zhang-shu'}, {'kind': 'exact'}):
+        with pytest.raises(ValueError, match='consistent needs bound: bernstein'):
+            bracket_setup('lp', False, {'densities': 'auto', 'flux': 'consistent', **setting})
+    with pytest.raises(ValueError, match='option of the CF and LP'):
+        get_model(h1_parameters({'densities': 'auto', 'flux': 'consistent'}), EmptyLogger(), has_dynamics_statistics=False)
 
 
 @pytest.mark.parametrize('bracket_name', ['cf', 'lp'])
@@ -269,7 +337,8 @@ def test_h1_block_tracer_stays_positive(limiter):
             assert np.min(states[-1][name].dat.data_ro) >= -1e-12
 
 
-@pytest.mark.parametrize('limiter', RUN_LIMITERS)
+@pytest.mark.parametrize('limiter', RUN_LIMITERS + [pytest.param({'densities': 'auto', 'flux': 'consistent'}, id='consistent',
+                                                                 marks=pytest.mark.slow)])
 @pytest.mark.parametrize('cfg', ['tests/mtswe-cf.cfg', 'tests/mtswe-lp.cfg'])
 def test_metriplectic_block_tracer_stays_positive(cfg, limiter):
     """CF and LP: SSPKG64 with the limited bracket and positivitylimiter keep the block tracer >= 0."""
@@ -277,14 +346,32 @@ def test_metriplectic_block_tracer_stays_positive(cfg, limiter):
     check_block_tracer(model, states)
 
 
-# ------------------------------------------------------------------------------------ derivatives
 @pytest.mark.slow
 @pytest.mark.parametrize('cfg', ['tests/mtswe-cf.cfg', 'tests/mtswe-lp.cfg'])
-def test_gradient_taylor_through_limited_brackets(cfg):
+def test_consistent_tracer_keeps_a_constant_ratio_in_a_run(cfg):
+    """flux: consistent: T1 = 0.3 h stays 0.3 h to round-off through the model and positivitylimiter steps."""
+    def constant_ratio(setup):
+        """Set T1 = 0.3 h in the initial state."""
+        names = setup.model.dynamics.vars.get_varlist()
+        state = setup.x0[0].subfunctions
+        state[names.index('T1')].dat.data[:] = 0.3 * state[names.index('h')].dat.data_ro
+
+    _, states = run_states(metriplectic_parameters(cfg, {'densities': 'auto', 'flux': 'consistent'}), 2, constant_ratio)
+    first, last = states[0]['h'].dat.data_ro, states[-1]['h'].dat.data_ro
+    assert np.max(np.abs(last - first)) > 1e-8       # the depth does change
+    np.testing.assert_allclose(states[-1]['T1'].dat.data_ro, 0.3 * last, rtol=0, atol=1e-13 * np.max(np.abs(last)))
+
+
+# ------------------------------------------------------------------------------------ derivatives
+@pytest.mark.slow
+@pytest.mark.parametrize('cfg, options', [('tests/mtswe-cf.cfg', {'densities': ['T1']}), ('tests/mtswe-lp.cfg', {'densities': ['T1']}),
+                                          ('tests/mtswe-lp.cfg', {'densities': 'auto', 'flux': 'consistent'})],
+                         ids=['cf', 'lp', 'lp-consistent'])
+def test_gradient_taylor_through_limited_brackets(cfg, options):
     """The adjoint gradient with respect to the initial state, through the limited CF/LP time steppers."""
     from dimswe.optimize_common import taylor_test
     from tests.gradient_helpers import assert_taylor_convergence, flat, setup_problem
-    parameters = metriplectic_parameters(cfg, limiter={'densities': ['T1'], 'width': 0.05})
+    parameters = metriplectic_parameters(cfg, limiter={**options, 'width': 0.05})
     setup = setup_problem(2, parameters=parameters)
     x0 = flat(setup.x0[0])
     problem = setup.optimizer.reduced_problem(x0, opt_type='ics', coeffs0=None, scaling_factors=np.abs(x0) + 1.0)

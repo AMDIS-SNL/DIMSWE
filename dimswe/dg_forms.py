@@ -261,6 +261,39 @@ def exterior_llf_flux(a, a_exterior, u_boundary, n, width, dim, complex):
     return central + dissipation
 
 
+def consistent_facet_flux(a, depth, depth_trace, u_facet, n, width, dim, complex, facet_normal_velocity=None):
+    """Facet value of the flux i_u a of a tracer density a, consistent with the depth: depth_trace times the LLF flux of a / depth.
+
+    Its pairing with n^+ is h~ (u_n {r} + lambda [r] / 2) with r = a / h and h~ the facet value of the depth in the depth's
+    own flux h~ u_n. So a constant ratio c gives exactly c times the flux of the depth, for any h~ (any upwinding weight
+    of the depth). The flux is monotone in r since h~ > 0 for a positive depth, so non-negative ratios keep the cell means
+    non-negative under a CFL condition: that of llf_facet_flux times h~ / h on the outflow side, which is 1 for a fully
+    upwinded depth.
+
+    Args:
+        a: the transported tracer density; depth: the transported depth (positive).
+        depth_trace: the facet value h~ of the depth.
+        u_facet, n, width, dim, complex, facet_normal_velocity: see llf_facet_flux.
+    """
+    return depth_trace * llf_facet_flux(a / depth, u_facet, n, width, dim, complex, facet_normal_velocity)
+
+
+def exterior_consistent_flux(a, depth, a_exterior, depth_exterior, u_boundary, n, depth_switch, width, dim, complex):
+    """Boundary counterpart of consistent_facet_flux: the boundary value of the depth times the LLF boundary flux of the ratio.
+
+    Args:
+        a, depth: the interior values.
+        a_exterior, depth_exterior: the boundary data (positive depth), or None twice: free outflow, the flux i_u a.
+        u_boundary: the boundary velocity; n: the outward normal.
+        depth_switch: the UpwindSwitch of the depth's boundary trace; width: that of the LLF flux.
+        dim, complex: see llf_facet_flux.
+    """
+    if a_exterior is None:
+        return interior_product(u_boundary, a, dim, dim, complex)
+    depth_trace = exterior_upwind_trace(depth, depth_exterior, u_boundary, n, depth_switch)
+    return depth_trace * exterior_llf_flux(a / depth, a_exterior / depth_exterior, u_boundary, n, width, dim, complex)
+
+
 def facet_pairing(w_trace, z, j, dim, complex, n):
     """Interior-facet integrand sum_{+-} B_j(w~, z^{+-}) with the normals n^{+-} (multiply by dS).
 

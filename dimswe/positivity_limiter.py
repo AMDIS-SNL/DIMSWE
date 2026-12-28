@@ -56,7 +56,7 @@ MIN_EXPONENT, MAX_EXPONENT = 2, 64
 
 BOUNDS = ('bernstein', 'zhang-shu')
 KINDS = ('smooth', 'exact')
-FLUXES = ('llf', 'sign')
+FLUXES = ('llf', 'sign', 'consistent')
 ACTIVE_FLUXES = ('smooth', 'sign')
 EXTRA_POINTS = ('volume',)
 RATIO_BOUNDS = ('relaxed', 'strict', 'none')
@@ -181,7 +181,8 @@ class LimiterConfig:
         exponent: 'auto' (p(M) with bound_slack) or an integer in [2, 64].
         bound_slack: the overestimate allowed for the smooth max (exponent 'auto').
         kind: 'smooth' or 'exact'.
-        flux: the flux of densities without a diamond term: 'llf' or 'sign'.
+        flux: the flux of densities without a diamond term: 'llf', 'sign', or 'consistent' (CF/LP only): the depth's mass
+            flux times the upwinded ratio to the depth, with a limited value in terms of that ratio (DepthRatioBound).
         active_flux: the flux of CF/LP active densities: 'smooth' or 'sign'.
         extra_points: zhang-shu only; ['volume'] adds the cell quadrature points to the bound.
         initial_condition: limit the projected initial state once (InitialStateLimiter), so that it is
@@ -240,6 +241,8 @@ class LimiterConfig:
             raise ValueError(prefix + "extra_points only applies to bound: zhang-shu")
         if self.kind == 'exact' and self.bound != 'bernstein':
             raise ValueError(prefix + "kind: exact needs bound: bernstein (the point-set bound is a smooth sum)")
+        if self.flux == 'consistent' and (self.bound != 'bernstein' or self.kind != 'smooth'):
+            raise ValueError(prefix + "flux: consistent needs bound: bernstein and kind: smooth")
 
     @classmethod
     def from_parameters(cls, disc):
@@ -360,6 +363,72 @@ class BernsteinBound:
         """Lambda(q) = qbar + theta_K (q - qbar)."""
         mean = self.mean(aux)
         return limited_value(q, mean, self.theta(aux))
+
+
+class DepthRatioBound(BernsteinBound):
+    """The positivity bound of a tracer density A = h phi in terms of its ratio to the depth (``flux: consistent``).
+
+    With the mean ratio phibar = Abar / hbar and the limited depth h_L, the limited value is
+
+        A_L = phibar h_L + theta (A - phibar h),    theta = phibar / (phibar + N),    N = smooth max_j n_d(v_j) / c_j(h_L),
+
+    where v_j = phibar c_j(h_L) + D_j are the Bernstein coefficients of A_L at theta = 1 and D = A - phibar h. So
+
+    - A = c h gives A_L = c h_L exactly, for any c >= 0 and any width: the tracer sees the limited depth;
+    - A_L keeps the cell mean of A, since D has none and h_L has that of h;
+    - A_L >= 0 on the whole cell for phibar >= 0: theta |D_j| <= phibar c_j(h_L) wherever v_j < 0;
+    - phibar + N > 0 always: if phibar < 0 some v_j / c_j(h_L) is at most phibar.
+
+    It is the ratio limiter (dimswe.ratio_limiter) with the lower bound 0 and no upper one, so it needs no step fields.
+
+    Args:
+        spaces, degree, density, config, suffix: see BernsteinBound.
+        depth: the BernsteinBound of h. Its aux variables, and h itself, are read from the aux dict.
+        depth_limited: A_L carries the limited depth h_L (the transport). False: h itself (the state, whose depth is not limited).
+    """
+
+    def __init__(self, spaces, degree, density, config, depth, suffix='', depth_limited=True):
+        BernsteinBound.__init__(self, spaces, degree, density, config, suffix=suffix)
+        self.degree = degree
+        self.depth = depth
+        self.depth_limited = depth_limited
+
+    def _factors(self, aux):
+        """(phibar, hbar, theta_h, theta), cellwise constant."""
+        h_mean, theta_h = self.depth.mean(aux), self.depth.theta(aux)
+        ratio = self.mean(aux) / h_mean
+        terms = []
+        for value, depth in zip(self.values(aux), self.depth.values(aux)):
+            limited_depth = h_mean + theta_h * (depth - h_mean)
+            coefficient = ratio * limited_depth + value - ratio * depth
+            terms.append(smooth_negative_part(coefficient, self.width) / (limited_depth + FLOOR_FACTOR))
+        return ratio, h_mean, theta_h, scaling_factor(ratio, smooth_max(terms, self.exponent, FLOOR_FACTOR * self.width))
+
+    def bound(self, aux):
+        """Not available: the scaling is that of the ratio (theta)."""
+        raise NotImplementedError('DepthRatioBound has no bound in units of the density')
+
+    def theta(self, aux):
+        """The scaling factor of A - phibar h."""
+        return self._factors(aux)[3]
+
+    def limited(self, q, aux):
+        """A_L of the density q."""
+        ratio, h_mean, theta_h, theta = self._factors(aux)
+        h = aux['h']
+        carrier = h_mean + theta_h * (h - h_mean) if self.depth_limited else h
+        return ratio * carrier + theta * (q - ratio * h)
+
+    def limited_minimum(self, aux):
+        """The whole-cell minimum of A_L: the smallest of its Bernstein coefficients (an expression, for diagnostics)."""
+        from firedrake import min_value
+        ratio, h_mean, theta_h, theta = self._factors(aux)
+        smallest = None
+        for value, depth in zip(self.values(aux), self.depth.values(aux)):
+            carrier = h_mean + theta_h * (depth - h_mean) if self.depth_limited else depth
+            coefficient = ratio * carrier + theta * (value - ratio * depth)
+            smallest = coefficient if smallest is None else min_value(smallest, coefficient)
+        return smallest
 
 
 def make_bound(spaces, degree, density, config, suffix=''):
@@ -524,6 +593,9 @@ def shallow_water_limiter(parameters, eligible):
 def limited_flux_switch(config, width):
     """The UpwindSwitch of limited densities without a diamond term: 'llf' (width) or exact 'sign' upwinding."""
     from .dg_forms import UpwindSwitch
+    if config.flux == 'consistent':
+        raise ValueError("spatial-discretization.positivity_limiter.flux: consistent is an option of the CF and LP brackets (it needs "
+                         "the depth's flux and its positivity bound)")
     return UpwindSwitch(1.0, 'llf', width) if config.flux == 'llf' else UpwindSwitch(1.0, 'sign')
 
 
@@ -567,19 +639,27 @@ class PositivityLimiter(ForcingBase):
         spaces: the DeRhamComplex.
         densities: the densities to limit, with their spaces: a list of (name, space).
         config: the LimiterConfig.
+        depth_space: the space of h. With ``flux: consistent`` the densities are limited in terms of their ratios to h
+            (DepthRatioBound), so a constant multiple of h does not change; h itself is never limited here.
     """
     name = 'positivitylimiter'
 
-    def __init__(self, parameters, spaces, densities, config):
+    def __init__(self, parameters, spaces, densities, config, depth_space=None):
         self.config = config
         self.densities = [name for name, _ in densities]
         self.dt = parameters.get('timestepping', {}).get('dt')
         self.bounds = {}
+        self.depth = None
         self.dx = None
         if spaces is not None:
             self.dx = spaces.dx
+            if config.flux == 'consistent':
+                if depth_space is None:
+                    raise ValueError("spatial-discretization.positivity_limiter.flux: consistent is an option of the CF and LP models")
+                self.depth = make_bound(spaces, density_degree(depth_space), 'h', config, suffix='_s')
             for name, space in densities:
-                self.bounds[name] = make_bound(spaces, density_degree(space), name, config, suffix='_s')
+                self.bounds[name] = (make_bound(spaces, density_degree(space), name, config, suffix='_s') if self.depth is None else
+                                     DepthRatioBound(spaces, density_degree(space), name, config, self.depth, suffix='_s', depth_limited=False))
 
     # -- ForcingBase interface ------------------------------------------------------------------
 
@@ -590,17 +670,21 @@ class PositivityLimiter(ForcingBase):
         """Use the time step that is actually taken (run_model calls this for dt_type: cfl)."""
         self.dt = dt
 
+    def _aux_bounds(self):
+        """{density: bound} of every density with bound aux variables: the limited ones, and h with ``flux: consistent``."""
+        return self.bounds if self.depth is None or not self.bounds else {'h': self.depth, **self.bounds}
+
     def get_aux_vars_list(self):
         """The bound aux variables of every limited density."""
-        return [name for bound in self.bounds.values() for name in bound.aux_names]
+        return [name for bound in self._aux_bounds().values() for name in bound.aux_names]
 
     def get_spacelist(self):
         """The spaces of the aux variables, in get_aux_vars_list order."""
-        return [space for bound in self.bounds.values() for space in bound.aux_spaces]
+        return [space for bound in self._aux_bounds().values() for space in bound.aux_spaces]
 
     def compute_aux_expressions(self, xvars, t, coeff, xhats, expressions):
         """Add the bound aux equations (their right-hand sides depend only on the state)."""
-        for name, bound in self.bounds.items():
+        for name, bound in self._aux_bounds().items():
             expressions.update(bound.aux_expressions(xvars[name], xhats, xvars))
 
     def has_coeff(self):
