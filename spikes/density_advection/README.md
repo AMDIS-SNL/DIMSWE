@@ -14,7 +14,7 @@ F, Uh and Uhv also with `use_split_form: true` (`F-split`, `Uh-split`, `Uhv-spli
 
 | script | needs | measures | output |
 |---|---|---|---|
-| `compare_transport.py` | Firedrake (`run`), numpy (`compare`) | errors, noise, conservation, enstrophy, time per step and survival, on the cases of Wimmer, Cotter and Bauer | `results_transport.json` |
+| `compare_transport.py` | Firedrake (`run`), numpy (`compare`) | errors, noise, conservation, enstrophy, time per step and survival, on the cases of Wimmer, Cotter and Bauer | `results_transport.json`, `results_bores.json` |
 
 Run from the repository root, with the repository on `PYTHONPATH`; the runs below used 4 MPI ranks:
 
@@ -89,11 +89,95 @@ Broken-down runs on quadrilaterals:
   It needs a change of `TransportVelocity.from_field`, so it is not a variant of the script.
 - On triangles (32, 48 and 64 cells, paper's step) all seven survive.
 - **The damping by the time stepper is not the reason:** at the paper's step the energy changes by about 1e-4 of the kinetic energy (4 % at the other step), and F breaks down as often.
-- A possible reason, not tested: in F form the vorticity is advected by `F/h`, whose normal component jumps with `h` across facets, so its upwind flux is not single valued. With U it is `v`.
+- A possible reason: in F form the vorticity is advected by `F/h`. `F` is in H(div), but `h` is discontinuous, so the normal component of `F/h` jumps with `h` across facets and the upwind flux
+  is not single valued. With U it is `v`. The section on the F hypothesis below tests this.
 - Survival after a bore is partly chance: with F and q on 128 cells an earlier run with a slightly different time step broke down, and the one counted here did not.
 
 ### Limits
 
-- `alpha_s: 0` centres the velocity in the vorticity term along with the densities, so the paper's comparison with and without upwinding of the depth alone
-  cannot be made with the present keys. With it (runs labelled `centred`) the vorticity noise grows for F and U alike.
-- Bores were tested with one initial state, and without forcing, dissipation or moisture.
+- `alpha_s: 0` centres the velocity in the vorticity term along with the densities. With it (runs labelled `centred`) the vorticity noise grows for F and U alike. The weights are separate
+  since 2026-12-28 (below).
+- Bores were tested with one initial state, and without forcing or moisture.
+
+## Bores with dissipation, separate weights, LP and tracers (2026-12-28)
+
+All on the density wave, to t = 4.47, quadrilaterals. `results_bores.json` holds the numbers. Further options of the script: `--nu`, `--nu-cells` (viscosity of the thermoviscous bracket, fixed or
+over the number of cells N), `--smagorinsky`, `--alpha-density`, `--alpha-velocity`, `--alpha-m`, `--tracer`, `--fluxes`, and the variant `LP`. Viscous runs use Lie splitting, with the
+dissipation in substeps that its eigenvalues allow.
+
+### Dissipation
+
+| dissipation | F | Uhv | LP | enstrophy left on 128 cells (Uhv) |
+|---|---|---|---|---|
+| none | 6 of 8 break down | 1 of 8 | 0 of 8 | |
+| viscosity 0.01/N, 48 to 160 cells | none (8) | none (8) | none (6, to 128 cells) | 0.84 |
+| viscosity 0.03/N, to 128 cells | none (6) | none (6) | not run | 0.79 |
+| viscosity 5e-4, to 128 cells | none (4) | none (4) | none (4) | 0.72 |
+| viscosity 2e-3 | none (2) | none (5) | none (5) | 0.44 |
+| Smagorinsky 0.2, to 128 cells | none (6) | none (6) | none (6) | 0.87 |
+
+With dissipation F no longer breaks down, and F and Uhv give nearly the same errors.
+
+**At a fixed viscosity all three converge behind the bore**, unlike without dissipation. Errors at t = 2.24 with viscosity 5e-4, against Uhv on 192 cells of the same viscosity:
+
+| cells | 48 | 64 | 96 | 128 |
+|---|---|---|---|---|
+| h, Uhv | 3.4e-3 | 1.7e-3 | 7.5e-4 | 2.6e-4 |
+| h, LP | 2.3e-2 | 1.6e-2 | 9.8e-3 | 6.8e-3 |
+| velocity, Uhv | 1.2e-3 | 6.4e-4 | 2.6e-4 | 1.2e-4 |
+| velocity, LP | 1.2e-2 | 8.0e-3 | 4.2e-3 | 2.6e-3 |
+
+- Uhv and F converge with order about 2, LP with order 1.2 to 1.6 and larger errors. (The last column is flattered: the reference has only 1.5 times the cells.)
+- LP and Uhv converge towards the same solution: on 192 cells `h` of LP differs by 0.5 % from that of Uhv on 128 cells.
+- **Without dissipation they do not:** at t = 4.47 `h` of Uhv on 128 cells differs from that of LP on 160 cells by about its own variation (0.96). The runs survive, but the result depends on the
+  scheme. A bore dissipates mechanical energy, which these runs do not, and nothing here decides which of the two is closer to the right solution.
+- Smagorinsky 0.2 leaves this dependence: `h` of LP on 112 cells differs from that of Uhv on 128 by half its variation.
+
+### Which velocity: the F hypothesis
+
+Three changes of the F vorticity term, with nothing else changed (`vorticity_test.patch`), without dissipation. Broken-down runs:
+
+| vorticity transport | step of the first table (8 meshes) | paper's step (7 meshes) |
+|---|---|---|
+| F | 6 | 5 |
+| Fc: `F / h_c` with the continuous projection `h_c` of `h`, in cells and on facets | 3 | 2 |
+| Fs: `1 / avg(h)` on the facets only | 0 | 0 |
+| Fn: advection by `F/h` replaced by `v`, tested with the plain test function (does not conserve energy) | 1 | 0 |
+| U | 1 | 0 |
+
+- Fc is the clean test: a continuous normal component and the same division in cells and on facets.
+- Fs is not: `1/h` in the cells and `1/avg(h)` on the facets do not match, so even a uniform `v` gives a spurious vorticity term of the size of the jump of `1/h`.
+- **The jump of `F/h` may be part of the reason, but it is not all of it.** Making it single valued in the consistent way (Fc) lowers the failures from 11 to 5 of 15 runs, which can still be chance (p = 0.07). Fs never fails, but its form is not consistent.
+  Advection by `v` itself (Fn and U) fails in 2 of 30, less than Fc (p = 0.03, Fisher's exact test, not corrected for the number of comparisons).
+- So what helps most is the velocity: `F` is the projection of `h v`, and dividing it by `h` or `h_c` does not give back `v` where `h` jumps. U does: `U(F) = v`. The test function (plain in Fn, weighted in U)
+  makes no difference to the survival, but only U conserves energy.
+
+### Separate weights, and alpha_m on LP
+
+`alpha_density` and `alpha_velocity` 0 or 1 on CF (Uhv) and LP, and on LP `alpha_m` (the momentum upwinded as a whole, without the split of its jump), 32 to 128 cells without dissipation.
+Every run survives. Enstrophy left on 64, 96 and 128 cells (1 at the start):
+
+| | density 1, velocity 1 | density 0, velocity 1 | density 1, velocity 0 | density 0, velocity 0 |
+|---|---|---|---|---|
+| Uhv | 0.95 to 1.1 (64, 128 cells, t = 11.2) | 0.87, 0.88, 0.88 | 183, 399, 673 | not run to this time |
+| LP, split | 1.15, 1.18, 1.20 | 1.49, 1.73, 1.78 | 15.6, 16.7, 18.2 | 21.1, 20.1, 19.3 |
+| LP, `alpha_m` | the same | 1.71, 2.27, 2.80 | 15.9, 18.6, 18.9 | the same |
+
+With `alpha_density: 0.5` and full upwinding of the velocity or momentum, LP leaves 1.43, 1.49, 1.54 with the split and 1.21, 1.17, 1.22 with `alpha_m: 1`.
+
+- **The upwinding of the velocity (or of `m`) controls the noise, not that of the depth.** Without it the vorticity fills with grid-scale noise.
+- **The split and `alpha_m` differ little,** and neither is better throughout: the split is less noisy at `alpha_density: 0`, `alpha_m` at 0.5. Equal weights, where they are the same, are the least noisy on LP.
+- A uniform velocity stays uniform with the split for any weights, with `alpha_m` for equal ones only (tested).
+
+### Tracers with a constant mixing ratio
+
+T1 = c h at the start, 64 cells, largest relative change of T1/h at t = 2.24 (after the bores), for c = 0.5:
+
+| transport of T1 | Uhv, weight 1 | LP, weight 1 | Uhv, `alpha_density: 0` | LP, `alpha_density: 0` |
+|---|---|---|---|---|
+| no limiter | 1e-16 | 1e-16 | 1e-16 | 1e-16 |
+| limited, `flux: sign` | 4e-14 | 2e-14 | not run | not run |
+| limited, `flux: llf` (default) | 5e-7 | 6e-7 | 9e-3 | 2.7e-2 |
+
+- An unlimited tracer has the trace of the depth, so its ratio is kept for any weight.
+- `llf` is always fully upwinded. With a fully upwinded depth the difference is of the size of `upwind_width`; with a reduced weight of the depth the ratio is lost.
