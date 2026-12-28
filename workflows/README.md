@@ -769,7 +769,7 @@ Models with learned components (`dimswe.ml`, Firedrake main with JAX only) are t
 - `neural_hamiltonian`: a learned internal or potential energy, selected by `model.hamiltonian: tswe-nn` or `mtswe-nn`;
 - `neuralthreewayphysics`: learned condensation, evaporation and autoconversion rates, listed in `model.forcing_terms`;
 - `blackboxphysics`: moist physics with four free learned sources, listed in `model.forcing_terms`. It conserves nothing by construction, see *Penalties* below;
-- `threewaymetric`: learned mobilities of the metriplectic phase change, active with `model.metric_bracket: threewaymetric` and a `threewaymetric.networks.mobility` entry. Its weights file is `threewaymetric.networks.mobility.weights_file`; the workflow sets it there. It is not pretrained: the residual mode starts at the analytic bracket.
+- `threewaymetric`: learned mobilities of the metriplectic phase change, active with `model.metric_bracket: threewaymetric` and a `threewaymetric.networks.mobility` entry. Its weights file is `threewaymetric.networks.mobility.weights_file`; the workflow sets it there. The residual mode starts at the analytic bracket; both modes can be fitted offline to a truth's physics (`pretrain_nn.py`).
 
 Their parameter vector is the named coefficients followed by the network weights. Two spec sections describe them:
 
@@ -862,12 +862,19 @@ bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_h1.cfg w
 - with `target: truth`, `rates`-mode physics against what the physics of the truth run did (`examples/pretrain_nn_physics.cfg`). **Use this before training on that truth.** It takes the truth's own step from every saved state, so the network sees the states that the physics stage sees, and the truth may use any physics (`threewayphysics` or the finite-rate `threewaymetric`). It compares the net phase change and the autoconversion as the model applies them. The analytic target aims at the fast limit's rates, which are not those of a finite-rate truth, and compares condensation and evaporation separately: evaporation in dry, cloudless air is then the largest rate but has no effect, and rain hardly counts. On a finite-rate double vortex the fit to the truth left errors of 2.4 % (phase change) and 1.6 % (rain), the analytic target 33 % and about 90 %. `pretrain.yaml` gives the `relative_errors` of both processes (1 is no better than no physics).
 - with `target_changes` in addition, against the physics stage of another model, given as changes of the truth cfg (like `model_changes`). **Use this as the start when the truth stands for observations**, whose rates nobody knows: with `threewayphysics` in place of the truth's physics, the network learns the fast limit's formula at the observed states (`outputs`), rain included.
 
-`blackboxphysics` is fitted with `target: truth` only; the relative errors are then those of its four sources. Residual networks already start at the analytic model, so they are rejected.
+`blackboxphysics` is fitted with `target: truth` only; the relative errors are then those of its four sources. Residual energies and rates already start at the analytic model, so they are rejected.
+
+**Learned mobility.** `block: threewaymetric` fits the network `networks.mobility`, in either mode, with `target: truth` only (`examples/pretrain_nn_mobility.cfg`). The bracket has finite rates that change much within one time step, so rates cannot be compared point by point. Instead the fit runs the model's whole phase-change stage, with its substeps and projections, from the state before the truth's physics, and compares the changes.
+
+- `relative_errors` has `phase_change` and `rain`. Rain counts in the fit only if it evaporates in the model (`k_rv` > 0). Otherwise it comes from `k_r` and `q_p`, which the fit does not change, and a large error there means that these differ from the truth's.
+- `mobility_factors` has the range of the fitted factors and `time_step_ratio`, the time-step rule of the bracket at the largest factor. **Above 1, use more substeps and fit again** (the script warns). This happens when the truth is much faster than `k_cv`, such as the fast limit `threewayphysics`.
+- All truth runs need the same coefficients and time step. Buoyancy form and the analytic energy only; the weights can be used in entropy form.
 
 ```bash
 bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_nn_hamiltonian.cfg
 bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_nn_physics.cfg
 bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_black_box.cfg
+bash workflows/pretrain_nn.sh 4 workflows/examples/pretrain_nn_mobility.cfg
 ```
 
 This writes `runs/pretrain/<pretrain_name>/weights.npz`, to use as the block's `weights_file`, and `pretrain.yaml` with the loss before and after.

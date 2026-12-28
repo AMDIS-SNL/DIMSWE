@@ -7,6 +7,7 @@
   - with random weights (both modes) the bracket still annihilates the energy direction and water to
     round-off, and its entropy production is positive and equals its form: the structure holds for any
     weights;
+  - the phase-change stage on arrays (dimswe.ml.metric_stage), which the offline fit runs, equals the model's own;
   - the network weights follow the scalar coefficients in the parameter vector, and a weights file round-trips;
   - the gradient in [coefficients, weights] passes a Taylor test (CF residual mode; H1 rates mode, weights
     only).
@@ -183,6 +184,44 @@ def test_parameters_and_weights_file(tmp_path, bracket):
     metric.save_weights(path)
     loaded = build_model(parameters=learned_parameters(bracket, 'S', mobility(weights_file=path)))
     assert np.array_equal(get_weights(bracket_of(loaded.model).weights), values)
+
+
+@needs_learned_components
+@pytest.mark.jax
+@pytest.mark.parametrize('bracket, tolerance', [('h1', 1e-20), ('lp', 1e-10)])
+def test_stage_on_arrays_equals_the_models(bracket, tolerance):
+    """The offline fit has no misfit if the truth is the model itself, with random weights, rain evaporation and coupling.
+
+    On H1 up to round-off: the averages of S at shared nodes, the projections of the water variables and of the entropy
+    derivatives, and the substeps are those of the model. On LP the model projects the entropy derivatives with another
+    quadrature rule. The terms are squared relative errors.
+    """
+    from dimswe.ml.weights import get_weights
+    from tests.moist_helpers import fill_moist_state
+    from workflows.opt_helpers import build_model as build_workflow_model
+    from workflows.physics_stage import physics_stage_states
+    from workflows.pretrain_nn import mobility_loss, physics_stage_points
+
+    parameters = learned_parameters(bracket, 'S', mobility(mode='rates'), k_rv=16.0, s_rv_cv=0.3)
+    parameters.setdefault('output', {}).setdefault('output_freq', 1)
+    setup = build_model(parameters=parameters)
+    fill_moist_state(setup.model, setup.x0_sub)
+    pairs = physics_stage_states(parameters, setup.model.mesh, {0: setup.x0[0]})
+    model = build_workflow_model(parameters, setup.model.mesh)
+    metric = bracket_of(model)
+    data = physics_stage_points(model, metric, pairs, parameters['timestepping']['dt'])
+    theta = np.array(get_weights(metric.weights))
+
+    def misfits(substeps):
+        """The terms of the fit with this number of substeps."""
+        stepping = parameters['timestepping']
+        changed = {**parameters, 'timestepping': {**stepping, 'subcycle_list': [*stepping['subcycle_list'][:-1], substeps]}}
+        return {name: float(value) for name, value in mobility_loss(metric, data, changed)[1](theta).items()}
+
+    same, other = misfits(parameters['timestepping']['subcycle_list'][-1]), misfits(1)
+    print(bracket, same, other)
+    assert max(same.values()) < tolerance
+    assert other['phase_change'] > 100 * same['phase_change']
 
 
 def away_from_kinks(setup):

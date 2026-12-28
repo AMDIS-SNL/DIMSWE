@@ -291,9 +291,10 @@ class ThreeWayMetricBracket(BracketBase):
         else:
             set_weights(self.weights, self.network.init_params(config.seed))
         scales = (float(self.thermodynamics.q0), float(initcond.H0), float(initcond.g))
+        self.mobility_factors = {}  # the pointwise functions, which dimswe.ml.metric_stage evaluates outside of forms
         self.mobility_operators = {}
         for k, reaction in enumerate(REACTION_NAMES):
-            factor = MobilityFactor(self.network, k, config.mode, *scales)
+            factor = self.mobility_factors[reaction] = MobilityFactor(self.network, k, config.mode, *scales)
             kernels = PointwiseKernels(factor, N_FEATURES, (), 'mobility_' + reaction)
             self.mobility_operators[reaction] = operator_factory(kernels, self.point_space)
 

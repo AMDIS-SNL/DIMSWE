@@ -18,9 +18,9 @@ shallow-water model, whose energy is ``H = ∫ |M|²/2h + ϖ S + Σ L_α Q_α`` 
 Latent energies follow DIMSWE's sign convention, ``L_v = −L``, ``L_c = L_r = 0`` with ``L > 0``:
 condensation lowers the buoyancy, and the energy it removes from ``ϖ S`` is stored as latent energy.
 
-Every function works on numpy values (floats or arrays) and on UFL expressions alike: the math
+Every function works on numpy values (floats or arrays), on JAX arrays and on UFL expressions alike: the math
 namespace is picked from the arguments, so the numpy results are exact twins of the UFL forms
-used in the model. Neither numpy nor UFL inputs need Firedrake, and UFL is imported only when an
+used in the model, and the JAX ones can be differentiated in a network's weights. Neither numpy nor UFL inputs need Firedrake, and UFL is imported only when an
 argument is a UFL expression.
 
 The DIMSWE-compatible entropy, the saturation adjustment and the relation of today's
@@ -30,6 +30,7 @@ in Ripa's form* (2026-12-18).
 
 import dataclasses
 import math
+import sys
 
 import numpy as np
 
@@ -52,7 +53,7 @@ SWITCHES = ('rational', 'tanh')
 
 
 # --------------------------------------------------------------------------------------------
-# math namespaces: numpy for numbers and arrays, UFL for UFL expressions
+# math namespaces: numpy for numbers and arrays, UFL for UFL expressions, JAX for JAX arrays
 # --------------------------------------------------------------------------------------------
 
 class _NumpyMath:
@@ -89,8 +90,28 @@ class _UflMath:
         return self._ufl.conditional(self._ufl.lt(a, b), x, y)
 
 
+class _JaxMath:
+    """JAX versions of the elementary functions used in this module (built once a JAX array is seen)."""
+
+    def __init__(self):
+        """Bind the functions of jax.numpy."""
+        import jax.numpy as jnp
+        self._jnp = jnp
+        self.exp = jnp.exp
+        self.ln = jnp.log
+        self.sqrt = jnp.sqrt
+        self.tanh = jnp.tanh
+        self.max_value = jnp.maximum
+        self.min_value = jnp.minimum
+
+    def where_lt(self, a, b, x, y):
+        """x where a < b, else y."""
+        return self._jnp.where(self._jnp.asarray(a) < self._jnp.asarray(b), x, y)
+
+
 _NUMPY_MATH = _NumpyMath()
 _UFL_MATH = None
+_JAX_MATH = None
 
 
 def _is_ufl(value):
@@ -102,20 +123,30 @@ def _is_ufl(value):
     return isinstance(value, Expr)
 
 
+def _is_jax(value):
+    """True if value is a JAX array or a traced one. JAX is not imported: without it there are no such values."""
+    jax = sys.modules.get('jax')
+    return jax is not None and isinstance(value, jax.Array)
+
+
 def math_for(*values):
-    """Return the math namespace for these values: UFL if any of them is a UFL expression, else numpy.
+    """Return the math namespace for these values: UFL if any is a UFL expression, JAX if any is a JAX array, else numpy.
 
     Args:
-        *values: the arguments of a thermodynamic function (numbers, arrays or UFL expressions).
+        *values: the arguments of a thermodynamic function (numbers, numpy or JAX arrays, or UFL expressions).
 
     Returns:
         An object with ``exp``, ``ln``, ``tanh``, ``max_value``, ``min_value`` and ``where_lt``.
     """
-    global _UFL_MATH
+    global _UFL_MATH, _JAX_MATH
     if any(_is_ufl(value) for value in values):
         if _UFL_MATH is None:
             _UFL_MATH = _UflMath()
         return _UFL_MATH
+    if any(_is_jax(value) for value in values):
+        if _JAX_MATH is None:
+            _JAX_MATH = _JaxMath()
+        return _JAX_MATH
     return _NUMPY_MATH
 
 
