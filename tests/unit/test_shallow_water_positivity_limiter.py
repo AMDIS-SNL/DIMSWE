@@ -370,8 +370,7 @@ def test_consistent_tracer_keeps_a_constant_ratio_in_a_run(cfg):
 def test_gradient_taylor_through_limited_brackets(cfg, options):
     """The adjoint gradient with respect to the initial state, through the limited CF/LP time steppers.
 
-    Few densities are limited: with 'auto' the forms of all of them take twice as long to compile and twice the memory (about 5 GB),
-    with either flux.
+    Few densities are limited: with 'auto' the forms take at least twice as long to compile (with llf too) and up to 6 GB of memory.
     """
     from dimswe.optimize_common import taylor_test
     from tests.gradient_helpers import assert_taylor_convergence, flat, setup_problem
