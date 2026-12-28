@@ -1,0 +1,44 @@
+name: Temporary bores
+on:
+  push:
+    branches: [ tmp-bores ]
+concurrency:
+  group: tmp-bores
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {name: pilot, runs: 'go densitywave 16 Uhv --nu 2e-3 --label a; go densitywave 16 LP --nu 2e-3 --label a; go densitywave 16 Uhv --smagorinsky 0.5 --label b; go densitywave 16 Fs --label c; go densitywave 16 Fc --label c; go densitywave 16 Fn --label c; go densitywave 16 LP --alpha-density 0 --tracer 0.5 --label d; go densitywave 16 Uhv --tracer 0.5 --label e; go densitywave 16 Uhv --alpha-velocity 0 --label f; go densitywave 16 LP --alpha-velocity 0 --label f'}
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pyyaml jax
+    - name: Runs
+      shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR" runs
+        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
+        go() {
+          c=$1; n=$2; v=$3; shift 3; code=0
+          timeout -k 30 900 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --rtol 1e-10 --max-steps 40 "$@" > log.txt 2>&1 || code=$?
+          echo "SURVIVAL $c $n $v $* exit=$code failed=$(grep -c '^FAILED' log.txt) last: $(grep 's per step' log.txt | tail -1)"
+          grep "^TRACER" log.txt | tail -3 || true
+          [ $code = 0 ] || tail -25 log.txt
+        }
+        ${{ matrix.runs }}
+        ls runs/*.npz
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() }}
+      with: {name: "runs-${{ matrix.name }}", path: runs/*.npz, retention-days: 14}
