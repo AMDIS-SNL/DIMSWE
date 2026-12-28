@@ -31,10 +31,18 @@ def test_physics_losses_and_maps(tmp_path, monkeypatch):
         changes = {"overrides": {f"threewayphysics.{key}": value for key, value in {"treat_as_coeffs": True, **block}.items()}}
         return {"name": name, "model_changes": changes, "parameters": {"threewayphysics.k_r": rate}}
 
-    dump_yaml({"truth": {"runs": [str(truth)]}, "steps": [step("same", 5.0), step("rainy", 10.0), step("one-newton", 5.0, newton_iterations=1)],
-               "physics": {"training": [2, 3], "forecast": [4, 5]}, "losses": {"all": {"type": "trajectory", "obs_every": 2}},
-               "window": {"start_index": 0, "num_steps": 4}, "maps": {"outputs": [0, 6], "runs": {"truth": str(truth)}},
-               "output": str(tmp_path / "out")}, tmp_path / "measure.cfg")
+    dump_yaml(
+        {
+            "truth": {"runs": [str(truth)]},
+            "steps": [step("same", 5.0), step("rainy", 10.0), step("one-newton", 5.0, newton_iterations=1)],
+            "physics": {"training": [2, 3], "forecast": [4, 5]},
+            "losses": {"all": {"type": "trajectory", "obs_every": 2}},
+            "window": {"start_index": 0, "num_steps": 4},
+            "maps": {"outputs": [0, 6], "runs": {"truth": str(truth)}},
+            "output": str(tmp_path / "out"),
+        },
+        tmp_path / "measure.cfg",
+    )
     run_workflow_main(monkeypatch, measure, tmp_path / "measure.cfg")
 
     steps = {row["name"]: row for row in load_yaml(tmp_path / "out" / "measures.yaml")["steps"]}
@@ -52,5 +60,5 @@ def test_physics_losses_and_maps(tmp_path, monkeypatch):
     assert rates["moist/truth"].shape == (4, 2, 64) and rates["outputs"].tolist() == [2, 3, 4, 5]
     assert np.allclose(rates["moist/rainy"][:, 1], 2 * rates["moist/truth"][:, 1], rtol=0.1, atol=1e-6)
     maps = dict(np.load(tmp_path / "out" / "maps.npz"))
-    assert maps["truth"].shape == (2, 3, 17, 17) and maps["x"].shape == (17,)
+    assert maps["truth"].shape == (2, 3, 17, 17) and np.allclose(np.diff(maps["x"]), np.ptp(maps["x"]) / 16)
     assert np.all(maps["truth"][0, 0] > 0.3) and np.allclose(maps["truth"][0, 1:], 0.0) and np.max(maps["truth"][1, 1]) > 1e-4

@@ -105,8 +105,17 @@ def training_rows(task: Task, directory: Path) -> dict[str, list[dict[str, Any]]
         result = load_yaml(directory / job_dir / "result.yaml")
         models, optimizer = int(result.get("models", 1)), result["optimizer"]
         for row in read_csv(directory / job_dir / "history.csv"):
-            tables["history"].append({**identity(task.name), "step": name, "stage": row.get("stage", ""), "iteration": int(row["iteration"]),
-                                      "evaluations": spent + cost(row, models), "loss": row["loss"], "grad_norm": row["grad_norm"]})
+            tables["history"].append(
+                {
+                    **identity(task.name),
+                    "step": name,
+                    "stage": row.get("stage", ""),
+                    "iteration": int(row["iteration"]),
+                    "evaluations": spent + cost(row, models),
+                    "loss": row["loss"],
+                    "grad_norm": row["grad_norm"],
+                }
+            )
         spent += cost(optimizer, models)
         losses.append((result["initial_loss"], result["final_loss"]))
         seconds, message = seconds + result["optimize_seconds"], optimizer["message"]
@@ -119,8 +128,16 @@ def training_rows(task: Task, directory: Path) -> dict[str, list[dict[str, Any]]
             for case in ("initial", "optimal"):
                 if sampling and case in report:
                     entry = report[case]
-                    tables["defects"].append({**identity(task.name), "step": name, "sampling": sampling, "case": case, **entry["relative_defects"],
-                                              "negative_entropy_fraction": entry["negative_entropy_fraction"]})
+                    tables["defects"].append(
+                        {
+                            **identity(task.name),
+                            "step": name,
+                            "sampling": sampling,
+                            "case": case,
+                            **entry["relative_defects"],
+                            "negative_entropy_fraction": entry["negative_entropy_fraction"],
+                        }
+                    )
     tables["jobs"].append({"initial_loss": losses[-1][0], "final_loss": losses[-1][1], "evaluations": spent, "optimize_seconds": seconds,
                            "message": message})
     return tables
@@ -160,7 +177,9 @@ def collect(path: Path, out: Path, only: list[str] | None = None, seeds: list[in
     for name in tasks:
         status = campaign.root / "status" / f"{name}.yaml"
         statuses[name] = load_yaml(status) if status.exists() else {"state": "new"}
-    missing = [{**identity(name), "state": status["state"]} for name, status in statuses.items() if status["state"] not in ("finished", "accepted")]
+    missing = [
+        {**identity(name), "state": status["state"]} for name, status in statuses.items() if status["state"] not in ("finished", "accepted")
+    ]
     # what starts from a failure that is a result cannot have any results
     failed = {name for name, status in statuses.items() if status["state"] == "accepted"}
     missing = [row for row in missing if not failed & set(tasks[row["task"]].needs)]

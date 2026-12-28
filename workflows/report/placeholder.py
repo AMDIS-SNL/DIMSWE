@@ -2,7 +2,8 @@
 
 Usage: python -m workflows.report.placeholder <campaign.cfg> --output-root <directory> [--seeds N ...] [--only NAME ...]
 
-Writes the files that collect.py reads, for the selected tasks (as run_campaign.py selects them), with invented numbers of roughly the expected size.
+Writes the files that collect.py reads, for the selected tasks (as run_campaign.py selects them), with invented numbers of
+roughly the expected size.
 **They are not results.** The file PLACEHOLDER in the campaign's directory says so. collect.py passes it on, and every figure and
 table made from such data is marked.
 """
@@ -69,8 +70,11 @@ def write_validation(name: str, case: Path, cfg: dict[str, Any], train_end: int)
     strength = next((value for part, value in (("0p01", 0.01), ("-100", 100.0), ("-1-", 1.0)) if part in name), 0.0)
     drift = 6e-4 / math.sqrt(1 + 30 * strength) * Noise(name).factor() if "blackbox" in name else 1e-15
     energy = 1.0 - 1e-5 * np.arange(outputs)
-    values = {"total_water": 1.0 + drift * np.arange(outputs) / outputs, "total_energy": energy * (1 + drift * np.arange(outputs) / outputs / 3),
-              "total_entropy": 0.01 + 1e-5 * np.arange(outputs) * (1 + size)}
+    values = {
+        "total_water": 1.0 + drift * np.arange(outputs) / outputs,
+        "total_energy": energy * (1 + drift * np.arange(outputs) / outputs / 3),
+        "total_entropy": 0.01 + 1e-5 * np.arange(outputs) * (1 + size),
+    }
     truth = {"total_water": np.ones(outputs), "total_energy": energy, "total_entropy": 0.01 + 1e-5 * np.arange(outputs)}
     for k in range(outputs):
         growth = (k / end) ** 1.5 if k <= end else 1.0 + 6.0 * ((k - end) / max(outputs - end, 1)) ** 2
@@ -147,9 +151,17 @@ def write_measures(task: Task, tasks: dict[str, Task], directory: Path) -> None:
     steps = []
     for k, name in enumerate(names):
         error = size * 3.0 * 2.0 ** (len(names) - 1 - k)
-        physics = {group: {"phase_change": error * factor, "rain": 0.7 * error * factor, "water_defect": 0.04 * size if black_box else 1e-15,
-                           "entropy_ratio": 1.0 + size, "entropy_smallest": -0.3 if black_box else 0.02,
-                           "energy_defect": 0.4 * size if black_box else 2e-15} for group, factor in (("training", 1.0), ("forecast", 4.0))}
+        physics = {
+            group: {
+                "phase_change": error * factor,
+                "rain": 0.7 * error * factor,
+                "water_defect": 0.04 * size if black_box else 1e-15,
+                "entropy_ratio": 1.0 + size,
+                "entropy_smallest": -0.3 if black_box else 0.02,
+                "energy_defect": 0.4 * size if black_box else 2e-15,
+            }
+            for group, factor in (("training", 1.0), ("forecast", 4.0))
+        }
         losses = {label: error ** 2 * 0.02 * Noise(label).factor(0.8) * (0.4 if measured.startswith(f"e1/{label}-s") else 1.0)
                   for label in given.get("losses") or {}}
         steps.append({"name": name, "physics": {run: physics} if "physics" in given else {}, "losses": losses})
@@ -170,7 +182,9 @@ def write_measures(task: Task, tasks: dict[str, Task], directory: Path) -> None:
             return np.stack([np.stack([1.0 - 0.3 * np.exp(-20 * r ** 2), 0.016 * np.exp(-((r - 0.1 - 0.002 * k) / 0.05) ** 2),
                                        1e-4 * k * np.exp(-((r - 0.12) / 0.04) ** 2)]) for k in given["maps"]["outputs"]])
 
-        np.savez_compressed(directory / "maps.npz", outputs=np.array(given["maps"]["outputs"]), x=x, y=x, truth=water(0.0), model=water(size))
+        np.savez_compressed(
+            directory / "maps.npz", outputs=np.array(given["maps"]["outputs"]), x=x, y=x, truth=water(0.0), model=water(size)
+        )
 
 
 def write_placeholder(path: Path, output_root: str, seeds: list[int] | None = None, only: list[str] | None = None) -> Path:

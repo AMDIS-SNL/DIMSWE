@@ -298,8 +298,11 @@ def print_plan(runner: Runner, tasks: dict[str, Task], todo: dict[str, Task]) ->
         needs = f"  <- {', '.join(task.needs)}" if task.needs else ""
         print(f"  {state:<9} {task.kind:<8} {task.ranks:>2} cores {task.memory_gb:>4g} GB  {name}{needs}")
     kinds = {kind: sum(task.kind == kind for task in tasks.values()) for kind in ("run", "convert", "train", "evaluate", "measure")}
-    print(f"{len(tasks)} tasks ({', '.join(f'{count} {kind}' for kind, count in kinds.items())}), {len(todo)} to do -> {runner.campaign.root}",
-          flush=True)
+    print(
+        f"{len(tasks)} tasks ({', '.join(f'{count} {kind}' for kind, count in kinds.items())}), "
+        f"{len(todo)} to do -> {runner.campaign.root}",
+        flush=True,
+    )
 
 
 def run_campaign(path: Path, only: list[str] | None = None, seeds: list[int] | None = None, redo: list[str] | None = None,

@@ -23,16 +23,23 @@ from workflows.report.style import (AQUA, BLUE, INK, INK_MUTED, INK_SECONDARY, M
 
 LOSSES = {"every-5": "every 5th step", "final": "last step", "windowed-5": "windows of 5", "windowed-10": "windows of 10",
           "si-weights": "SI weights", "energy": "energy norm", "moisture": "water only", "dry": "no water", "every-1": "every step"}
-STRATEGIES = {"e4/s1-random": "S1 random start", "e1/every-5": "S2 fit, L-BFGS", "e4/s3-horizons": "S3 growing horizons",
-              "e4/s4-adam-lbfgs": "S4 Adam, L-BFGS", "e4/s5-adam-newton": "S5 Adam, Newton", "e4/s6-coefficients-first": "S6 coefficients first",
-              "e4/s7-three-flows": "S7 three flows"}
+STRATEGIES = {
+    "e4/s1-random": "S1 random start",
+    "e1/every-5": "S2 fit, L-BFGS",
+    "e4/s3-horizons": "S3 growing horizons",
+    "e4/s4-adam-lbfgs": "S4 Adam, L-BFGS",
+    "e4/s5-adam-newton": "S5 Adam, Newton",
+    "e4/s6-coefficients-first": "S6 coefficients first",
+    "e4/s7-three-flows": "S7 three flows",
+}
 #: steps whose own loss is E1's loss on T-full; for all others the loss is measured afterwards (measures.cfg)
 OWN_LOSS = {"e4/s3-horizons": ("h20",), "e4/s7-three-flows": ()}
 FLOWS = {"t-test-offset": "other offset", "t-test-ro": "weaker vortices", "t-full-wave": "gravity wave", "t-test-cyclones": "two cyclones",
          "t-full-topo": "vortex, seamount", "t-test-tc5": "TC5", "t-test-density": "density wave"}
 STRENGTHS = {"0p01": 0.01, "1": 1.0, "100": 100.0}
 PENALTY_COLORS = {"truth": BLUE, "trajectory": ORANGE}
-#: moist-adiabatic factor at rest, 1/(1 + alpha L/(h/2)) for alpha = 20, L = 0.01 and h = 1 (dimswe.thermodynamics.saturation_adjustment_gamma)
+#: moist-adiabatic factor at rest, 1/(1 + alpha L/(h/2)) for alpha = 20, L = 0.01 and h = 1
+#: (dimswe.thermodynamics.saturation_adjustment_gamma)
 GAMMA = 1.0 / 1.4
 
 
@@ -127,8 +134,17 @@ def dot_rows(axis: Any, rows: list[tuple[str, list[float]]], color: str = BLUE, 
             axis.plot([median(values)] * 2, [k - 0.32, k + 0.32], "-", color=INK, linewidth=1.4, zorder=4)
     for label, value in (references or {}).items():
         axis.axvline(value, color=INK_MUTED, linewidth=0.9, linestyle=(0, (4, 3)), zorder=1)
-        axis.annotate(label, (value, 1.0), xycoords=("data", "axes fraction"), xytext=(2, 1), textcoords="offset points", color=INK_SECONDARY,
-                      fontsize="x-small", ha="center", va="bottom")
+        axis.annotate(
+            label,
+            (value, 1.0),
+            xycoords=("data", "axes fraction"),
+            xytext=(2, 1),
+            textcoords="offset points",
+            color=INK_SECONDARY,
+            fontsize="x-small",
+            ha="center",
+            va="bottom",
+        )
     axis.set_yticks(range(len(rows)), [label for label, _ in rows])
     axis.set_ylim(len(rows) - 0.5, -0.5)
     axis.set_xscale("log")
@@ -191,8 +207,11 @@ def f3_losses(plt: Any, data: Data, width: float, best: str) -> Any:
         return None
     figure, axes = plt.subplots(1, 2, figsize=(width, 0.23 * len(jobs) + 0.9), sharey=True)
     for axis, when, title in zip(axes, ("training", "run"), ("end of training", "end of run")):
-        lines = {label: median(values) for job, label in (("references/fast-limit", "fast limit"), ("e1/fit-of-truth-forecast", "best possible"))
-                 if (values := data.errors(job, "Qc", when, "t-full"))}
+        lines = {
+            label: median(values)
+            for job, label in (("references/fast-limit", "fast limit"), ("e1/fit-of-truth-forecast", "best possible"))
+            if (values := data.errors(job, "Qc", when, "t-full"))
+        }
         dot_rows(axis, [(label, data.errors(job, "Qc", when)) for job, label in jobs.items()], references=lines)
         axis.set_xlabel(f"relative error of cloud, {title}")
     return figure
@@ -242,7 +261,9 @@ def f4_rates(plt: Any, data: Data, width: float, best: str) -> Any:
         limit = max(float(abs(truth[:, row]).max()) for _, truth, _ in pairs) * 1.05
         for axis, (name, truth, learned) in zip(axes[row], pairs):
             axis.plot([-limit, limit], [-limit, limit], "-", color=INK_MUTED, linewidth=0.8, zorder=1)
-            axis.plot(truth[:, row].ravel(), learned[:, row].ravel(), ".", color=BLUE, markersize=1.6, alpha=0.35, zorder=2, rasterized=True)
+            axis.plot(
+                truth[:, row].ravel(), learned[:, row].ravel(), ".", color=BLUE, markersize=1.6, alpha=0.35, zorder=2, rasterized=True
+            )
             axis.set_xlim(-limit if row == 0 else -0.03 * limit, limit)
             axis.set_ylim(-limit if row == 0 else -0.03 * limit, limit)
             axis.set_aspect("equal")
@@ -256,8 +277,12 @@ def f4_rates(plt: Any, data: Data, width: float, best: str) -> Any:
 
 def f5_other_model(plt: Any, data: Data, width: float, best: str) -> Any:
     """E2: errors of cloud and rain in time, LP trained on H1 truth, with the floors of the same physics."""
-    curves = {"e2/floor-lp": ("same physics, LP", INK_MUTED, "-"), "e2/floor-lpeta": ("same physics, LP entropy form", INK_MUTED, (0, (2, 1.5))),
-              "e2/residual-trajectory": ("learned correction", BLUE, "-"), "e2/mobility-trajectory": ("learned mobility", AQUA, "-")}
+    curves = {
+        "e2/floor-lp": ("same physics, LP", INK_MUTED, "-"),
+        "e2/floor-lpeta": ("same physics, LP entropy form", INK_MUTED, (0, (2, 1.5))),
+        "e2/residual-trajectory": ("learned correction", BLUE, "-"),
+        "e2/mobility-trajectory": ("learned mobility", AQUA, "-"),
+    }
     curves = {job: entry for job, entry in curves.items() if data.seeds(job)}
     if not curves:
         return None
@@ -365,8 +390,11 @@ def f8_strategies(plt: Any, data: Data, width: float, best: str) -> Any:
         spent = {}
         for row in data.table("history", experiment=experiment, job=name):
             spent[row["seed"], row["step"]] = row["evaluations"]
-        return [(spent[row["seed"], row["step"]], row["value"]) for row in data.table("losses", experiment=experiment, job=name, loss="every-5")
-                if (row["seed"], row["step"]) in spent]
+        return [
+            (spent[row["seed"], row["step"]], row["value"])
+            for row in data.table("losses", experiment=experiment, job=name, loss="every-5")
+            if (row["seed"], row["step"]) in spent
+        ]
 
     columns = 4
     rows = math.ceil(len(jobs) / columns)
@@ -411,9 +439,18 @@ def f9_tradeoff(plt: Any, data: Data, width: float, best: str) -> Any:
         free = point("e5/blackbox-free")
         for sampling, color in PENALTY_COLORS.items():
             path = [free] + [point(job) for key in STRENGTHS if data.seeds(job := f"e5/blackbox-{sampling}-{key}")]
-            axis.plot(*zip(*path), "o-", color=color, linewidth=1.2, label=f"penalty at the {'truth' if sampling == 'truth' else 'model'}'s states", zorder=2)
+            axis.plot(
+                *zip(*path),
+                "o-",
+                color=color,
+                linewidth=1.2,
+                label=f"penalty at the {'truth' if sampling == 'truth' else 'model'}'s states",
+                zorder=2,
+            )
             for (x, y), strength in zip(path[1:], STRENGTHS.values()):
-                axis.annotate(f"{strength:g}", (x, y), xytext=(0, 5), textcoords="offset points", ha="center", fontsize="x-small", color=INK_SECONDARY)
+                axis.annotate(
+                    f"{strength:g}", (x, y), xytext=(0, 5), textcoords="offset points", ha="center", fontsize="x-small", color=INK_SECONDARY
+                )
         for job, label in models.items():
             if data.seeds(job):
                 x, y = point(job)
@@ -444,8 +481,13 @@ def f10_budgets(plt: Any, data: Data, width: float, best: str) -> Any:
             experiment, name = job.split("/")
             rows = data.table("statistics", experiment=experiment, job=name, seed=data.seeds(job)[0], statistic=statistic)
             color, style = MODELS[model]
-            axis.plot([row["time"] for row in rows], [(row["value"] - row["truth_value"]) / abs(row["truth_value"]) for row in rows], color=color,
-                      linestyle=style, label=label)
+            axis.plot(
+                [row["time"] for row in rows],
+                [(row["value"] - row["truth_value"]) / abs(row["truth_value"]) for row in rows],
+                color=color,
+                linestyle=style,
+                label=label,
+            )
         shade_training(axis, training_end(data, "e5/blackbox-free"))
         axis.axhline(0.0, color=INK, linewidth=0.8, zorder=1)
         axis.ticklabel_format(axis="y", style="sci", scilimits=(-2, 2), useMathText=True)
@@ -482,9 +524,18 @@ def f12_other_flows(plt: Any, data: Data, width: float, best: str) -> Any:
     from matplotlib.colors import LogNorm
 
     short = best.split("/")[1]
-    jobs = present(data, {"references/no-physics": "no moist physics", "references/fast-limit": "fast limit", "tests/e1-every-5": "learned rates",
-                          "tests/e4-s7": "learned rates, three flows", "tests/e5-mobility": "learned mobility",
-                          "tests/e5-blackbox-free": "black box, no penalty", f"tests/e5-{short}": "black box, penalty"})
+    jobs = present(
+        data,
+        {
+            "references/no-physics": "no moist physics",
+            "references/fast-limit": "fast limit",
+            "tests/e1-every-5": "learned rates",
+            "tests/e4-s7": "learned rates, three flows",
+            "tests/e5-mobility": "learned mobility",
+            "tests/e5-blackbox-free": "black box, no penalty",
+            f"tests/e5-{short}": "black box, penalty",
+        },
+    )
     if not any(job.startswith("tests/") for job in jobs):
         return None
     values = [[median(data.errors(job, "Qc", "run", flow)) for flow in FLOWS] for job in jobs]

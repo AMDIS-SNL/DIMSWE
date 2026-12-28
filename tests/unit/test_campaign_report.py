@@ -67,7 +67,11 @@ def test_all_figures_and_tables(made_up, tmp_path):
     """Everything can be made from complete data, for the report and for slides."""
     _, out, _ = made_up
     assert make_figures(out, tmp_path / "report") == list(FIGURES)
-    assert make_figures(out, tmp_path / "slides", only=["f3", "f9"], context="slides", suffix="png") == ["f3-losses", "f3-cross", "f9-tradeoff"]
+    assert make_figures(out, tmp_path / "slides", only=["f3", "f9"], context="slides", suffix="png") == [
+        "f3-losses",
+        "f3-cross",
+        "f9-tradeoff",
+    ]
     assert (tmp_path / "report" / "f8-strategies.pdf").stat().st_size > 1000
     with pytest.raises(ValueError, match="the figures are"):
         make_figures(out, tmp_path, only=["f99"])

@@ -28,15 +28,44 @@ def apply_style(context: str = "report") -> Any:
     import matplotlib.pyplot as plt
 
     size = FONT_SIZES[context]
-    plt.rcParams.update({
-        "figure.facecolor": "white", "axes.facecolor": "white", "savefig.facecolor": "white", "savefig.bbox": "tight", "savefig.pad_inches": 0.03,
-        "font.family": "sans-serif", "font.sans-serif": ["DejaVu Sans"], "font.size": size, "axes.titlesize": size, "axes.labelsize": size,
-        "xtick.labelsize": size - 1, "ytick.labelsize": size - 1, "legend.fontsize": size - 1, "axes.titlelocation": "left",
-        "text.color": INK, "axes.labelcolor": INK_SECONDARY, "axes.titlecolor": INK, "axes.edgecolor": AXIS, "axes.linewidth": 0.7,
-        "axes.spines.top": False, "axes.spines.right": False, "axes.grid": True, "axes.axisbelow": True, "grid.color": GRID,
-        "grid.linewidth": 0.5, "xtick.color": AXIS, "ytick.color": AXIS, "xtick.labelcolor": INK_SECONDARY, "ytick.labelcolor": INK_SECONDARY,
-        "lines.linewidth": 1.5, "lines.markersize": 5, "legend.frameon": False, "figure.constrained_layout.use": True, "pdf.fonttype": 42,
-    })
+    plt.rcParams.update(
+        {
+            "figure.facecolor": "white",
+            "axes.facecolor": "white",
+            "savefig.facecolor": "white",
+            "savefig.bbox": "tight",
+            "savefig.pad_inches": 0.03,
+            "font.family": "sans-serif",
+            "font.sans-serif": ["DejaVu Sans"],
+            "font.size": size,
+            "axes.titlesize": size,
+            "axes.labelsize": size,
+            "xtick.labelsize": size - 1,
+            "ytick.labelsize": size - 1,
+            "legend.fontsize": size - 1,
+            "axes.titlelocation": "left",
+            "text.color": INK,
+            "axes.labelcolor": INK_SECONDARY,
+            "axes.titlecolor": INK,
+            "axes.edgecolor": AXIS,
+            "axes.linewidth": 0.7,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.grid": True,
+            "axes.axisbelow": True,
+            "grid.color": GRID,
+            "grid.linewidth": 0.5,
+            "xtick.color": AXIS,
+            "ytick.color": AXIS,
+            "xtick.labelcolor": INK_SECONDARY,
+            "ytick.labelcolor": INK_SECONDARY,
+            "lines.linewidth": 1.5,
+            "lines.markersize": 5,
+            "legend.frameon": False,
+            "figure.constrained_layout.use": True,
+            "pdf.fonttype": 42,
+        }
+    )
     return plt
 
 

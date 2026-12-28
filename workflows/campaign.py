@@ -312,8 +312,19 @@ def expand_job(job: dict[str, Any], experiment: dict[str, Any], directory: Path,
             needs = [f"{TRUTH}/{run}" for run in referenced_runs(spec)] + ([start] if start else [])
             if start:
                 spec["starts_from"] = start
-            tasks.append(Task(name, "evaluate" if job.get("evaluate") else "measure" if job.get("measure") else "train", spec, tuple(needs), int(job.get("ranks", ranks)),
-                              float(job.get("memory_gb", 0)), bool(job.get("may_fail")), bool(experiment.get("on_request")), start))
+            tasks.append(
+                Task(
+                    name,
+                    "evaluate" if job.get("evaluate") else "measure" if job.get("measure") else "train",
+                    spec,
+                    tuple(needs),
+                    int(job.get("ranks", ranks)),
+                    float(job.get("memory_gb", 0)),
+                    bool(job.get("may_fail")),
+                    bool(experiment.get("on_request")),
+                    start,
+                )
+            )
     return tasks
 
 
@@ -593,8 +604,16 @@ def check_tasks(tasks: dict[str, Task], root: Path) -> None:
             dump_yaml(sequence_spec(task, base, root), path)
             _, steps = load_sequence(path)
             plans, trained = check_steps(steps)
-            rows = tuple((step.name, str(plan.job_dir.relative_to(directory)), step.kind == "optimize", relative_weights(carried, directory),
-                          tuple(carried.parameters)) for step, plan, carried in zip(steps, plans, trained))
+            rows = tuple(
+                (
+                    step.name,
+                    str(plan.job_dir.relative_to(directory)),
+                    step.kind == "optimize",
+                    relative_weights(carried, directory),
+                    tuple(carried.parameters),
+                )
+                for step, plan, carried in zip(steps, plans, trained)
+            )
             _, job_dir, optimized, weights, parameters = rows[-1]
             task.results = Results(job_dir, steps[0].name, optimized, weights, parameters, rows)
         except (ValueError, KeyError, FileNotFoundError) as error:

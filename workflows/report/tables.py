@@ -9,9 +9,9 @@ Usage: python -m workflows.report.tables <data directory> <output directory>
 
 Keys of numbers.tex:
 
-- ``<experiment>/<job>/<field>/<when>``: relative error of ``cloud``, ``rain``, ``vapour``, ``velocity``, ``depth`` or ``buoyancy`` at the end
-  of ``training`` or of the ``run``, in per cent: the median over the seeds. ``.../min`` and ``.../max`` give the range. Jobs that ran on several
-  truths have ``<job>@<truth>``;
+- ``<experiment>/<job>/<field>/<when>``: relative error of ``cloud``, ``rain``, ``vapour``, ``velocity``, ``depth`` or ``buoyancy``
+  at the end of ``training`` or of the ``run``, in per cent: the median over the seeds. ``.../min`` and ``.../max`` give the range. Jobs
+  that ran on several truths have ``<job>@<truth>``;
 - ``<experiment>/<job>/rate/<condensation|rain>/<training|forecast>``: errors of the rates in per cent, after the last step;
 - ``<experiment>/<job>/drift/<water|energy>``: largest relative difference of the total from the truth's;
 - ``<experiment>/<job>/parameter/<name>``: a trained coefficient; ``<experiment>/<job>/evaluations``: the cost;
@@ -30,9 +30,13 @@ from workflows.common import resolve_path
 from workflows.report.figures import LOSSES, STRATEGIES, Data
 
 FIELDS = {"Qc": "cloud", "Qr": "rain", "Qv": "vapour", "v": "velocity", "m": "velocity", "h": "depth", "S": "buoyancy", "Eta": "entropy"}
-MODELS_E5 = {"e1/every-5": "learned rates", "e5/mobility": "learned mobility", "e5/blackbox-free": "black box, no penalty",
-             **{f"e5/blackbox-{sampling}-{key}": f"black box, $\\lambda={text}$ at {who} states"
-                for sampling, who in (("truth", "the truth's"), ("trajectory", "its own")) for key, text in (("0p01", "10^{-2}"), ("1", "1"), ("100", "10^2"))}}
+MODELS_E5 = {
+    "learned part": {"e1/every-5": "rates", "e5/mobility": "mobility"},
+    "black box": {"e5/blackbox-free": "no penalty"},
+    **{f"black box, penalty at {who} states": {
+        f"e5/blackbox-{sampling}-{key}": f"$\\lambda = {text}$" for key, text in (("0p01", "10^{-2}"), ("1", "1"), ("100", "10^2"))}
+       for sampling, who in (("truth", "the truth's"), ("trajectory", "its own"))},
+}
 
 
 def number(value: float | None, digits: int = 2) -> str:
@@ -64,7 +68,9 @@ def tabular(columns: str, header: list[str], rows: list[list[str]], warning: str
         lines += [f"\\multicolumn{{{len(header)}}}{{c}}{{\\textcolor{{red}}{{\\textbf{{{warning}}}}}}} \\\\"]
     lines += [" & ".join(header) + " \\\\", "\\midrule"]
     for row in rows:
-        lines.append((" & ".join(row) if len(row) > 1 else f"\\addlinespace\n\\multicolumn{{{len(header)}}}{{l}}{{\\emph{{{row[0]}}}}}") + " \\\\")
+        lines.append(
+            (" & ".join(row) if len(row) > 1 else f"\\addlinespace\n\\multicolumn{{{len(header)}}}{{l}}{{\\emph{{{row[0]}}}}}") + " \\\\"
+        )
     return "\n".join([*lines, "\\bottomrule", "\\end{tabular}", ""])
 
 
@@ -116,13 +122,29 @@ def table_e1(data: Data) -> str | None:
 
 def table_e2(data: Data) -> str | None:
     """E2: LP on H1 truth, with floors, controls and transfers."""
-    groups = {"same physics as the truth": {"floor-lp": "LP", "floor-lpeta": "LP, entropy form", "floor-lpeta-noratio": "the same, no ratio limiter"},
-              "trained on H1 truth": {"residual-trajectory": "correction", "residual-windowed": "correction, windows", "mobility-trajectory": "mobility",
-                                      "mobility-windowed": "mobility, windows", "coefficients-h1-to-lp": "coefficients",
-                                      "coefficients-h1-to-lp-windowed": "coefficients, windows", "coefficients-h1-to-lpeta": "coefficients, entropy form"},
-              "trained on LP truth": {"residual-control": "correction", "mobility-control": "mobility", "coefficients-control-lp": "coefficients",
-                                      "coefficients-control-lpeta": "coefficients, entropy form"},
-              "correction learned in LP, used in": {"transfer-lpeta": "LP, entropy form", "transfer-h1": "H1"}}
+    groups = {
+        "same physics as the truth": {
+            "floor-lp": "LP",
+            "floor-lpeta": "LP, entropy form",
+            "floor-lpeta-noratio": "the same, no ratio limiter",
+        },
+        "trained on H1 truth": {
+            "residual-trajectory": "correction",
+            "residual-windowed": "correction, windows",
+            "mobility-trajectory": "mobility",
+            "mobility-windowed": "mobility, windows",
+            "coefficients-h1-to-lp": "coefficients",
+            "coefficients-h1-to-lp-windowed": "coefficients, windows",
+            "coefficients-h1-to-lpeta": "coefficients, entropy form",
+        },
+        "trained on LP truth": {
+            "residual-control": "correction",
+            "mobility-control": "mobility",
+            "coefficients-control-lp": "coefficients",
+            "coefficients-control-lpeta": "coefficients, entropy form",
+        },
+        "correction learned in LP, used in": {"transfer-lpeta": "LP, entropy form", "transfer-h1": "H1"},
+    }
     rows: list[list[str]] = []
     for title, jobs in groups.items():
         found = [forecast_row(data, f"e2/{job}", label)[:5] for job, label in jobs.items() if data.seeds(f"e2/{job}")]
@@ -150,16 +172,22 @@ def table_e3(data: Data) -> str | None:
 
 
 def table_e4(data: Data) -> str | None:
-    """E4: errors, loss and cost by strategy."""
+    """E4: errors, loss and cost by strategy; the last two without the range over the seeds, which F8 shows."""
     rows = []
     for job, label in STRATEGIES.items():
         if not data.table("jobs", **split(job)):
             continue
         attempts, finished = len(data.table("jobs", **split(job))), len(data.seeds(job))
         losses = {row["seed"]: row["value"] for row in data.table("losses", **split(job), loss="every-5")}
-        rows.append([label, f"{finished} of {attempts}", seeds_cell(costs(data, job), 1.0), seeds_cell(list(losses.values()), 1.0),
-                     *(seeds_cell(data.errors(job, "Qc", when)) for when in ("training", "run")),
-                     seeds_cell(rate_errors(data, job, "phase_change", "training"))])
+        rows.append(
+            [
+                label,
+                f"{finished} of {attempts}",
+                *(number(median(found)) if found else "--" for found in (costs(data, job), list(losses.values()))),
+                *(seeds_cell(data.errors(job, "Qc", when)) for when in ("training", "run")),
+                seeds_cell(rate_errors(data, job, "phase_change", "training")),
+            ]
+        )
     if not data.table("jobs", experiment="e4"):  # S2 alone, from E1
         return None
     return tabular("lrrrrrr", ["", "finished", "cost", "loss", "cloud, tr.", "cloud, end", "cond."], rows, data.warning())
@@ -167,12 +195,22 @@ def table_e4(data: Data) -> str | None:
 
 def table_e5(data: Data) -> str | None:
     """E5: errors and conservation by model."""
-    rows = [[label, *(seeds_cell(data.errors(job, "Qc", when)) for when in ("training", "run")),
-             *(number(median(found)) if (found := drifts(data, job, statistic)) else "--" for statistic in ("total_water", "total_energy")),
-             *(number(median(found)) if (found := rate_errors(data, job, column, "training")) else "--" for column in ("water_defect", "energy_defect"))]
-            for job, label in MODELS_E5.items() if data.seeds(job)]
+    if not data.table("jobs", experiment="e5"):  # the learned rates alone, from E1
+        return None
+    rows: list[list[str]] = []
+    for title, jobs in MODELS_E5.items():
+        found = [row_e5(data, job, label) for job, label in jobs.items() if data.seeds(job)]
+        rows += [[title], *found] if found else []
     header = ["", "cloud, tr.", "cloud, end", "water drift", "energy drift", "water def.", "energy def."]
-    return tabular("lrrrrrr", header, rows, data.warning()) if any(data.seeds(job) for job in MODELS_E5 if job.startswith("e5/")) else None
+    return tabular("lrrrrrr", header, rows, data.warning())
+
+
+def row_e5(data: Data, job: str, label: str) -> list[str]:
+    """Errors of cloud, drifts of the run, and defects of the physics of a model."""
+    conserved = [drifts(data, job, statistic) for statistic in ("total_water", "total_energy")]
+    conserved += [rate_errors(data, job, column, "training") for column in ("water_defect", "energy_defect")]
+    return [label, *(seeds_cell(data.errors(job, "Qc", when)) for when in ("training", "run")),
+            *(number(median(found)) if found else "--" for found in conserved)]
 
 
 def table_cost(data: Data) -> str | None:
@@ -186,7 +224,14 @@ def table_cost(data: Data) -> str | None:
     return tabular("lrrrr", ["experiment", "tasks", "trainings and fits", "gradients", "hours"], rows, data.warning()) if rows else None
 
 
-TABLES = {"e1-losses": table_e1, "e2-other-model": table_e2, "e3-relaxation": table_e3, "e4-strategies": table_e4, "e5-structure": table_e5, "cost": table_cost}
+TABLES = {
+    "e1-losses": table_e1,
+    "e2-other-model": table_e2,
+    "e3-relaxation": table_e3,
+    "e4-strategies": table_e4,
+    "e5-structure": table_e5,
+    "cost": table_cost,
+}
 
 PREAMBLE = r"""% written by workflows/report/tables.py; do not edit
 \providecommand{\seedrange}[2]{{\scriptsize(#1--#2)}}
@@ -234,7 +279,9 @@ def numbers(data: Data) -> dict[str, str]:
         add(f"{job}/evaluations", costs(data, job), digits=3)
     trained: dict[str, dict[Any, float]] = {}
     for row in data.table("parameters"):
-        trained.setdefault(f"{row['experiment']}/{row['job']}/parameter/{row['parameter'].split('.')[-1].replace('_', '-')}", {})[row["seed"]] = row["optimal"]
+        trained.setdefault(f"{row['experiment']}/{row['job']}/parameter/{row['parameter'].split('.')[-1].replace('_', '-')}", {})[
+            row["seed"]
+        ] = row["optimal"]
     for key, found in trained.items():
         add(key, list(found.values()), digits=3)
     jobs = data.table("jobs")

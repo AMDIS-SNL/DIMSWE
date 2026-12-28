@@ -53,7 +53,13 @@ def test_small_campaign(tmp_path):
     states = run_campaign(path)
     root = tmp_path / "runs" / "small"
     print(states, *(log.read_text()[-1500:] for log in sorted((root / "logs").rglob("*.log")) if "finished" not in set(states.values())))
-    assert states == {"truth/t": "finished", "truth/t-other": "finished", "e/fit": "finished", "e/loss": "finished", "e/other-flow": "finished"}
+    assert states == {
+        "truth/t": "finished",
+        "truth/t-other": "finished",
+        "e/fit": "finished",
+        "e/loss": "finished",
+        "e/other-flow": "finished",
+    }
     trained = load_yaml(root / "e" / "fit" / "sequence.yaml")["parameters"]["hyperviscosity.c0"]
     assert trained != 0.02
     (validation,) = (root / "e" / "fit" / "02-long").rglob("errors-summary.yaml")
@@ -70,7 +76,8 @@ def test_small_campaign(tmp_path):
     long, short = ({row["step"]: row["value"] for row in tables["losses"]}[name] for name in ("long", "short"))
     final = next(row["final_loss"] for row in tables["jobs"] if row["job"] == "fit")
     print(long, short, final)
-    assert long == pytest.approx(final, rel=1e-8) and short != pytest.approx(final, rel=1e-3)
+    # trained on the longer window, the second step has the lower loss there
+    assert long == pytest.approx(final, rel=1e-8) and short > long
     assert {row["truth"] for row in tables["errors"]} == {"t", "t-other"}
     assert max(row["evaluations"] for row in tables["history"]) > 0
 

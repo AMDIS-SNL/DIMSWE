@@ -312,23 +312,27 @@ def regular_grid(x: Any, y: Any, values: Any) -> tuple[Any, Any, Any]:
     counts = np.bincount(index, minlength=shape[0] * shape[1])
     if np.any(counts == 0):
         raise ValueError("the points do not form a regular grid; maps need a mesh of equal rectangles")
-    return axes[0], axes[1], np.stack([np.bincount(index, weights=row, minlength=len(counts)) / counts for row in values]).reshape(-1, *shape)
+    return (
+        axes[0],
+        axes[1],
+        np.stack([np.bincount(index, weights=row, minlength=len(counts)) / counts for row in values]).reshape(-1, *shape),
+    )
 
 
 def sample_maps(maps: dict[str, Any]) -> dict[str, Any]:
     """Return the arrays of maps.npz: ``x``, ``y``, ``outputs``, and per run (outputs, 3, y, x) of q_v, q_c and q_r.
 
-    The points are those of a second-order grid of the mesh: twice as many per direction as cells, and one more.
+    The points are evenly spaced: twice as many per direction as cells, and one more. (Firedrake's default would be Gauss points.)
     """
     import numpy as np
-    from firedrake import CheckpointFile, Function, FunctionSpace, SpatialCoordinate
+    from firedrake import CheckpointFile, FiniteElement, Function, FunctionSpace, SpatialCoordinate
 
     arrays: dict[str, Any] = {"outputs": np.array(maps["outputs"])}
     for label, directory in maps["runs"].items():
         fields = []
         with CheckpointFile(str(Path(directory) / "sim.h5"), "r") as checkpoint:
             mesh = checkpoint.load_mesh()
-            nodal = Function(FunctionSpace(mesh, "DG", 2))
+            nodal = Function(FunctionSpace(mesh, FiniteElement("DQ", mesh.ufl_cell(), 2, variant="equispaced")))
 
             def values(expression):
                 """The expression at all points, from all ranks."""
