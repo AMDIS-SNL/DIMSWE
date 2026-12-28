@@ -19,8 +19,7 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-        - {name: tests, runs: 'pip install pytest-xdist; python3 -m pytest -n 4 -q tests/unit/test_shallow_water_positivity_limiter.py tests/unit/test_limiter_diagnostics.py -k "consistent or budget" 2>&1 | tail -60; touch runs/x.npz'}
-        - {name: tracers, runs: 'go densitywave 64 Uhv --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 Uhv --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small; go densitywave 64 Uhv --tracer 0.5 --until-output 10 --alpha-density 0 --fluxes "{\"flux\": \"consistent\"}" --label consistent-density0; go densitywave 64 LP --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 LP --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small; go densitywave 64 LP --tracer 0.5 --until-output 10 --alpha-density 0 --fluxes "{\"flux\": \"consistent\"}" --label consistent-density0'}
+        - {name: lpfail, runs: 'go densitywave 64 LP --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; grep -v "^ *\^" log.txt | grep -m1 -n Traceback; grep -n -A70 -m1 Traceback log.txt; grep -n -iE "error|exception" log.txt | head -40'}
     container:
       image: firedrakeproject/firedrake:latest
       options: --user root
