@@ -1,9 +1,9 @@
-name: Temporary bores
+name: Temporary bores two
 on:
   push:
-    branches: [ tmp-bores ]
+    branches: [ tmp-bores2 ]
 concurrency:
-  group: tmp-bores
+  group: tmp-bores2
   cancel-in-progress: true
 env:
   OMP_NUM_THREADS: "1"
@@ -16,37 +16,15 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         include:
-        - {name: v2-U, runs: 'for n in 32 48 64 96; do go densitywave $n Uhv --nu 2e-3 --label nu2e-3; done'}
-        - {name: v2-U128, runs: 'for n in 128; do go densitywave $n Uhv --nu 2e-3 --label nu2e-3; done'}
-        - {name: v2-LP, runs: 'for n in 32 48 64 96; do go densitywave $n LP --nu 2e-3 --label nu2e-3; done'}
-        - {name: v2-LP128, runs: 'for n in 128; do go densitywave $n LP --nu 2e-3 --label nu2e-3; done'}
-        - {name: v2-F, runs: 'for n in 64 96; do go densitywave $n F --nu 2e-3 --label nu2e-3; done'}
-        - {name: v5-U, runs: 'for n in 48 64 96 128; do go densitywave $n Uhv --nu 5e-4 --label nu5e-4; done'}
-        - {name: v5-U192, runs: 'for n in 192; do go densitywave $n Uhv --nu 5e-4 --label nu5e-4 --until-output 10; done'}
-        - {name: v5-F, runs: 'for n in 48 64 96 128; do go densitywave $n F --nu 5e-4 --label nu5e-4; done'}
-        - {name: v5-LP, runs: 'for n in 48 64 96 128; do go densitywave $n LP --nu 5e-4 --label nu5e-4; done'}
-        - {name: v5-LP192, runs: 'for n in 192; do go densitywave $n LP --nu 5e-4 --label nu5e-4 --until-output 10; done'}
-        - {name: n1-F, runs: 'for n in 48 64 80 96 112 128 144 160; do go densitywave $n F --nu-cells 0.01 --label cell0.01; done'}
-        - {name: n1-U, runs: 'for n in 48 64 80 96 112 128 144 160; do go densitywave $n Uhv --nu-cells 0.01 --label cell0.01; done'}
-        - {name: n3-F, runs: 'for n in 48 64 80 96 112 128; do go densitywave $n F --nu-cells 0.03 --label cell0.03; done'}
-        - {name: n3-U, runs: 'for n in 48 64 80 96 112 128; do go densitywave $n Uhv --nu-cells 0.03 --label cell0.03; done'}
-        - {name: LP, runs: 'for n in 48 64 80 96 112 128 144 160; do go densitywave $n LP ; done'}
-        - {name: n1-LP, runs: 'for n in 48 64 80 96 112 128; do go densitywave $n LP --nu-cells 0.01 --label cell0.01; done'}
-        - {name: s2-F, runs: 'for n in 48 64 80 96 112 128; do go densitywave $n F --smagorinsky 0.2 --label smag0.2; done'}
-        - {name: s2-U, runs: 'for n in 48 64 80 96 112 128; do go densitywave $n Uhv --smagorinsky 0.2 --label smag0.2; done'}
-        - {name: s5-U, runs: 'for n in 48 64 96 128; do go densitywave $n Uhv --smagorinsky 0.5 --label smag0.5; done'}
-        - {name: s2-LP, runs: 'for n in 48 64 80 96 112 128; do go densitywave $n LP --smagorinsky 0.2 --label smag0.2; done'}
-        - {name: Fs, runs: 'for n in 48 64 80 96 112 128 144 160; do go densitywave $n Fs ; done'}
-        - {name: Fc, runs: 'for n in 48 64 80 96 112 128 144 160; do go densitywave $n Fc ; done'}
-        - {name: Fn, runs: 'for n in 48 64 80 96 112 128 144 160; do go densitywave $n Fn ; done'}
-        - {name: w-Uhv-h0, runs: 'for n in 32 48 64 96 128; do go densitywave $n Uhv --alpha-density 0 --label density0; done'}
-        - {name: w-Uhv-v0, runs: 'for n in 32 48 64 96 128; do go densitywave $n Uhv --alpha-velocity 0 --label velocity0; done'}
-        - {name: w-LP-h0, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-density 0 --label density0; done'}
-        - {name: w-LP-v0, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-velocity 0 --label velocity0; done'}
-        - {name: w-tri, runs: 'go densitywave-tri 32 Uhv --steps-factor 1.9231 --label small; go densitywave-tri 32 Uhv --steps-factor 1.9231 --alpha-density 0 --label small-density0; go densitywave-tri 32 Uhv --steps-factor 1.9231 --alpha-velocity 0 --label small-velocity0'}
-        - {name: tracers, runs: 'go densitywave 64 Uhv --tracer 0.5 --label llf --until-output 10; go densitywave 64 Uhv --tracer 1 --label llf-1 --until-output 10; go densitywave 64 Uhv --tracer 1e-3 --label llf-small --until-output 10; go densitywave 64 Uhv --tracer 0.5 --fluxes "{\"flux\": \"sign\", \"active_flux\": \"sign\"}" --label sign --until-output 10; go densitywave 64 Uhv --tracer 0.5 --no-limiter --label unlimited --until-output 10; go densitywave 64 Uhv --tracer 0.5 --alpha-density 0 --label llf-density0 --until-output 10; go densitywave 64 Uhv --tracer 0.5 --alpha-density 0 --no-limiter --label unlimited-density0 --until-output 10; go densitywave 64 LP --tracer 0.5 --label llf --until-output 10; go densitywave 64 LP --tracer 1 --label llf-1 --until-output 10; go densitywave 64 LP --tracer 1e-3 --label llf-small --until-output 10; go densitywave 64 LP --tracer 0.5 --fluxes "{\"flux\": \"sign\", \"active_flux\": \"sign\"}" --label sign --until-output 10; go densitywave 64 LP --tracer 0.5 --no-limiter --label unlimited --until-output 10; go densitywave 64 LP --tracer 0.5 --alpha-density 0 --label llf-density0 --until-output 10; go densitywave 64 LP --tracer 0.5 --alpha-density 0 --no-limiter --label unlimited-density0 --until-output 10'}
+        - {name: m-LP-density0-m1, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-density 0 --alpha-m 1 --label density0-m1; done'}
+        - {name: m-LP-density1-m0, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-density 1 --alpha-m 0 --label density1-m0; done'}
+        - {name: m-LP-density05-m1, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-density 0.5 --alpha-m 1 --label density05-m1; done'}
+        - {name: m-LP-density05-v1, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-density 0.5 --alpha-velocity 1 --label density05-v1; done'}
+        - {name: m-LP-density0-m0, runs: 'for n in 32 48 64 96 128; do go densitywave $n LP --alpha-s 0 --label density0-m0; done'}
+        - {name: tracers, runs: 'go densitywave 64 Uhv --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 Uhv --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small; go densitywave 64 Uhv --tracer 0.5 --until-output 10 --alpha-density 0 --fluxes "{\"flux\": \"consistent\"}" --label consistent-density0; go densitywave 64 LP --tracer 0.5 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent; go densitywave 64 LP --tracer 1e-3 --until-output 10 --fluxes "{\"flux\": \"consistent\"}" --label consistent-small; go densitywave 64 LP --tracer 0.5 --until-output 10 --alpha-density 0 --fluxes "{\"flux\": \"consistent\"}" --label consistent-density0'}
     container:
       image: firedrakeproject/firedrake:latest
       options: --user root
@@ -60,7 +38,7 @@ jobs:
         if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
         go() {
           c=$1; n=$2; v=$3; shift 3; code=0
-          timeout -k 30 20000 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --rtol 1e-10 --until-output 20 "$@" > log.txt 2>&1 || code=$?
+          timeout -k 30 12000 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --rtol 1e-10 --until-output 20 "$@" > log.txt 2>&1 || code=$?
           echo "SURVIVAL $c $n $v $* exit=$code failed=$(grep -c '^FAILED' log.txt) last: $(grep 's per step' log.txt | tail -1)"
           grep "^TRACER" log.txt | tail -3 || true
           [ $code = 0 ] || tail -25 log.txt

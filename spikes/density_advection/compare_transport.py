@@ -150,7 +150,7 @@ def run(args):
     from dimswe.parameters import overall_solver_parameters
     parameters = parameters_for(args.case, args.cells, args.variant, args.steps_factor, args.alpha_s, not args.no_limiter,
                                 nu=args.nu or (args.nu_cells or 0.0) / args.cells, C_s=args.smagorinsky,
-                                weights={key: value for key, value in (('alpha_density', args.alpha_density), ('alpha_velocity', args.alpha_velocity))
+                                weights={key: value for key, value in (('alpha_density', args.alpha_density), ('alpha_velocity', args.alpha_velocity), ('alpha_m', args.alpha_m))
                                          if value is not None},
                                 tracer=args.tracer, fluxes=json.loads(args.fluxes) if args.fluxes else None)
     setup, stepping = CASES[args.case], parameters['timestepping']
@@ -360,6 +360,7 @@ def main():
     one.add_argument('--no-limiter', action='store_true')
     one.add_argument('--alpha-density', type=float, help='weight of the densities alone (default: alpha-s)')
     one.add_argument('--alpha-velocity', type=float, help='weight of the velocity alone (default: alpha-s)')
+    one.add_argument('--alpha-m', type=float, help='LP: weight of the momentum as a whole, instead of --alpha-velocity')
     one.add_argument('--nu', type=float, help='viscosity of the thermoviscous bracket')
     one.add_argument('--nu-cells', type=float, help='viscosity times the number of cells: a viscosity proportional to the cell size')
     one.add_argument('--smagorinsky', type=float, default=0.0, help='Smagorinsky constant of the thermoviscous bracket')
