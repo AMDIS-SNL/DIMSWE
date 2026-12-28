@@ -15,7 +15,8 @@ other, each in MPI processes of its own, so that memory is given back between th
 
 - a truth run: run_batch.py; a converted one: convert_state.py;
 - a training: train_sequence.py, then validate.py for the last step;
-- an evaluation: validate.py.
+- an evaluation: validate.py;
+- a measurement: measure.py.
 
 **Results**, in ``<output_root>/<campaign>/``: ``<task>/`` as its program writes it, ``logs/<task>.log``, and ``status/<task>.yaml``
 with the state, the times, the commit and a digest of all settings.
@@ -54,6 +55,7 @@ from workflows.campaign import (
     evaluation_result,
     fingerprints,
     load_campaign,
+    measure_spec,
     select_tasks,
     sequence_spec,
     started,
@@ -120,6 +122,9 @@ class Runner:
         if task.kind == "convert":
             source, target = (root / need for need in task.needs)
             return [self.mpi(task, "convert_state", source, "--target", target / "run.cfg", "--out", directory)]
+        if task.kind == "measure":
+            dump_yaml(measure_spec(task, self.campaign.tasks, root, known=True), spec)
+            return [self.mpi(task, "measure", spec)]
         values = None
         if task.starts_from:
             source = self.campaign.tasks[task.starts_from]
@@ -292,9 +297,12 @@ def print_plan(runner: Runner, tasks: dict[str, Task], todo: dict[str, Task]) ->
         state = runner.status(task)["state"] if name not in todo or runner.status(task)["state"] == "failed" else "to do"
         needs = f"  <- {', '.join(task.needs)}" if task.needs else ""
         print(f"  {state:<9} {task.kind:<8} {task.ranks:>2} cores {task.memory_gb:>4g} GB  {name}{needs}")
-    kinds = {kind: sum(task.kind == kind for task in tasks.values()) for kind in ("run", "convert", "train", "evaluate")}
-    print(f"{len(tasks)} tasks ({', '.join(f'{count} {kind}' for kind, count in kinds.items())}), {len(todo)} to do -> {runner.campaign.root}",
-          flush=True)
+    kinds = {kind: sum(task.kind == kind for task in tasks.values()) for kind in ("run", "convert", "train", "evaluate", "measure")}
+    print(
+        f"{len(tasks)} tasks ({', '.join(f'{count} {kind}' for kind, count in kinds.items())}), "
+        f"{len(todo)} to do -> {runner.campaign.root}",
+        flush=True,
+    )
 
 
 def run_campaign(path: Path, only: list[str] | None = None, seeds: list[int] | None = None, redo: list[str] | None = None,

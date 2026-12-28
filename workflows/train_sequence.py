@@ -361,13 +361,13 @@ def check_step(step: Step, spec: dict[str, Any]) -> Plan:
     return Plan(model, tuple(loaded["parameters"]), jobs[0]["job_dir"], jobs[0]["job_dir"] / "result.yaml")
 
 
-def check_steps(steps: list[Step]) -> tuple[list[Plan], Carried]:
-    """Check all steps in order, without running them; returns their plans and what the sequence will have trained."""
-    plans, carried = [], Carried()
+def check_steps(steps: list[Step]) -> tuple[list[Plan], list[Carried]]:
+    """Check all steps in order, without running them; returns their plans and what will have been trained after each."""
+    plans, trained = [], [Carried()]
     for step in steps:
-        plans.append(check_step(step, with_carried(step, carried)))
-        carried = trained_by(step, plans[-1], carried, None)
-    return plans, carried
+        plans.append(check_step(step, with_carried(step, trained[-1])))
+        trained.append(trained_by(step, plans[-1], trained[-1], None))
+    return plans, trained[1:]
 
 
 def job_command(kind: str, cfg: Path, ranks: int, launcher: str) -> list[str]:

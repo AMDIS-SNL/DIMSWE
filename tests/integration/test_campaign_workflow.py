@@ -1,6 +1,7 @@
 """Campaigns with the real programs (workflows/run_campaign.py), and the models of the report's campaign.
 
-- A small campaign runs a truth, a training sequence and an evaluation of what it trained, each in processes of its own.
+- A small campaign runs a truth, a training sequence, and an evaluation and a measurement of what it trained, each in processes of
+  its own; then its results are collected.
 - Every model of workflows/campaigns/learned-microphysics is built on a small mesh (Firedrake main): the dry run checks the
   specs, but reads the blocks of the models' own settings only as far as the workflows use them.
 """
@@ -37,6 +38,8 @@ def write_small_campaign(directory):
             "parameters": {"hyperviscosity.c0": {"initial": 0.02}}, "optimizer": {"maxiter": 3}}
     dump_yaml({"experiment": "e", "jobs": [
         {"name": "fit", "base": base, "steps": [{"name": "short"}, {"name": "long", "window": {"num_steps": 4}}]},
+        {"name": "loss", "starts_from": "e/fit", "base": base,
+         "measure": {"of": "all", "losses": {"long": {"type": "trajectory", "obs_every": 1}}}, "changes": {"window": {"num_steps": 4}}},
         {"name": "other-flow", "evaluate": True, "starts_from": "e/fit", "base": base, "changes": {"truth": {"runs": ["t-other"]}}}]},
               directory / "e.cfg")
     return directory / "campaign.cfg"
@@ -50,7 +53,13 @@ def test_small_campaign(tmp_path):
     states = run_campaign(path)
     root = tmp_path / "runs" / "small"
     print(states, *(log.read_text()[-1500:] for log in sorted((root / "logs").rglob("*.log")) if "finished" not in set(states.values())))
-    assert states == {"truth/t": "finished", "truth/t-other": "finished", "e/fit": "finished", "e/other-flow": "finished"}
+    assert states == {
+        "truth/t": "finished",
+        "truth/t-other": "finished",
+        "e/fit": "finished",
+        "e/loss": "finished",
+        "e/other-flow": "finished",
+    }
     trained = load_yaml(root / "e" / "fit" / "sequence.yaml")["parameters"]["hyperviscosity.c0"]
     assert trained != 0.02
     (validation,) = (root / "e" / "fit" / "02-long").rglob("errors-summary.yaml")
@@ -59,6 +68,18 @@ def test_small_campaign(tmp_path):
     assert load_yaml(evaluated / "run.cfg")["hyperviscosity"]["c0"] == pytest.approx(trained)
     assert load_yaml(evaluated / "errors-summary.yaml")["truth_run"] == "t-other"
     assert run_campaign(path) == {}
+
+    # the loss measured afterwards is that of the training, and everything can be collected
+    from workflows.report.collect import collect
+
+    tables = collect(path, tmp_path / "data")
+    long, short = ({row["step"]: row["value"] for row in tables["losses"]}[name] for name in ("long", "short"))
+    final = next(row["final_loss"] for row in tables["jobs"] if row["job"] == "fit")
+    print(long, short, final)
+    # trained on the longer window, the second step has the lower loss there
+    assert long == pytest.approx(final, rel=1e-8) and short > long
+    assert {row["truth"] for row in tables["errors"]} == {"t", "t-other"}
+    assert max(row["evaluations"] for row in tables["history"]) > 0
 
 
 def campaign_models():
