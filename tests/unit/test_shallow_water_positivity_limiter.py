@@ -365,10 +365,14 @@ def test_consistent_tracer_keeps_a_constant_ratio_in_a_run(cfg):
 # ------------------------------------------------------------------------------------ derivatives
 @pytest.mark.slow
 @pytest.mark.parametrize('cfg, options', [('tests/mtswe-cf.cfg', {'densities': ['T1']}), ('tests/mtswe-lp.cfg', {'densities': ['T1']}),
-                                          ('tests/mtswe-lp.cfg', {'densities': 'auto', 'flux': 'consistent'})],
+                                          ('tests/mtswe-lp.cfg', {'densities': ['h', 'S', 'T1'], 'flux': 'consistent'})],
                          ids=['cf', 'lp', 'lp-consistent'])
 def test_gradient_taylor_through_limited_brackets(cfg, options):
-    """The adjoint gradient with respect to the initial state, through the limited CF/LP time steppers."""
+    """The adjoint gradient with respect to the initial state, through the limited CF/LP time steppers.
+
+    Few densities are limited: with 'auto' the forms of all of them take twice as long to compile and twice the memory (about 5 GB),
+    with either flux.
+    """
     from dimswe.optimize_common import taylor_test
     from tests.gradient_helpers import assert_taylor_convergence, flat, setup_problem
     parameters = metriplectic_parameters(cfg, limiter={**options, 'width': 0.05})
