@@ -229,7 +229,7 @@ def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cel
 
 
 def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary=None,
-                             facet_normal_velocity=None):
+                             facet_normal_velocity=None, traces=None):
     """Weak Lie derivative of a covector-valued top form (the momentum m), tested with ahat.
 
     (L_u a)_i = d_j(u_j a_i) + a_j d_i u_j (TODO-diff-forms §1.4): the componentwise top-form
@@ -240,10 +240,10 @@ def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_c
 
     boundary (a BoundaryTrace) adds the componentwise boundary flux (a~_b . ahat)(u_b . n) on the
     natural faces; the connection term needs none (it is not integrated by parts at the boundary).
-    facet_normal_velocity: see upwind_weight.
+    facet_normal_velocity: see upwind_weight. traces: see lie_derivative.
     """
     _require_density_for_llf(form, alpha_s)
-    a_trace = upwind_trace(a, velocity.upwind, n, alpha_s, facet_normal_velocity)
+    a_trace, a_boundary = (upwind_trace(a, velocity.upwind, n, alpha_s, facet_normal_velocity), None) if traces is None else traces
     scalar_form = FormType(form.degree, form.dim, 'S', form.complex)
     skip_transport = _skip(skip_cell_terms, ahat)
     # Componentwise transport: sum_i of the scalar top-form transport of a_i, tested with ahat_i.
@@ -264,15 +264,15 @@ def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_c
         else:
             expr = expr + inner(outer(a, ahat), grad(u)) * dx
     if boundary is not None:
-        boundary_terms = _covector_boundary_terms(boundary, a, ahat, alpha_s, n)
+        boundary_terms = _covector_boundary_terms(boundary, a, ahat, alpha_s, n, a_boundary)
         if not isinstance(boundary_terms, int):
             expr = expr + boundary_terms
     return expr
 
 
-def _covector_boundary_terms(boundary, a, ahat, alpha_s, n):
-    """Exterior-facet term (a~_b . ahat)(u_b . n) of a covector-valued top form (0 for zero data)."""
-    a_b = exterior_upwind_trace(a, boundary.exterior, boundary.velocity, n, alpha_s)
+def _covector_boundary_terms(boundary, a, ahat, alpha_s, n, a_boundary=None):
+    """Exterior-facet term (a~_b . ahat)(u_b . n) of a covector-valued top form (0 for zero data), a~_b = a_boundary if given."""
+    a_b = exterior_upwind_trace(a, boundary.exterior, boundary.velocity, n, alpha_s) if a_boundary is None else a_boundary
     integrand = _product(a_b, ahat) * normal_component(boundary.velocity, n)
     if isinstance(as_ufl(integrand), Zero):   # zero wall velocity: no flux
         return 0
@@ -298,7 +298,7 @@ def boundary_transport_terms(form, boundary, a, ahat, alpha_s, n):
 
 
 def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=None, boundary=None,
-                   facet_normal_velocity=None):
+                   facet_normal_velocity=None, traces=None):
     """Weak Lie derivative int ahat . L_u a of an advected form a, with upwinded facet traces.
 
     Args:
@@ -323,6 +323,8 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
         facet_normal_velocity: optional single-valued normal velocity on interior facets (oriented with
             n^+) that decides the upwind side instead of velocity.upwind, for example avg(u) . n^+
             (plans/dg-positivity-limiter-plan.md 3.3). Also used as u_n of the 'llf' flux.
+        traces: covector-valued forms only: (facet value, boundary value or None) of a that replace the upwind traces with
+            alpha_s (dimswe.dg_forms.product_trace). The form stays antisymmetric in (u, ahat) for any trace.
 
     Returns:
         A UFL form.
@@ -334,10 +336,12 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
     """
     check_implemented(form)
     if form.bundle == 'S':
+        if traces is not None:
+            raise ValueError("lie_derivative: traces is an option of covector-valued forms")
         return _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary,
                                       facet_normal_velocity)
     return _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary,
-                                    facet_normal_velocity)
+                                    facet_normal_velocity, traces)
 
 
 # ---------------------------------------------------------------------------------------------
