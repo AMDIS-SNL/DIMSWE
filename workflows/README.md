@@ -23,11 +23,12 @@ This directory contains helper scripts for generating simulation cfg files, runn
 - `verify_hessp.sh`: staged verification of the second-order (Hessian-vector-product) optimization support, from unit tests to an optional full workflow run (see [Checking gradients](#checking-gradients)).
 - `pretrain_nn.py`: fit a learned component offline to the analytic model it replaces, on truth states, as a warm start (see [Learned components](#learned-components)).
 - `train_sequence.py`: run offline fits and optimizations in order, each starting from what the previous one trained (see [Training sequences](#training-sequences)).
+- `run_campaign.py`: run a whole study, its truth runs, trainings and evaluations, several at a time and each after what it needs (see [Campaigns](#campaigns)).
 - `make_teacher_weights.py`: write "teacher" network weights, the truth of a learned-component twin experiment (see [Learned components](#learned-components)).
 - `rk_methods/stability_table.py`: regenerate the stability and SSP table of the Runge–Kutta methods in `docs/sphinx/theory/time_stepping.md` from `dimswe.rk_tableaux` (`--write`); a unit test checks that the committed table is current.
 - `rk_methods/optimize_sspkg.py`: provenance of the generated `KG64` and SSP Kinnmark–Gray (`SSPKG..`) coefficients in `dimswe/rk_tableaux.py` (seeded optimization; takes minutes, not run by the tests).
 - `common.py`, `opt_helpers.py`, `losses.py`, `learned.py`: shared helpers (pure-Python, Firedrake-side, loss construction, and learned components).
-- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `convert_state.sh`, `optimize_params.sh`, `train_sequence.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`, `pretrain_nn.sh`, `make_teacher_weights.sh`: thin Firedrake-environment wrappers for the Python scripts. They activate `~/venv-firedrake`, or the environment in `DIMSWE_VENV` if it is set (for example `export DIMSWE_VENV=~/venv-firedrake-main` for learned components, which need Firedrake main).
+- `generate_cfgs.sh`, `run_batch.sh`, `compare_runs.sh`, `convert_state.sh`, `optimize_params.sh`, `train_sequence.sh`, `run_campaign.sh`, `validate.sh`, `plot_validation.sh`, `compare_optimizers.sh`,  `elliptic_convergence.sh`, `advection_convergence.sh`, `pretrain_nn.sh`, `make_teacher_weights.sh`: thin Firedrake-environment wrappers for the Python scripts. They activate `~/venv-firedrake`, or the environment in `DIMSWE_VENV` if it is set (for example `export DIMSWE_VENV=~/venv-firedrake-main` for learned components, which need Firedrake main).
 
 The Python entrypoints can also be called directly as scripts from the repository root, for example `python -I workflows/generate_cfgs.py ...`, which keeps imports isolated while still allowing the scripts to add the project root to `sys.path` explicitly.
 
@@ -761,6 +762,27 @@ With `--sweep`, under `<optimization-root>/plots/`:
 Run `plot_validation.sh` on one process; it reads whole checkpoints.
 
 The plots of a shallow-water job use the `physical_scales` block of its truth run's cfg, or model units without one. `result.yaml`, `errors.csv` and `summary.csv` are always in the runs' own units.
+
+## Campaigns
+
+`run_campaign.py` runs a study of many jobs from a few files. `campaigns/learned-microphysics/` is one: the runs of a report on learned moist physics, with five experiments.
+
+```bash
+export DIMSWE_VENV=~/venv-firedrake-main      # networks need Firedrake main
+C=workflows/campaigns/learned-microphysics/campaign.cfg
+bash workflows/run_campaign.sh $C --dry-run            # check everything and list the tasks
+bash workflows/run_campaign.sh $C --seeds 0            # a first pass with one seed
+bash workflows/run_campaign.sh $C --only e3 'e1/final-*'   # parts of it, with all they need
+```
+
+- **Files.** `campaign.cfg` has the seeds, the machine's cores and memory, and the names of the other files. The truth runs are in one file, every experiment in one of its own. Jobs share `base` files (a model, a training setup) and are expanded over a `grid` and the seeds. `campaign.py` describes all entries.
+- **Tasks.** A truth run, a conversion (`convert_state.py`), a training or an evaluation. A training is a [training sequence](#training-sequences) and the validation of its last step. It can start from what another job has trained (`starts_from`). An evaluation (`evaluate: true`) trains nothing: it runs a model on some truth runs and compares, for reference lines and held-out flows.
+- **Checks.** All tasks are checked before the first one starts, exactly as their own programs will, even if the truth runs do not exist yet. This finds wrong names, model changes that do not fit, networks that do not match their weights, and spec errors. It does not build the models.
+- **Side by side.** As many tasks run at once as `resources` (or `--cores`, `--memory-gb`) allow, counting each task's `ranks` and `memory_gb`. `memory_gb` is your estimate; nothing enforces it. The runner tells Open MPI not to bind ranks to cores, because all jobs would get the same ones.
+- **Results** are in `runs/campaigns/<campaign>/<experiment>/<job>/`, logs in `logs/`, and the state, times and commit of each task in `status/`.
+- **Stopping and continuing.** Run the same command again: finished tasks are skipped and trainings continue after their last finished step. If a task fails, only those that need it are skipped. `may_fail: true` marks a job whose failure is a result.
+- **Changes.** If the settings of a finished task change, or those of something it needs, the runner stops and names the tasks. `--redo NAME` repeats them and everything that depends on them.
+- Experiments with `on_request: true` run only when named with `--only`, for example after a review of the first results.
 
 ## Learned components
 
