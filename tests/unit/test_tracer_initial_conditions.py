@@ -113,3 +113,15 @@ def test_set_form_tracers_rejects_unknown_profiles():
     X = SpatialCoordinate(mesh)
     with pytest.raises(ValueError):
         set_form_tracers(fake_ic(['A'], ['wave']), X, 0.0, {'h': 1.0 + X[0]}, 2)
+
+
+def test_density_wave_sets_its_tracers():
+    """The density wave fills model.tracer_names like the other 2D cases (it used to leave them out, a KeyError at setup)."""
+    from firedrake import UnitSquareMesh
+    from dimswe.initial_conditions import DensityWave
+    from dimswe.parameters import get_parameters
+    parameters = get_parameters('tests/tswe-cf-walls.cfg')
+    parameters['model'].update({'tracer_names': ['A', 'B'], 'dg_tracer_names': []})
+    parameters['initial-conditions'].update({'tracer_init_conds': ['block', 'gaussian'], 'dg_tracer_init_conds': []})
+    value = DensityWave(parameters).get_value(UnitSquareMesh(2, 2), 0.0)
+    assert {'A', 'B'} <= set(value)
