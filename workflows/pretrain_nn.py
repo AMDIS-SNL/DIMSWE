@@ -15,6 +15,7 @@ part it replaces, so a fully learned component starts close to the analytic mode
   With ``target: truth`` they are fitted to what the physics of the truth run did instead, see below.
 
 - ``blackboxphysics``: the four free sources, only with ``target: truth``.
+- ``threewaymetric`` with ``networks.mobility``: the factors of its mobilities, only with ``target: truth``.
 
 ``target: truth`` (moist physics only) is the better start for training on the truth run:
 
@@ -26,6 +27,11 @@ part it replaces, so a fully learned component starts close to the analytic mode
   cloud, evaporation has no effect, but in dry air it would be the largest rate by far, and rain would hardly
   count next to it. Each of the two terms is divided by the mean square of the truth's, so its root is a relative error.
   For ``blackboxphysics`` the terms are the four sources of ``S``, ``Qv``, ``Qc`` and ``Qr``, in the same way.
+- **Learned mobility:** the finite rates of ``threewaymetric`` change much within one time step. So the fit runs the model's
+  whole stage, with its substeps and projections (dimswe.ml.metric_stage), from the state before the truth's physics, and
+  compares the changes of vapour and rain. Rain counts only if rain evaporates in the model (``k_rv``). Else it comes from
+  ``k_r`` and ``q_p`` alone, which are not fitted here, and it is only reported. All coefficients keep the
+  values of the model's cfg.
 
 With ``target_changes`` (as ``model_changes``, applied to the truth cfg) the physics stage is that of the changed model
 instead: from the same saved states, its step and its physics. With ``threewayphysics`` in place of the truth's physics this is a
@@ -43,7 +49,7 @@ Spec::
     truth: {manifest: ../generated/truth-tswe-nn/manifest.yaml}   # and/or runs: [...]
     outputs: null               # truth output indices to use (default: all)
     model_changes: {...}        # as in the optimization spec: the model with the learned block
-    block: neural_hamiltonian   # or neuralthreewayphysics, blackboxphysics
+    block: neural_hamiltonian   # or neuralthreewayphysics, blackboxphysics, threewaymetric
     target: analytic            # or truth (physics only): what to fit
     target_changes: {...}       # target truth only: the model whose physics stage is fitted, as changes of the truth cfg
     derivative_weight: 1.0      # Hamiltonian only
@@ -53,7 +59,7 @@ Spec::
 
 Outputs, under <output_root>/<pretrain_name>/: ``weights.npz`` (use it as the block's
 weights_file) and ``pretrain.yaml`` (points, initial and final loss per term, optimizer status; with ``target: truth``
-also ``relative_errors``).
+also ``relative_errors``; for a learned mobility also ``mobility_factors``).
 
 Usage: bash workflows/pretrain_nn.sh <mpi-ranks> <pretrain.cfg>
 """
@@ -81,17 +87,19 @@ from workflows.common import (  # noqa: E402
 from workflows.learned import (  # noqa: E402
     BLACK_BOX_BLOCK,
     HAMILTONIAN_BLOCK,
+    METRIC_BLOCK,
     PHYSICS_BLOCK,
     active_learned_blocks,
     apply_model_changes,
     normalize_model_changes,
 )
-from workflows.physics_stage import physics_stage_substeps  # noqa: E402
+from workflows.physics_stage import physics_stage_method, physics_stage_substeps  # noqa: E402
 from workflows.truth_checks import check_state_variables  # noqa: E402
 
 DEFAULT_OPTIMIZER = {"maxiter": 500, "gtol": 1.0e-10, "ftol": 2.220446049250313e-09}  # ftol: scipy's default
 TARGETS = ("analytic", "truth")
-PRETRAINED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, BLACK_BOX_BLOCK)
+PRETRAINED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, BLACK_BOX_BLOCK, METRIC_BLOCK)
+TRUTH_ONLY_BLOCKS = (BLACK_BOX_BLOCK, METRIC_BLOCK)  # they have no analytic target
 
 
 def parse_args() -> argparse.Namespace:
@@ -125,10 +133,10 @@ def load_pretrain_spec(path: Path) -> dict[str, Any]:
     if spec["target"] not in TARGETS:
         raise ValueError(f"target must be one of {list(TARGETS)}, not {spec['target']!r}")
     if spec["target"] == "truth" and spec["block"] == HAMILTONIAN_BLOCK:
-        raise ValueError(f"target: truth fits the moist physics ({PHYSICS_BLOCK}, {BLACK_BOX_BLOCK}), not {spec['block']}")
-    if spec["target"] == "analytic" and spec["block"] == BLACK_BOX_BLOCK:
-        raise ValueError(f"{BLACK_BOX_BLOCK} is fitted with target: truth; add target_changes with threewayphysics for the "
-                         "fast limit's sources")
+        raise ValueError(f"target: truth fits the moist physics ({PHYSICS_BLOCK}, {BLACK_BOX_BLOCK}, {METRIC_BLOCK}), not {spec['block']}")
+    if spec["target"] == "analytic" and spec["block"] in TRUTH_ONLY_BLOCKS:
+        raise ValueError(f"{spec['block']} is fitted with target: truth; add target_changes with threewayphysics to fit it to "
+                         "the fast limit")
     if spec["target"] == "truth" and spec["reference_rates"]:
         raise ValueError("reference_rates are the analytic target's; target: truth takes the rates of the truth runs")
     if spec.get("target_changes") and spec["target"] != "truth":
@@ -147,6 +155,8 @@ def check_block(spec: dict[str, Any], model_parameters: dict[str, Any]) -> None:
     if block not in active_learned_blocks(model_parameters):
         raise ValueError(f"{block} is not active in the truth cfg with model_changes")
     settings = model_parameters[block]
+    if block == METRIC_BLOCK:
+        check_mobility_model(model_parameters)
     if block == HAMILTONIAN_BLOCK and model_parameters.get("model", {}).get("thermo_variable") == "entropy":
         raise ValueError("pretraining fits the buoyancy-form energy (h, S); an entropy-form learned Hamiltonian is "
                          "trained from its residual start (architecture: residual) instead")
@@ -164,6 +174,23 @@ def check_block(spec: dict[str, Any], model_parameters: dict[str, Any]) -> None:
         for name in ("k_r", "q_p"):
             if spec["reference_rates"].get(name, settings.get(name)) is None:
                 raise ValueError(f"the target rates need {name}: set reference_rates.{name} or {block}.{name}")
+
+
+def check_mobility_model(model_parameters: dict[str, Any]) -> None:
+    """Check that the phase-change stage of a model with a learned mobility can be run on arrays (pure Python)."""
+    if model_parameters.get("model", {}).get("thermo_variable") == "entropy":
+        raise ValueError("the learned mobility is fitted in buoyancy form; its features are the same in entropy form, so the "
+                         "weights can be used there")
+    if HAMILTONIAN_BLOCK in active_learned_blocks(model_parameters):
+        raise ValueError(f"the learned mobility is fitted with the analytic energy; remove {HAMILTONIAN_BLOCK}")
+    physics_stage_method(model_parameters)
+
+
+def mobility_stage_settings(model_parameters: dict[str, Any]) -> dict[str, Any]:
+    """The settings of a model that the fit of a learned mobility uses for all truth runs."""
+    stepping = model_parameters["timestepping"]
+    return {"timestepping": (*physics_stage_method(model_parameters), float(stepping["dt"])),
+            **{block: model_parameters.get(block) for block in (METRIC_BLOCK, "thermodynamics")}}
 
 
 def point_values(model: Any, owner: Any, block: str, state: Any) -> Any:
@@ -254,7 +281,7 @@ def physics_stage_points(model: Any, owner: Any, pairs: list[tuple[Any, Any]], d
 
     Args:
         model: the model with the learned rates.
-        owner: its neuralthreewayphysics or blackboxphysics term.
+        owner: its neuralthreewayphysics, blackboxphysics or threewaymetric term.
         pairs: [(before, after)]: states around the truth's physics stage, on the model's mesh and with its variables.
         dt: the time step of the truth run.
 
@@ -267,8 +294,8 @@ def physics_stage_points(model: Any, owner: Any, pairs: list[tuple[Any, Any]], d
         - ``weights`` (cells, points), the quadrature weights;
         - ``projector_of`` (cells), the number of each cell's projection onto the water variables' space in
           ``projectors`` (projections, points, points) (workflows/physics_stage.py). On a uniform mesh all cells share one;
-        - for a black box on a model with continuous S (H1) ``thermo_nodes`` (cells, points), the number of the node of S at
-          each point, different for different states (shared_nodes).
+        - for a black box or a learned mobility on a model with continuous S (H1) ``thermo_nodes`` (cells, points), the number
+          of the node of S at each point, different for different states (shared_nodes).
     """
     import numpy as np
 
@@ -296,7 +323,7 @@ def physics_stage_points(model: Any, owner: Any, pairs: list[tuple[Any, Any]], d
     count = len(pairs)
     data = {"points": np.concatenate(points), "changes": np.concatenate(changes),
             "weights": np.tile(weights, (count, 1)), "projectors": projectors, "projector_of": np.tile(projector_of, count)}
-    if black_box:
+    if black_box or owner.name == METRIC_BLOCK:
         S_space, Qv_space = (pairs[0][0].subfunctions[names.index(name)].function_space() for name in ("S", "Qv"))
         if S_space.ufl_element() != Qv_space.ufl_element():
             nodes = shared_nodes(S_space, owner.point_space, layout)
@@ -537,6 +564,92 @@ def physics_stage_loss(owner: Any, data: dict[str, Any]) -> tuple[Any, dict[str,
     return loss, terms
 
 
+def mobility_loss(owner: Any, data: dict[str, Any], model_parameters: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """Return the loss function of theta and its terms for a learned mobility against the truth's physics stage.
+
+    The model's own stage runs from the states before the truth's physics (dimswe.ml.metric_stage). The terms are the
+    squared L2 norms of the misfits in the change of vapour (``phase_change``) and of rain (``rain``) over those of the truth's
+    changes, so a model that does nothing has 1 in each. Without rain in the truth, ``rain`` is relative to the phase change.
+
+    The loss is ``phase_change``, plus ``rain`` if rain evaporates in the model. Else rain does not depend on the network but
+    through the cloud, and a wrong ``k_r`` would be compensated by a wrong cloud.
+
+    Args:
+        owner: the threewaymetric term, with its mobility network.
+        data: the arrays of physics_stage_points.
+        model_parameters: the model's cfg (the method, substeps and time step of the stage).
+
+    Raises:
+        ValueError: the truth's physics changes no vapour at these states, or the stage has no explicit Runge-Kutta method.
+    """
+    import jax.numpy as jnp
+
+    from dimswe.ml.metric_stage import MetricStage
+    from dimswe.rk_tableaux import EXPLICIT_TABLEAUX
+
+    method, substeps, dt = mobility_stage_settings(model_parameters)["timestepping"]
+    if method not in EXPLICIT_TABLEAUX:
+        raise ValueError(f"the stage of {METRIC_BLOCK} needs an explicit Runge-Kutta method, not {method!r}")
+    stage = MetricStage(owner, EXPLICIT_TABLEAUX[method], substeps, dt, water_projection(data), thermo_projection(data),
+                        projected_B_S="B_S" in owner.hamiltonian_aux_names())
+    z, changes, weights = (jnp.asarray(data[name]) for name in ("points", "changes", "weights"))
+    h, b = z[..., 4], z[..., 6]
+    start = {name: h * z[..., k] for name, k in (("S", 3), ("Qv", 0), ("Qc", 1), ("Qr", 2))}
+
+    def mean_square(values):
+        """Mean square over the domain, by the quadrature rule of the physics."""
+        return jnp.sum(weights * values ** 2) / jnp.sum(weights)
+
+    sizes = [float(mean_square(changes[..., k])) for k in range(2)]
+    if not sizes[0] > 0:
+        raise ValueError("the truth's physics changes no vapour at these states, so there is nothing to fit")
+    sizes[1] = sizes[1] or sizes[0]
+    rain_counts = any(reaction == "rv" for reaction, _, _ in owner.reactions(None, None))
+
+    def terms(theta):
+        """Relative squared misfits of the changes of vapour and rain."""
+        end = stage.run(start, h, b, theta)
+        modelled = {"phase_change": (start["Qv"] - end["Qv"]) / dt, "rain": (end["Qr"] - start["Qr"]) / dt}
+        return {name: mean_square(change - changes[..., k]) / sizes[k] for k, (name, change) in enumerate(modelled.items())}
+
+    def loss(theta):
+        """The misfit of the phase change, and of rain if it evaporates."""
+        misfits = terms(theta)
+        return misfits["phase_change"] + (misfits["rain"] if rain_counts else 0.0)
+
+    return loss, terms
+
+
+def mobility_report(owner: Any, data: dict[str, Any], theta: Any) -> dict[str, Any]:
+    """Return the range of the fitted mobility factors, and how close the stage comes to its time-step limit.
+
+    A factor above 1 makes the phase change faster than the rate of the cfg, for which the number of substeps was chosen.
+
+    Args:
+        owner: the threewaymetric term.
+        data: the arrays of physics_stage_points.
+        theta: the fitted weights.
+
+    Returns:
+        ``{reaction: {min, max}}`` over the points where the reaction can act (with its condensate, or supersaturated), and
+        ``time_step_ratio``: k dt over the largest stable value (metric_brackets.stiffness_check) at the largest factor, None
+        if the rule does not cover the stage's method.
+    """
+    import jax
+    import numpy as np
+
+    z = np.asarray(data["points"]).reshape(-1, data["points"].shape[-1])
+    report: dict[str, Any] = {}
+    for reaction, _, _ in owner.reactions(None, None):
+        active = z[(z[:, {"cv": 1, "rv": 2}[reaction]] > 0) | (z[:, 0] > z[:, 5])]
+        values = np.asarray(jax.vmap(owner.mobility_factors[reaction], in_axes=(0, None))(active, theta))
+        report[reaction] = {"min": float(values.min()), "max": float(values.max())} if values.size else None
+    ratio = getattr(owner, "time_step_ratio", None)
+    largest = max([entry["max"] for entry in report.values() if entry], default=0.0)
+    report["time_step_ratio"] = None if ratio is None else float(ratio) * largest
+    return report
+
+
 def fit(loss: Any, terms: Any, theta0: Any, optimizer: dict[str, Any]) -> dict[str, Any]:
     """Minimize loss(theta) with L-BFGS-B from theta0; return the weights and a report."""
     import jax
@@ -558,6 +671,9 @@ def fit(loss: Any, terms: Any, theta0: Any, optimizer: dict[str, Any]) -> dict[s
     result = scipy.optimize.minimize(fun, np.asarray(theta0, dtype=np.float64), jac=True, method="L-BFGS-B",
                                      options={"maxiter": int(optimizer["maxiter"]), "gtol": float(optimizer["gtol"]),
                                               "ftol": float(optimizer["ftol"])})
+    if not np.isfinite(result.fun):
+        raise ValueError("the fit left the range where the loss is finite. For a learned mobility this means that its stage became "
+                         "unstable: use more substeps, or a smaller rate")
     final_terms = {name: float(value) for name, value in terms(result.x).items()}
     return {
         "theta": np.asarray(result.x, dtype=np.float64),
@@ -586,6 +702,13 @@ def check_pretrain_runs(spec: dict[str, Any], truth_runs: list[dict[str, Any]]) 
         truth_outputs(spec, run)
         if spec["target"] == "truth":
             stage_parameters(spec, run)
+        if spec["block"] == METRIC_BLOCK:
+            first = mobility_stage_settings(apply_model_changes(truth_runs[0]["parameters"], spec["model_changes"]))
+            settings = mobility_stage_settings(parameters)
+            different = [name for name in settings if settings[name] != first[name]]
+            if different:
+                raise ValueError(f"{METRIC_BLOCK} is fitted with one set of coefficients and one time step, but the models of "
+                                 f"'{truth_runs[0]['run_name']}' and '{run['run_name']}' differ in {', '.join(different)}")
 
 
 def main() -> None:
@@ -612,7 +735,9 @@ def main() -> None:
     else:
         points, owner, model_parameters = gather_points(spec, truth_runs)
     root_print(f"  {points.shape[0]} points, {points.shape[1]} features")
-    if spec["target"] == "truth":
+    if spec["block"] == METRIC_BLOCK:
+        loss, terms = mobility_loss(owner, data, apply_model_changes(truth_runs[0]["parameters"], spec["model_changes"]))
+    elif spec["target"] == "truth":
         loss, terms = (black_box_loss if spec["block"] == BLACK_BOX_BLOCK else physics_stage_loss)(owner, data)
     elif spec["block"] == HAMILTONIAN_BLOCK:
         loss, terms = hamiltonian_loss(owner, points, spec["derivative_weight"])
@@ -627,6 +752,13 @@ def main() -> None:
     if spec["target"] == "truth":
         report["relative_errors"] = {name: float(np.sqrt(value)) for name, value in report["final_terms"].items()}
         root_print("  relative errors: " + ", ".join(f"{name} {error:.3g}" for name, error in report["relative_errors"].items()))
+
+    if spec["block"] == METRIC_BLOCK:
+        factors = report["mobility_factors"] = mobility_report(owner, data, report["theta"])
+        root_print(f"  mobility factors: {factors}")
+        if (factors["time_step_ratio"] or 0.0) > 1.0:
+            root_print("  WARNING: with these factors the phase change exceeds its time-step limit (time_step_ratio > 1); use more "
+                       "substeps of its stage and fit again")
 
     if MPI.COMM_WORLD.Get_rank() == 0:
         output_dir.mkdir(parents=True, exist_ok=True)
