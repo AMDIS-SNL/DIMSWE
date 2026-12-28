@@ -376,7 +376,7 @@ class DepthRatioBound(BernsteinBound):
 
     - A = c h gives A_L = c h_L exactly, for any c >= 0 and any width: the tracer sees the limited depth;
     - A_L keeps the cell mean of A, since D has none and h_L has that of h;
-    - A_L >= 0 on the whole cell for phibar >= 0: theta |D_j| <= phibar c_j(h_L) wherever v_j < 0;
+    - A_L >= 0 on the whole cell for phibar >= 0: theta times the size of D_j is at most phibar c_j(h_L) wherever v_j < 0;
     - phibar + N > 0 always: if phibar < 0 some v_j / c_j(h_L) is at most phibar.
 
     It is the ratio limiter (dimswe.ratio_limiter) with the lower bound 0 and no upper one, so it needs no step fields.
