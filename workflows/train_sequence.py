@@ -361,6 +361,15 @@ def check_step(step: Step, spec: dict[str, Any]) -> Plan:
     return Plan(model, tuple(loaded["parameters"]), jobs[0]["job_dir"], jobs[0]["job_dir"] / "result.yaml")
 
 
+def check_steps(steps: list[Step]) -> tuple[list[Plan], Carried]:
+    """Check all steps in order, without running them; returns their plans and what the sequence will have trained."""
+    plans, carried = [], Carried()
+    for step in steps:
+        plans.append(check_step(step, with_carried(step, carried)))
+        carried = trained_by(step, plans[-1], carried, None)
+    return plans, carried
+
+
 def job_command(kind: str, cfg: Path, ranks: int, launcher: str) -> list[str]:
     """The command that runs a step's spec; one rank needs no launcher."""
     module = "workflows.pretrain_nn" if kind == "pretrain" else "workflows.optimize_params"
@@ -417,10 +426,7 @@ def run_sequence(path: Path, ranks: int = 1, launcher: str = "mpiexec", start_fr
     if start_from is not None and start_from not in names:
         raise ValueError(f"--from {start_from}: the steps are {names}")
     print(f"Sequence {root.name}: {len(steps)} steps -> {root}", flush=True)
-    carried = Carried()
-    for step in steps:
-        plan = check_step(step, with_carried(step, carried))
-        carried = trained_by(step, plan, carried, None)
+    for step, plan in zip(steps, check_steps(steps)[0]):
         print(f"  {step.directory.name}: {step.kind} -> {plan.job_dir.name}", flush=True)
     if dry_run:
         return
