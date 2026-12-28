@@ -328,6 +328,55 @@ $$
 `spatial-discretization.alpha_s` interpolates between central ($\alpha_s=0$) and full upwind
 ($\alpha_s=1$) fluxes. For order 1 (DG0 densities) the volume term vanishes and is skipped.
 
+(metri-upwind-weights)=
+#### Separate weights for the densities and the velocity
+
+`alpha_density` ($\alpha_h$) and `alpha_velocity` ($\alpha_v$) replace $\alpha_s$ in the two places where the brackets upwind:
+
+- $\alpha_h$ in the facet value of every advected quantity, in its transport and in its diamond term;
+- $\alpha_v$ in the tangential trace $\tilde v$ of the vorticity term (CF), and in the velocity part of the momentum trace (LP).
+
+The energy cancels for any facet values, so for any weights. On LP the momentum $m = h u$ holds the depth, and its jump is split exactly,
+$[m] = \{u\}[h] + \{h\}[u]$ with $[x] = x^+ - x^-$ ({py:func}`~dimswe.dg_forms.product_trace`):
+
+$$
+\tilde m = \{m\} + \tfrac12\left(\alpha_h\,\{u\}[h] + \alpha_v\,\{h\}[u]\right)s .
+$$
+
+Equal weights give the upwind trace of $m$. For any weights a uniform velocity gives $\tilde m = u\,\tilde h$, so it stays uniform while the depth is transported.
+
+`alpha_m` ($\alpha_m$) is the alternative without the split, $\tilde m = \{m\} + \tfrac12\alpha_m\,s\,[m]$. The energy cancels as well, but with $\alpha_m \ne \alpha_h$ a uniform
+velocity gives $\tilde m - u\,\tilde h = \tfrac12(\alpha_m - \alpha_h)\,s\,u\,[h]$, so the jumps of the depth accelerate the flow.
+
+**Consistency with the depth.** A quantity $a = c\,h$ with constant $c$ stays $c\,h$ if its facet value is $c\,\tilde h$, which holds when it has the
+switch and the weight of the depth. That is the case for the active densities and for unlimited tracers. *Limited* tracers and water use the
+monotone flux of {ref}`cfg-positivity-limiter` instead, which has the dissipation speed $\sqrt{u_n^2 + \delta^2}$ rather than $u_n\tanh(u_n/\delta)$. With
+$\alpha_h = 1$ the two differ by at most $\delta\,|[a]|/2$, and only where $|u_n|$ is of the order of $\delta$ (`upwind_width`, $10^{-4}$). With $\alpha_h < 1$ they differ by
+$(1 - \alpha_h)|u_n|\,[a]/2$, and a constant mixing ratio does not stay constant. The limited value differs too: $\Lambda(c\,h) \ne c\,\Lambda(h)$ in general, by an amount of the
+order of the limiter's `width`, and by more where the depth itself is limited.
+
+(metri-consistent-tracers)=
+#### Consistent limited tracers
+
+`positivity_limiter.flux: consistent` removes both differences for the limited inactive densities $A$ (tracers and water). With the ratio $\bar\varphi = \bar A/\bar h$ of the cell
+means and the limited depth $h_L$ that the bracket transports, the transported value and the facet flux are
+
+$$
+A_L = \bar\varphi\,h_L + \theta\,(A - \bar\varphi\,h), \qquad
+\widehat{A u_n} = \tilde h \left( u_n \{r\} + \tfrac12 \sqrt{u_n^2 + \delta^2}\;[r] \right), \qquad r = A_L/h_L,
+$$
+
+where $\tilde h\,u_n$ is the flux of the depth itself, with its switch and its weight. The factor $\theta \in [0, 1]$ is the smooth scaling of {ref}`pl-ratio` with the lower bound 0 only.
+
+- $A = c\,h$ gives $A_L = c\,h_L$ and the flux $c\,\tilde h\,u_n$, so it stays $c\,h$ to round-off, for any weights, any widths and also where the depth is limited.
+- $A_L$ has the cell mean of $A$ and is non-negative on the whole cell where $\bar A \ge 0$.
+- The flux is monotone in $r$, since $\tilde h > 0$. So the cell means stay non-negative under a time-step condition: the usual one times $\tilde h/h_L$ on the outflow side, which is 1
+  for full upwinding. With $\alpha_h < 1$ it is stricter where the depth rises steeply downstream, and the positivity Courant number of the statistics does not include this factor.
+- The densities stay independent of the energy: they have no diamond term.
+
+The `positivitylimiter` step uses the same formula with the depth of the state in place of $h_L$, because the depth itself is never changed there. The initial state is limited density by density
+as with `llf`. A tracer must use the split form if the depth does, and the plain form if it does not.
+
 (metri-upwind-switch)=
 #### Upwind switch
 

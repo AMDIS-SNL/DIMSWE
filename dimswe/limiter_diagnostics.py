@@ -227,11 +227,14 @@ class LimiterDiagnostics:
         dt: timestepping.dt (None with dt_type: cfl until set_timestep).
         switches: {density: the UpwindSwitch of its flux}, for the boundary fluxes.
         boundary_measure: the facet measure of the natural faces, or None.
+        consistent: the densities with ``flux: consistent``. Their field of scaling factors is that of a - phibar h
+            (dimswe.positivity_limiter.DepthRatioBound).
     """
 
-    def __init__(self, spaces, config, densities, velocity, width, substep, dt, switches=None, boundary_measure=None):
+    def __init__(self, spaces, config, densities, velocity, width, substep, dt, switches=None, boundary_measure=None,
+                 consistent=()):
         from firedrake import Function, FunctionSpace
-        from .positivity_limiter import density_degree, make_bound
+        from .positivity_limiter import DepthRatioBound, density_degree, make_bound
         self.spaces = spaces
         self.config = config
         self.velocity = velocity
@@ -243,10 +246,14 @@ class LimiterDiagnostics:
         self.densities = [name for name, _ in densities]
         self.degrees = {name: density_degree(space) for name, space in densities}
         self.bounds = {name: make_bound(spaces, self.degrees[name], name, config, suffix='_d') for name in self.densities}
+        self.consistent = list(consistent)
+        for name in self.consistent:   # limited in terms of the ratio to h, as in the bracket
+            self.bounds[name] = DepthRatioBound(spaces, self.degrees[name], name, config, self.bounds['h'], suffix='_d')
         self.aux = {name: {aux: Function(space) for aux, space in zip(bound.aux_names, bound.aux_spaces)}
                     for name, bound in self.bounds.items()}
         self.DG0 = FunctionSpace(spaces.mesh, 'DG', 0)
         self.fields = {self.theta_name(name): Function(self.DG0, name=self.theta_name(name)) for name in self.densities}
+        self.limited_minima = {name: Function(self.DG0) for name in self.consistent}
         self.solvers = []
         self.rates = []
         self.state = None
@@ -272,7 +279,27 @@ class LimiterDiagnostics:
 
     def limited(self, density):
         """The limited value Lambda(q) of a density of the state given to create(), at the last compute()."""
-        return self.bounds[density].limited(self.state[density], self.aux[density])
+        return self.bounds[density].limited(self.state[density], self._bound_aux(density))
+
+    def _bound_aux(self, density):
+        """What the bound of a density reads: its own aux Functions, and for a consistent one also h and those of h."""
+        if density not in self.consistent:
+            return self.aux[density]
+        return {'h': self.state['h'], **self.aux['h'], **self.aux[density]}
+
+    def boundary_flux(self, density, boundary_state, form, n):
+        """The boundary value of the flux of a consistent density, or None: then the flux follows from its switch.
+
+        Args:
+            density: the density; form: its FormType.
+            boundary_state: the BoundaryState; n: the FacetNormal.
+        """
+        if density not in self.consistent:
+            return None
+        from .dg_forms import exterior_consistent_flux
+        return exterior_consistent_flux(self.limited(density), self.limited('h'), boundary_state.trace(density).exterior,
+                                        boundary_state.trace('h').exterior, boundary_state.transport_velocity, n,
+                                        self.switches['h'], self.switches[density].width, form.dim, form.complex)
 
     def create(self, xn, t):
         """Build the solvers and the Courant rates for the state xn (once; the statistics and diagnostics share it).
@@ -315,7 +342,9 @@ class LimiterDiagnostics:
         for solver in self.solvers:
             solver.solve()
         for name, bound in self.bounds.items():
-            self.fields[self.theta_name(name)].interpolate(bound.theta(self.aux[name]))
+            self.fields[self.theta_name(name)].interpolate(bound.theta(self._bound_aux(name)))
+        for name, function in self.limited_minima.items():
+            function.interpolate(self.bounds[name].limited_minimum(self._bound_aux(name)))
 
     def courant_number(self):
         """The positivity Courant number of the transport substep at the current state (one warning above C)."""
@@ -346,6 +375,8 @@ class LimiterDiagnostics:
             minimum = np.asarray(positivity.fields[name + '_cellmin'].dat.data_ro)
             # Lambda maps every Bernstein coefficient b to mean + theta (b - mean), so also the smallest one
             limited = mean + theta * (minimum - mean)
+            if name in self.consistent:
+                limited = np.asarray(self.limited_minima[name].dat.data_ro)
             # written so that a NaN counts as active and shows in the statistics
             active = ~(limited - minimum <= self.config.width_for(name))
             cells = comm.allreduce(int(theta.size), op=MPI.SUM)

@@ -273,14 +273,14 @@ def test_advection_budget_and_positivity_with_natural_faces(bound):
     assert abs(rate - flux) < 1e-11 * max(1.0, abs(flux)), (rate, flux)
 
 
-def limited_bracket(kind, bound, negative=False):
+def limited_bracket(kind, bound, negative=False, flux='llf'):
     """A CF/LP bracket with natural faces on a rectangle, everything limited, and a random state."""
     parameters = {'mesh': {'type': 'rectangle', 'nx': 4, 'ny': 4, 'simplicial_cells': False, 'dim': 2},
                   'spatial-discretization': {'family': 'Q', 'order': 2, 'lump_mass': False, 'alpha_s': 1.0,
                                              'upwind_v': True, 'upwind_width': 0.05,
                                              # rhs alone holds the whole momentum equation only in F form (CF)
                                              'density_velocity': 'F', 'vorticity_velocity': 'F',
-                                             'positivity_limiter': {'densities': 'auto', 'bound': bound, 'width': 0.05}},
+                                             'positivity_limiter': {'densities': 'auto', 'bound': bound, 'width': 0.05, 'flux': flux}},
                   'model': {'boundary_conditions': {face: 'natural' for face in ('left', 'right', 'bottom', 'top')}}}
     domain = SimpleNamespace(Lx=1.0, Ly=0.8, Lz=1.0, xc=0.5, yc=0.4, zc=0.5)
     mesh, spaces = get_mesh_and_spaces(parameters, domain)
@@ -308,11 +308,11 @@ def limited_bracket(kind, bound, negative=False):
                            boundary=boundary, bracket=bracket, xvars=xvars)
 
 
-@pytest.mark.parametrize('bound', BOUNDS)
+@pytest.mark.parametrize('bound, inactive_flux', [(bound, 'llf') for bound in BOUNDS] + [('bernstein', 'consistent')])
 @pytest.mark.parametrize('kind', ['cf', 'lp'])
-def test_bracket_budget_with_natural_faces(kind, bound):
+def test_bracket_budget_with_natural_faces(kind, bound, inactive_flux):
     """Limited active (h, S) and inactive (T) densities: the bracket's rate of each total is its boundary flux."""
-    setup = limited_bracket(kind, bound)
+    setup = limited_bracket(kind, bound, flux=inactive_flux)
     bracket, variables, xvars, spaces = setup.bracket, setup.variables, setup.xvars, setup.spaces
     assert bracket.limited == ['h', 'S', 'T']
     for name, density_bound in bracket.bounds.items():
@@ -324,7 +324,7 @@ def test_bracket_budget_with_natural_faces(kind, bound):
     statistics.set_limiter(LimiterDiagnostics(
         spaces, bracket.limiter, [(var.name, var.space(spaces)) for var in limited], velocity, 0.05,
         TransportSubstep('SSPKG64', 1.0, 0.99), 1e-3, switches={var.name: bracket.limited_flux(var) for var in limited},
-        boundary_measure=setup.boundary.measure))
+        boundary_measure=setup.boundary.measure, consistent=bracket.consistent))
     state = {name: xvars[name] for name in variables.varlist}
     statistics.create_statistics(state, Constant(0.0), None)
     statistics.compute_statistics(0, 0)
@@ -338,6 +338,7 @@ def test_bracket_budget_with_natural_faces(kind, bound):
         assert abs(rate - flux) < 1e-10 * max(1.0, abs(flux)), (name, rate, flux)
     assert stats['T_limited_fraction'][0] > 0.1 and stats['T_theta_min'][0] < 1.0
     assert 0.0 < stats['positivity_courant'][0] < 1.0
+    assert ('T_theta' in statistics.limiter.field_names()) and bracket.consistent == (['T'] if inactive_flux == 'consistent' else [])
 
 
 def test_negative_boundary_data_are_rejected():

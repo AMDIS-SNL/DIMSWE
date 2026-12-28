@@ -29,11 +29,11 @@ from firedrake import Constant, Function, inner
 from ufl import as_ufl
 from ufl.classes import Zero
 
-from .dg_forms import (BoundaryTrace, UpwindSwitch, cellwise_weak_d, exterior_facet_pairing, exterior_upwind_trace,
-                       normal_component, shallow_water_upwind_switch, upwind_trace)
+from .dg_forms import (BoundaryTrace, UpwindSwitch, cellwise_weak_d, consistent_facet_flux, exterior_consistent_flux, exterior_facet_pairing, exterior_product_trace, exterior_upwind_trace,
+                       normal_component, product_trace, shallow_water_upwind_switch, upwind_alpha, upwind_trace, upwind_weight)
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
 from .operators import BracketBase
-from .positivity_limiter import (LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
+from .positivity_limiter import (BernsteinBound, DepthRatioBound, LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
                                  make_bound, shallow_water_limiter)
 from .ratio_limiter import RATIO_DENSITIES, TransportRatioLimiter, check_ratio_limiter_config
 from .split_form import ratio_expressions, ratio_name, split_cell_terms, split_form_densities
@@ -115,7 +115,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             velocity; the others are the active and inactive advected quantities) providing
             ``get_total_density_expr``.
         parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``,
-            ``upwind_switch`` and ``upwind_width`` (``dimswe.dg_forms.UpwindSwitch``).
+            ``alpha_density``, ``alpha_velocity``, ``upwind_switch`` and ``upwind_width`` (``dimswe.dg_forms.UpwindSwitch``).
         boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` of the boundary faces (None
             on periodic meshes). On natural faces only the transport terms get boundary terms;
             the diamond terms have none, like their continuous counterparts (TODO-diff-forms
@@ -138,6 +138,17 @@ class AdvectedQuantitiesBracket(PoissonBracket):
     positivity-limited densities, ``ratio_limited`` the others. Their limited values enter both terms like those of h, so
     the energy still cancels; the bounds are step fields (step_field_levels).
 
+    Upwinding weights: ``alpha_density`` for the advected quantities (the same one for all of them, so that the ratios to the
+    depth are transported consistently) and ``alpha_velocity`` for the velocity (CF: its tangential trace in the vorticity term;
+    LP: the velocity factor of the momentum). Both default to ``alpha_s``, and the energy cancels for any values. On LP
+    ``alpha_m`` instead upwinds the momentum as a whole, without splitting its jump into depth and velocity. The
+    monotone flux of the limited inactive densities is always fully upwinded, which their positivity needs.
+
+    Consistent tracers (``positivity_limiter.flux: consistent``): a limited inactive density A is transported by the mass flux
+    of the depth times the upwinded ratio A_L / h_L (dimswe.dg_forms.consistent_facet_flux), with A_L limited by that ratio
+    (DepthRatioBound). A constant multiple of h then stays one to round-off, for any weights and also where the depth is
+    limited, and the cell means stay non-negative as with llf.
+
     Split form (``spatial-discretization.use_split_form``, dimswe.split_form): the transport and the diamond term of a
     density get the same split cell terms, so the bracket stays antisymmetric. When the densities are transported by a
     mass flux (the F form of CF) they hold its discrete ratio to the total density, a dependent aux variable
@@ -159,10 +170,12 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         self.active = [var for var in vars.variables if var.role == 'active']
         self.inactive = [var for var in vars.variables if var.role == 'inactive']
 #THIS STUFF SHOULD REALLY BE CONFIGURABLE PER ADVECTED QUANTITY I THINK..
-        # The upwind weight alpha_s s(v . n) of every upwinded trace: spatial-discretization.alpha_s
-        # with the switch s of upwind_switch / upwind_width (default: a smooth tanh switch, so the
-        # discrete operators are differentiable; 'sign' is the classical upwinding).
-        self.alpha_s = shallow_water_upwind_switch(parameters)
+        # The upwind weight alpha_s s(v . n) of the advected quantities' traces: spatial-discretization.alpha_density
+        # (default alpha_s) with the switch s of upwind_switch / upwind_width (default: a smooth tanh switch, so the
+        # discrete operators are differentiable; 'sign' is the classical upwinding). velocity_switch: the same for
+        # the velocity (alpha_velocity).
+        self.alpha_s = shallow_water_upwind_switch(parameters, 'alpha_density')
+        self.velocity_switch = shallow_water_upwind_switch(parameters, 'alpha_velocity')
         if self.alpha_s.kind == 'llf':
             raise ValueError("spatial-discretization.upwind_switch: llf is a flux for densities, but the CF/LP brackets "
                              "also upwind lower-degree forms and diamond terms; the positivity limiter chooses llf for "
@@ -191,8 +204,18 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         if spaces is not None and spaces.order <= 1:
             self.split_names = []   # DG0 densities: the split form equals the plain one
         # inactive limited densities: llf (or sign); active ones: the smooth switch of the bracket (or sign)
-        self.limited_switch = limited_flux_switch(self.limiter, self.alpha_s.width)
-        self.active_switch = self.alpha_s if self.limiter.active_flux == 'smooth' else UpwindSwitch(1.0, 'sign')
+        self.consistent = [var.name for var in self.inactive if var.name in self.limited] if self.limiter.flux == 'consistent' else []
+        if self.consistent and 'h' not in self.limited:
+            raise ValueError("spatial-discretization.positivity_limiter.flux: consistent limits the tracers in terms of the depth, so h (and the "
+                             "other active densities) must be limited too")
+        self.limited_switch = (UpwindSwitch(1.0, 'llf', self.alpha_s.width) if self.limiter.flux == 'consistent'
+                               else limited_flux_switch(self.limiter, self.alpha_s.width))
+        self.active_switch = self.alpha_s if self.limiter.active_flux == 'smooth' else UpwindSwitch(self.alpha_s.alpha_s, 'sign')
+        monotone = [var.name for var in self.inactive if var.name in self.limited and var.name not in self.consistent]
+        if monotone and self.alpha_s.alpha_s != 1:
+            warnings.warn("spatial-discretization: the limited densities " + str(monotone) + " keep their fully upwinded flux, but the depth "
+                          "is upwinded with the weight " + str(self.alpha_s.alpha_s) + ". Their ratios to the depth are then not transported "
+                          "consistently (a constant mixing ratio does not stay constant)", stacklevel=2)
         self.bounds = {}
         # The Coriolis parameter is a 2-form in 2D (a CG proxy, as the vorticity of CF lives in
         # CG); 1D and 3D models have no Coriolis term (TODO-diff-forms §1.5).
@@ -206,7 +229,9 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             self.n = spaces.n
             self.order = spaces.order
             for var in self.active + self.inactive:
-                if var.name in self.limited:
+                if var.name in self.consistent:   # after the active densities, so h has its bound
+                    self.bounds[var.name] = DepthRatioBound(spaces, density_degree(var.space(spaces)), var.name, self.limiter, self.bounds['h'])
+                elif var.name in self.limited:
                     self.bounds[var.name] = make_bound(spaces, density_degree(var.space(spaces)), var.name,
                                                        self.limiter)
             if self.bounds and boundary is not None and boundary.has_natural and not boundary.homogeneous:
@@ -264,8 +289,12 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         return self.bounds if self.ratio_limiter is None else {**self.bounds, **self.ratio_limiter.aux_bounds()}
 
     def initial_bounds(self):
-        """The bounds of the densities whose initial state is made non-negative (Qv in entropy form as well)."""
-        bounds = dict(self.bounds)
+        """The bounds of the densities whose initial state is made non-negative (Qv in entropy form as well).
+
+        Each density is limited on its own there (InitialStateLimiter), so the consistent tracers get their plain bounds.
+        """
+        bounds = {name: BernsteinBound(self.spaces, bound.degree, name, self.limiter) if name in self.consistent else bound
+                  for name, bound in self.bounds.items()}
         if self.ratio_limiter is not None and 'Qv' in self.ratio_limiter.aux_bounds():
             bounds['Qv'] = self.ratio_limiter.aux_bounds()['Qv']
         return bounds
@@ -382,7 +411,8 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             u_form = var.is_density and self.density_velocity == 'U'
             own_velocity = self.density_transport_velocity(xvars) if u_form else velocity
             trace = None if boundary_state is None else boundary_state.trace(var.name)
-            terms += self._transport(var, xvars, xhats[var.name], own_velocity, trace)
+            fluxes = self.consistent_fluxes(var, xvars, own_velocity, boundary_state) if var.name in self.consistent else None
+            terms += self._transport(var, xvars, xhats[var.name], own_velocity, trace, fluxes)
             if var.role == 'active' and not u_form:
                 terms += [-term for term in self._diamond(var, xvars, own_velocity, test_velocity)]
         if not terms:
@@ -400,18 +430,37 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             field, a = velocity.cell, self.transported_value(var, xvars)
         return split_cell_terms(var.form, field, a, ahat, self.n, self.dx, self.dS, self.exterior_measure)
 
-    def _transport(self, var, xvars, ahat, velocity, trace):
+    def consistent_fluxes(self, var, xvars, velocity, boundary_state):
+        """The facet values (interior facets, natural faces or None) of the flux of a consistent tracer, from those of h.
+
+        The depth's facet value is that of its own transport (_facet_options), so h and the tracer see one mass flux.
+        """
+        depth = self.vars.get_variable('h')
+        h, a = self.transported_value(depth, xvars), self.transported_value(var, xvars)
+        switch, un = self._facet_options(depth, velocity)
+        dim, cx, width = var.form.dim, var.form.complex, self.limited_switch.width
+        facet = consistent_facet_flux(a, h, upwind_trace(h, velocity.upwind, self.n, switch, un), velocity.facet, self.n, width,
+                                      dim, cx, un)
+        if boundary_state is None:
+            return facet, None
+        a_exterior, h_exterior = boundary_state.trace(var.name).exterior, boundary_state.trace('h').exterior
+        return facet, exterior_consistent_flux(a, h, a_exterior, h_exterior, boundary_state.transport_velocity, self.n, switch,
+                                               width, dim, cx)
+
+    def _transport(self, var, xvars, ahat, velocity, trace, fluxes=None):
         """The transport terms (ahat, L_u a) of one quantity, as a list of forms.
 
         A limited density is transported as Lambda(a), inactive ones with the LLF (or sign) flux and active ones with
         the same trace as their diamond term (active_switch). Natural faces (trace): the LLF boundary flux with the
         data (inactive), the boundary trace of the interior value (active). Densities have no wall terms.
+        fluxes: the facet fluxes of a consistent tracer (consistent_fluxes).
         """
         a = self.transported_value(var, xvars)
         switch, un = self._facet_options(var, velocity)
         split = var.name in self.split_names
         terms = [lie_derivative(var.form, velocity, a, ahat, switch, self.n, self.dx, self.dS,
-                                skip_cell_terms=split or self.skip_cell_terms(var), boundary=trace, facet_normal_velocity=un)]
+                                skip_cell_terms=split or self.skip_cell_terms(var), boundary=trace, facet_normal_velocity=un,
+                                fluxes=fluxes)]
         wall = self.wall_terms(var, velocity, a, ahat)
         if not isinstance(wall, int):
             terms.append(wall)
@@ -445,17 +494,46 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     Args:
         spaces: DeRhamComplex (or ``None`` during symbolic tracing).
         vars: the LP ``FormVariableSet`` (see ``AdvectedQuantitiesBracket``).
-        parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``.
+        parameters: configuration dict; reads ``mesh.dim`` and ``spatial-discretization.alpha_s``, ``alpha_density`` and
+            ``alpha_velocity`` or ``alpha_m`` (momentum_traces).
         boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` (see ``AdvectedQuantitiesBracket``).
     """
 
     def __init__(self, spaces, vars, parameters, boundary=None):
         check_no_u_form(parameters)
         AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters, boundary)
+        # alpha_m: the momentum is upwinded as a whole
+        self.whole_momentum = parameters['spatial-discretization'].get('alpha_m') is not None
+        if self.whole_momentum:
+            if parameters['spatial-discretization'].get('alpha_velocity') is not None:
+                raise ValueError("spatial-discretization: give alpha_m (the momentum as a whole) or alpha_velocity (its velocity part), not both")
+            self.velocity_switch = shallow_water_upwind_switch(parameters, 'alpha_m')
 
     def density_transport_velocity(self, xvars):
         """u = dH/dm, which transports everything."""
         return TransportVelocity.from_field(xvars[self.momentum.dfdx_name])
+
+    def momentum_traces(self, xvars, velocity, boundary_state):
+        """(facet value, boundary value or None) of m with separate weights for depth and velocity, or None if they are equal.
+
+        m = rho u: the depth part of its jump gets the weight of the transported depth itself, the velocity part
+        ``alpha_velocity`` (dimswe.dg_forms.product_trace). So a uniform velocity stays uniform for any weights.
+        With ``alpha_m`` there is no split: the plain upwind trace of m (None). Then a uniform velocity stays uniform only
+        where alpha_m equals alpha_density.
+        """
+        if self.whole_momentum or self.velocity_switch.alpha_s == self.alpha_s.alpha_s:
+            return None
+        depth, m = self.vars.get_variable('h'), xvars[self.momentum.name]
+        rho = self.transported_value(depth, xvars)
+        switch, un = self._facet_options(depth, velocity)
+        interior = product_trace(m, rho, upwind_weight(velocity.upwind, self.n, switch, un),
+                                 upwind_weight(velocity.upwind, self.n, self.velocity_switch, un))
+        if boundary_state is None or boundary_state.homogeneous:
+            return interior, None
+        un = normal_component(boundary_state.transport_velocity, self.n)
+        exterior = exterior_product_trace(m, boundary_state.state[self.momentum.name], rho, boundary_state.state['h'],
+                                          upwind_alpha(switch, un), upwind_alpha(self.velocity_switch, un))
+        return interior, exterior
 
     def rhs(self, xvars, t, coeff, xhats):
         """Assemble the LP bracket's right-hand-side contribution.
@@ -483,8 +561,9 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         test_velocity = TransportVelocity.from_field(mtest, upwind=u)
         boundary_state = self.boundary_state(xvars, t)
         trace = None if boundary_state is None else boundary_state.trace(momentum.name)
-        rhs_expr = lie_derivative(momentum.form, velocity, m, mtest, self.alpha_s, self.n, self.dx, self.dS,
-                                  skip_cell_terms=self.skip_cell_terms(momentum), boundary=trace)
+        rhs_expr = lie_derivative(momentum.form, velocity, m, mtest, self.velocity_switch, self.n, self.dx, self.dS,
+                                  skip_cell_terms=self.skip_cell_terms(momentum), boundary=trace,
+                                  traces=self.momentum_traces(xvars, velocity, boundary_state))
         rhs_expr = rhs_expr + self.transport_terms(xvars, xhats, velocity, test_velocity, boundary_state)
         if self.has_coriolis:
             coriolis_force = interior_product(u, self.coriolis, 2, 2, COVECTOR_COMPLEX)
@@ -538,6 +617,8 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
 
     def __init__(self, spaces, vars, parameters, boundary=None):
         AdvectedQuantitiesBracket.__init__(self, spaces, vars, parameters, boundary)
+        if parameters['spatial-discretization'].get('alpha_m') is not None:
+            raise ValueError("spatial-discretization.alpha_m is an option of the LP bracket (CF has no momentum variable); use alpha_velocity")
         self.upwind_v = parameters['spatial-discretization']['upwind_v']
         has_u_vorticity = self.dim >= 2 and self.upwind_v
         self.density_velocity = transport_velocity_option(parameters, 'density_velocity', default='U')
@@ -623,7 +704,7 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         """
         dim, v = self.dim, xvars[self.momentum.name]
         phi = interior_product_adjoint(flow, test, 2, dim, COVECTOR_COMPLEX)
-        vtilde = upwind_trace(v, v, self.n, self.alpha_s)
+        vtilde = upwind_trace(v, v, self.n, self.velocity_switch)
         expr = cellwise_weak_d(v, vtilde, phi, 1, dim, COVECTOR_COMPLEX, self.n, self.dx, self.dS)
         # Exterior-facet part of the weak d v (natural faces: upwinded with the velocity data; walls: the interior v)
         boundary_terms = self.vorticity_boundary_terms(v, phi, boundary_state)
@@ -653,7 +734,7 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         terms = 0
         if boundary_state is not None:
             v_exterior = None if boundary_state.homogeneous else boundary_state.velocity
-            v_boundary = exterior_upwind_trace(v, v_exterior, boundary_state.transport_velocity, self.n, self.alpha_s)
+            v_boundary = exterior_upwind_trace(v, v_exterior, boundary_state.transport_velocity, self.n, self.velocity_switch)
             terms = exterior_facet_pairing(v_boundary, z, 1, dim, COVECTOR_COMPLEX, self.n) * boundary_state.measure
         if self.wall_measure is not None:
             wall = exterior_facet_pairing(v, z, 1, dim, COVECTOR_COMPLEX, self.n) * self.wall_measure

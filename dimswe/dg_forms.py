@@ -34,7 +34,7 @@ or vanishes. Mass and energy conservation hold for any alpha; the dissipation al
 stays non-negative, and is weaker only where abs(v . n) < delta. The functions below take either a
 plain number alpha_s (sign switch, as before) or an UpwindSwitch.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from firedrake import dot, inner, max_value, min_value, sign, sqrt, tanh
@@ -142,13 +142,22 @@ class UpwindSwitch:
         return self.alpha_s * self.switch(un)
 
 
-def shallow_water_upwind_switch(parameters):
+def shallow_water_upwind_switch(parameters, weight='alpha_s'):
     """The UpwindSwitch of a shallow-water cfg, with the default width of these models.
 
     Args:
         parameters: the full cfg dict.
+        weight: the key of the upwinding strength. ``alpha_density`` (the advected quantities) and
+            ``alpha_velocity`` (the velocity in the vorticity term of CF and in the momentum of LP) default to ``alpha_s``,
+            and so does ``alpha_m`` (the momentum of LP as a whole).
     """
-    return UpwindSwitch.from_parameters(parameters['spatial-discretization'], SHALLOW_WATER_UPWIND_WIDTH)
+    switch = UpwindSwitch.from_parameters(parameters['spatial-discretization'], SHALLOW_WATER_UPWIND_WIDTH)
+    value = parameters['spatial-discretization'].get(weight)
+    if value is None or weight == 'alpha_s':
+        return switch
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError("spatial-discretization." + weight + " must be a number between 0 (central) and 1 (upwind), got " + repr(value))
+    return replace(switch, alpha_s=float(value))
 
 
 def upwind_alpha(alpha_s, un):
@@ -182,6 +191,29 @@ def upwind_trace(a, v, n, alpha_s, facet_normal_velocity=None):
     """
     alpha = upwind_weight(v, n, alpha_s, facet_normal_velocity)
     return 0.5 * ((1. + alpha) * a('+') + (1. - alpha) * a('-'))
+
+
+def product_trace(a, scale, alpha_scale, alpha_ratio):
+    """Facet value of a = scale (a / scale) with separate upwind weights for scale and for the ratio r = a / scale.
+
+    {a} + (alpha_scale {r} [scale] + alpha_ratio {scale} [r]) / 2, with [x] = x^+ - x^-. Since [a] = {r} [scale] +
+    {scale} [r] exactly, equal weights give the upwind trace of a, and a constant r gives r times the trace of scale
+    for any weights. The Lie-Poisson momentum m = rho u uses it (scale = rho), so that uniform velocities stay uniform.
+
+    Args:
+        a: the two-valued field (scalar or vector); scale: a positive scalar field.
+        alpha_scale, alpha_ratio: the weights (upwind_weight).
+    """
+    ratio = a / scale
+    return (0.5 * (a('+') + a('-')) + 0.25 * alpha_scale * (scale('+') - scale('-')) * (ratio('+') + ratio('-'))
+            + 0.25 * alpha_ratio * (scale('+') + scale('-')) * (ratio('+') - ratio('-')))
+
+
+def exterior_product_trace(a, a_exterior, scale, scale_exterior, alpha_scale, alpha_ratio):
+    """Boundary counterpart of product_trace: the interior value is the '+' side, the data the '-' side."""
+    ratio, ratio_exterior = a / scale, a_exterior / scale_exterior
+    return (0.5 * (a + a_exterior) + 0.25 * alpha_scale * (scale - scale_exterior) * (ratio + ratio_exterior)
+            + 0.25 * alpha_ratio * (scale + scale_exterior) * (ratio - ratio_exterior))
 
 
 def llf_speed(un, width):
@@ -227,6 +259,39 @@ def exterior_llf_flux(a, a_exterior, u_boundary, n, width, dim, complex):
     central = interior_product(u_boundary, 0.5 * (a + a_exterior), dim, dim, complex)
     dissipation = interior_product(n, 0.5 * lam * (a - a_exterior), dim, dim, complex)
     return central + dissipation
+
+
+def consistent_facet_flux(a, depth, depth_trace, u_facet, n, width, dim, complex, facet_normal_velocity=None):
+    """Facet value of the flux i_u a of a tracer density a, consistent with the depth: depth_trace times the LLF flux of a / depth.
+
+    Its pairing with n^+ is h~ (u_n {r} + lambda [r] / 2) with r = a / h and h~ the facet value of the depth in the depth's
+    own flux h~ u_n. So a constant ratio c gives exactly c times the flux of the depth, for any h~ (any upwinding weight
+    of the depth). The flux is monotone in r since h~ > 0 for a positive depth, so non-negative ratios keep the cell means
+    non-negative under a CFL condition: that of llf_facet_flux times h~ / h on the outflow side, which is 1 for a fully
+    upwinded depth.
+
+    Args:
+        a: the transported tracer density; depth: the transported depth (positive).
+        depth_trace: the facet value h~ of the depth.
+        u_facet, n, width, dim, complex, facet_normal_velocity: see llf_facet_flux.
+    """
+    return depth_trace * llf_facet_flux(a / depth, u_facet, n, width, dim, complex, facet_normal_velocity)
+
+
+def exterior_consistent_flux(a, depth, a_exterior, depth_exterior, u_boundary, n, depth_switch, width, dim, complex):
+    """Boundary counterpart of consistent_facet_flux: the boundary value of the depth times the LLF boundary flux of the ratio.
+
+    Args:
+        a, depth: the interior values.
+        a_exterior, depth_exterior: the boundary data (positive depth), or None twice: free outflow, the flux i_u a.
+        u_boundary: the boundary velocity; n: the outward normal.
+        depth_switch: the UpwindSwitch of the depth's boundary trace; width: that of the LLF flux.
+        dim, complex: see llf_facet_flux.
+    """
+    if a_exterior is None:
+        return interior_product(u_boundary, a, dim, dim, complex)
+    depth_trace = exterior_upwind_trace(depth, depth_exterior, u_boundary, n, depth_switch)
+    return depth_trace * exterior_llf_flux(a / depth, a_exterior / depth_exterior, u_boundary, n, width, dim, complex)
 
 
 def facet_pairing(w_trace, z, j, dim, complex, n):

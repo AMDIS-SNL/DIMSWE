@@ -42,7 +42,7 @@ from .dg_forms import BoundaryTrace, UpwindSwitch
 from .dynamics import Dynamics
 from .models import Model
 from .positivity_limiter import (InitialStateLimiter, LimiterConfig, PositivityLimiter, check_boundary_data,
-                                 check_positivity_limiter_entry, check_ssp_integrators, density_degree, limiter_report,
+                                 check_positivity_limiter_entry, check_ssp_integrators, density_degree, limited_flux_switch, limiter_report,
                                  make_bound, warn_small_densities)
 from .poisson_brackets import check_no_u_form, has_exterior_facets
 from .split_form import split_cell_terms, split_form_densities
@@ -193,8 +193,7 @@ class AdvectionDynamics(Dynamics):
             from firedrake import Constant
             values = initcond.get_value(mesh, Constant(initcond.get_t0()))
             check_boundary_data({name: values[name] for name in self.limited}, self.boundary_measure)
-        self.limited_switch = (UpwindSwitch(1.0, 'llf', self.switch.width) if self.limiter.flux == 'llf'
-                               else UpwindSwitch(1.0, 'sign'))
+        self.limited_switch = limited_flux_switch(self.limiter, self.switch.width)
         self.bounds = {name: make_bound(spaces, density_degree(quantities.get_variable(name).space(spaces)), name,
                                         self.limiter) for name in self.limited}
         # the limiter applied once to the projected initial state (initialize, and the ic-params map)

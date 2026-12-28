@@ -904,6 +904,7 @@ class DensityWave(IC2D):
         initcond['bottom_topography'] = self.bottom_topography
         initcond.update(moist_fields(initcond['h'], self.g, self.bottom_topography, self.subsaturation,
                                      self.q0, self.H0, self.g))
+        self.set_tracers(xs, t, initcond)
         return initcond
 
 class DoubleVortex(IC2D):

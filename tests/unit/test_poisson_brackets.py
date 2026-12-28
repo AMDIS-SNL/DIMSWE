@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from firedrake import (Function, MixedFunctionSpace, SpatialCoordinate, TestFunction, TestFunctions,
+from firedrake import (Constant, Function, MixedFunctionSpace, SpatialCoordinate, TestFunction, TestFunctions,
                        TrialFunction, assemble, dx, inner, pi, sin, solve)
 
 from dimswe.diagnostics import AdvDensDiagnostics_CF, AdvDensDiagnostics_LP
@@ -278,9 +278,10 @@ def dim_mesh_id(case):
 DIM_CASES = [(bracket_name, dim, simplicial) for bracket_name in ('cf', 'lp') for dim, simplicial in DIM_MESHES]
 
 
-def general_setup(bracket_name, dim, simplicial, order=2, switch='sign', width=None):
-    """Bracket with active densities h, S and an inactive tracer T in dim, on a periodic unit mesh."""
+def general_setup(bracket_name, dim, simplicial, order=2, switch='sign', width=None, weights=None):
+    """Bracket with active densities h, S and an inactive tracer T in dim, on a periodic unit mesh (weights: alpha_... keys)."""
     parameters = make_parameters(dim, simplicial, order, 1.0, switch, width)
+    parameters['spatial-discretization'].update(weights or {})
     domain = SimpleNamespace(Lx=1.0, Ly=1.0, Lz=1.0, xc=0.5, yc=0.5, zc=0.5)
     mesh, spaces = get_mesh_and_spaces(parameters, domain)
     cls = AdvDensVariables_CF if bracket_name == 'cf' else AdvDensVariables_LP
@@ -327,7 +328,7 @@ def test_bracket_matches_strong_form_for_continuous_fields(case):
 
     This checks the 1D and 3D brackets, including the sign of the 3D vorticity term.
     """
-    from firedrake import Constant, FunctionSpace, cross, curl, div, dot, grad, outer
+    from firedrake import FunctionSpace, cross, curl, div, dot, grad, outer
     from dimswe.ufl_helpers import curl2D, rot2D
     bracket_name, dim, simplicial = case
     mesh, spaces, variables, bracket = general_setup(bracket_name, dim, simplicial)
@@ -465,6 +466,116 @@ def test_smooth_switch_conserves_mass_and_energy(case):
     assert scale > 1e-6
     assert abs(assemble(bracket.rhs(xvars, None, None, energy_tests))) < 1e-11 * scale
     assert abs(assemble(bracket.rhs(xvars, None, None, mass_tests))) < 1e-12 * scale
+
+
+# ---------------------------------------------------------------------------------------------
+# Separate upwinding weights of the densities and the velocity (alpha_density, alpha_velocity)
+# ---------------------------------------------------------------------------------------------
+
+def random_state(variables, rng):
+    """Random state and functional derivatives, with a positive depth."""
+    names = [*zip(variables.varlist, variables.spacelist), *zip(variables.dhdx_var_list, variables.dfdx_spacelist())]
+    return {name: random_function(V, rng, shift=1.0 if name == 'h' else 0.0, scale=0.1 if name == 'h' else 1.0) for name, V in names}
+
+
+@pytest.mark.parametrize('weights', [(0.0, 1.0), (1.0, 0.0), (0.3, 0.8)], ids=lambda w: f'density{w[0]}-velocity{w[1]}')
+@pytest.mark.parametrize('bracket_name, dim', [('cf', 2), ('lp', 1), ('lp', 2)])
+def test_separate_weights_conserve_mass_and_energy(bracket_name, dim, weights):
+    """Energy and mass are conserved for any pair of weights, and each weight changes the tendency."""
+    given = dict(zip(('alpha_density', 'alpha_velocity'), weights))
+    _, spaces, variables, bracket = general_setup(bracket_name, dim, False, switch='tanh', width=0.5, weights=given)
+    xvars = random_state(variables, np.random.default_rng(120 + dim))
+    momentum = variables.momentum
+    zero = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    energy_tests = {**zero, momentum.name: xvars[momentum.dfdx_name],
+                    **{name: xvars[dfdx] for name, dfdx in zip(variables.advected_quantity_names, variables.dhdx_var_list[1:])}}
+    scale = abs(assemble(bracket.rhs(xvars, None, None, {**energy_tests, momentum.name: xvars[momentum.name]})))
+    assert abs(assemble(bracket.rhs(xvars, None, None, energy_tests))) < 1e-11 * scale
+    assert abs(assemble(bracket.rhs(xvars, None, None, {**zero, 'h': Function(spaces.DG).assign(1.0)}))) < 1e-12 * scale
+    probe = {name: random_function(V, np.random.default_rng(5)) for name, V in zip(variables.varlist, variables.spacelist)}
+    rate = assemble(bracket.rhs(xvars, None, None, probe))
+    for other in ({'alpha_density': weights[1]}, {'alpha_velocity': weights[0]}):
+        changed = general_setup(bracket_name, dim, False, switch='tanh', width=0.5, weights={**given, **other})
+        # the same mesh is needed to compare: only the switches are taken over
+        alpha_s, velocity_switch = bracket.alpha_s, bracket.velocity_switch
+        bracket.alpha_s, bracket.velocity_switch = changed[3].alpha_s, changed[3].velocity_switch
+        assert abs(assemble(bracket.rhs(xvars, None, None, probe)) - rate) > 1e-6 * scale, other
+        bracket.alpha_s, bracket.velocity_switch = alpha_s, velocity_switch
+
+
+def test_whole_momentum_weight_conserves_energy_and_is_checked():
+    """alpha_m: energy is conserved, equal weights are the default scheme; it excludes alpha_velocity and is for LP only."""
+    rates = {}
+    for name, given in (('default', {}), ('equal', {'alpha_m': 1.0}), ('whole', {'alpha_m': 0.3}), ('split', {'alpha_velocity': 0.3})):
+        _, _, variables, bracket = general_setup('lp', 2, False, switch='tanh', width=0.5, weights=given)
+        xvars = random_state(variables, np.random.default_rng(140))
+        zero = {key: Function(V) for key, V in zip(variables.varlist, variables.spacelist)}
+        energy_tests = {**zero, 'm': xvars['u'], **{key: xvars[dfdx] for key, dfdx in zip(variables.advected_quantity_names, variables.dhdx_var_list[1:])}}
+        rates[name] = assemble(bracket.rhs(xvars, None, None, {**energy_tests, 'm': xvars['m']}))
+        assert abs(assemble(bracket.rhs(xvars, None, None, energy_tests))) < 1e-11 * abs(rates[name]), name
+    assert np.isclose(rates['equal'], rates['default'], rtol=1e-13)
+    assert abs(rates['whole'] - rates['default']) > 1e-6 and abs(rates['whole'] - rates['split']) > 1e-6
+    with pytest.raises(ValueError, match='not both'):
+        general_setup('lp', 2, False, weights={'alpha_m': 1.0, 'alpha_velocity': 1.0})
+    with pytest.raises(ValueError, match='option of the LP bracket'):
+        general_setup('cf', 2, False, weights={'alpha_m': 1.0})
+
+
+@pytest.mark.parametrize('dim', [1, 2])
+@pytest.mark.parametrize('momentum_weight, uniform', [({'alpha_velocity': 1.0}, True), ({'alpha_m': 0.2}, True), ({'alpha_m': 1.0}, False)],
+                         ids=['split', 'whole-equal', 'whole-different'])
+def test_uniform_velocity_stays_uniform_on_lp(dim, momentum_weight, uniform):
+    """For m = h U with constant U the momentum tendency is U times that of h, also with different weights.
+
+    Without the split of the momentum's jump (dimswe.dg_forms.product_trace), so with alpha_m, this holds for equal weights only.
+    """
+    weights = {'alpha_density': 0.2, **momentum_weight}
+    _, spaces, variables, bracket = general_setup('lp', dim, False, switch='tanh', width=0.5, weights=weights)
+    rng = np.random.default_rng(130 + dim)
+    xvars = random_state(variables, rng)
+    flow = [0.7, -0.4][:dim]
+    U = Constant(flow[0]) if dim == 1 else Constant(flow)
+    bracket.coriolis = Constant(0.0)
+    for name in ('m', 'u'):
+        xvars[name].interpolate(xvars['h'] * U if name == 'm' else U)
+    for name in variables.dhdx_var_list[1:]:
+        xvars[name].assign(0.0)   # no pressure force
+    zero = {name: Function(V) for name, V in zip(variables.varlist, variables.spacelist)}
+    mtest = random_function(xvars['m'].function_space(), rng)
+    htest = Function(spaces.DG).interpolate(mtest * U if dim == 1 else inner(mtest, U))
+    momentum_rate = assemble(bracket.rhs(xvars, None, None, {**zero, 'm': mtest}))
+    mass_rate = assemble(bracket.rhs(xvars, None, None, {**zero, 'h': htest}))
+    assert abs(mass_rate) > 1e-4
+    difference = abs(momentum_rate - mass_rate)
+    assert (difference < 1e-11 * max(1.0, abs(mass_rate))) if uniform else (difference > 1e-5), (momentum_rate, mass_rate)
+
+
+def test_product_trace_with_equal_weights_is_the_upwind_trace():
+    """[h u] = {u} [h] + {h} [u] exactly, so equal weights change nothing; a constant ratio gives ratio times the depth's trace."""
+    from dimswe.dg_forms import exterior_product_trace
+    m, m_out, h, h_out = 0.7, -0.4, 1.3, 0.6
+    for alpha in (-1.0, 0.0, 0.3, 1.0):
+        upwind = 0.5 * ((1 + alpha) * m + (1 - alpha) * m_out)
+        assert np.isclose(exterior_product_trace(m, m_out, h, h_out, alpha, alpha), upwind, rtol=1e-14, atol=1e-15)
+        depth = 0.5 * ((1 + alpha) * h + (1 - alpha) * h_out)
+        assert np.isclose(exterior_product_trace(0.9 * h, 0.9 * h_out, h, h_out, alpha, 0.55), 0.9 * depth, rtol=1e-14)
+
+
+def test_separate_weights_default_to_alpha_s_and_are_checked():
+    """Unset weights are alpha_s; values outside [0, 1] raise; a limited inactive density with a centred depth warns."""
+    from dimswe.dg_forms import shallow_water_upwind_switch
+    parameters = {'spatial-discretization': {'alpha_s': 0.4, 'alpha_density': None}}
+    for key in ('alpha_density', 'alpha_velocity', 'alpha_m'):
+        assert shallow_water_upwind_switch(parameters, key) == shallow_water_upwind_switch(parameters)
+        for value in (-0.1, 1.5, True, 'full'):
+            with pytest.raises(ValueError, match=key):
+                shallow_water_upwind_switch({'spatial-discretization': {'alpha_s': 1.0, key: value}}, key)
+    variables = AdvDensVariables_LP(None, ['h', 'S'], ['T'], 2)
+    variables.get_total_density_expr = lambda xvars: xvars['h']
+    parameters = make_parameters(2)
+    parameters['spatial-discretization'].update({'alpha_density': 0.0, 'positivity_limiter': {}})
+    with pytest.warns(UserWarning, match='constant mixing ratio'):
+        LiePoisson_AdvectedQuantities_Bracket(None, variables, parameters)
 
 
 def test_smooth_switch_differs_from_sign_and_converges():
