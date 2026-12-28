@@ -325,14 +325,15 @@ class AdvDensStatistics():
             for dens in self.density_names:
                 variable = self.vars.get_variable(dens)
                 one = Function(variable.space(self.spaces)).assign(1.0)
-                value, switch = xn[dens], self.alpha_s
+                value, switch, flux = xn[dens], self.alpha_s, None
                 if self.limiter is not None and dens in self.limiter.densities:
                     # the bracket transports Lambda(a), with the flux of the limited densities
                     value, switch = self.limiter.limited(dens), self.limiter.switches[dens]
+                    flux = self.limiter.boundary_flux(dens, state, variable.form, self.spaces.n)
                 elif self.ratio_limiter is not None and dens in self.ratio_limiter.densities:
                     # Eta and Qv in entropy form: limited by the local bounds of their ratio to h
                     value, switch = self.ratio_limiter.limited(dens), self.ratio_limiter.switches[dens]
-                terms = boundary_transport_terms(variable.form, state.trace(dens), value, one, switch, self.spaces.n)
+                terms = boundary_transport_terms(variable.form, state.trace(dens), value, one, switch, self.spaces.n, flux=flux)
                 # zero data (a wall velocity given as 0) give no boundary term: no flux
                 self.boundary_flux_expressions[dens] = None if isinstance(terms, int) else terms
         if 'Qv' in self.vars.varlist:
