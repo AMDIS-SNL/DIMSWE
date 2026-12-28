@@ -131,7 +131,7 @@ def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, 
 
 
 def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None, derivatives='projected',
-                      positivity_densities=None, ratio_variables=None):
+                      positivity_densities=None, ratio_variables=None, depth_space=None):
     """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
 
     Supported names are ``'hyperviscosity'``, ``'threewayphysics'``, ``'neuralthreewayphysics'``
@@ -152,6 +152,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
         positivity_densities: the densities ``positivitylimiter`` limits, as (name, space) pairs: the limited
             DG tracers (H1) or the limited inactive densities (CF/LP). It needs at least one.
         ratio_variables: {name: FormVariable} of h and the densities ``ratiolimiter`` limits (CF/LP entropy form).
+        depth_space: the space of h (CF/LP), which ``positivity_limiter.flux: consistent`` needs.
 
     Returns:
         List of ``ForcingBase`` instances in the order given by ``model.forcing_terms``.
@@ -178,7 +179,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
                                  "spatial-discretization.positivity_limiter.densities")
             check_positivity_limiter_entry(parameters)
             config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
-            forcing_terms.append(PositivityLimiter(parameters, spaces, list(positivity_densities), config))
+            forcing_terms.append(PositivityLimiter(parameters, spaces, list(positivity_densities), config, depth_space=depth_space))
         elif forcing_term == 'ratiolimiter':
             if not ratio_variables:
                 raise ValueError("model.forcing_terms lists ratiolimiter, but no density is limited by its ratio to h: it "
@@ -730,7 +731,8 @@ class AdvDensModel(Model):
         from .wavespeeds import node_spacing
         return node_spacing(cell_spacing, self.spaces.order)
 
-    def _attach_limiter_diagnostics(self, parameters, config, densities, terms, switches=None, boundary_measure=None):
+    def _attach_limiter_diagnostics(self, parameters, config, densities, terms, switches=None, boundary_measure=None,
+                                    consistent=()):
         """Give the statistics and diagnostics the LimiterDiagnostics of the limited densities, if there are any.
 
         Args:
@@ -740,6 +742,7 @@ class AdvDensModel(Model):
             terms: the terms that transport them (['model'] or ['dg1limiter']).
             switches: {density: the UpwindSwitch of its flux} (for the boundary fluxes).
             boundary_measure: the facet measure of the natural faces, or None.
+            consistent: the densities with positivity_limiter.flux: consistent.
         """
         if not densities or not self.has_dynamics_statistics:
             return
@@ -751,7 +754,7 @@ class AdvDensModel(Model):
         self.limiter_diagnostics = LimiterDiagnostics(
             self.spaces, config, densities, velocity, shallow_water_upwind_switch(parameters).width,
             transport_substep(parameters, terms), parameters['timestepping'].get('dt'), switches=switches,
-            boundary_measure=boundary_measure)
+            boundary_measure=boundary_measure, consistent=consistent)
         self.statistics.set_limiter(self.limiter_diagnostics)
         self.diagnostics.set_limiter(self.limiter_diagnostics)
 
@@ -952,7 +955,7 @@ class MetriplecticModel(AdvDensModel):
         self._attach_limiter_diagnostics(
             parameters, bracket.limiter, [(var.name, var.space(self.spaces)) for var in limited_variables], ['model'],
             switches={var.name: bracket.limited_flux(var) for var in limited_variables},
-            boundary_measure=self.boundary.measure if self.boundary is not None else None)
+            boundary_measure=self.boundary.measure if self.boundary is not None else None, consistent=bracket.consistent)
         if bracket.ratio_limited and has_dynamics_statistics:
             # the activity of the ratio limiter, and the values that the bracket transports for the boundary fluxes
             from .limiter_diagnostics import RatioLimiterDiagnostics
@@ -961,7 +964,8 @@ class MetriplecticModel(AdvDensModel):
             self.diagnostics.set_ratio_limiter(self.ratio_limiter_diagnostics)
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='projected',
-                                          positivity_densities=positivity_densities, ratio_variables=ratio_variables)
+                                          positivity_densities=positivity_densities, ratio_variables=ratio_variables,
+                                          depth_space=vars.get_variable('h').space(self.spaces))
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets,
                                              hamiltonian, entropy, forcing_terms, logger, thermodynamics=thermodynamics)
         # CF walls: v . n = 0 on the x space and F . n = 0 on the aux space (F = dH/dv), imposed by the time steppers
