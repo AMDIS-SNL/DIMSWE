@@ -24,6 +24,8 @@ This directory contains helper scripts for generating simulation cfg files, runn
 - `pretrain_nn.py`: fit a learned component offline to the analytic model it replaces, on truth states, as a warm start (see [Learned components](#learned-components)).
 - `train_sequence.py`: run offline fits and optimizations in order, each starting from what the previous one trained (see [Training sequences](#training-sequences)).
 - `run_campaign.py`: run a whole study, its truth runs, trainings and evaluations, several at a time and each after what it needs (see [Campaigns](#campaigns)).
+- `measure.py`: measure what validation does not show: a trained model's physics against the truth's, its value in other losses, and maps of cloud and rain (see [Campaigns](#campaigns)).
+- `report/`: collect a campaign's results and make figures, tables and numbers for a LaTeX report from them.
 - `make_teacher_weights.py`: write "teacher" network weights, the truth of a learned-component twin experiment (see [Learned components](#learned-components)).
 - `rk_methods/stability_table.py`: regenerate the stability and SSP table of the Runge–Kutta methods in `docs/sphinx/theory/time_stepping.md` from `dimswe.rk_tableaux` (`--write`); a unit test checks that the committed table is current.
 - `rk_methods/optimize_sspkg.py`: provenance of the generated `KG64` and SSP Kinnmark–Gray (`SSPKG..`) coefficients in `dimswe/rk_tableaux.py` (seeded optimization; takes minutes, not run by the tests).
@@ -782,7 +784,24 @@ bash workflows/run_campaign.sh $C --only e3 'e1/final-*'   # parts of it, with a
 - **Results** are in `runs/campaigns/<campaign>/<experiment>/<job>/`, logs in `logs/`, and the state, times and commit of each task in `status/`.
 - **Stopping and continuing.** Run the same command again: finished tasks are skipped and trainings continue after their last finished step. If a task fails, only those that need it are skipped. `may_fail: true` marks a job whose failure is a result.
 - **Changes.** If the settings of a finished task change, or those of something it needs, the runner stops and names the tasks. `--redo NAME` repeats them and everything that depends on them.
+- **Measurements** (`measure: {...}`) run `measure.py` on what another job has trained. It takes one step from saved truth states with the truth's model and with the trained one and compares what their physics did, evaluates any losses at the trained weights, and writes maps.
 - Experiments with `on_request: true` run only when named with `--only`, for example after a review of the first results.
+
+### Figures and tables
+
+These need the finished campaign's files, but neither MPI nor Firedrake:
+
+```bash
+D=runs/campaigns/learned-microphysics/report
+python -m workflows.report.collect $C --seeds 0        # -> $D/data/*.csv
+python -m workflows.report.figures $D/data $D/figures   # or --context slides
+python -m workflows.report.tables $D/data $D/tables     # tables, and numbers.tex
+```
+
+- `collect.py` stops if a task has no results. With `--allow-missing` it goes on, and every figure and table is stamped INCOMPLETE.
+- `numbers.tex` defines `\result{<key>}` for every number that the text may quote, for example `\result{e1/every-5/cloud/run}`. A key that does not exist stops LaTeX.
+- Before there are results, `python -m workflows.report.placeholder $C --output-root /tmp/made-up` writes made-up ones to check the layout. They carry a marker, and everything made from them is stamped PLACEHOLDER.
+- `collect.py` works for any campaign. The figures and tables are those of `learned-microphysics`.
 
 ## Learned components
 
