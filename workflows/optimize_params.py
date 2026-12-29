@@ -9,8 +9,8 @@ needs, and minimizes the loss with dimswe.optimize_common and dimswe.optimize_sc
         result.yaml        initial, optimal and true values, final loss, optimizer status,
                            evaluation counts (nit, nfev, njev, nhvp, hessp_used) and the
                            optimizer wall time (optimize_seconds)
-        history.csv        loss, gradient norm, parameters and cumulative nfev/njev/nhvp per
-                           optimizer iteration
+        history.csv        loss, gradient norm, parameters, cumulative nfev/njev/nhvp and
+                           wall time (seconds) per optimizer iteration
         optimal.cfg        truth cfg with the optimal parameters written back
         optimal_ic.h5      optimized initial state (ic-field target only)
         weights/           initial and optimal network weights (models with learned components)
@@ -1031,7 +1031,8 @@ class History:
     Each row holds the iteration, loss, gradient norm and parameter values. If a problem is given
     (an object with nfev / njev / nhvp counters, normally the ReducedProblem), the cumulative
     numbers of objective, gradient and Hessian-vector-product evaluations so far are appended,
-    which shows the cost per iteration of first- versus second-order methods.
+    which shows the cost per iteration of first- versus second-order methods, and then the wall time in
+    seconds since the history was created, right before the optimizer starts.
 
     networks, for models with trained network weights, lists (block, start, stop, initial) for
     each network: its slice of the parameter vector after the named coefficients and its initial
@@ -1052,6 +1053,7 @@ class History:
         self.rows: list[dict[str, Any]] = []
         # the current stage of a multi-stage job (set_stage); None for a single-stage job
         self.stage: int | None = None
+        self.start_time = time.perf_counter()
 
     def set_stage(self, stage: int) -> None:
         """Record that the following iterations belong to stage (0-based); adds the stage column."""
@@ -1079,6 +1081,7 @@ class History:
         if self.problem is not None:
             for counter in HISTORY_COUNTERS:
                 row[counter] = int(getattr(self.problem, counter, 0))
+            row["seconds"] = round(time.perf_counter() - self.start_time, 3)
         if self.stage is not None:
             row["stage"] = self.stage
         self.rows.append(row)

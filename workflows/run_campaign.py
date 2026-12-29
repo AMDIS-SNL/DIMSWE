@@ -19,7 +19,7 @@ other, each in MPI processes of its own, so that memory is given back between th
 - a measurement: measure.py.
 
 **Results**, in ``<output_root>/<campaign>/``: ``<task>/`` as its program writes it, ``logs/<task>.log``, and ``status/<task>.yaml``
-with the state, the times, the commit and a digest of all settings.
+with the state, the times, the largest memory that the task used, the commit and a digest of all settings.
 
 **Running again** skips finished tasks and continues trainings after their last finished step. A finished task whose settings, or
 those of a task it needs, have changed since is an error: repeat it with ``--redo``, which also repeats what depends on it.
@@ -61,6 +61,7 @@ from workflows.campaign import (
     started,
 )
 from workflows.common import PROJECT_ROOT, dump_yaml, load_yaml, resolve_path, timestamp_utc
+from workflows.job_memory import PeakMemory
 
 #: Set for every job unless already set. MPI libraries bind the ranks of a job to the first cores; several jobs on one machine
 #: would then share these cores and leave the others idle. Both variables belong to Open MPI (4 and 5); MPICH does not bind.
@@ -140,8 +141,8 @@ class Runner:
             commands.append(self.mpi(task, "validate", directory / task.results.job_dir, "--no-initial-guess"))
         return commands
 
-    def run_command(self, command: list[str], log: Any) -> int:
-        """Run a command with its output in a log, and return its exit code.
+    def run_command(self, command: list[str], log: Any, memory: PeakMemory) -> int:
+        """Run a command with its output in a log, measure its memory, and return its exit code.
 
         Raises:
             Interrupted: the campaign has been stopped.
@@ -155,7 +156,8 @@ class Runner:
             process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                                        env={**JOB_ENVIRONMENT, **os.environ})
             self.processes.add(process)
-        code = process.wait()
+        with memory.watching(process.pid):
+            code = process.wait()
         with self.lock:
             self.processes.discard(process)
             if self.stopped:
@@ -168,13 +170,13 @@ class Runner:
         dump_yaml(status, self.status_path(task))
         log_path = self.campaign.root / "logs" / f"{task.name}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        begin = time.monotonic()
+        begin, memory = time.monotonic(), PeakMemory()
         with open(log_path, "a", encoding="utf-8") as log:
             try:
                 log.write(f"=== {task.name}, {status['started_at']}\n")
                 state = "finished"
                 for command in self.prepare(task, redo):
-                    code = self.run_command(command, log)
+                    code = self.run_command(command, log, memory)
                     if code != 0:
                         state = "accepted" if task.may_fail else "failed"
                         status["error"] = f"exit code {code} of {shlex.join(command)}"
@@ -185,6 +187,8 @@ class Runner:
                 state, status["error"] = "failed", f"{type(error).__name__}: {error}"
                 log.write(f"{status['error']}\n")
         status.update(state=state, seconds=round(time.monotonic() - begin, 1))
+        if memory.gb is not None:
+            status["peak_memory_gb"] = round(memory.gb, 2)
         dump_yaml(status, self.status_path(task))
         return state
 
@@ -279,6 +283,9 @@ def run_tasks(runner: Runner, todo: dict[str, Task], redo: set[str]) -> dict[str
                     task = running.pop(future)
                     states[task.name] = future.result()
                     print(f"{clock()} {states[task.name]:<9} {task.name} ({len(waiting)} waiting, {len(running)} running)", flush=True)
+                    used = runner.status(task).get("peak_memory_gb") or 0.0
+                    if used > task.memory_gb > 0.0:
+                        print(f"{clock()} warning   {task.name} used {used:.1f} GB, more than memory_gb: {task.memory_gb:g}", flush=True)
         except KeyboardInterrupt:
             print("stopping the running tasks; run the campaign again to continue", flush=True)
             runner.stop()

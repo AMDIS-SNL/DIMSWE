@@ -614,7 +614,7 @@ Optimizer fields in `result.yaml`:
 | `optimizer.hessp_used` | whether HVPs were passed to scipy (`use_hessp: null` resolves per method) |
 | `optimize_seconds` | wall time of the optimizer loop alone |
 
-`history.csv` appends cumulative `nfev`, `njev` and `nhvp` columns after the parameter columns. Results written before HVP support lack `nhvp`, `hessp_used` and `optimize_seconds`. The readers use defaults for them (0, false, NaN).
+`history.csv` appends cumulative `nfev`, `njev` and `nhvp` columns after the parameter columns, and `seconds`, the wall time since the optimizer started. Results written before HVP support lack `nhvp`, `hessp_used` and `optimize_seconds`. The readers use defaults for them (0, false, NaN).
 
 In `joint` mode the job directory is named `joint__<loss-label>` (or `<truth.label>__<loss-label>`), and true values are reported only when all truth runs share them. All jointly optimized truth runs must share the mesh, discretization, time step and output frequency, and be loaded with the same MPI rank count that wrote them. They also share **one model**, built from the first run. So the job stops with an error if the runs differ in any other setting the model uses, unless the spec's `parameters` or `model_changes` set it. It also stops if their initial conditions give the model a different topography, Coriolis parameter or constants (`g`, `H0`, `q0`), or a different exterior state on natural faces. Different initial states, such as two vortex positions, are fine. The first check already runs with `--dry-run`.
 
@@ -780,12 +780,28 @@ bash workflows/run_campaign.sh $C --only e3 'e1/final-*'   # parts of it, with a
 - **Files.** `campaign.cfg` has the seeds, the machine's cores and memory, and the names of the other files. The truth runs are in one file, every experiment in one of its own. Jobs share `base` files (a model, a training setup) and are expanded over a `grid` and the seeds. `campaign.py` describes all entries.
 - **Tasks.** A truth run, a conversion (`convert_state.py`), a training or an evaluation. A training is a [training sequence](#training-sequences) and the validation of its last step. It can start from what another job has trained (`starts_from`). An evaluation (`evaluate: true`) trains nothing: it runs a model on some truth runs and compares, for reference lines and held-out flows.
 - **Checks.** All tasks are checked before the first one starts, exactly as their own programs will, even if the truth runs do not exist yet. This finds wrong names, model changes that do not fit, networks that do not match their weights, and spec errors. It does not build the models.
-- **Side by side.** As many tasks run at once as `resources` (or `--cores`, `--memory-gb`) allow, counting each task's `ranks` and `memory_gb`. `memory_gb` is your estimate; nothing enforces it. The runner tells Open MPI not to bind ranks to cores, because all jobs would get the same ones.
+- **Side by side.** As many tasks run at once as `resources` (or `--cores`, `--memory-gb`) allow, counting each task's `ranks` and `memory_gb`. `memory_gb` is your estimate; nothing enforces it, but the runner measures what every task really uses (`peak_memory_gb` in its status, Linux only) and warns if it is more. The runner tells Open MPI not to bind ranks to cores, because all jobs would get the same ones.
 - **Results** are in `runs/campaigns/<campaign>/<experiment>/<job>/`, logs in `logs/`, and the state, times and commit of each task in `status/`.
 - **Stopping and continuing.** Run the same command again: finished tasks are skipped and trainings continue after their last finished step. If a task fails, only those that need it are skipped. `may_fail: true` marks a job whose failure is a result.
 - **Changes.** If the settings of a finished task change, or those of something it needs, the runner stops and names the tasks. `--redo NAME` repeats them and everything that depends on them.
 - **Measurements** (`measure: {...}`) run `measure.py` on what another job has trained. It takes one step from saved truth states with the truth's model and with the trained one and compares what their physics did, evaluates any losses at the trained weights, and writes maps.
 - Experiments with `on_request: true` run only when named with `--only`, for example after a review of the first results.
+
+### Trying a campaign on a machine
+
+How many jobs fit at once, and whether they slow each other down, depends on the machine. `trial_campaign.py` measures it with real trainings of the campaign that stop after a few evaluations:
+
+```bash
+T=workflows/campaigns/learned-microphysics/trial.cfg
+bash workflows/trial_campaign.sh $T --dry-run        # what will run
+bash workflows/trial_campaign.sh $T                  # run it, or continue after a stop
+bash workflows/trial_campaign.sh $T --only 'e2/*'    # some of the tests
+```
+
+- Each training runs alone first, then as several copies at once (`at_once`), as far as they fit by the memory just measured.
+- The table shows the memory of a job, the seconds of one evaluation of loss and gradient, how much slower a job is next to others, and how much faster all of them get done. It suggests new values of `memory_gb`. `trial.yaml` has all numbers.
+- A test is stopped before the machine has less than `reserve_gb` of memory left, and the table says so.
+- The results are in `runs/campaigns/<campaign>-trial/`, apart from the campaign's. What was compiled stays in the caches, so the campaign starts faster.
 
 ### Figures and tables
 

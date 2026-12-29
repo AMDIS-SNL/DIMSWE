@@ -486,13 +486,13 @@ def test_history_appends_cumulative_counters_after_existing_columns(tmp_path):
     history(0, [1.0, 2.0], 5.0, 0.5)
     problem.nfev, problem.njev, problem.nhvp = 2, 2, 6
     history(1, [1.5, 2.5], 1.0, 0.1)
-    assert list(history.rows[0]) == ["iteration", "loss", "grad_norm", "a.b", "a.c", *HISTORY_COUNTERS]
+    assert list(history.rows[0]) == ["iteration", "loss", "grad_norm", "a.b", "a.c", *HISTORY_COUNTERS, "seconds"]
     assert [row["nhvp"] for row in history.rows] == [0, 6]
     assert [row["nfev"] for row in history.rows] == [1, 2]
 
     write_csv(tmp_path / "history.csv", history.rows)
     header = (tmp_path / "history.csv").read_text(encoding="utf-8").splitlines()[0]
-    assert header == "iteration,loss,grad_norm,a.b,a.c,nfev,njev,nhvp"
+    assert header == "iteration,loss,grad_norm,a.b,a.c,nfev,njev,nhvp,seconds"
 
 
 def test_history_without_problem_keeps_previous_columns():

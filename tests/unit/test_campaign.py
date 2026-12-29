@@ -9,12 +9,14 @@ import json
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from workflows import run_campaign as rc
 from workflows.campaign import Task, check_tasks, expand_job, fill, fingerprints, grid_points, in_order, load_campaign, select_tasks
 from workflows.common import PROJECT_ROOT, dump_yaml, load_yaml
+from workflows.job_memory import PeakMemory
 
 REPORT = PROJECT_ROOT / "workflows" / "campaigns" / "learned-microphysics" / "campaign.cfg"
 
@@ -215,6 +217,20 @@ def test_tasks_run_after_their_needs_and_within_the_resources(tmp_path, monkeypa
     status = load_yaml(tmp_path / "root" / "status" / "a" / "1.yaml")
     assert status["state"] == "finished" and status["digest"] == runner.digests["a/1"] and status["commit"]
     assert "a/1" in (tmp_path / "root" / "logs" / "a" / "1.log").read_text()
+
+
+def test_memory_of_a_task(tmp_path, monkeypatch, capsys):
+    """The status has the largest memory of all of a task's programs and what they start; more than expected gives a warning."""
+    if not Path("/proc/meminfo").exists():
+        pytest.skip("needs /proc")
+    fill = "import time; data = b'x' * {}_000_000; time.sleep(1.0)"
+    nested = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {fill.format(300)!r}])"
+    monkeypatch.setattr(rc.Runner, "prepare", lambda runner, entry, redo: [[sys.executable, "-c", code] for code in (nested, "pass")])
+    monkeypatch.setattr(rc, "PeakMemory", lambda: PeakMemory(0.1))
+    runner = runner_for(tmp_path, named(task("a/x", memory_gb=0.1)))
+    assert rc.run_tasks(runner, runner.campaign.tasks, set()) == {"a/x": "finished"}
+    assert 0.28 < runner.status(runner.campaign.tasks["a/x"])["peak_memory_gb"] < 0.5
+    assert "a/x used 0.3 GB, more than memory_gb: 0.1" in capsys.readouterr().out
 
 
 def test_failures_block_only_what_needs_them(tmp_path, monkeypatch, capsys):

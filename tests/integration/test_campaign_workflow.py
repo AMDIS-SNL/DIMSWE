@@ -2,6 +2,7 @@
 
 - A small campaign runs a truth, a training sequence, and an evaluation and a measurement of what it trained, each in processes of
   its own; then its results are collected.
+- A trial of it measures memory and speed (workflows/trial_campaign.py).
 - Every model of workflows/campaigns/learned-microphysics is built on a small mesh (Firedrake main): the dry run checks the
   specs, but reads the blocks of the models' own settings only as far as the workflows use them.
 """
@@ -80,6 +81,27 @@ def test_small_campaign(tmp_path):
     assert long == pytest.approx(final, rel=1e-8) and short > long
     assert {row["truth"] for row in tables["errors"]} == {"t", "t-other"}
     assert max(row["evaluations"] for row in tables["history"]) > 0
+
+
+def test_small_trial(tmp_path):
+    """A trial measures the memory and speed of a training, alone and twice at once, and a second call keeps the results."""
+    from workflows.trial_campaign import run_trial
+
+    write_small_campaign(tmp_path)
+    dump_yaml({"campaign": "campaign.cfg", "evaluations": 3, "reserve_gb": 0.2, "tests": [{"task": "e/fit", "at_once": [2, 3]}]},
+              tmp_path / "trial.cfg")
+    (row,) = run_trial(tmp_path / "trial.cfg")
+    root = tmp_path / "runs" / "small-trial"
+    print(row, *(log.read_text()[-1500:] for log in sorted((root / "logs").rglob("*.log")) if row["state"] != "finished"))
+    assert row["state"] == "finished" and row["planned_evaluations"] == 6
+    # a Python process with Firedrake; two cores and one rank per job
+    assert 0.05 < row["peak_memory_gb"] < 4.0 and row["seconds_per_evaluation"] > 0.0
+    two, three = row["at_once"]
+    assert two["state"] == "finished" and two["slowdown"] > 0.0 and three == {"copies": 3, "state": "does not fit"}
+    assert load_yaml(root / "trial.yaml")["tests"] == [row]
+    times = {path: path.stat().st_mtime_ns for path in root.rglob("history.csv")}
+    assert len(times) == 2 * 3 and run_trial(tmp_path / "trial.cfg") == [row]
+    assert times == {path: path.stat().st_mtime_ns for path in root.rglob("history.csv")}
 
 
 def campaign_models():
