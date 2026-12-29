@@ -5,6 +5,8 @@
 - Forward Euler on limited data keeps every cell mean non-negative at positivity Courant number 1, on intervals,
   triangles, affine and bilinear quadrilaterals, an annulus, prisms and hexahedra, with both bounds. This is the
   statement the limiter rests on. With the smooth trace of the CF/LP active densities the loss stays within its bound.
+- The same for tracers with flux: consistent, whose condition holds the ratio of the depth's facet value to the depth: exact values and
+  forward Euler for a depth with steep steps and any upwinding weight of the depth; the condition of the depth alone would not do.
 - Natural faces: tested with 1, the limited density equations of the advection model and of the CF/LP brackets are
   minus the boundary flux that the statistics report; a limited cylinder that leaves through a face stays non-negative;
   negative boundary data are rejected.
@@ -25,16 +27,16 @@ from firedrake import (AnnulusMesh, Constant, ExtrudedMesh, FacetNormal, Functio
                        VectorFunctionSpace, as_vector, assemble, cos, ds, ds_b, ds_t, ds_v, dS, dS_h, dS_v, dx,
                        pi, sin, solve)
 
-from dimswe.dg_forms import UpwindSwitch  # noqa: E402
+from dimswe.dg_forms import UpwindSwitch, consistent_facet_flux, normal_component, upwind_trace  # noqa: E402
 from dimswe.differential_forms import FormType  # noqa: E402
-from dimswe.limiter_diagnostics import (BernsteinCourantRate, LimiterDiagnostics, TransportSubstep,  # noqa: E402
+from dimswe.limiter_diagnostics import (BernsteinCourantRate, ConsistentCourantRate, LimiterDiagnostics, TransportSubstep,  # noqa: E402
                                         ZhangShuCourantRate, reference_facet_normals, transport_substep)
 from dimswe.logger import EmptyLogger  # noqa: E402
 from dimswe.meshes import get_mesh_and_spaces  # noqa: E402
-from dimswe.metriplectic_bcs import build_boundary_data  # noqa: E402
+from dimswe.metriplectic_bcs import BoundaryState, build_boundary_data  # noqa: E402
 from dimswe.models import get_model  # noqa: E402
 from dimswe.poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket  # noqa: E402
-from dimswe.positivity_limiter import (LimiterConfig, check_boundary_data, density_degree, limiter_report,  # noqa: E402
+from dimswe.positivity_limiter import (DepthRatioBound, LimiterConfig, check_boundary_data, density_degree, limiter_report,  # noqa: E402
                                        make_bound, warn_small_densities)
 from dimswe.hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP  # noqa: E402
 from dimswe.statistics import AdvDensStatistics  # noqa: E402
@@ -200,6 +202,97 @@ def test_forward_euler_keeps_the_means_nonnegative(name, degree, bound_name):
     assert means.min() >= -1e-12
 
 
+def stepped_depth(spaces, space):
+    """A depth on the unit interval that is 0.1 and 1 in turn (cellwise constant; 0.1 in the first cell)."""
+    X = SpatialCoordinate(spaces.mesh)
+    centre = Function(FunctionSpace(spaces.mesh, 'DG', 0)).interpolate(X[0])
+    shallow = np.floor(centre.dat.data_ro * 8).astype(int) % 2 == 0
+    cellwise = Function(centre.function_space())
+    cellwise.dat.data[:] = np.where(shallow, 0.1, 1.0)
+    return Function(space).interpolate(cellwise), shallow
+
+
+@pytest.mark.parametrize('weight, factor', [(1.0, 1.0), (0.5, 3.25), (0.0, 5.5)])
+def test_courant_number_of_a_consistent_tracer(weight, factor):
+    """Uniform flow over a depth of 0.1 and 1 in turn: the number is that of the depth times h~ / h_K = (1 + a + (1 - a) 10) / 2."""
+    spaces, space = spaces_for('interval', 1)
+    depth, _ = stepped_depth(spaces, space)
+    velocity = Function(FunctionSpace(spaces.mesh, 'DG', 0)).assign(1.0)
+    switch = UpwindSwitch(weight, 'sign')
+    rate = ConsistentCourantRate(spaces, density_degree(space), velocity, 1e-8, depth, switch).compute()
+    assert math.isclose(rate, 2.0 * 8 * factor, rel_tol=1e-8)
+    # the same through a natural face: 0.1 inside, 1 outside
+    depth.assign(0.1)
+    assert math.isclose(ConsistentCourantRate(spaces, density_degree(space), velocity, 1e-8, depth, switch).compute(), 16.0, rel_tol=1e-8)
+    for homogeneous, expected in ((False, factor), (True, 1.0)):
+        state = BoundaryState(spaces.ds, {'h': Constant(1.0)}, Constant(1.0), Constant(1.0), homogeneous)
+        rate = ConsistentCourantRate(spaces, density_degree(space), velocity, 1e-8, depth, switch, state).compute()
+        assert math.isclose(rate, 16.0 * expected, rel_tol=1e-8), homogeneous
+
+
+def consistent_euler_means(spaces, space, V0, volume, tracer, limited, depth, velocity, switch, width, dt):
+    """The cell means after one forward Euler step of a consistent tracer (its limited value and the limited depth given)."""
+    dim = 1 if len(velocity.ufl_shape) == 0 else velocity.ufl_shape[0]
+    form = FormType(dim, dim, 'S') if dim != 2 else FormType(2, 2, 'S', 'curl-div')
+    transport_velocity = TransportVelocity.from_field(velocity)
+    un = normal_component(transport_velocity.facet, spaces.n('+'))
+    trace = upwind_trace(depth, transport_velocity.upwind, spaces.n, switch, un)
+    flux = consistent_facet_flux(limited, depth, trace, transport_velocity.facet, spaces.n, width, form.dim, form.complex, un)
+    phi = TestFunction(V0)
+    transport = lie_derivative(form, transport_velocity, limited, phi, switch, spaces.n, spaces.dx, spaces.dS, skip_cell_terms=True,
+                               fluxes=(flux, None))
+    return (assemble(tracer * phi * spaces.dx).dat.data_ro - dt * assemble(transport).dat.data_ro) / volume
+
+
+def test_consistent_tracer_needs_the_ratio_of_the_depths():
+    """A tracer that leaves a shallow cell towards a deep one, depth centred: its mean reaches 0 at the new number 1, and is negative at the old."""
+    width = 1e-8
+    spaces, space = spaces_for('interval', 1)
+    depth, shallow = stepped_depth(spaces, space)
+    X = SpatialCoordinate(spaces.mesh)
+    V0 = FunctionSpace(spaces.mesh, 'DG', 0)
+    volume = assemble(TestFunction(V0) * spaces.dx).dat.data_ro
+    here = Function(V0)
+    here.dat.data[:] = shallow
+    centre = Function(V0).interpolate(X[0])
+    # 0 at the inflow end of every shallow cell, its largest value at the outflow end
+    tracer = Function(space).interpolate(here * (X[0] - centre + 1.0 / 16))
+    velocity = Function(V0).assign(1.0)
+    switch = UpwindSwitch(0.0, 'sign')
+    new = ConsistentCourantRate(spaces, density_degree(space), velocity, width, depth, switch).compute()
+    old = BernsteinCourantRate(spaces, density_degree(space), velocity, width).compute()
+    means = {name: consistent_euler_means(spaces, space, V0, volume, tracer, tracer, depth, velocity, switch, width, 1.0 / rate)
+             for name, rate in (('new', new), ('old', old))}
+    assert abs(means['new'].min()) < 1e-9
+    assert means['old'].min() < -0.1
+
+
+@pytest.mark.parametrize('weight', [1.0, 0.5, 0.0])
+@pytest.mark.parametrize('name,degree', [('interval', 1), ('triangle', 1), ('quadrilateral', 1), ('bilinear', 1), ('triangle', 2), ('quadrilateral', 2)])
+def test_forward_euler_keeps_the_means_of_consistent_tracers_nonnegative(name, degree, weight):
+    """At positivity Courant number 1, one Euler step of a limited consistent tracer keeps every mean >= 0, over a rough limited depth."""
+    width = 1e-3
+    config = LimiterConfig(width=1e-6)
+    spaces, space = spaces_for(name, degree)
+    tracer, V0, volume = empty_and_full_cells(space, spaces, seed=3)
+    rng = np.random.default_rng(6)
+    level, noise = Function(V0), Function(space)
+    level.dat.data[:] = 10.0**rng.uniform(-1.0, 0.0, size=level.dat.data.shape)
+    noise.dat.data[:] = rng.standard_normal(noise.dat.data.shape)
+    depth = Function(space).project(level * (1.0 + 0.3 * noise))
+    depth_bound = make_bound(spaces, density_degree(space), 'h', config)
+    bound = DepthRatioBound(spaces, density_degree(space), 'q', config, depth_bound)
+    aux = {'h': depth, **solve_bound_aux(depth_bound, depth), **solve_bound_aux(bound, tracer)}
+    limited, limited_depth = bound.limited(tracer, aux), depth_bound.limited(depth, aux)
+    velocity, switch = swirl(spaces), UpwindSwitch(weight, 'tanh', width)
+    dt = 1.0 / ConsistentCourantRate(spaces, density_degree(space), velocity, width, limited_depth, switch).compute()
+    means = consistent_euler_means(spaces, space, V0, volume, tracer, limited, limited_depth, velocity, switch, width, dt)
+    old = assemble(tracer * TestFunction(V0) * spaces.dx).dat.data_ro / volume
+    print(name, degree, weight, 'dt', dt, 'min mean', means.min(), 'change', np.abs(means - old).max())
+    assert old.min() >= -1e-14 and np.abs(means - old).max() > 1e-4
+    assert means.min() >= -1e-12
+
+
 def test_smooth_active_flux_stays_within_its_defect_bound():
     """The smooth trace of active densities loses at most dt int_dK c width qtilde_out per step (c = 0.14, tanh)."""
     width = 0.3
@@ -324,7 +417,7 @@ def test_bracket_budget_with_natural_faces(kind, bound, inactive_flux):
     statistics.set_limiter(LimiterDiagnostics(
         spaces, bracket.limiter, [(var.name, var.space(spaces)) for var in limited], velocity, 0.05,
         TransportSubstep('SSPKG64', 1.0, 0.99), 1e-3, switches={var.name: bracket.limited_flux(var) for var in limited},
-        boundary_measure=setup.boundary.measure, consistent=bracket.consistent))
+        boundary_measure=setup.boundary.measure, consistent=bracket.consistent, boundary=setup.boundary))
     state = {name: xvars[name] for name in variables.varlist}
     statistics.create_statistics(state, Constant(0.0), None)
     statistics.compute_statistics(0, 0)

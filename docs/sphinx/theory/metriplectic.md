@@ -371,7 +371,7 @@ where $\tilde h\,u_n$ is the flux of the depth itself, with its switch and its w
 - $A = c\,h$ gives $A_L = c\,h_L$ and the flux $c\,\tilde h\,u_n$, so it stays $c\,h$ to round-off, for any weights, any widths and also where the depth is limited.
 - $A_L$ has the cell mean of $A$ and is non-negative on the whole cell where $\bar A \ge 0$.
 - The flux is monotone in $r$, since $\tilde h > 0$. So the cell means stay non-negative under a time-step condition: the usual one times $\tilde h/h_L$ on the outflow side, which is 1
-  for full upwinding. With $\alpha_h < 1$ it is stricter where the depth rises steeply downstream, and the positivity Courant number of the statistics does not include this factor.
+  for full upwinding. With $\alpha_h < 1$ it is stricter where the depth rises steeply downstream. The positivity Courant number of the statistics includes this factor ({ref}`pl-cfl`).
 - The densities stay independent of the energy: they have no diamond term.
 - A time step takes 2 to 5 % longer than with `llf` (one tracer, 64 x 64 cells, CF and LP). The first gradient takes longer to compile: with every density of the moist LP model limited, about 1.7
   times the work of `llf`, and 6.7 GB of memory instead of 4.7 GB. Later runs use the cached kernels.

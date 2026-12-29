@@ -93,6 +93,17 @@ $$
 instead. Examples: $\Delta t\,\lambda/\Delta x \le 1/(k+1)$ in 1D with the Bernstein bound, against $1/6$ for
 DG2 with the point set.
 
+CF/LP tracers and water with `flux: consistent` ({ref}`metri-consistent-tracers`) have a condition of their own, because their flux
+is the depth's facet value $\tilde h$ times that of the ratio to the depth. With $u_n$ outward from $K$ and the limited depth $h_K$ in $K$,
+
+$$
+\nu_K = \Delta t \max_j \frac{\int_{\partial K} \frac{\tilde h}{h_K}\,\frac{u_n + \lambda}{2}\, B_j \dd s}{Q_K(B_j)} \le 1 .
+$$
+
+With full upwinding $\tilde h = h_K$ where the flow leaves $K$, and this is no stricter than the condition above except where $|u_n|$ is of the order of
+$\delta_u$ next to a much deeper neighbour. With `alpha_density` below 1 the neighbour's depth enters: for a centred depth the factor is $(1 + h_{\mathrm{nb}}/h_K)/2$, for example 5.5 if the
+neighbour downstream is 10 times as deep.
+
 An SSP integrator with coefficient $C$ keeps every stage mean non-negative for $\nu_K \le C$, because every stage
 evaluates the transport on $\Lambda(\text{stage})$. Non-SSP methods (`RK4`, the Kinnmark–Gray methods) are
 therefore rejected for the term that advances limited densities. The error message names an SSP replacement,
@@ -124,6 +135,8 @@ monotonicity then needs the trace weight to jump where $u_n = 0$.
 - **`active_flux: smooth`** (the default) keeps the bracket's smooth switch. It is differentiable, and the cell
   means can lose at most $\Delta t \int_{\partial K} \kappa(u_n)\,\tilde q_{\mathrm{out}}$ per forward Euler step, with
   $\kappa \le c_s \delta_u$ ($c_s \approx 0.14$ for `tanh`), only next to a fuller neighbour where $|u_n| \lesssim \delta_u$.
+  This is for `alpha_density: 1`. With a smaller weight $\alpha_h$, $\kappa$ is about $(1 - \alpha_h)|u_n|/2$ everywhere (with `active_flux: sign` as well), so **no time step guarantees that
+  the depth and the other active densities stay non-negative**, and `positivity_courant` does not show it. The condition of the consistent tracers holds as long as the depth stays positive.
 - **`active_flux: sign`** gives exact positivity and is not differentiable where $u_n$ vanishes.
 
 Either way, $\Lambda(a)$ replaces $a$ in both the transport and the diamond term with the same trace, so the energy
@@ -186,7 +199,7 @@ Runs with limited densities write these statistics ({py:mod}`dimswe.limiter_diag
 
 | Statistic | Meaning |
 | --- | --- |
-| `positivity_courant` | $\max_K \nu_K$ for the step of the integrator that transports the limited densities (`dt` divided by its subcycles) |
+| `positivity_courant` | $\max_K \nu_K$ for the step of the integrator that transports the limited densities (`dt` divided by its subcycles), the largest over the densities, each with the condition of its flux ({ref}`pl-cfl`) |
 | `<dens>_limited_fraction` | fraction of the cells where the limiter raises the whole-cell minimum by more than the width |
 | `<dens>_theta_min` | smallest $\theta_K$ over those cells (1 without any) |
 | `<dens>_limited_min` | domain minimum of the whole-cell lower bound of $\Lambda(q)$ |
