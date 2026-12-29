@@ -399,3 +399,5 @@ def test_small_densities_and_the_setup_line():
         warn_small_densities(config, ['b', 'c'], state)
     assert limiter_report(config, ['h', 'S']) == 'positivity limiter: h, S (bound bernstein)'
     assert limiter_report(config, []) == 'positivity limiter: off'
+    chosen = config.resolve_flux(depth_limited=True)
+    assert limiter_report(chosen, ['h', 'T'], ['T']) == 'positivity limiter: h, T (bound bernstein; flux consistent for T)'

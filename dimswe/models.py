@@ -131,7 +131,7 @@ def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, 
 
 
 def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None, derivatives='projected',
-                      positivity_densities=None, ratio_variables=None, depth_space=None):
+                      positivity_densities=None, ratio_variables=None, depth_space=None, limiter=None):
     """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
 
     Supported names are ``'hyperviscosity'``, ``'threewayphysics'``, ``'neuralthreewayphysics'``
@@ -153,6 +153,8 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
             DG tracers (H1) or the limited inactive densities (CF/LP). It needs at least one.
         ratio_variables: {name: FormVariable} of h and the densities ``ratiolimiter`` limits (CF/LP entropy form).
         depth_space: the space of h (CF/LP), which ``positivity_limiter.flux: consistent`` needs.
+        limiter: the LimiterConfig of the bracket (CF/LP), so that ``positivitylimiter`` and the transport use one flux
+            setting. None (H1): that of the cfg.
 
     Returns:
         List of ``ForcingBase`` instances in the order given by ``model.forcing_terms``.
@@ -178,7 +180,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
                                  "it limits the DG tracers (H1) or the inactive densities (CF/LP) of "
                                  "spatial-discretization.positivity_limiter.densities")
             check_positivity_limiter_entry(parameters)
-            config = LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
+            config = limiter if limiter is not None else LimiterConfig.from_parameters(parameters.get('spatial-discretization'))
             forcing_terms.append(PositivityLimiter(parameters, spaces, list(positivity_densities), config, depth_space=depth_space))
         elif forcing_term == 'ratiolimiter':
             if not ratio_variables:
@@ -942,7 +944,7 @@ class MetriplecticModel(AdvDensModel):
         bracket = poisson_brackets[0]
         positivity_densities = [(var.name, var.space(self.spaces)) for var in bracket.inactive
                                 if var.name in bracket.limited]
-        logger.output(limiter_report(bracket.limiter, bracket.limited), 1)
+        logger.output(limiter_report(bracket.limiter, bracket.limited, [name for name, _ in positivity_densities]), 1)
         ratio_variables = None
         if bracket.ratio_limited:
             ratio_variables = {var.name: var for var in bracket.active if var.name in ['h'] + bracket.ratio_limited}
@@ -965,7 +967,7 @@ class MetriplecticModel(AdvDensModel):
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='projected',
                                           positivity_densities=positivity_densities, ratio_variables=ratio_variables,
-                                          depth_space=vars.get_variable('h').space(self.spaces))
+                                          depth_space=vars.get_variable('h').space(self.spaces), limiter=bracket.limiter)
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets,
                                              hamiltonian, entropy, forcing_terms, logger, thermodynamics=thermodynamics)
         # CF walls: v . n = 0 on the x space and F . n = 0 on the aux space (F = dH/dv), imposed by the time steppers

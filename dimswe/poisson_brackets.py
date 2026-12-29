@@ -144,7 +144,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
     ``alpha_m`` instead upwinds the momentum as a whole, without splitting its jump into depth and velocity. The
     monotone flux of the limited inactive densities is always fully upwinded, which their positivity needs.
 
-    Consistent tracers (``positivity_limiter.flux: consistent``): a limited inactive density A is transported by the mass flux
+    Consistent tracers (``positivity_limiter.flux: consistent``, the default where h is limited): a limited inactive density A is transported by the mass flux
     of the depth times the upwinded ratio A_L / h_L (dimswe.dg_forms.consistent_facet_flux), with A_L limited by that ratio
     (DepthRatioBound). A constant multiple of h then stays one to round-off, for any weights and also where the depth is
     limited, and the cell means stay non-negative as with llf.
@@ -203,7 +203,9 @@ class AdvectedQuantitiesBracket(PoissonBracket):
                              "split form together or not at all (a lake at rest is not balanced otherwise)")
         if spaces is not None and spaces.order <= 1:
             self.split_names = []   # DG0 densities: the split form equals the plain one
-        # inactive limited densities: llf (or sign); active ones: the smooth switch of the bracket (or sign)
+        # flux: auto becomes consistent where the depth is limited in the way it needs, else llf
+        self.limiter = self.limiter.resolve_flux(depth_limited='h' in self.limited)
+        # inactive limited densities: consistent, llf or sign; active ones: the smooth switch of the bracket (or sign)
         self.consistent = [var.name for var in self.inactive if var.name in self.limited] if self.limiter.flux == 'consistent' else []
         if self.consistent and 'h' not in self.limited:
             raise ValueError("spatial-discretization.positivity_limiter.flux: consistent limits the tracers in terms of the depth, so h (and the "
