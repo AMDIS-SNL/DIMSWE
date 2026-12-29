@@ -72,6 +72,10 @@
 \figureframe{E2: Does a network trained on another model's truth learn physics?}{f5-other-model}{Same physics in \LP: \result{e2/floor-lp/cloud/run}\percent{} at the end of the run. With the learned correction: \range{e2/residual-trajectory/cloud/run}. \pending{result; make it the title}}
 \figureframe{E2: Does the correction work in other models?}{f6-transfer}{In \Hone{} nothing has to be corrected, and the correction causes an error of \result{e2/transfer-h1/cloud/run}\percent. \pending{result; make it the title}}
 
+\whenresult{e2-flows/residual@t-fast-as-lp-wave/cloud/run}{%
+  \figureframe{E2: Does the correction hold on other flows?}{f6-flows}{Left of the line: better than the exact physics. \pending{result; make it the title}}}{%
+  \begin{frame}{E2: Does the correction hold on other flows?}\pending{experiment \code{e2-flows}, after the review of the first seed}\end{frame}}
+
 % --- E3
 \figureframe{E3: Does the fitted relaxation agree with theory?}{f7-relaxation}{At $\taucv = 600$\,s: fitted $\rc = \result{e3/factors-tau600/parameter/r-c}$, predicted 0.845. \pending{result; make it the title}}
 \begin{frame}{E3: How good can the fast limit get?}
@@ -122,6 +126,7 @@
 \begin{frame}{Backup: E1, all numbers}\centering\small\generatedtable{e1-losses}\end{frame}
 \figureframe{Backup: E1, every model in every loss}{f3-cross}{Relative to the best model in each loss.}
 \begin{frame}{Backup: E2, all numbers}\centering\footnotesize\generatedtable{e2-other-model}\end{frame}
+\whenresult{e2-flows/residual@t-fast-as-lp-wave/cloud/run}{\begin{frame}{Backup: E2 on other flows, all numbers}\centering\small\generatedtable{e2-flows}\end{frame}}{}
 \begin{frame}{Backup: E3, all numbers}\centering\footnotesize\generatedtable{e3-relaxation}\end{frame}
 \begin{frame}{Backup: E5, all numbers}\centering\small\generatedtable{e5-structure}\end{frame}
 \figureframe{Backup: E5, cloud and rain at the end of the run}{f11-maps}{First seed.}

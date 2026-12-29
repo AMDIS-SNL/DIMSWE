@@ -36,6 +36,11 @@ STRATEGIES = {
 OWN_LOSS = {"e4/s3-horizons": ("h20",), "e4/s7-three-flows": ()}
 FLOWS = {"t-test-offset": "other offset", "t-test-ro": "weaker vortices", "t-full-wave": "gravity wave", "t-test-cyclones": "two cyclones",
          "t-full-topo": "vortex, seamount", "t-test-tc5": "TC5", "t-test-density": "density wave"}
+#: the flows of e2_flows.cfg, the one that was trained on first
+FLOWS_LP = {"t-fast-as-lp": "as trained", "t-fast-as-lp-offset": "other offset", "t-fast-as-lp-cyclones": "two cyclones",
+            "t-fast-as-lp-wave": "gravity wave"}
+MODELS_LP = {"e2-flows/residual": "correction, H1 truth", "e2-flows/residual-control": "correction, LP truth",
+             "e2-flows/mobility": "mobility, H1 truth"}
 STRENGTHS = {"0p01": 0.01, "1": 1.0, "100": 100.0}
 PENALTY_COLORS = {"truth": BLUE, "trajectory": ORANGE}
 #: moist-adiabatic factor at rest, 1/(1 + alpha L/(h/2)) for alpha = 20, L = 0.01 and h = 1
@@ -322,6 +327,42 @@ def f6_transfer(plt: Any, data: Data, width: float, best: str) -> Any:
     return figure
 
 
+def f6_flows(plt: Any, data: Data, width: float, best: str) -> Any:
+    """E2: errors of cloud on other flows, relative to LP with the exact physics on the same flow."""
+    from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter, NullLocator
+
+    jobs, floor = present(data, MODELS_LP), "e2/floor-lp-flows"
+    if not jobs or not data.seeds(floor):
+        return None
+    marks = dict(zip(MODELS_LP, ((-0.24, BLUE), (0.0, ORANGE), (0.24, AQUA))))
+    figure, axes = plt.subplots(1, 2, figsize=(width, 2.3), sharey=True)
+    for axis, when, title in zip(axes, ("training", "run"), ("end of training", "end of run")):
+        for k, flow in enumerate(FLOWS_LP):
+            lowest = median(data.errors(floor, "Qc", when, flow))
+            for job, label in jobs.items():
+                shift, color = marks[job]
+                ratios = [value / lowest for value in data.errors(job, "Qc", when, flow)]
+                axis.plot(ratios, [k + shift] * len(ratios), "o", color=color, markeredgecolor="white", markeredgewidth=0.6, zorder=3,
+                          label=label if k == 0 else None)
+            text = f"{100 * lowest:.{0 if lowest >= 0.1 else 1}f} %"
+            axis.annotate(text, (1.0, k), xycoords=axis.get_yaxis_transform(), xytext=(3, 0), textcoords="offset points",
+                          va="center", color=INK_SECONDARY, fontsize="small")
+        axis.axvline(1.0, color=INK, linewidth=1.0, zorder=2)
+        axis.set_xscale("log")
+        low, high = axis.get_xlim()
+        axis.set_xlim(min(low, 0.7), max(high, 1.4))
+        axis.xaxis.set_major_locator(LogLocator(base=10, subs=(1, 2, 5)))
+        axis.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
+        axis.xaxis.set_minor_locator(NullLocator())
+        axis.xaxis.set_minor_formatter(NullFormatter())
+        axis.set_title(title)
+    axes[0].set_yticks(range(len(FLOWS_LP)), list(FLOWS_LP.values()))
+    axes[0].set_ylim(len(FLOWS_LP) - 0.5, -0.5)
+    figure.supxlabel("error of cloud / error with the exact physics (at the right edge)", color=INK_SECONDARY, fontsize="medium")
+    figure.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=3)
+    return figure
+
+
 def f7_relaxation(plt: Any, data: Data, width: float, best: str) -> Any:
     """E3: learned relaxation factors against the prediction, and the latent energy with and without them."""
     # time step over the relaxation time of the excess, gamma tau (seconds of the double vortex)
@@ -559,7 +600,8 @@ def f12_other_flows(plt: Any, data: Data, width: float, best: str) -> Any:
 
 
 FIGURES = {"f1-truth": f1_truth, "f3-losses": f3_losses, "f3-cross": f3_cross, "f4-rates": f4_rates, "f5-other-model": f5_other_model,
-           "f6-transfer": f6_transfer, "f7-relaxation": f7_relaxation, "f8-strategies": f8_strategies, "f9-tradeoff": f9_tradeoff,
+           "f6-transfer": f6_transfer, "f6-flows": f6_flows, "f7-relaxation": f7_relaxation, "f8-strategies": f8_strategies,
+           "f9-tradeoff": f9_tradeoff,
            "f10-budgets": f10_budgets, "f11-maps": f11_maps, "f12-other-flows": f12_other_flows}
 
 

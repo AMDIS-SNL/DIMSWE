@@ -113,7 +113,7 @@ def test_the_reports_campaign_passes_its_checks(tmp_path, capsys):
     tasks = load_campaign(REPORT).tasks
     counts = {name: sum(entry.experiment == name and entry.kind == "train" for entry in tasks.values()) for name in names}
     assert counts == {"truth": 0, "references": 0, "e1": 33, "e2": 23, "e3": 17, "e4": 18, "e5": 30, "e5-best": 7, "e5-rainevap": 5,
-                      "measures": 0, "tests": 0}
+                      "measures": 0, "e2-flows": 0, "tests": 0}
     assert not any(entry.name.endswith(("-s1", "-s2")) for entry in load_campaign(REPORT, seeds=[0]).tasks.values())
 
 
@@ -131,6 +131,19 @@ def test_the_reports_trainings():
         changes = tasks[name].spec["base"]["model_changes"]
         assert changes["overrides"]["model.metric_bracket"] == "none" and "threewaymetric" not in changes["blocks"]
     assert tasks["e4/s7-three-flows-s0"].spec["base"]["truth"] == {"mode": "joint-models", "runs": ["t-full", "t-full-wave", "t-full-topo"]}
+    # E2 on other flows: the models as they were trained, on conversions of three more flows
+    origins = {"residual": "residual-trajectory", "residual-control": "residual-control", "mobility": "mobility-trajectory"}
+    for name, origin in origins.items():
+        flows, trained = tasks[f"e2-flows/{name}-s1"], tasks[f"e2/{origin}-s1"]
+        assert flows.starts_from == trained.name and flows.on_request and flows.kind == "evaluate"
+        assert flows.spec["base"]["model_changes"] == trained.spec["base"]["model_changes"]
+        assert flows.spec["base"]["truth"]["runs"] == tasks["e2/floor-lp-flows"].spec["base"]["truth"]["runs"]
+    fine = tasks["truth/t-fast-50"].spec
+    for name in ("offset", "cyclones", "wave"):
+        spec = tasks[f"truth/t-fast-50-{name}"].spec
+        assert spec["initial-conditions"] != fine["initial-conditions"]
+        assert {**spec, "initial-conditions": 0} == {**fine, "initial-conditions": 0}
+        assert f"truth/t-fast-50-{name}" in tasks[f"truth/t-fast-as-lp-{name}"].needs
     # E2: the same output times on both meshes
     coarse, fine = tasks["truth/t-fast"].spec, tasks["truth/t-fast-50"].spec
     times = [[cfg["timestepping"]["dt"] * cfg["output"]["output_freq"], cfg["timestepping"]["dt"] * cfg["timestepping"]["num_steps"]]

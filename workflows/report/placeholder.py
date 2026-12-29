@@ -25,7 +25,8 @@ from workflows.report.collect import STATISTICS, identity
 MARKER = "PLACEHOLDER"
 FIELDS = ("v", "h", "S", "Qv", "Qc", "Qr")
 #: invented relative error of cloud at the end of the training window, by a part of the task's name; the first match counts
-CLOUD_ERRORS = (("no-physics", 1.0), ("fast-limit", 0.08), ("fit-of-truth", 0.006), ("fit-forecast", 0.08), ("s1-random", 0.6),
+CLOUD_ERRORS = (("e2-flows/residual-control", 0.075),
+                ("no-physics", 1.0), ("fast-limit", 0.08), ("fit-of-truth", 0.006), ("fit-forecast", 0.08), ("s1-random", 0.6),
                 ("si-weights", 0.05), ("dry", 0.03), ("final", 0.02), ("floor", 0.07), ("free", 0.03), ("-100", 0.06), ("mobility", 0.008),
                 ("residual", 0.05), ("factors", 0.03), ("plain", 0.05), ("", 0.013))
 

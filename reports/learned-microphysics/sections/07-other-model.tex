@@ -6,11 +6,12 @@
 \paragraph{Setup.} The truth is \Hone{} with the fast limit, which \LP{} can represent exactly. Its states are converted to \LP{} by $L^2$ projection, which keeps the totals of mass, water and buoyancy. The error of \LP{} with \emph{the same} physics
 is then the floor that physics alone cannot get below. Pilot runs showed that this floor is as high as the signal on $25\times25$ cells. So E2 uses $50\times50$.
 
-Networks are trained in buoyancy form: the learned correction, which starts at the exact physics and so at the floor, and the learned mobility, which starts from the wrong rate. Controls learn \LP{} from an \LP{} truth. Two tests separate physics
+Networks are trained in buoyancy form: the learned correction, which starts at the exact physics and so at the floor, and the learned mobility, which starts from the wrong rate. Controls learn \LP{} from an \LP{} truth. Three tests separate physics
 from compensation:
 \begin{itemize}
 \item An error \emph{below} the floor means that the network corrects the discretization.
 \item Physics should also work elsewhere. The correction learned in \LP{} is used in \Hone, where it should do nothing, and in the entropy form of \LP.
+\item Physics should hold for other flows. The models trained on the vortex pair run on another offset of the vortices, on two cyclones and on a gravity wave. A correction that is tuned to the discretization error of one flow should lose its advantage there.
 \end{itemize}
 
 \paragraph{Results.} The floor in cloud is \result{e2/floor-lp/cloud/training}\percent{} at the end of training and \result{e2/floor-lp/cloud/run}\percent{} at the end of the run (Figure~\ref{fig:other-model}, Table~\ref{tab:other-model}). With the learned correction the errors are
@@ -38,4 +39,23 @@ from compensation:
   \generatedtable{e2-other-model}
 \end{table}
 
-\paragraph{Limits.} All runs use one flow. Whether the learned correction carries over to other flows is not tested.
+\paragraph{Other flows.}
+\whenresult{e2-flows/residual@t-fast-as-lp-wave/cloud/run}{Each error is compared with that of \LP{} with the exact physics on the same flow (Figure~\ref{fig:flows-lp}, Table~\ref{tab:flows-lp}). On the gravity wave the exact physics has an error of cloud of
+\result{e2/floor-lp-flows@t-fast-as-lp-wave/cloud/run}\percent{} at the end of the run, the correction learned from \Hone{} truth \range{e2-flows/residual@t-fast-as-lp-wave/cloud/run}, and the control, which learned from \LP{} truth and so from physics alone,
+\range{e2-flows/residual-control@t-fast-as-lp-wave/cloud/run}. \pending{does the correction stay below the exact physics; if it does on all flows, it is a correction of the discretization that is general, and if only on the vortex pair, it is tuned to that flow}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f6-flows}
+  \caption{E2: error of cloud on other flows, relative to \LP{} with the exact physics on the same flow, whose own error is at the right edge. Left of the line a model does better than the exact physics. Dots are seeds.}
+  \label{fig:flows-lp}
+\end{figure}
+
+\begin{table}[ht]
+  \centering\small
+  \caption{E2: error of cloud in per cent on other flows, median and range of the seeds.}
+  \label{tab:flows-lp}
+  \generatedtable{e2-flows}
+\end{table}}{\pending{experiment \code{e2-flows}, after the review of the first seed}}
+
+\paragraph{Limits.} All models are trained on one flow, and the other flows have a flat bottom. Where \LP{} with the exact physics is itself far off, a comparison says little about the learned part.

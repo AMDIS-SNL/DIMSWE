@@ -13,7 +13,7 @@ from workflows.report.tables import make_tables
 
 REPORT = PROJECT_ROOT / "reports" / "learned-microphysics"
 CAMPAIGN = PROJECT_ROOT / "workflows" / "campaigns" / "learned-microphysics" / "campaign.cfg"
-EXPERIMENTS = ["references", "e1", "e2", "e3", "e4", "e5", "measures", "tests", "e5-best", "e5-rainevap"]
+EXPERIMENTS = ["references", "e1", "e2", "e3", "e4", "e5", "measures", "e2-flows", "tests", "e5-best", "e5-rainevap"]
 
 
 @pytest.fixture

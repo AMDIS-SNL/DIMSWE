@@ -43,7 +43,7 @@ jobs:
         include:
           - name: complete
             seeds: "0 1"
-            only: references e1 e2 e3 e4 e5 measures tests e5-best e5-rainevap
+            only: references e1 e2 e3 e4 e5 measures e2-flows tests e5-best e5-rainevap
           - name: first pass
             seeds: "0"
             only: ""
