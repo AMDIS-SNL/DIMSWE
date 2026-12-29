@@ -18,6 +18,9 @@ serves every dimension and complex. Implemented (TODO-diff-forms steps 2 and 5):
 Covector-valued forms of lower degree raise NotImplementedError (they need vector-valued
 Hcurl/Hdiv spaces). Vector-valued forms (bundle 'VV') are not implemented for any degree.
 
+On immersed surfaces (spheres) densities and 0-forms are supported (dimswe.dg_forms.facet_velocity); 1-forms and
+covector-valued forms raise NotImplementedError there (check_immersed).
+
 ``SVLieDerivative`` and ``CVLieDerivative`` are the previous interface, kept as thin wrappers over
 ``lie_derivative`` that reproduce the previous forms (``VVLieDerivative`` raises).
 ``DG1LimiterTransport`` wraps upwind transport of the DG tracer densities of the H1 formulation
@@ -32,8 +35,8 @@ from ufl.checks import is_cellwise_constant
 from ufl.classes import Zero
 
 from .dg_forms import (UpwindSwitch, cellwise_weak_d, exterior_facet_pairing, exterior_llf_flux,
-                       exterior_upwind_trace, llf_facet_flux, normal_component, upwind_trace)
-from .differential_forms import (FormType, boundary_pairing, exterior_derivative, interior_product,
+                       exterior_upwind_trace, facet_velocity, llf_facet_flux, normal_component, upwind_trace)
+from .differential_forms import (FormType, boundary_pairing, exterior_derivative, immersed_domain, interior_product,
                                  interior_product_adjoint)
 from .operators import ForcingBase
 
@@ -48,7 +51,8 @@ class TransportVelocity:
     Attributes:
         cell: velocity in cell interiors (an expression that can also be restricted to the two
             sides of a facet, for example u, F / rho or a test function).
-        facet: single-valued velocity on interior facets (for example avg(u) or avg(F) / avg(rho)).
+        facet: single-valued velocity on interior facets (for example avg(u) or avg(F) / avg(rho); on immersed
+            surfaces with dimswe.dg_forms.facet_velocity in place of avg).
         upwind: the field whose normal component picks the upwind side of the advected form.
         field: the velocity-like field before any division (F, or a test function), for the split form.
 
@@ -62,7 +66,7 @@ class TransportVelocity:
 
     @classmethod
     def from_field(cls, w, scale=None, upwind=None):
-        """Transport velocity w / scale, averaged on facets as avg(w) / avg(scale).
+        """Transport velocity w / scale, averaged on facets as avg(w) / avg(scale) (facet_velocity(w) for avg(w)).
 
         Args:
             w: the velocity-like field (vector, or scalar in 1D).
@@ -70,8 +74,8 @@ class TransportVelocity:
             upwind: field that decides the upwind side; defaults to w.
         """
         if scale is None:
-            return cls(cell=w, facet=avg(w), upwind=w if upwind is None else upwind, field=w)
-        return cls(cell=w / scale, facet=avg(w) / avg(scale), upwind=w if upwind is None else upwind, field=w)
+            return cls(cell=w, facet=facet_velocity(w), upwind=w if upwind is None else upwind, field=w)
+        return cls(cell=w / scale, facet=facet_velocity(w) / avg(scale), upwind=w if upwind is None else upwind, field=w)
 
 
 def _scaled(w, scale):
@@ -148,6 +152,24 @@ def check_implemented(form):
     if form.bundle == 'CV' and form.degree != form.dim:
         raise NotImplementedError("Lie derivative of covector-valued " + str(form.degree) + "-forms in "
                                   + str(form.dim) + "D needs vector-valued Hcurl/Hdiv spaces (" + PLAN_REFERENCE + ")")
+
+
+def check_immersed(form, *exprs):
+    """Raise NotImplementedError for the form types that lie_derivative does not support on immersed surfaces.
+
+    Densities and 0-forms work there. The facet terms of the others combine vectors of two cells with different tangent
+    planes: the interior product with a 1-form, and the components of a covector-valued form.
+
+    Args:
+        form: the FormType.
+        exprs: expressions that live on the mesh.
+    """
+    if immersed_domain(*exprs) is None:
+        return
+    if form.bundle != 'S' or 0 < form.degree < form.dim:
+        raise NotImplementedError("the transport of " + ("covector-valued forms" if form.bundle != 'S' else "1-forms")
+                                  + " is not available on immersed surfaces (spheres, torus, cylinder-surface); densities and "
+                                  "0-forms are")
 
 
 def _scalar_boundary_terms(form, boundary, a, ahat, alpha_s, n, flux=None):
@@ -338,10 +360,11 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
 
     Raises:
         NotImplementedError: vector-valued forms (every degree) and covector-valued forms below
-            top degree.
+            top degree; on immersed surfaces also 1-forms and all covector-valued forms (check_immersed).
         ValueError: the 'llf' switch for anything but a scalar density.
     """
     check_implemented(form)
+    check_immersed(form, a, ahat, velocity.cell)
     if form.bundle == 'S':
         if traces is not None:
             raise ValueError("lie_derivative: traces is an option of covector-valued forms")

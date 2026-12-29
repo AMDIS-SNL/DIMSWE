@@ -17,11 +17,16 @@ def minimum_cell_spacing(mesh):
     """The smallest uniform cell spacing (mesh.dx, mesh.dy, mesh.dz) set by DIMSWE, or the smallest cell diameter.
 
     The spacings are only set on uniform periodic box meshes (dimswe.meshes.set_mesh_spacing), and
-    not every direction exists in 1D/2D; otherwise the smallest cell diameter is used.
+    not every direction exists in 1D/2D; otherwise the smallest cell diameter is used. On immersed surfaces it is the
+    size from the cell area (dimswe.metric_brackets.smallest_cell_size): Firedrake has no diameter of curved cells.
     """
     spacings = [getattr(mesh, name) for name in ('dx', 'dy', 'dz') if isinstance(getattr(mesh, name, None), (int, float))]
     if spacings:
         return min(spacings)
+    from dimswe.meshes import is_surface_mesh
+    if is_surface_mesh(mesh):
+        from dimswe.metric_brackets import smallest_cell_size
+        return smallest_cell_size(mesh)
     from firedrake import CellDiameter, Function, FunctionSpace
     diameter = Function(FunctionSpace(mesh, 'DG', 0)).interpolate(CellDiameter(mesh))
     with diameter.dat.vec_ro as values:

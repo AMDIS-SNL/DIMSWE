@@ -118,6 +118,9 @@ class IC():
     Subclasses should set ``self.t0`` (initial time), ``self.Lx`` / ``self.Ly`` /
     ``self.xc`` / ``self.yc`` (domain size and centre), and implement ``get_value``.
     """
+    #: whether the fields are defined on immersed surfaces (spheres): tangential 3-vectors, no box
+    supports_surfaces = False
+
     def set_thermo(self, thermo):
         """Attach a thermodynamics object used by some IC subclasses.
 

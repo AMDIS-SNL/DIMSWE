@@ -173,7 +173,8 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other mo
 | `torus`, `cylinder-surface` | 2 (in 3D) | Immersed surfaces; the cylinder has faces `bottom`, `top`. |
 | `file` | from file | Reads `meshfile`. |
 
-Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic models.
+Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic models. Of the shallow-water models only CF works on surfaces, and there
+are no initial conditions for spheres yet (the planar cases raise an error).
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -186,7 +187,7 @@ Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic m
 | `x_coords`, `y_coords`, `z_coords` | list of floats | *required* (`tensor-*`) | Vertex coordinates per direction. |
 | `refinement` | int | `3` (disk, spheres), `2` (ball) | Firedrake refinement level of disks, balls and spheres. |
 | `radius` | float | `1.0` | Sphere and cylinder radius. |
-| `degree` | int | `1` | Coordinate degree of sphere meshes. |
+| `degree` | int | `1` | Coordinate degree of sphere meshes. Use 2 with `spatial-discretization.order` 2 or higher: flat cells limit the accuracy to second order. |
 | `inner_radius`, `outer_radius` | float | `0.5`, `1.0` | Annulus radii. |
 | `nr`, `nt` | int | `nx` or 4, `4 * nr` | Annulus: radial and angular cells. |
 | `R`, `r`, `nR`, `nr` | float, float, int, int | `2.0`, `0.5`, `16`, `8` | Torus: major and minor radius, cells around each. |

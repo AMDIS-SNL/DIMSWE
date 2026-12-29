@@ -1,0 +1,49 @@
+name: Temporary surface spike
+
+# TEMPORARY (embedded-surfaces branch): runs spikes/embedded_surfaces/spike_viscous.py; removed before the pull request is ready.
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'spikes/embedded_surfaces/spike_viscous.py'
+      - '.github/workflows/tmp-surface-spike.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OMP_NUM_THREADS: "1"
+
+jobs:
+  spike:
+    name: spike ${{ matrix.firedrake }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        firedrake: [release, main]
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+    - uses: actions/checkout@v5
+    - name: Choose the kernel compile target
+      uses: ./.github/actions/kernel-target
+      with:
+        firedrake: ${{ matrix.firedrake }}
+    - run: pip install pyyaml scipy
+    - name: Structure and convergence
+      run: python3 spikes/embedded_surfaces/spike_viscous.py --part structure --output structure.json
+    - name: Cost (one process per case, for the peak memory)
+      if: ${{ !cancelled() }}
+      run: |
+        for sphere in cubed icosahedral; do for form in plain corrected; do
+          python3 spikes/embedded_surfaces/spike_viscous.py --part cost --cost-case $sphere $form --output cost-$sphere-$form.json
+        done; done
