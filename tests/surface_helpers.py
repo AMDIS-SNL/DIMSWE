@@ -1,20 +1,10 @@
-"""A thermal shallow-water case on the unit sphere, and CF setups on spheres, for the tests of immersed surfaces.
-
-The case is the thermal Williamson 2 flow of plans/embedded-manifolds-plan.md section 2: a steady state for every ``b`` and ``C``.
-It is a test fixture until the initial conditions for spheres exist (phase 2 of the plan).
-"""
+"""CF setups on spheres and their energy and mass rates, for the tests of immersed surfaces."""
 import copy
 
 import numpy as np
-from firedrake import Function, SpatialCoordinate, assemble, derivative, split
-from ufl import as_vector, conditional, dot, gt, sqrt
+from firedrake import Function, assemble, derivative, split
 
-from dimswe import initial_conditions
 from dimswe.parameters import get_parameters
-from dimswe.tswe_initial_conditions import ThermalShallowWaterIC
-
-#: cfg name of the case, once ``register_sphere_case`` was called
-CASE = 'test-sphere-tc2'
 
 #: the spheres of the tests: mesh section and FEEC family (the coarsest useful refinement)
 SPHERES = {
@@ -23,43 +13,8 @@ SPHERES = {
 }
 
 
-class SphereTC2(ThermalShallowWaterIC):
-    """Steady solid-body flow about the z axis with a buoyancy that varies with latitude (units: g = H0 = c = radius = 1).
-
-    With ``W = -(Omega u0 + u0^2/2) sin(lat)^2``: ``h = 1 + b W`` and ``s = 2 (W + b W^2/2 + C)/h^2``, eastward speed
-    ``u0 cos(lat)`` and ``f = 2 Omega sin(lat)``. ``b = 1, C = 1/2`` has the uniform buoyancy ``s = 1``.
-    A tracer ``T1`` is ``0.1 h`` for ``x > 1/2`` and 0 elsewhere.
-    """
-    supports_surfaces = True
-    DEFAULTS = {'b': 0.8, 'C': 0.52}
-    FLOW_DEFAULTS = {'Bu': 0.034, 'Ro': 0.042}
-
-    def flow_length(self):
-        """The radius."""
-        return 1.0
-
-    def set_tracers(self, xs, t, initcond):
-        """The tracer T1 (the tracers of the planar cases use the box)."""
-        if 'T1' in self.parameters['model']['tracer_names']:
-            initcond['T1'] = conditional(gt(xs[0], 0.5), 0.1 * initcond['h'], 0.0)
-
-    def get_value(self, mesh, t):
-        """The fields; positions are projected onto the sphere, since the cells of the mesh lie slightly inside."""
-        xs = SpatialCoordinate(mesh)
-        x = xs / sqrt(dot(xs, xs))
-        u0, omega = self.flow.Fr, 0.5 * self.f0
-        W = -(omega * u0 + 0.5 * u0 ** 2) * x[2] ** 2
-        h = 1. + self.b * W
-        s = 2. * (W + 0.5 * self.b * W ** 2 + self.C) / h ** 2
-        return self.finish(x, t, h, as_vector([-u0 * x[1], u0 * x[0], 0. * x[2]]), s=s, f=2. * omega * x[2])
-
-
-def register_sphere_case(monkeypatch):
-    """Make the case available as ``initial-conditions.name: test-sphere-tc2`` for one test."""
-    monkeypatch.setitem(initial_conditions.ADVDENS_INITCONDS, CASE, SphereTC2)
-
-
-def sphere_parameters(sphere='cubed', degree=2, refinement=None, limiter=None, hamiltonian='tswe', tracer=False, **discretization):
+def sphere_parameters(sphere='cubed', degree=2, refinement=None, limiter=None, hamiltonian='tswe', tracer=False, ic=None,
+                      **discretization):
     """The cfg of a CF run on a sphere, from tests/mtswe-cf.cfg.
 
     Args:
@@ -68,7 +23,8 @@ def sphere_parameters(sphere='cubed', degree=2, refinement=None, limiter=None, h
         refinement: refinement level (default: that of SPHERES).
         limiter: the positivity_limiter section (default: off).
         hamiltonian: tswe or mtswe.
-        tracer: transport the tracer T1 as well.
+        tracer: transport the tracer T1 as well, a block.
+        ic: the initial-conditions section without the tracers (default: the thermal sphere-tc2, whose buoyancy varies).
         discretization: more keys of the spatial-discretization section.
     """
     parameters = copy.deepcopy(get_parameters('tests/mtswe-cf.cfg'))
@@ -77,7 +33,8 @@ def sphere_parameters(sphere='cubed', degree=2, refinement=None, limiter=None, h
     if refinement is not None:
         parameters['mesh']['refinement'] = refinement
     parameters['model'].update(hamiltonian=hamiltonian, tracer_names=['T1'] if tracer else [])
-    parameters['initial-conditions'] = {'name': CASE, 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
+    parameters['initial-conditions'] = dict(ic or {'name': 'sphere-tc2', 'c': 0.05}, dg_tracer_init_conds=[],
+                                            tracer_init_conds=['block'] if tracer else [])
     parameters['spatial-discretization'].update(family=family, positivity_limiter=limiter or {'densities': []}, **discretization)
     parameters['timestepping'].update(method='Euler', dt=1e-3)
     return parameters

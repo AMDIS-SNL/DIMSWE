@@ -130,7 +130,7 @@ ROOT_CFGS = [path for path in sorted(Path(__file__).resolve().parents[2].glob('*
 def test_root_cfgs_run_with_the_default_limiter(path):
     """Every cfg (without learned components) builds, limits its densities, and limits the moist ones on the state too."""
     parameters = get_parameters(str(path))
-    parameters['mesh'].update(nx=4, ny=4)
+    parameters['mesh'].update(nx=4, ny=4, refinement=0)
     assert 'positivity_limiter' not in parameters['spatial-discretization']
     model = get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
     assert model.initial_state_limiter is not None

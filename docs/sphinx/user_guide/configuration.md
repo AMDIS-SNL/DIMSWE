@@ -82,6 +82,7 @@ $f = 1/(\sqrt{\mathrm{Bu}}\,\ell/L)$ and the speed of the flow, which is $\mathr
 | `galewsky` | `jet_width` | jet maximum | 21.4, 1.18 |
 | `geostrophicturbulence` | $1/(2\pi k_0)$ | RMS geostrophic speed | 27.7, 0.307 |
 | `TC2`, `TC5` | $1/(2\pi)$ | jet maximum | 0.381, 0.0511 |
+| `sphere-tc2`, `sphere-tc5`, `sphere-galewsky` | 1, the radius (with $f = 2\Omega$) | largest zonal speed | 0.0677, 0.0416; 0.0677, 0.0215; 0.114, 0.0861 |
 | `densitywave` | 1 | velocity amplitude | 0.2, 0.2 |
 | `gravitywave` | `width`, or $1/\lvert k\rvert$ of the plane wave | none (`Bu` only) | 31.1 or 3.07 |
 | `gaussian` | none | none | no rotation |
@@ -173,8 +174,8 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other mo
 | `torus`, `cylinder-surface` | 2 (in 3D) | Immersed surfaces; the cylinder has faces `bottom`, `top`. |
 | `file` | from file | Reads `meshfile`. |
 
-Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic models. Of the shallow-water models only CF works on surfaces, and there
-are no initial conditions for spheres yet (the planar cases raise an error).
+Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic models. Of the shallow-water models only CF works on surfaces, with
+the initial conditions for spheres (`sphere-tc2`, `sphere-tc5`, `sphere-galewsky`, {ref}`cfg-tswe-ics`); the planar cases raise an error.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -354,7 +355,7 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 | `Bu`, `Ro`, `Fr` | float | per case | Thermal shallow-water cases: two of the Burger, Rossby and Froude numbers ({ref}`cfg-flow-numbers`). |
 | `beta` | float | `0.0` | The five cases of {py:mod}`dimswe.tswe_initial_conditions`: β-plane Coriolis parameter `f = f0 + beta (y - y_mid)`, in units of $c/L^2$, with `y_mid` the middle of the domain. Needs walls in `y` (`mesh.periodic_directions: [x]`); `geostrophicturbulence` and the `gravitywave` plane wave refuse it. See {ref}`tswe-beta-plane`. |
 | `thermo_input` | string | `buoyancy` | The five cases of {py:mod}`dimswe.tswe_initial_conditions`: `entropy` reads the case's buoyancy profile $s$ as a dry entropy profile $\eta = \eta_d(s)$ and supplies the entropy density `Eta` instead of `S`; the vapour is the one at relative humidity `1 - subsaturation` at that entropy, and the model computes `S` with its entropy. Works with both `model.thermo_variable` values and on H1. See {ref}`tswe-entropy-input`. |
-| other keys | | | `isolatedvortices`, `galewsky`, `gravitywave`, `geostrophicturbulence` and `vortexovertopography` take their own keys ({ref}`cfg-tswe-ics`). |
+| other keys | | | `isolatedvortices`, `galewsky`, `gravitywave`, `geostrophicturbulence`, `vortexovertopography` and the cases on the sphere take their own keys ({ref}`cfg-tswe-ics`). |
 | `tracer_init_conds` | list of strings | *required* (with tracers) | One entry per `model.tracer_names`: `block` or `gaussian`. |
 | `dg_tracer_init_conds` | list of strings | *required* (with DG tracers) | One entry per `model.dg_tracer_names`: `block` or `gaussian`. |
 | `tracer_index_sets` | mapping | `{}` | For tracers of degree `0 < k < dim` (`model.tracer_degrees`): the directions of the constant form $dx^I$ that multiplies the profile, for example `{T1: [y]}`; defaults to the first `k` directions. 0-form tracers are the profile itself (not multiplied by `h`). |
@@ -364,6 +365,7 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 | `doublevortex`, `isolatedvortices`, `geostrophicturbulence`, `gravitywave`, `vortexovertopography`, `densitywave` | 2 | unit square |
 | `TC2`, `TC5` | 2 | unit square (planar analogues of the Williamson test cases, whose domain is $2\pi$ Earth radii long) |
 | `galewsky` | 2 | 1 × `Ly` from `initial-conditions` (default 0.5) |
+| `sphere-tc2`, `sphere-tc5`, `sphere-galewsky` | 2 (in 3D) | sphere of radius 1 (`mesh.radius`), CF model only |
 | `gaussian`, `RP1`, `RP2`, `RP3` | 1 | unit interval |
 
 (cfg-tswe-ics)=
@@ -440,10 +442,22 @@ channel.
 | `lambda`, `sign` | `1.0`, `1` | Depth/buoyancy split (1 is balanced at any offset); `+1` cyclone, `-1` anticyclone (`sign` not optimizable). |
 | `balance` | `gradient-wind` | `gradient-wind`, or `geostrophic` (exact thermo-geostrophic balance for any `lambda`, without the curvature term) *(not optimizable)*. |
 
+**`sphere-tc2`**, **`sphere-tc5`**, **`sphere-galewsky`**: Williamson's tests 2 and 5 and Galewsky's jet on a sphere of radius 1
+({ref}`tswe-sphere`). They need `mesh.type` `icosahedral-sphere`, `octahedral-sphere` or `cubed-sphere` and the CF model, and refuse `beta`.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `Bu`, `Ro` | table in {ref}`cfg-flow-numbers` | Flow numbers with the radius as length and $2\Omega$ as rotation. |
+| `tilt` | `0.0` | Angle in radians between the axis of the flow and of the rotation and the $z$ axis of the mesh *(not optimizable for `sphere-galewsky`)*. |
+| `c` | `0.0` | Buoyancy $s = 1 + c/h^2$, with the same balanced flow (not over the mountain of `sphere-tc5`). 0 is the classical, uniform buoyancy. |
+| `mountain_height` | `0.336` | `sphere-tc5`: height of the mountain relative to $H_0$ (2000 m). |
+| `perturbation_height`, `perturbation_buoyancy` | `0.012`, `0.0` | `sphere-galewsky`: depth bump relative to $H_0$ (120 m) and relative buoyancy bump. |
+
 Example cfgs at the repository root: `tswe-isolatedvortices.cfg`, `tswe-galewsky.cfg`,
 `tswe-galewsky-channel.cfg`, `tswe-gravitywave.cfg`, `tswe-gravitywave-planewave.cfg`,
-`tswe-geostrophicturbulence.cfg`, `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`)
-and `tswe-isolatedvortices-betachannel.cfg` (one cyclone in a CF channel on a β-plane).
+`tswe-geostrophicturbulence.cfg`, `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`),
+`tswe-isolatedvortices-betachannel.cfg` (one cyclone in a CF channel on a β-plane), and `tswe-sphere-tc2.cfg`, `tswe-sphere-tc5.cfg` and
+`tswe-sphere-galewsky.cfg` (large runs: 20 480 and 81 920 cells).
 
 (cfg-advection-ics)=
 ### Advection initial conditions

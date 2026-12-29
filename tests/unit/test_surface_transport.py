@@ -29,10 +29,10 @@ from dimswe.differential_forms import FormType, interior_product_adjoint  # noqa
 from dimswe.logger import EmptyLogger  # noqa: E402
 from dimswe.meshes import get_mesh_and_spaces, has_cell_orientations  # noqa: E402
 from dimswe.models import get_model  # noqa: E402
+from dimswe.parameters import get_parameters  # noqa: E402
 from dimswe.transport_operators import TransportVelocity, lie_derivative  # noqa: E402
 from tests.gradient_helpers import build_model  # noqa: E402
-from tests.surface_helpers import (energy_rate, euler_tendency, mass_rate, randomize_state, register_sphere_case,  # noqa: E402
-                                   sphere_parameters)
+from tests.surface_helpers import (energy_rate, euler_tendency, mass_rate, randomize_state, sphere_parameters)  # noqa: E402
 
 DENSITY = FormType(2, 2, 'S', 'curl-div')
 LLF = UpwindSwitch(1.0, 'llf', 1e-2)
@@ -85,8 +85,9 @@ def test_flat_meshes_keep_the_plain_facet_values():
     """On a flat mesh the facet values are the expressions they were: avg(v) and n^+."""
     mesh = UnitSquareMesh(2, 2)
     v, n = Function(FunctionSpace(mesh, 'RT', 1)), FacetNormal(mesh)
-    assert facet_velocity(v) == avg(v)
-    assert facet_normal_vector(n) == n('+')
+    # the signatures, because each average numbers its indices anew
+    for value, plain in ((facet_velocity(v), avg(v)), (facet_normal_vector(n), n('+'))):
+        assert (dot(value, value) * dS).signature() == (dot(plain, plain) * dS).signature()
 
 
 @pytest.mark.parametrize('name, degree', MESHES)
@@ -164,9 +165,8 @@ CASES = ([pytest.param('cubed', 2, variant, id='cubed-2-' + variant) for variant
 
 @pytest.mark.filterwarnings('ignore:mesh.degree')
 @pytest.mark.parametrize('name, degree, variant', CASES)
-def test_cf_conserves_energy_and_mass(name, degree, variant, monkeypatch):
+def test_cf_conserves_energy_and_mass(name, degree, variant):
     """dE/dt = 0 and constant totals of h and S to round-off, for a random state."""
-    register_sphere_case(monkeypatch)
     setup = build_model(parameters=sphere_parameters(name, degree, **VARIANTS[variant]))
     randomize_state(setup.x0[0])
     tendency = euler_tendency(setup)
@@ -180,9 +180,8 @@ def test_cf_conserves_energy_and_mass(name, degree, variant, monkeypatch):
 @pytest.mark.slow
 @pytest.mark.filterwarnings('ignore:mesh.degree')
 @pytest.mark.parametrize('name, degree', MESHES)
-def test_limited_cf_conserves_energy_and_mass(name, degree, monkeypatch):
+def test_limited_cf_conserves_energy_and_mass(name, degree):
     """The same with every density limited and a limited tracer (consistent flux): its total is conserved as well."""
-    register_sphere_case(monkeypatch)
     setup = build_model(parameters=sphere_parameters(name, degree, limiter={'densities': 'auto'}, tracer=True))
     randomize_state(setup.x0[0])
     tendency = euler_tendency(setup)
@@ -194,9 +193,8 @@ def test_limited_cf_conserves_energy_and_mass(name, degree, monkeypatch):
 
 
 @pytest.mark.parametrize('name', ['cubed', 'icosahedral'])
-def test_steady_flow_has_vanishing_tendencies(name, monkeypatch):
+def test_steady_flow_has_vanishing_tendencies(name):
     """Thermal Williamson 2: the tendencies of v, h and S converge to 0, so signs and metric terms are right."""
-    register_sphere_case(monkeypatch)
     sizes = []
     for refinement in (1, 2, 3) if name == 'cubed' else (0, 1, 2):
         setup = build_model(parameters=sphere_parameters(name, 2, refinement=refinement))
@@ -208,10 +206,9 @@ def test_steady_flow_has_vanishing_tendencies(name, monkeypatch):
 
 
 @pytest.mark.slow
-def test_limited_tracer_run(monkeypatch):
+def test_limited_tracer_run():
     """A block tracer stays non-negative and keeps its total over a run with positivitylimiter."""
     from dimswe.optimize_common import compute_states, create_states
-    register_sphere_case(monkeypatch)
     parameters = sphere_parameters('cubed', 2, limiter={'densities': 'auto'}, tracer=True)
     parameters['model']['forcing_terms'] = ['positivitylimiter']
     parameters['timestepping'].update(method='LieSplit', dt=0.04, termlist=[['model'], ['positivitylimiter']],
@@ -227,10 +224,9 @@ def test_limited_tracer_run(monkeypatch):
 
 
 @pytest.mark.slow
-def test_gradient_in_the_initial_state(monkeypatch):
+def test_gradient_in_the_initial_state():
     """The adjoint gradient in the initial state passes a Taylor test on the cubed sphere."""
     from tests.gradient_helpers import assert_taylor_convergence, flat, reduced_taylor_test, setup_problem
-    register_sphere_case(monkeypatch)
     setup = setup_problem(2, parameters=sphere_parameters('cubed', 2))
     start = flat(setup.x0[0])
     perturbed = start * (1. + 0.05 * np.random.default_rng(3).uniform(-1, 1, size=start.shape))
@@ -242,9 +238,8 @@ def test_gradient_in_the_initial_state(monkeypatch):
 
 # --------------------------------------------------------------------------------------------- meshes and validation
 @pytest.mark.parametrize('name', ['cubed', 'icosahedral'])
-def test_mesh_from_a_checkpoint(name, tmp_path, monkeypatch):
+def test_mesh_from_a_checkpoint(name, tmp_path):
     """A sphere loaded from a checkpoint has outward cell orientations in the model, and the model conserves energy on it."""
-    register_sphere_case(monkeypatch)
     parameters = sphere_parameters(name, 2)
     mesh, _ = get_mesh_and_spaces(parameters, None)
     with CheckpointFile(str(tmp_path / 'mesh.h5'), 'w') as checkpoint:
@@ -270,9 +265,8 @@ def test_cell_spacing_on_a_sphere(degree):
     assert 0.5 * np.sqrt(4 * np.pi / 96) < spacing < np.sqrt(4 * np.pi / 96)
 
 
-def test_unsupported_models_and_cases_raise(monkeypatch):
+def test_unsupported_models_and_cases_raise():
     """LP, H1, planar cases and the viscous bracket raise on a sphere with a message; flat cells at order 2 warn."""
-    register_sphere_case(monkeypatch)
     parameters = sphere_parameters()
     parameters['model']['poisson_bracket'] = 'lp'
     with pytest.raises(ValueError, match='only the CF model'):
@@ -282,7 +276,7 @@ def test_unsupported_models_and_cases_raise(monkeypatch):
     with pytest.raises(ValueError, match='only the CF model'):
         get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
     parameters = sphere_parameters()
-    parameters['initial-conditions'] = {'name': 'doublevortex', 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
+    parameters['initial-conditions'] = get_parameters('tests/mtswe-cf.cfg')['initial-conditions']   # the double vortex
     with pytest.raises(ValueError, match='planar case'):
         get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
     with pytest.warns(UserWarning, match='mesh.degree'):

@@ -33,12 +33,13 @@ from tests.gradient_helpers import SOLVER_PARAMETERS
 
 pytestmark = pytest.mark.integration
 
-#: example cfgs of the plan and the mesh they are shrunk to (nx, ny); None keeps the cfg's mesh (the moist
+#: example cfgs of the plan and the mesh they are shrunk to, (nx, ny) or the refinement level of a sphere; None keeps the cfg's mesh (the moist
 #: vortex over topography, whose no-cloud check needs the 50 x 50 resolution check E measured it at)
 EXAMPLES = {'tswe-isolatedvortices.cfg': (8, 8), 'tswe-galewsky.cfg': (8, 4), 'tswe-galewsky-channel.cfg': (8, 4),
             'tswe-isolatedvortices-betachannel.cfg': (8, 8),
             'tswe-gravitywave.cfg': (8, 8), 'tswe-gravitywave-planewave.cfg': (8, 8),
-            'tswe-geostrophicturbulence.cfg': (8, 8), 'mtswe-vortexovertopography-physics.cfg': None}
+            'tswe-geostrophicturbulence.cfg': (8, 8), 'tswe-sphere-tc2.cfg': 1, 'tswe-sphere-tc5.cfg': 1, 'tswe-sphere-galewsky.cfg': 1,
+            'mtswe-vortexovertopography-physics.cfg': None}
 #: model kinds of the matrix: (cfg, hamiltonian or None to keep the cfg's)
 KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tswe'),
          'h1': ('tests/tswe_small.cfg', None), 'cf-physics': ('tests/mtswe-cf-physics.cfg', None)}
@@ -111,7 +112,9 @@ def check_run(model, parameters, expect_no_cloud=False):
 def test_example_cfg_runs(cfg, tmp_path):
     """Each example cfg runs 3 steps, on a small mesh where possible (its own CFL time step, walls and physics)."""
     parameters = with_run_sections(get_parameters(cfg), tmp_path, 3)
-    if EXAMPLES[cfg] is not None:
+    if isinstance(EXAMPLES[cfg], int):
+        parameters['mesh']['refinement'] = EXAMPLES[cfg]
+    elif EXAMPLES[cfg] is not None:
         parameters['mesh']['nx'], parameters['mesh']['ny'] = EXAMPLES[cfg]
     model = run_model(parameters)
     check_run(model, parameters, expect_no_cloud=cfg.startswith('mtswe-vortexovertopography'))

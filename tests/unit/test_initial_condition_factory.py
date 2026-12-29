@@ -37,6 +37,8 @@ def parameters_with_name(name):
     for key in ('Bu', 'Ro'):
         del parameters['initial-conditions'][key]
     parameters['initial-conditions']['name'] = name
+    if name.startswith('sphere-'):
+        parameters['mesh'] = {'type': 'cubed-sphere'}
     return parameters
 
 
