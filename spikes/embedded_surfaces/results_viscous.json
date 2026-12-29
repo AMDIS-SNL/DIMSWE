@@ -1,0 +1,358 @@
+{
+ "release": {
+  "friction of rotation, cubed, degree 1": {
+   "force": 7.531431211925908e-16,
+   "heating": 1.2350602311107185e-30,
+   "force, no correction": 0.27262584769756837,
+   "force, F/h": 0.2261395102069191
+  },
+  "structure, cubed, degree 1": {
+   "asymmetry": 1.7062313174250114e-17,
+   "energy": 2.5301208482896853e-17,
+   "smallest / largest eigenvalue": -4.8332172242067755e-18,
+   "the same, penalty 0.05": -0.010236706027828646,
+   "zero eigenvalues, velocity block": 3,
+   "largest eigenvalue, corrected / plain": 1.7719265245450522
+  },
+  "smooth flow, relative errors, cubed, degree 1": {
+   "corrected": [
+    -0.02695910222713771,
+    -0.00403618586046639,
+    -0.0009924519948071309
+   ],
+   "plain": [
+    0.014106437392775284,
+    0.006871778006123597,
+    0.00160814574711865
+   ]
+  },
+  "friction of rotation, cubed, degree 2": {
+   "force": 9.019564498739738e-16,
+   "heating": 1.8901900161296328e-30,
+   "force, no correction": 0.07642812900687891,
+   "force, F/h": 0.19086699360138693
+  },
+  "structure, cubed, degree 2": {
+   "asymmetry": 1.1417204077657695e-17,
+   "energy": 2.0334684145142563e-17,
+   "smallest / largest eigenvalue": -2.937776984774853e-18,
+   "the same, penalty 0.05": -0.013101349551548321,
+   "zero eigenvalues, velocity block": 3,
+   "largest eigenvalue, corrected / plain": 1.0162915557573389
+  },
+  "smooth flow, relative errors, cubed, degree 2": {
+   "corrected": [
+    0.033246290423469604,
+    0.008365546435627147,
+    0.0018590658956874062
+   ],
+   "plain": [
+    0.03373256479202458,
+    0.008340012447273892,
+    0.0018567314335631302
+   ]
+  },
+  "friction of rotation, icosahedral, degree 1": {
+   "force": 1.3350568272608336e-15,
+   "heating": 6.0049230464896014e-30,
+   "force, no correction": 0.1334551802655529,
+   "force, F/h": 0.039237791745702466
+  },
+  "structure, icosahedral, degree 1": {
+   "asymmetry": 4.044315350609104e-17,
+   "energy": 4.0100194455042434e-17,
+   "smallest / largest eigenvalue": -9.922308923293237e-18,
+   "the same, penalty 0.05": -0.0038009688021819255,
+   "zero eigenvalues, velocity block": 3,
+   "largest eigenvalue, corrected / plain": 0.8196504330404593
+  },
+  "smooth flow, relative errors, icosahedral, degree 1": {
+   "corrected": [
+    0.031420269228734865,
+    0.006526505026771545,
+    0.0015614649156205918
+   ],
+   "plain": [
+    0.055651183253267344,
+    0.012198960468597253,
+    0.002946113220068325
+   ]
+  },
+  "friction of rotation, icosahedral, degree 2": {
+   "force": 1.6610263278735368e-15,
+   "heating": 5.8819505538635454e-30,
+   "force, no correction": 0.011769679352275844,
+   "force, F/h": 0.04532212203893306
+  },
+  "structure, icosahedral, degree 2": {
+   "asymmetry": 2.926293237388178e-17,
+   "energy": 6.50668625841066e-17,
+   "smallest / largest eigenvalue": -2.1283684993703257e-17,
+   "the same, penalty 0.05": -0.0026811169112947817,
+   "zero eigenvalues, velocity block": 3,
+   "largest eigenvalue, corrected / plain": 0.9864237556719125
+  },
+  "smooth flow, relative errors, icosahedral, degree 2": {
+   "corrected": [
+    0.04727736685493511,
+    0.010690645599092052,
+    0.002597215584265955
+   ],
+   "plain": [
+    0.046760855030786086,
+    0.010554609119370228,
+    0.0025864739632923683
+   ]
+  },
+  "cost, cubed, plain": {
+   "cells": 1536,
+   "forward": {
+    "first [s]": 17.68,
+    "later [ms]": 11.18,
+    "peak memory [GB]": 0.43
+   },
+   "adjoint": {
+    "first [s]": 47.07,
+    "later [ms]": 25.55,
+    "peak memory [GB]": 0.6
+   },
+   "second order": {
+    "first [s]": 70.84,
+    "later [ms]": 49.93,
+    "peak memory [GB]": 0.83
+   }
+  },
+  "cost, cubed, corrected": {
+   "cells": 1536,
+   "forward": {
+    "first [s]": 40.67,
+    "later [ms]": 23.39,
+    "peak memory [GB]": 0.51
+   },
+   "adjoint": {
+    "first [s]": 109.74,
+    "later [ms]": 49.36,
+    "peak memory [GB]": 0.78
+   },
+   "second order": {
+    "first [s]": 153.9,
+    "later [ms]": 73.94,
+    "peak memory [GB]": 1.09
+   }
+  },
+  "cost, icosahedral, plain": {
+   "cells": 1280,
+   "forward": {
+    "first [s]": 11.73,
+    "later [ms]": 4.63,
+    "peak memory [GB]": 0.4
+   },
+   "adjoint": {
+    "first [s]": 34.35,
+    "later [ms]": 12.96,
+    "peak memory [GB]": 0.51
+   },
+   "second order": {
+    "first [s]": 53.42,
+    "later [ms]": 22.02,
+    "peak memory [GB]": 0.68
+   }
+  },
+  "cost, icosahedral, corrected": {
+   "cells": 1280,
+   "forward": {
+    "first [s]": 27.5,
+    "later [ms]": 11.29,
+    "peak memory [GB]": 0.44
+   },
+   "adjoint": {
+    "first [s]": 83.21,
+    "later [ms]": 26.23,
+    "peak memory [GB]": 0.64
+   },
+   "second order": {
+    "first [s]": 115.32,
+    "later [ms]": 41.07,
+    "peak memory [GB]": 0.88
+   }
+  }
+ },
+ "main": {
+  "friction of rotation, cubed, degree 1": {
+   "force": 1.1706919081144151e-15,
+   "heating": 2.2291734430933394e-30,
+   "force, no correction": 0.2726258476975689,
+   "force, F/h": 0.226139510206915
+  },
+  "structure, cubed, degree 1": {
+   "asymmetry": 8.53115658712507e-18,
+   "energy": 1.59432272631953e-17,
+   "smallest / largest eigenvalue": -1.2395970129847514e-17,
+   "the same, penalty 0.05": -0.010236706027828668,
+   "zero eigenvalues, velocity block": 3,
+   "largest eigenvalue, corrected / plain": 1.771926524545049
+  },
+  "smooth flow, relative errors, cubed, degree 1": {
+   "corrected": [
+    -0.02695910222713782,
+    -0.004036185860468833,
+    -0.000992451994812904
+   ],
+   "plain": [
+    0.014106437392776616,
+    0.00687177800612182,
+    0.0016081457471062155
+   ]
+  },
+  "friction of rotation, cubed, degree 2": {
+   "force": 9.105828367205768e-16,
+   "heating": 1.709069113383809e-30,
+   "force, no correction": 0.0764281290068786,
+   "force, F/h": 0.1908669936013865
+  },
+  "structure, cubed, degree 2": {
+   "asymmetry": 1.141720407765769e-17,
+   "energy": 4.6602412834222855e-17,
+   "smallest / largest eigenvalue": -8.281710496020864e-18,
+   "the same, penalty 0.05": -0.013101349551548465,
+   "zero eigenvalues, velocity block": 3,
+   "largest eigenvalue, corrected / plain": 1.0162915557573373
+  },
+  "smooth flow, relative errors, cubed, degree 2": {
+   "corrected": [
+    0.0332462904234716,
+    0.00836554643563625,
+    0.001859065895691625
+   ],
+   "plain": [
+    0.03373256479202458,
+    0.008340012447279888,
+    0.0018567314335646845
+   ]
+  },
+  "friction of rotation, icosahedral, degree 1": {
+   "force": 1.764098219300783e-15,
+   "heating": 9.023605894668058e-30,
+   "force, no correction": 0.13345518026555664,
+   "force, F/h": 0.03923779174570221
+  },
+  "structure, icosahedral, degree 1": {
+   "asymmetry": 4.044315350609106e-17,
+   "energy": 3.3299576681965073e-17,
+   "smallest / largest eigenvalue": -1.5041652448515306e-17,
+   "the same, penalty 0.05": -0.0038009688021818882,
+   "zero eigenvalues, velocity block": 3,
+   "largest eigenvalue, corrected / plain": 0.8196504330404598
+  },
+  "smooth flow, relative errors, icosahedral, degree 1": {
+   "corrected": [
+    0.03142026922873353,
+    0.0065265050267679925,
+    0.0015614649156301397
+   ],
+   "plain": [
+    0.055651183253268455,
+    0.012198960468599918,
+    0.002946113220093416
+   ]
+  },
+  "friction of rotation, icosahedral, degree 2": {
+   "force": 2.1254823937939002e-15,
+   "heating": 1.0065951439225886e-29,
+   "force, no correction": 0.011769679352277303,
+   "force, F/h": 0.04532212203893526
+  },
+  "structure, icosahedral, degree 2": {
+   "asymmetry": 5.852586474776355e-17,
+   "energy": 3.7110999514050736e-17,
+   "smallest / largest eigenvalue": -2.3365376916330008e-17,
+   "the same, penalty 0.05": -0.0026811169112947743,
+   "zero eigenvalues, velocity block": 3,
+   "largest eigenvalue, corrected / plain": 0.9864237556719113
+  },
+  "smooth flow, relative errors, icosahedral, degree 2": {
+   "corrected": [
+    0.04727736685493711,
+    0.010690645599091608,
+    0.002597215584286605
+   ],
+   "plain": [
+    0.04676085503078875,
+    0.010554609119377556,
+    0.002586473963279934
+   ]
+  },
+  "cost, cubed, plain": {
+   "cells": 1536,
+   "forward": {
+    "first [s]": 15.33,
+    "later [ms]": 22.03,
+    "peak memory [GB]": 0.43
+   },
+   "adjoint": {
+    "first [s]": 40.12,
+    "later [ms]": 58.48,
+    "peak memory [GB]": 0.57
+   },
+   "second order": {
+    "first [s]": 59.33,
+    "later [ms]": 93.78,
+    "peak memory [GB]": 0.76
+   }
+  },
+  "cost, cubed, corrected": {
+   "cells": 1536,
+   "forward": {
+    "first [s]": 33.57,
+    "later [ms]": 46.13,
+    "peak memory [GB]": 0.5
+   },
+   "adjoint": {
+    "first [s]": 90.3,
+    "later [ms]": 110.56,
+    "peak memory [GB]": 0.73
+   },
+   "second order": {
+    "first [s]": 122.92,
+    "later [ms]": 162.36,
+    "peak memory [GB]": 0.97
+   }
+  },
+  "cost, icosahedral, plain": {
+   "cells": 1280,
+   "forward": {
+    "first [s]": 10.49,
+    "later [ms]": 11.56,
+    "peak memory [GB]": 0.41
+   },
+   "adjoint": {
+    "first [s]": 30.26,
+    "later [ms]": 32.38,
+    "peak memory [GB]": 0.52
+   },
+   "second order": {
+    "first [s]": 47.49,
+    "later [ms]": 52.99,
+    "peak memory [GB]": 0.67
+   }
+  },
+  "cost, icosahedral, corrected": {
+   "cells": 1280,
+   "forward": {
+    "first [s]": 26.3,
+    "later [ms]": 24.63,
+    "peak memory [GB]": 0.46
+   },
+   "adjoint": {
+    "first [s]": 78.88,
+    "later [ms]": 64.5,
+    "peak memory [GB]": 0.65
+   },
+   "second order": {
+    "first [s]": 105.73,
+    "later [ms]": 93.21,
+    "peak memory [GB]": 0.87
+   }
+  }
+ }
+}

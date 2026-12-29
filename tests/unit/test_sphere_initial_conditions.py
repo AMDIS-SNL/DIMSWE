@@ -3,7 +3,7 @@
 - the defaults are the Earth values of Wimmer et al. (2020), and the integrals of Galewsky's jet agree with quadrature;
 - sphere-tc2 and sphere-galewsky without its bump are steady: their tendencies converge to 0, also with a varying buoyancy and a
   tilted axis. With the wrong buoyancy they do not;
-- sphere-tc5: the shape of the mountain, a discrete lake at rest, and conservation of energy and mass over the mountain;
+- sphere-tc5: the shape of the mountain, a discrete lake at rest (up to quadrature), and conservation of energy and mass over the mountain;
 - sphere-galewsky: mean depth, largest speed and bump; its gradient in the parameters passes a Taylor test;
 - wrong meshes and parameters raise.
 """
@@ -106,9 +106,19 @@ def test_mountain():
 
 
 def test_lake_at_rest_over_the_mountain():
-    """Without flow the free surface is flat, and the discrete state is steady to round-off."""
-    setup = build_model(parameters=sphere_parameters('cubed', refinement=2, ic={'name': 'sphere-tc5', 'Ro': 0.0}))
-    assert max(norm(part) for part in euler_tendency(setup).subfunctions) < 1e-9
+    """Without flow the free surface is flat and the discrete state is steady up to the quadrature of the curved cells.
+
+    The initial state is projected with Firedrake's own quadrature and B_S with the model's. They agree for polynomials, but the area
+    factor of a curved cell is not one. The remaining tendency must vanish as the model's degree grows; with another cause it would not.
+    """
+    def largest_tendency(**discretization):
+        """The largest norm of a tendency at rest."""
+        parameters = sphere_parameters('cubed', refinement=2, ic={'name': 'sphere-tc5', 'Ro': 0.0}, **discretization)
+        return max(norm(part) for part in euler_tendency(build_model(parameters=parameters)).subfunctions)
+    default, fine = largest_tendency(), largest_tendency(quadrature_degree=16)
+    print('tendency at rest', default, 'with quadrature degree 16', fine)
+    assert default < 1e-6
+    assert fine < 1e-9
 
 
 @pytest.mark.parametrize('sphere', ['cubed', 'icosahedral'])
@@ -144,7 +154,7 @@ def test_galewsky_parameter_gradient():
     """The gradient in Ro and the height of the bump passes a Taylor test (the tabulated integrals do not depend on them)."""
     from tests.unit.test_tswe_ic_params import ic_params_rates
     from tests.gradient_helpers import assert_taylor_convergence
-    parameters = sphere_parameters('cubed', refinement=2, ic={'name': 'sphere-galewsky'})
+    parameters = sphere_parameters('cubed', refinement=2, ic={'name': 'sphere-galewsky', 'Ro': 0.0861, 'perturbation_height': 0.012})
     remainders, rates = ic_params_rates(parameters, ['Ro', 'perturbation_height'], [0.005, 0.003], [0.05, 0.01], [1.0, 0.5])
     print(remainders, rates)
     assert_taylor_convergence(rates)

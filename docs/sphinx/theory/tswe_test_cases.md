@@ -375,6 +375,9 @@ on a flat bottom, have $S \neq s_0 h$, so the two diamond terms do not combine a
 steady only up to the discretization error (`spikes/well_balancing/spike_isobaric.py` measures it). The
 H1 model (`advdens-cf-h1`), with continuous densities, is not covered.
 
+On curved cells (spheres with `mesh.degree: 2`) the lake is steady up to the quadrature error of the area factor, which is not a polynomial: the
+tendency is about $10^{-7}$ for `sphere-tc5` without flow on 96 cells, and falls to round-off with a higher `quadrature_degree`.
+
 (tswe-references)=
 ## References
 

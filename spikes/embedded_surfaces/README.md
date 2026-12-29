@@ -10,3 +10,16 @@ forms are here until phase 3 of the plan moves them into `dimswe/dissipative_for
 | `run_sphere.py` | Firedrake, MPI | the spherical cases of Wimmer et al. (2020) with their upwinding choices: energy, mass, depth error | one JSON per run |
 
 Run from the repository root, for example `python spikes/embedded_surfaces/spike_viscous.py`.
+
+## Results of `spike_viscous.py`
+
+Firedrake release and main give the same numbers (`results_viscous.json`, from CI on this branch). Cubed and icosahedral spheres, coordinate degrees 1 and 2.
+
+- **Rotation.** The friction of solid-body rotation is at most 2e-15 and the heating 1e-29. Without the correction the force is 1 % (icosahedral, degree 2)
+  to 27 % (cubed, degree 1), and with `F/h` in place of `v` 4 % to 23 %. So both parts are needed.
+- **Structure.** Symmetric, energy-conserving and positive semi-definite to round-off, with exactly three zero eigenvalues for the velocity: the rotations.
+  A penalty of 0.05 makes it indefinite, as it should (control).
+- **Accuracy.** The dissipation of a smooth flow converges at second order, as without the correction.
+- **Time step.** The largest eigenvalue grows by at most 2 % on curved cells and by 77 % on the cubed sphere with flat cells.
+- **Cost.** About 2 to 2.5 times the plain form: later assemblies 23 against 11 ms (1536 quadrilaterals), first assembly with compilation 41 against 18 s forward and
+  154 against 71 s for the second-order adjoint, peak memory at most 1.1 GB.
