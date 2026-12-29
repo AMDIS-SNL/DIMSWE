@@ -734,7 +734,7 @@ class AdvDensModel(Model):
         return node_spacing(cell_spacing, self.spaces.order)
 
     def _attach_limiter_diagnostics(self, parameters, config, densities, terms, switches=None, boundary_measure=None,
-                                    consistent=()):
+                                    consistent=(), boundary=None):
         """Give the statistics and diagnostics the LimiterDiagnostics of the limited densities, if there are any.
 
         Args:
@@ -745,6 +745,7 @@ class AdvDensModel(Model):
             switches: {density: the UpwindSwitch of its flux} (for the boundary fluxes).
             boundary_measure: the facet measure of the natural faces, or None.
             consistent: the densities with positivity_limiter.flux: consistent.
+            boundary: the BoundaryData of a CF/LP model, or None.
         """
         if not densities or not self.has_dynamics_statistics:
             return
@@ -756,7 +757,7 @@ class AdvDensModel(Model):
         self.limiter_diagnostics = LimiterDiagnostics(
             self.spaces, config, densities, velocity, shallow_water_upwind_switch(parameters).width,
             transport_substep(parameters, terms), parameters['timestepping'].get('dt'), switches=switches,
-            boundary_measure=boundary_measure, consistent=consistent)
+            boundary_measure=boundary_measure, consistent=consistent, boundary=boundary)
         self.statistics.set_limiter(self.limiter_diagnostics)
         self.diagnostics.set_limiter(self.limiter_diagnostics)
 
@@ -957,7 +958,8 @@ class MetriplecticModel(AdvDensModel):
         self._attach_limiter_diagnostics(
             parameters, bracket.limiter, [(var.name, var.space(self.spaces)) for var in limited_variables], ['model'],
             switches={var.name: bracket.limited_flux(var) for var in limited_variables},
-            boundary_measure=self.boundary.measure if self.boundary is not None else None, consistent=bracket.consistent)
+            boundary_measure=self.boundary.measure if self.boundary is not None else None, consistent=bracket.consistent,
+            boundary=self.boundary)
         if bracket.ratio_limited and has_dynamics_statistics:
             # the activity of the ratio limiter, and the values that the bracket transports for the boundary fluxes
             from .limiter_diagnostics import RatioLimiterDiagnostics

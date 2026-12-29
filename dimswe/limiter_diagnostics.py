@@ -7,7 +7,8 @@ the state at the output steps:
 - ``positivity_courant``: the positivity Courant number of the transport substep, the largest value over the
   cells. The cell means are guaranteed to stay non-negative while it is at most the SSP coefficient C of the
   integrator; a larger value gives one warning (the means may still stay non-negative: the condition is
-  sufficient, not necessary).
+  sufficient, not necessary). For tracers with ``flux: consistent`` it includes the ratio of the depth's facet value
+  to the depth in the cell (ConsistentCourantRate).
 - ``<dens>_limited_fraction``: the fraction of cells where the limiter raises the density's whole-cell
   minimum by more than its width.
 - ``<dens>_theta_min``: the smallest scaling factor theta_K over those cells (1 without any).
@@ -137,27 +138,80 @@ class BernsteinCourantRate:
     """
 
     def __init__(self, spaces, degree, velocity, width, boundary_measure=None):
-        from firedrake import FunctionSpace, TestFunction, as_vector, assemble, avg, inner
+        from firedrake import FunctionSpace, TestFunction, as_vector, assemble, inner
         from .bernstein import BernsteinCoefficients
-        from .dg_forms import llf_speed, normal_component
+        self.spaces = spaces
+        self.velocity = velocity
+        self.width = width
+        self.boundary_measure = boundary_measure
         coefficients = BernsteinCoefficients(spaces, degree)
         self.ncoeff = coefficients.ncoeff
         self.comm = spaces.mesh.comm
         test = TestFunction(coefficients.space)
-        weighted = inner(test, as_vector(coefficients.basis_functions))
-        speed = llf_speed(normal_component(avg(velocity), spaces.n('+')), width)
-        self.form = (weighted('+') + weighted('-')) * speed * spaces.dS
-        if boundary_measure is not None:
-            self.form = self.form + weighted * llf_speed(normal_component(velocity, spaces.n), width) * boundary_measure
+        self.form = self.facet_form(inner(test, as_vector(coefficients.basis_functions)))
         volumes = assemble(TestFunction(FunctionSpace(spaces.mesh, 'DG', 0)) * spaces.dx).dat.data_ro
         weights = np.asarray(coefficients.mean_weights.dat.data_ro).reshape(-1, self.ncoeff)
         self.cell_integrals = weights * np.asarray(volumes).reshape(-1, 1)
+
+    def facet_form(self, weighted):
+        """The integral of lambda B_j over the facets of every cell; weighted = sum_j (test function j) B_j."""
+        from firedrake import avg
+        from .dg_forms import llf_speed, normal_component
+        n = self.spaces.n
+        speed = llf_speed(normal_component(avg(self.velocity), n('+')), self.width)
+        form = (weighted('+') + weighted('-')) * speed * self.spaces.dS
+        if self.boundary_measure is not None:
+            form = form + weighted * llf_speed(normal_component(self.velocity, n), self.width) * self.boundary_measure
+        return form
 
     def compute(self):
         """The rate at the current values of the velocity, the maximum over all ranks (1 / time)."""
         from firedrake import assemble
         facet_integrals = np.asarray(assemble(self.form).dat.data_ro).reshape(-1, self.ncoeff)
         return _global_max(facet_integrals / self.cell_integrals, self.comm)
+
+
+class ConsistentCourantRate(BernsteinCourantRate):
+    """The positivity Courant number per unit time of tracers with ``positivity_limiter.flux: consistent``.
+
+    Their facet flux is h~ (u_n {r} + lambda [r] / 2) with r = A_L / h_L and h~ the facet value of the depth
+    (dimswe.dg_forms.consistent_facet_flux). With u_n outward from the cell K it takes A_L h~ / h_K (u_n + lambda) / 2 out of K, and
+    what it takes from the neighbour's ratio only adds to K. So the cell mean stays non-negative for dt times
+
+        max_K max_j int_dK (h~ / h_K) (u_n + lambda) / 2 B_j ds / Q_K(B_j)  <= 1.
+
+    h~ / h_K is about 1 on the outflow side of a fully upwinded depth, and (1 + h_neighbour / h_K) / 2 for a centred one: large where
+    the depth rises steeply downstream. The factor (u_n + lambda) / 2 is kept, unlike the bound lambda of BernsteinCourantRate, because
+    h~ / h_K can be large on inflow facets, where (u_n + lambda) / 2 is nearly 0.
+
+    Args:
+        spaces, degree, velocity, width: see BernsteinCourantRate.
+        depth: the transported (limited) depth h_L, positive.
+        depth_switch: the UpwindSwitch of the depth's facet value.
+        boundary_state: the BoundaryState of the natural faces (their velocity and the depth outside), or None without them.
+    """
+
+    def __init__(self, spaces, degree, velocity, width, depth, depth_switch, boundary_state=None):
+        self.depth = depth
+        self.depth_switch = depth_switch
+        self.boundary_state = boundary_state
+        BernsteinCourantRate.__init__(self, spaces, degree, velocity, width)
+
+    def facet_form(self, weighted):
+        """The integral of (h~ / h_K) (u_n + lambda) / 2 B_j over the facets of every cell, u_n outward."""
+        from firedrake import avg
+        from .dg_forms import exterior_upwind_trace, llf_speed, normal_component, upwind_trace
+        n, h = self.spaces.n, self.depth
+        un = normal_component(avg(self.velocity), n('+'))
+        speed = llf_speed(un, self.width)
+        trace = upwind_trace(h, self.velocity, n, self.depth_switch, un)
+        form = 0.5 * trace * (weighted('+') / h('+') * (speed + un) + weighted('-') / h('-') * (speed - un)) * self.spaces.dS
+        state = self.boundary_state
+        if state is not None:
+            un = normal_component(state.transport_velocity, n)
+            trace = exterior_upwind_trace(h, state.trace('h').exterior, state.transport_velocity, n, self.depth_switch)
+            form = form + 0.5 * trace / h * weighted * (llf_speed(un, self.width) + un) * state.measure
+        return form
 
 
 class ZhangShuCourantRate:
@@ -229,10 +283,11 @@ class LimiterDiagnostics:
         boundary_measure: the facet measure of the natural faces, or None.
         consistent: the densities with ``flux: consistent``. Their field of scaling factors is that of a - phibar h
             (dimswe.positivity_limiter.DepthRatioBound).
+        boundary: the BoundaryData of the natural faces, or None: the condition of the consistent densities needs the depth outside.
     """
 
     def __init__(self, spaces, config, densities, velocity, width, substep, dt, switches=None, boundary_measure=None,
-                 consistent=()):
+                 consistent=(), boundary=None):
         from firedrake import Function, FunctionSpace
         from .positivity_limiter import DepthRatioBound, density_degree, make_bound
         self.spaces = spaces
@@ -243,6 +298,7 @@ class LimiterDiagnostics:
         self.dt = dt
         self.switches = dict(switches or {})
         self.boundary_measure = boundary_measure
+        self.boundary = boundary
         self.densities = [name for name, _ in densities]
         self.degrees = {name: density_degree(space) for name, space in densities}
         self.bounds = {name: make_bound(spaces, self.degrees[name], name, config, suffix='_d') for name in self.densities}
@@ -324,8 +380,12 @@ class LimiterDiagnostics:
         self.rates = []
         if self.substep is not None:
             velocity = self.velocity(xn, t)
-            # densities of one degree share the condition
-            for name in {str(degree): name for name, degree in self.degrees.items()}.values():
+            # densities of one degree share the condition, and so do the consistent ones of one degree
+            for name in {str(self.degrees[name]): name for name in self.consistent}.values():
+                natural = self.boundary is not None and self.boundary.has_natural
+                self.rates.append(ConsistentCourantRate(self.spaces, self.degrees[name], velocity, self.velocity_width, self.limited('h'),
+                                                        self.switches['h'], self.boundary.evaluate(xn, t) if natural else None))
+            for name in {str(degree): name for name, degree in self.degrees.items() if name not in self.consistent}.values():
                 if self.config.bound == 'bernstein':
                     self.rates.append(BernsteinCourantRate(self.spaces, self.degrees[name], velocity, self.velocity_width,
                                                            self.boundary_measure))
@@ -347,7 +407,10 @@ class LimiterDiagnostics:
             function.interpolate(self.bounds[name].limited_minimum(self._bound_aux(name)))
 
     def courant_number(self):
-        """The positivity Courant number of the transport substep at the current state (one warning above C)."""
+        """The positivity Courant number of the transport substep at the current state (one warning above C).
+
+        Call compute() first: with consistent densities it depends on the limited depth.
+        """
         if self.substep is None or not self.dt:
             return np.nan
         value = float(self.dt) * self.substep.fraction * max(rate.compute() for rate in self.rates)
