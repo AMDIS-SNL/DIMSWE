@@ -27,7 +27,7 @@ from statistics import median
 from typing import Any
 
 from workflows.common import resolve_path
-from workflows.report.figures import LOSSES, STRATEGIES, Data
+from workflows.report.figures import FLOWS_LP, LOSSES, MODELS_LP, STRATEGIES, Data
 
 FIELDS = {"Qc": "cloud", "Qr": "rain", "Qv": "vapour", "v": "velocity", "m": "velocity", "h": "depth", "S": "buoyancy", "Eta": "entropy"}
 MODELS_E5 = {
@@ -152,6 +152,18 @@ def table_e2(data: Data) -> str | None:
     return tabular("lrrrr", FORECAST_HEADER[:5], rows, data.warning()) if rows else None
 
 
+def table_e2_flows(data: Data) -> str | None:
+    """E2: LP on other flows, against LP with the exact physics."""
+    models = {job: label for job, label in {"e2/floor-lp-flows": "exact physics", **MODELS_LP}.items() if data.seeds(job)}
+    if not any(job in MODELS_LP for job in models):
+        return None
+    rows: list[list[str]] = []
+    for when, title in (("training", "end of training"), ("run", "end of run")):
+        rows.append([title])
+        rows += [[label, *(seeds_cell(data.errors(job, "Qc", when, flow)) for job in models)] for flow, label in FLOWS_LP.items()]
+    return tabular("l" + "r" * len(models), ["", *models.values()], rows, data.warning())
+
+
 def table_e3(data: Data) -> str | None:
     """E3: trained coefficients of the fast limit."""
     names = {"thermodynamics.L": "$L$", "threewayphysics.k_r": "$k_r$", "threewayphysics.q_p": "$q_p$", "threewayphysics.r_c": "$r_c$",
@@ -227,6 +239,7 @@ def table_cost(data: Data) -> str | None:
 TABLES = {
     "e1-losses": table_e1,
     "e2-other-model": table_e2,
+    "e2-flows": table_e2_flows,
     "e3-relaxation": table_e3,
     "e4-strategies": table_e4,
     "e5-structure": table_e5,

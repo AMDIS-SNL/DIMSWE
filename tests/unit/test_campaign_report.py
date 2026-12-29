@@ -11,7 +11,7 @@ from workflows.report.placeholder import write_placeholder
 from workflows.report.tables import TABLES, make_tables, number, seeds_cell
 
 CAMPAIGN = PROJECT_ROOT / "workflows" / "campaigns" / "learned-microphysics" / "campaign.cfg"
-EXPERIMENTS = ["references", "e1", "e2", "e3", "e4", "e5", "measures", "tests"]
+EXPERIMENTS = ["references", "e1", "e2", "e3", "e4", "e5", "measures", "e2-flows", "tests"]
 
 
 @pytest.fixture(scope="module")
@@ -80,6 +80,7 @@ def test_all_figures_and_tables(made_up, tmp_path):
     assert "PLACEHOLDER" in table and "S1 random start & 1 of 2" in table
     numbers = (tmp_path / "tables" / "numbers.tex").read_text()
     for key in ("e1/every-5/cloud/run", "e1/every-5/cloud/run/min", "e5/mobility/drift/water", "e3/factors-tau600/parameter/r-c",
+                "e2-flows/residual@t-fast-as-lp-wave/cloud/run",
                 "references/fast-limit@t-test-tc5/rain/run", "e1/dry/rate/condensation/forecast", "count/trainings"):
         assert f"{{{key}}}{{" in numbers, key
     # every row has as many cells as the header
