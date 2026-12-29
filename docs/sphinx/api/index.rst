@@ -231,6 +231,8 @@ together.
    workflows.pretrain_nn
    workflows.campaign
    workflows.run_campaign
+   workflows.trial_campaign
+   workflows.job_memory
    workflows.measure
    workflows.report.collect
    workflows.report.figures

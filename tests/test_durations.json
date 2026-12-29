@@ -1,7 +1,7 @@
 {
  "tests/integration/test_advection_model.py": 532.3,
  "tests/integration/test_black_box_workflow.py": 700.0,
- "tests/integration/test_campaign_workflow.py": 60.0,
+ "tests/integration/test_campaign_workflow.py": 120.0,
  "tests/integration/test_cfl_truth_workflow.py": 120.0,
  "tests/integration/test_compare_optimizers.py": 0.7,
  "tests/integration/test_convert_state_runs.py": 300.0,
@@ -164,6 +164,7 @@
  "tests/unit/test_tracer_initial_conditions.py": 2.3,
  "tests/unit/test_train_sequence.py": 3.0,
  "tests/unit/test_transport_operators.py": 730.2,
+ "tests/unit/test_trial_campaign.py": 15.0,
  "tests/unit/test_truth_time_step.py": 5.0,
  "tests/unit/test_tswe_beta_plane.py": 15.1,
  "tests/unit/test_tswe_ic_helpers.py": 10.1,
