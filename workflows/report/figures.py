@@ -344,7 +344,8 @@ def f6_flows(plt: Any, data: Data, width: float, best: str) -> Any:
                 ratios = [value / lowest for value in data.errors(job, "Qc", when, flow)]
                 axis.plot(ratios, [k + shift] * len(ratios), "o", color=color, markeredgecolor="white", markeredgewidth=0.6, zorder=3,
                           label=label if k == 0 else None)
-            axis.annotate(f"{100 * lowest:.{0 if lowest >= 0.1 else 1}f} %", (1.0, k), xycoords=axis.get_yaxis_transform(), xytext=(3, 0), textcoords="offset points",
+            text = f"{100 * lowest:.{0 if lowest >= 0.1 else 1}f} %"
+            axis.annotate(text, (1.0, k), xycoords=axis.get_yaxis_transform(), xytext=(3, 0), textcoords="offset points",
                           va="center", color=INK_SECONDARY, fontsize="small")
         axis.axvline(1.0, color=INK, linewidth=1.0, zorder=2)
         axis.set_xscale("log")
