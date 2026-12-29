@@ -1,0 +1,41 @@
+\section{E2: Truth from another model}
+\label{sec:other-model}
+
+\paragraph{Question.} The truth now comes from \Hone{} and the network is trained in \LP. Does it learn physics, or does it compensate for the difference between the discretizations?
+
+\paragraph{Setup.} The truth is \Hone{} with the fast limit, which \LP{} can represent exactly. Its states are converted to \LP{} by $L^2$ projection, which keeps the totals of mass, water and buoyancy. The error of \LP{} with \emph{the same} physics
+is then the floor that physics alone cannot get below. Pilot runs showed that this floor is as high as the signal on $25\times25$ cells. So E2 uses $50\times50$.
+
+Networks are trained in buoyancy form: the learned correction, which starts at the exact physics and so at the floor, and the learned mobility, which starts from the wrong rate. Controls learn \LP{} from an \LP{} truth. Two tests separate physics
+from compensation:
+\begin{itemize}
+\item An error \emph{below} the floor means that the network corrects the discretization.
+\item Physics should also work elsewhere. The correction learned in \LP{} is used in \Hone, where it should do nothing, and in the entropy form of \LP.
+\end{itemize}
+
+\paragraph{Results.} The floor in cloud is \result{e2/floor-lp/cloud/training}\percent{} at the end of training and \result{e2/floor-lp/cloud/run}\percent{} at the end of the run (Figure~\ref{fig:other-model}, Table~\ref{tab:other-model}). With the learned correction the errors are
+\range{e2/residual-trajectory/cloud/training} and \range{e2/residual-trajectory/cloud/run}. Used in \Hone, the correction gives an error of \range{e2/transfer-h1/cloud/run}, where the uncorrected model is exact.
+\pending{physics or compensation; what the controls say; the learned mobility; buoyancy against entropy form}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f5-other-model}
+  \caption{E2: errors of cloud and rain in \LP, trained on truth from \Hone. Gray: \LP{} with the physics of the truth. The training window is shaded.}
+  \label{fig:other-model}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f6-transfer}
+  \caption{E2: the correction learned in \LP, used in other models.}
+  \label{fig:transfer}
+\end{figure}
+
+\begin{table}[ht]
+  \centering\small
+  \caption{E2: errors of \LP{} in per cent, median and range of the seeds.}
+  \label{tab:other-model}
+  \generatedtable{e2-other-model}
+\end{table}
+
+\paragraph{Limits.} All runs use one flow. Whether the learned correction carries over to other flows is not tested.

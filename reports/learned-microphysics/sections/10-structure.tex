@@ -1,0 +1,51 @@
+\section{E5: Exact structure or penalties?}
+\label{sec:structure}
+
+\paragraph{Question.} Can a black box that is only encouraged to conserve water and energy replace a model that does so by construction?
+
+\paragraph{Setup.} The black box is trained without a penalty and with $\lambda_w = \lambda_e = \lambda$ for $\lambda = 10^{-2}$, 1 and $10^2$. The penalty is evaluated at the states of the truth or at those of the model. The learned rates and the
+learned mobility are exact by construction. All are trained on the sparse data of E1 with the same loss. The learned rates are the fairer comparison, because the learned mobility knows the form of the truth.
+
+\paragraph{Results.} Without a penalty the black box drifts by at most \result{e5/blackbox-free/drift/water} of the total water and has an error of cloud of \range{e5/blackbox-free/cloud/run} at the end of the run. For the learned rates the
+numbers are \result{e1/every-5/drift/water} and \range{e1/every-5/cloud/run}, and for the learned mobility \result{e5/mobility/drift/water} and \range{e5/mobility/cloud/run}. With $\lambda = 1$ along the model's own trajectory the black box has
+\result{e5/blackbox-trajectory-1/drift/water} and \range{e5/blackbox-trajectory-1/cloud/run} (Figures~\ref{fig:tradeoff}--\ref{fig:maps}, Table~\ref{tab:structure}).
+\pending{does any $\lambda$ reach the error and the conservation of the exact models; does it matter where the penalty is evaluated; which of water and energy is harder}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f9-tradeoff}
+  \caption{E5: error of cloud at the end of the run against the largest drift of water and energy. Numbers are $\lambda$. Diamonds are models without a penalty.}
+  \label{fig:tradeoff}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f10-budgets}
+  \caption{E5: total water, energy and entropy, relative to the truth (first seed). The training window is shaded.}
+  \label{fig:budgets}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f11-maps}
+  \caption{E5: cloud and rain at the end of the run (first seed).}
+  \label{fig:maps}
+\end{figure}
+
+\begin{table}[ht]
+  \centering\small
+  \caption{E5: errors of cloud in per cent, largest relative drift of the totals, and defects of the physics alone relative to its size.}
+  \label{tab:structure}
+  \generatedtable{e5-structure}
+\end{table}
+
+\paragraph{Which penalty matters?}
+\whenresult{e5-best/blackbox-water-only/cloud/run}{With a penalty on water only, the drift is \result{e5-best/blackbox-water-only/drift/water} in water and \result{e5-best/blackbox-water-only/drift/energy} in energy. With one on energy only, it is
+\result{e5-best/blackbox-energy-only/drift/water} and \result{e5-best/blackbox-energy-only/drift/energy}. One run adds a penalty on negative entropy production and has an error of cloud of \result{e5-best/blackbox-with-entropy/cloud/run}\percent{} at the end of the run.
+\pending{conclusion}}{\pending{experiment \code{e5-best}, after the review of the first seed}}
+
+\paragraph{A process that the structured model lacks.}
+\whenresult{e5-rainevap/rates/cloud/run}{In \run{t-rainevap} rain evaporates below saturation. The learned rates have no such process, but the black box can learn it. The errors of cloud at the end of the run are \result{e5-rainevap/rates/cloud/run}\percent{} for the learned
+rates, \result{e5-rainevap/blackbox/cloud/run}\percent{} for the black box and \result{e5-rainevap/blackbox-penalty/cloud/run}\percent{} with penalties. \pending{conclusion}}{\pending{experiment \code{e5-rainevap}, after the review of the first seed}}
+
+\paragraph{Limits.} The limiter removes negative water between the steps and so hides some errors of the black box.

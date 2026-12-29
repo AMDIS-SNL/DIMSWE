@@ -1,0 +1,31 @@
+\section{Introduction}
+\label{sec:introduction}
+
+Clouds and rain form on scales that weather and climate models do not resolve, and the schemes that represent them are a major source of
+error. Networks can learn such processes from data. They have been fitted offline to the output of finer models and then coupled
+\citep{BrenowitzBretherton2018,Rasp2018}, and trained through a differentiable dynamical core, so that the forecast itself is the target
+\citep{Kochkov2024}. Two questions come up in every such study: which quantity to minimize, and how to keep the conservation laws that
+the learned part can break. Constraints can be built into the network or added to the loss \citep{Beucler2021}. For irreversible processes, the
+brackets of metriplectic dynamics offer a form in which energy and entropy behave correctly for any weights \citep{Lee2021}.
+
+This report studies both questions in a small model where everything can be controlled: the moist thermal shallow-water equations. Condensation heats,
+heating moves the saturation point, and cloud turns into rain, as in the atmosphere. But the model is two-dimensional and cheap, its truth is known
+exactly, and its discrete adjoint gives exact gradients of any loss through many time steps. We ask:
+
+\begin{description}
+\item[E1. Losses.] Which misfit gives the best forecast and the most faithful rates (Section~\ref{sec:losses})?
+\item[E2. Another model.] If the truth comes from a different discretization, does a network learn physics, or does it compensate for
+  the discretization (Section~\ref{sec:other-model})?
+\item[E3. Relaxation.] How closely can a scheme that assumes fast relaxation match finite-rate physics (Section~\ref{sec:relaxation})?
+\item[E4. Strategies.] Does training in several stages pay for itself (Section~\ref{sec:strategies})?
+\item[E5. Structure.] Can weak enforcement of conservation replace exact structure (Section~\ref{sec:structure})?
+\end{description}
+
+\paragraph{Earlier work.} A first campaign, in August 2026, compared networks that conserve water and energy with an unconstrained black box. It used an
+earlier form of the moist physics, whose heating did not conserve energy exactly, and no positivity limiter. So its numbers cannot be compared with those of this
+report. Three lessons shaped the present setup. Networks have to be fitted to the states that the physics stage of a time step receives, not to
+the saved ones. Small errors of the state can hide wrong physics, such as rain that starts too early. And the black box lost water under a loss in which water
+hardly counted, so the weights of the loss are now an experiment of their own.
+
+\paragraph{How to read the numbers.} Every result in this report is inserted by a script from the files of the runs. Unless stated otherwise it is the median over the
+seeds of the network's initial weights, with the smallest and the largest value in parentheses.

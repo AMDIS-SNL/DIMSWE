@@ -1,0 +1,44 @@
+\section{E1: Which loss?}
+\label{sec:losses}
+
+\paragraph{Question.} Which misfit gives the best forecast and the most faithful rates, when only every fifth step is observed?
+
+\paragraph{Setup.} The learned rates are trained on \run{t-full} with eight losses, from the same start for each seed. A ninth sees every step and shows what the missing data cost. Values of different losses cannot be compared. So
+every trained model is evaluated in all of them.
+
+\paragraph{Results.} The loss over the whole trajectory has an error of cloud of \range{e1/every-5/cloud/training} at the end of training and \range{e1/every-5/cloud/run} at the end of the run
+(Figure~\ref{fig:losses}, Table~\ref{tab:losses}). Its rate of condensation is off by \range{e1/every-5/rate/condensation/training}. When water is not observed at all, these errors are
+\result{e1/dry/cloud/run}\percent{} in cloud at the end of the run and \result{e1/dry/rate/condensation/training}\percent{} in condensation. With the SI weights of the first campaign they are \result{e1/si-weights/cloud/run}\percent{} and
+\result{e1/si-weights/rate/condensation/training}\percent. \pending{which loss is best, whether the differences are larger than the range of the seeds, and whether the ranking by forecast is also the ranking by rates}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f3-losses}
+  \caption{E1: error of cloud by loss. Dots are seeds, bars their median.}
+  \label{fig:losses}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f3-cross}
+  \caption{E1: every model in every loss, relative to the best model in that loss.}
+  \label{fig:cross}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f4-rates}
+  \caption{E1: learned against true rates in the training window, for the first seed. Points on the diagonal are exact.}
+  \label{fig:rates}
+\end{figure}
+
+\begin{table}[ht]
+  \centering\small
+  \caption{E1: errors in per cent by loss, median and range of the seeds. ``tr.'' is the end of training, ``end'' the end of the run, ``cond.'' and ``rain prod.'' are the errors of the rates in the training window.}
+  \label{tab:losses}
+  \generatedtable{e1-losses}
+\end{table}
+
+\pending{Figure~\ref{fig:cross}: does a model trained with one loss do well in the others? Figure~\ref{fig:rates}: where the rates go wrong}
+
+\paragraph{Limits.} One flow, one network, one interval between observations.

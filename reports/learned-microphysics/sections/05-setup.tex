@@ -1,0 +1,27 @@
+\section{Setup}
+\label{sec:setup}
+
+\paragraph{Flow.} The main flow is a pair of vortices at $\mathrm{Ro} = 0.84$ and $\mathrm{Bu} = 13.8$ on a doubly periodic square, with $L = 0.01$ and $\alpha = 20$. The air is saturated at the
+start and has no cloud. Read with $L_x = 5000$\,km and $H_0 = 750$\,m, a time step of $0.0137$ is 800\,s and the run of 60 steps lasts 13 hours. The first 20 steps are the \emph{training
+window}. The other 40 are the \emph{forecast}. The mesh has $25\times25$ cells (E2: $50\times50$, with half the time step).
+
+\paragraph{Truth.} The main truth, \run{t-full}, is \Hone{} with the full physics and $\taucv = 600$\,s. Rain forms above $q_p = 0.005$ with $k_r = 5$. These values are chosen so that rain
+starts early in the training window; with a higher threshold this flow does not rain at all. Figure~\ref{fig:truth} shows cloud and rain. Table~\ref{tab:truth-runs} lists all truth runs.
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f1-truth}
+  \caption{Cloud and rain of the main truth, at the end of the training window and later.}
+  \label{fig:truth}
+\end{figure}
+
+\paragraph{Sparse data.} E1, E4 and E5 observe every fifth step only. With all steps the physics can be read off the data by an offline fit, and training through the model has little left to do. That would not tell losses and strategies apart.
+
+\paragraph{Measures.} \emph{State}: relative $L^2$ errors at the end of training and at the end of the run. We quote cloud, the variable that the moist physics affects most. \emph{Physics}: from saved truth states, one
+step with the truth's and with the learned physics, comparing the phase change and the rain that they make. \emph{Structure}: drift of total water and energy, and the defects~\eqref{eq:defects} of the physics
+alone.
+
+\paragraph{Reference lines.} Without any moist physics the error of cloud is 100\,\%, since none forms. The analytic fast limit has an error of \result{references/fast-limit@t-full/cloud/training}\percent{} at the end of training and
+\result{references/fast-limit@t-full/cloud/run}\percent{} at the end of the run. A learned model has to beat this. The network fitted to the truth's own rates reaches \range{e1/fit-of-truth-forecast/cloud/run} at the end of the run, about the best that this network can do.
+
+\paragraph{Seeds.} Networks are trained from several random initial weights. A few seeds give a range, not statistics.

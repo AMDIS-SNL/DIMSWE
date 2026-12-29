@@ -1,0 +1,128 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\newcommand{\figuredirectory}{generated/slides}
+\newcommand{\figureheight}{0.66\textheight}
+\newcommand{\tableheight}{0.74\textheight}
+\input{preamble}
+
+% a plain look: no navigation symbols, page numbers, and the colors of the figures
+\usecolortheme{default}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}{\hfill\usebeamerfont{footline}\color{inksecondary}\insertframenumber\hspace*{0.9cm}\vspace*{0.3cm}}
+\setbeamersize{text margin left=0.9cm,text margin right=0.9cm}
+\setbeamercolor{structure}{fg=learnedcolor}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamercolor{normal text}{fg=ink}
+\setbeamerfont{frametitle}{series=\bfseries,size=\large}
+\setbeamertemplate{itemize item}{\textbullet}
+
+% Titles state the result. Until there is one they ask the question, and \pending marks what is left to write.
+% \figureframe{title}{figure}{what to see}
+\newcommand{\figureframe}[3]{\begin{frame}{#1}\centering\generatedfigure{#2}\par\medskip\raggedright\small #3\end{frame}}
+
+\title{Data-driven microphysics in moist thermal shallow-water models}
+\author{\pending{authors}}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{How should a model learn its clouds?}
+  \begin{itemize}\setlength{\itemsep}{0.6em}
+    \item Clouds and rain are not resolved, and their schemes are a main source of error. Networks can learn them from data.
+    \item Two questions come up every time: \textbf{what to minimize}, and \textbf{how to keep the conservation laws}.
+    \item We study both where everything can be controlled: moist thermal shallow water, with a known truth and exact gradients through the whole model.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Condensation has to conserve water and energy, and produce entropy}
+  \[
+    \pd_tQ_v = j, \qquad \pd_tQ_c = -j, \qquad \pd_t\Theta = \frac L\varpi\,j, \qquad j = \kcv\,h\,m\,(\qsat - q_v)
+  \]
+  \begin{itemize}\setlength{\itemsep}{0.5em}
+    \item \textbf{Full physics} (the truth): a finite rate $\kcv = 1/\taucv$, a metriplectic bracket. Water and energy are exact, and entropy never decreases.
+    \item \textbf{Fast limit}: adjustment to saturation in every step. This is what one would use without knowing the rate.
+    \item Cloud above a threshold turns into rain.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Four ways to learn it, from most to least structure}
+  \centering
+  \resizebox{0.98\linewidth}{!}{\input{structure}}
+\end{frame}
+
+\begin{frame}{Setup: a vortex pair, sparse data, and a forecast twice as long as the training}
+  \begin{itemize}\setlength{\itemsep}{0.5em}
+    \item Truth: $25\times25$ cells, 60 steps of 800\,s, condensation time 600\,s. Training sees steps 0--20, and only every fifth.
+    \item The networks start from a fit to the fast limit, which an observer knows too.
+    \item Without learning, the fast limit is off by \result{references/fast-limit@t-full/cloud/training}\percent{} in cloud at the end of training and by \result{references/fast-limit@t-full/cloud/run}\percent{} at the end of the run.
+    \item We check forecasts, but also the learned rates and the budgets. Small errors can come from wrong physics.
+  \end{itemize}
+\end{frame}
+
+\figureframe{The truth: cloud forms at once, rain follows}{f1-truth}{\pending{one sentence on what to see}}
+
+% --- E1
+\figureframe{E1: Which loss gives the best forecast?}{f3-losses}{Whole trajectory: \range{e1/every-5/cloud/run} at the end of the run. \pending{result; make it the title}}
+\figureframe{E1: Which loss gives the right physics?}{f4-rates}{Condensation is off by \result{e1/every-5/rate/condensation/training}\percent{} with all variables, and by \result{e1/dry/rate/condensation/training}\percent{} when water is not observed. \pending{result; make it the title}}
+
+% --- E2
+\figureframe{E2: Does a network trained on another model's truth learn physics?}{f5-other-model}{Same physics in \LP: \result{e2/floor-lp/cloud/run}\percent{} at the end of the run. With the learned correction: \range{e2/residual-trajectory/cloud/run}. \pending{result; make it the title}}
+\figureframe{E2: Does the correction work in other models?}{f6-transfer}{In \Hone{} nothing has to be corrected, and the correction causes an error of \result{e2/transfer-h1/cloud/run}\percent. \pending{result; make it the title}}
+
+% --- E3
+\figureframe{E3: Does the fitted relaxation agree with theory?}{f7-relaxation}{At $\taucv = 600$\,s: fitted $\rc = \result{e3/factors-tau600/parameter/r-c}$, predicted 0.845. \pending{result; make it the title}}
+\begin{frame}{E3: How good can the fast limit get?}
+  \centering
+  \begin{tabular}{lrr}
+    \toprule
+    error of cloud, end of run (\%) & without factors & with factors \\
+    \midrule
+    $\taucv = 150$\,s & \result{e3/plain-tau150/cloud/run} & \result{e3/factors-tau150/cloud/run} \\
+    $\taucv = 600$\,s & \result{e3/plain-tau600/cloud/run} & \result{e3/factors-tau600/cloud/run} \\
+    $\taucv = 2400$\,s & \result{e3/plain-tau2400/cloud/run} & \result{e3/factors-tau2400/cloud/run} \\
+    \bottomrule
+  \end{tabular}
+  \par\bigskip\raggedright\small \pending{result; make it the title}
+\end{frame}
+
+% --- E4
+\figureframe{E4: Does multistage training pay for itself?}{f8-strategies}{One stage: \range{e1/every-5/cloud/run}. Growing horizons: \range{e4/s3-horizons/cloud/run}. \pending{result; make it the title}}
+\begin{frame}{E4: What do the strategies cost?}
+  \centering\small
+  \generatedtable{e4-strategies}
+  \par\bigskip\raggedright\small \pending{result; make it the title}
+\end{frame}
+
+% --- E5
+\figureframe{E5: Can penalties replace exact structure?}{f9-tradeoff}{Best place: bottom left. Numbers are the strength of the penalty. \pending{result; make it the title}}
+\figureframe{E5: What does a black box do to the budgets?}{f10-budgets}{Largest drift of water: \result{e5/blackbox-free/drift/water} without a penalty, \result{e5/blackbox-trajectory-1/drift/water} with $\lambda = 1$, \result{e1/every-5/drift/water} for the learned rates. \pending{result; make it the title}}
+
+% --- summary
+\whenresult{tests/e1-every-5@t-test-tc5/cloud/run}{%
+  \figureframe{Do the learned models work on other flows?}{f12-other-flows}{\pending{result; make it the title}}}{%
+  \begin{frame}{Do the learned models work on other flows?}\pending{experiment \code{tests}, after the review of the first seed}\end{frame}}
+
+\begin{frame}{What we recommend}
+  \pending{loss, start, strategy and model, one line each with its number}
+\end{frame}
+
+\begin{frame}{Limits and next steps}
+  \begin{itemize}\setlength{\itemsep}{0.5em}
+    \item The truth is a shallow-water model, observed without noise and at every point.
+    \item Small networks and few seeds: ranges, not statistics.
+    \item \pending{next steps}
+  \end{itemize}
+\end{frame}
+
+% --- backup
+\appendix
+\begin{frame}{Backup: E1, all numbers}\centering\small\generatedtable{e1-losses}\end{frame}
+\figureframe{Backup: E1, every model in every loss}{f3-cross}{Relative to the best model in each loss.}
+\begin{frame}{Backup: E2, all numbers}\centering\footnotesize\generatedtable{e2-other-model}\end{frame}
+\begin{frame}{Backup: E3, all numbers}\centering\footnotesize\generatedtable{e3-relaxation}\end{frame}
+\begin{frame}{Backup: E5, all numbers}\centering\small\generatedtable{e5-structure}\end{frame}
+\figureframe{Backup: E5, cloud and rain at the end of the run}{f11-maps}{First seed.}
+\end{document}

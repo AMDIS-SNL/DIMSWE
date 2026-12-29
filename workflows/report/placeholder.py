@@ -80,7 +80,9 @@ def write_validation(name: str, case: Path, cfg: dict[str, Any], train_end: int)
         growth = (k / end) ** 1.5 if k <= end else 1.0 + 6.0 * ((k - end) / max(outputs - end, 1)) ** 2
         row: dict[str, Any] = {"output_index": k, "step": k * frequency, "time": k * dt}
         for field, factor in zip(fields, (0.05, 0.01, 0.01, 0.02, 1.0, 1.4)):
-            row[f"{field}__rel_l2"] = min(size * factor * growth, 1.5)
+            # without physics there is no cloud and no rain at all
+            missing = "no-physics" in name and field in ("Qc", "Qr")
+            row[f"{field}__rel_l2"] = 1.0 if missing else min(size * factor * growth, 1.5)
         for statistic in STATISTICS:
             row[f"{statistic}__diff"] = values[statistic][k] - truth[statistic][k]
         rows.append(row)

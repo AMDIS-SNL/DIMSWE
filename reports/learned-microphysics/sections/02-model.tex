@@ -1,0 +1,66 @@
+\section{The moist model}
+\label{sec:model}
+
+\subsection{Equations}
+
+The state consists of the velocity $\vect u$, the depth $h$, the buoyancy $\theta$ and the mixing ratios $q_v$, $q_c$, $q_r$ of vapour, cloud and
+rain. Densities are written $\Theta = h\theta$ and $Q_\alpha = hq_\alpha$. All quantities are in gravity-wave units: lengths in units of the
+domain length $L_x$, depths of the mean depth $H_0$, times of $L_x/c$ with $c = \sqrt{gH_0}$, buoyancy of $g$ and water of the
+reference humidity $q_0$. In these units
+\begin{align}
+  \pd_t\vect u + (\zeta + f)\,\vect u^\perp + \nabla\tfrac12|\vect u|^2 + \theta\nabla(h + b) + \tfrac12h\nabla\theta &= 0, \label{eq:momentum}\\
+  \pd_ta + \nabla\cdot(a\vect u) &= s_a, \qquad a \in \{h, \Theta, Q_v, Q_c, Q_r\}, \label{eq:densities}
+\end{align}
+with the vorticity $\zeta$, the Coriolis parameter $f$ and the bottom topography $b$. Without the sources $s_a$ this is Ripa's thermal shallow-water model
+\citep{Ripa1993,Dellar2003}. The sources are the moist physics, and $s_h = 0$.
+
+\subsection{Phase change}
+
+The sources are not arbitrary. With $\varpi = \tfrac12h + b$ and the latent energy $L$, the model has the energy and the water
+\begin{equation}
+  H = \int \tfrac12h|\vect u|^2 + \varpi\Theta - LQ_v \,\mathrm dx, \qquad W = \int Q_v + Q_c + Q_r \,\mathrm dx .
+  \label{eq:energy}
+\end{equation}
+The sources conserve both if, at every point,
+\begin{equation}
+  s_v + s_c + s_r = 0, \qquad \varpi s_\Theta - Ls_v = 0 .
+  \label{eq:conservation}
+\end{equation}
+So condensation must heat by exactly $L/\varpi$ per unit of water. (Condensation lowers $\theta$, which is a buoyancy, as in other moist shallow-water
+models: \citealp{Bouchut2009,ZerroukatAllen2015,Hartney2024}.) The second law asks for more. We use the entropy density $h\,\eta(\theta, q_v)$ with
+\begin{equation}
+  \eta(\theta, q_v) = \tfrac1\alpha\big(1 - e^{-\alpha(\theta - 1)}\big) - L\,q_v^2 ,
+\end{equation}
+whose saturation curve is that of \citet{ZerroukatAllen2015} over a flat bottom,
+\begin{equation}
+  \qsat = \frac{e^{\alpha(1 - \theta)}}{h + 2b} .
+\end{equation}
+In terms of the metric bracket of metriplectic dynamics \citep{Morrison1986,GrmelaOttinger1997}, a phase change with rate $j$ is driven by the affinity
+$\mathcal A = 2L(\qsat - q_v)$. It produces entropy if $j = \Lambda\mathcal A$ with a mobility $\Lambda \ge 0$.
+
+\paragraph{Full physics.} The truth uses a finite rate, $\Lambda = \kcv hm/(2L)$, that is
+\begin{equation}
+  j = \kcv\,h\,m\,(\qsat - q_v),
+  \label{eq:finite-rate}
+\end{equation}
+positive when cloud evaporates. The switch $m$ is 1 when vapour condenses and goes to zero with the cloud when cloud evaporates. Cloud above a threshold $q_p$ turns into rain at the
+rate $k_r(q_c - q_p)_+$. Heating moves the saturation curve towards the vapour. So the excess $q_v - \qsat$ decays with the time $\gamma\taucv$, where $\taucv = 1/\kcv$ and
+$\gamma = (1 + \alpha L\qsat/\varpi)^{-1}$ is the moist-adiabatic factor.
+
+\paragraph{Fast limit.} If the relaxation is much faster than a time step, the phase change becomes an adjustment to saturation. It maximizes entropy at fixed
+energy and water, and is computed with three Newton steps. Water and energy stay exact. This is the usual choice in models, and it is what one would use without knowing
+the rate.
+
+\subsection{Discretizations}
+\label{sec:discretizations}
+
+Two finite element discretizations are used, both written in Firedrake \citep{Rathgeber2016}.
+\begin{description}
+\item[\Hone.] Velocity, depth and buoyancy density are continuous (order 3, with a lumped mass matrix), and water is discontinuous and piecewise bilinear. This resembles spectral
+  element dynamical cores. It needs hyperviscosity.
+\item[\LP.] A Lie--Poisson form for the momentum density $h\vect u$ \citep[compare][]{Eldred2019} with discontinuous densities of order 2 and upwind fluxes. It can be written with the buoyancy density or
+  with the entropy density as a variable (\emph{entropy form}).
+\end{description}
+In both, water is kept non-negative by a limiter that scales the solution in a cell towards its mean \citep{ZhangShu2010}. A time step is split: dynamics, dissipation and limiters
+first, moist physics last. The heating uses the derivative $\varpi$ of the \emph{discrete} energy. So the two conditions~\eqref{eq:conservation} hold to round-off
+in the discrete model, for the full physics and for the fast limit.

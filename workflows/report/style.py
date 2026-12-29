@@ -63,6 +63,7 @@ def apply_style(context: str = "report") -> Any:
             "lines.markersize": 5,
             "legend.frameon": False,
             "figure.constrained_layout.use": True,
+            "figure.constrained_layout.wspace": 0.06,
             "pdf.fonttype": 42,
         }
     )

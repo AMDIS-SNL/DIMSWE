@@ -1,0 +1,29 @@
+\section{E3: Relaxation coefficients}
+\label{sec:relaxation}
+
+\paragraph{Question.} How closely can the fast limit match physics that has a finite rate, and are the fitted coefficients physical?
+
+\paragraph{Setup.} The truth has $\taucv = 150$, 600 or 2400\,s. The fast limit is fitted to it in three ways: with its own coefficients $L$, $k_r$ and $q_p$; with the relaxation factors $\rc$ and $\re$ alone; and with all five.
+Every step is observed. Theory predicts $\rc$, equation~\eqref{eq:relaxation}. The factor depends on the time step, so the fit is repeated with half of it. One more truth starts with air that is 6\,\% supersaturated.
+
+\paragraph{Results.} At $\taucv = 600$\,s and $\dt = 800$\,s the fit gives $\rc = \result{e3/factors-tau600/parameter/r-c}$, against 0.845 predicted, and $\re = \result{e3/factors-tau600/parameter/r-e}$. With half the time step, $\rc =
+\result{e3/factors-tau600-dt400/parameter/r-c}$, against 0.607. For the slowest truth, $\taucv = 2400$\,s, $\rc = \result{e3/factors-tau2400/parameter/r-c}$ against 0.373 (Figure~\ref{fig:relaxation}, Table~\ref{tab:relaxation}). There the error of cloud
+at the end of the run is \result{e3/plain-tau2400/cloud/run}\percent{} without the factors and \result{e3/factors-tau2400/cloud/run}\percent{} with them. Without the factors the fit moves the latent energy to $L = \result{e3/plain-tau2400/parameter/L}$; the truth has
+0.01. From the supersaturated start, $\rc = \result{e3/factors-super/parameter/r-c}$.
+\pending{does theory hold; does $L$ drift to imitate a finite rate; how much error is left with the best factors, compared with the learned correction}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f7-relaxation}
+  \caption{E3: fitted relaxation factors against the prediction (left), and the latent energy that the fit finds with and without them (right).}
+  \label{fig:relaxation}
+\end{figure}
+
+\begin{table}[ht]
+  \centering\small
+  \caption{E3: fitted coefficients, the predicted $\rc$, and the error of cloud at the end of the run in per cent. Empty cells were not fitted.}
+  \label{tab:relaxation}
+  \generatedtable{e3-relaxation}
+\end{table}
+
+\paragraph{Limits.} The factors belong to a time step and are not constants of nature. The prediction uses $\gamma$ of the fluid at rest.

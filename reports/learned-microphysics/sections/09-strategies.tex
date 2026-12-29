@@ -1,0 +1,36 @@
+\section{E4: Training strategies}
+\label{sec:strategies}
+
+\paragraph{Question.} Does training in several stages reach a better model for the same cost?
+
+\paragraph{Setup.} The problem is that of E1, with the loss over the trajectory. Each strategy has a budget of about 300 gradients.
+\begin{description}
+\item[S1] random start, L-BFGS (stopped after 100 gradients)
+\item[S2] formula start, L-BFGS: the model of E1
+\item[S3] windows of 5 steps, then of 10, then the whole trajectory
+\item[S4] Adam, then L-BFGS
+\item[S5] Adam, then a Newton method with exact Hessian-vector products, which count at their measured cost
+\item[S6] first the coefficients $k_r$ and $q_p$ from wrong values, then the network, then both; it uses the learned correction
+\item[S7] three flows at once: the vortex pair, a gravity wave and a vortex over topography. One gradient costs three
+\end{description}
+S6 starts from another model and S7 sees more data. They are not in direct competition with S1--S5.
+
+\paragraph{Results.} The plain fit S2 ends with an error of cloud of \range{e1/every-5/cloud/run} at the end of the run. Growing horizons (S3) give \range{e4/s3-horizons/cloud/run}, Adam before L-BFGS (S4) \range{e4/s4-adam-lbfgs/cloud/run},
+and the Newton method (S5) \range{e4/s5-adam-newton/cloud/run} (Figure~\ref{fig:strategies}, Table~\ref{tab:strategies}).
+\pending{does any strategy beat S2 by more than the range of the seeds; what happens to the random starts; what S7 costs on the main flow}
+
+\begin{figure}[ht]
+  \centering
+  \generatedfigure{f8-strategies}
+  \caption{E4: the loss of E1 against cost, one panel for each strategy and the others in gray. Open circles are measured after a stage whose own loss is a different one.}
+  \label{fig:strategies}
+\end{figure}
+
+\begin{table}[ht]
+  \centering\small
+  \caption{E4: cost in gradients, the loss of E1, and errors in per cent. ``finished'' counts seeds that ended with a working model.}
+  \label{tab:strategies}
+  \generatedtable{e4-strategies}
+\end{table}
+
+\paragraph{Limits.} One problem with a good start. Strategies may matter more when no formula is available.

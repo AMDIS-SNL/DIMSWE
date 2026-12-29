@@ -1,0 +1,44 @@
+\section{Training}
+\label{sec:training}
+
+\subsection{Losses}
+
+A loss compares the model with the truth at $K$ observed times and averages,
+\begin{equation}
+  J = \frac1K\sum_{k=1}^K\frac12\sum_a w_a\norm{a(t_k) - a^\mathrm{true}(t_k)}^2, \qquad w_a = \frac1{\max_k\norm{a^\mathrm{true}(t_k)}^2},
+  \label{eq:loss}
+\end{equation}
+where $a$ runs over the variables of the model. With these weights every variable counts by its own size. The losses of E1 vary two things.
+
+\emph{When} the model is compared: at the last step only (\emph{final}); every few steps of one uninterrupted run (\emph{trajectory}); or at the end of short windows, each started from the truth
+(\emph{windowed}).
+
+\emph{What} is compared: all variables with the weights above; only water; everything except water; the energy norm; or weights that reproduce an unscaled norm in SI units, as used in the first campaign. The energy norm of the dry variables is the second
+variation of the energy about rest, made positive by a Casimir,
+\begin{equation}
+  \tfrac12\int|\delta\vect u|^2 + \delta h^2 + \delta h\,\delta\theta + \delta\theta^2\,\mathrm dx .
+\end{equation}
+
+\subsection{Gradients and cost}
+
+Gradients come from the discrete adjoint of all stages of the time step, networks and limiters included, and agree with finite differences (Appendix~\ref{sec:gradient-checks}). The unit of cost is one gradient: one run of the
+model over the training window and one run of its adjoint. Networks are trained with L-BFGS for at most 300 gradients, unless stated otherwise.
+
+\subsection{Starting from the formula}
+\label{sec:start}
+
+Networks with random weights often end where the physics is switched off and the gradient vanishes. So the networks of E1, E4 and E5 start from an offline fit. From each \emph{observed} state one step of the known dynamics is taken, and the
+network is fitted to what the fast limit would do there. We call this the \emph{formula start}. It uses the observations and textbook physics, but nothing that an
+observer could not know. A fit to what the truth's own physics did in every step is used as a reference line only. A learned correction needs no
+such fit, because it starts at the fast limit anyway. S1 of E4 starts from random weights on purpose.
+
+\subsection{Penalties}
+
+A black box can be trained towards conservation. We add to the loss
+\begin{equation}
+  \frac12\Big[\lambda_w\frac{\mean{d_w^2}}{D_w^2} + \lambda_e\frac{\mean{d_e^2}}{D_e^2} + \lambda_s\frac{\mean{\min(\sigma, 0)^2}}{D_s^2}\Big],
+  \label{eq:penalty}
+\end{equation}
+with the defects of~\eqref{eq:defects} and $\mean{\cdot}$ the mean over the domain and over a set of states. $D_w$ is the root mean square of the truth's vapour source, $D_e = LD_w$, and $D_s$ is the size of the entropy source of the heating alone. So
+$\lambda = 1$ weighs a defect of 100\,\% like an error of 100\,\% in one variable. The states are either those that the truth passes through, which is cheap, or those that the trained model
+itself reaches. Only the second kind sees where a drifting model goes.

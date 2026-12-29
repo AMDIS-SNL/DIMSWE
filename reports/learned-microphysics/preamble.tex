@@ -1,0 +1,22 @@
+% Packages and commands shared by the report and the slides. The class is set by report.tex and slides.tex.
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{adjustbox}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+
+\definecolor{ink}{HTML}{191919}
+\definecolor{inksecondary}{HTML}{52514E}
+\definecolor{learnedcolor}{HTML}{2A78D6}
+\definecolor{fixedcolor}{HTML}{F3F2EE}
+\definecolor{warningcolor}{HTML}{C0392B}
+
+\input{macros}
+
+% every number of the campaign: \result{<key>}, see workflows/report/tables.py. A key that does not exist stops LaTeX
+\input{generated/tables/numbers}
