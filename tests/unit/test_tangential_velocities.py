@@ -66,7 +66,7 @@ def test_steps_keep_the_velocity_tangential(case):
     solvers = stepper._stage_solvers
     assert all(solver.strategy == 'mass' for solver in solvers.values()), {name: s.fallback_reason for name, s in solvers.items()}
     assert solvers['F0'].mass_solver.method.startswith(CASES[case][1]) and solvers['aux0'].mass_solver.method.startswith(CASES[case][2])
-    # energy and mass for a rough state: in the smooth one the exchange of kinetic and potential energy almost cancels by symmetry
+    # energy and mass for a rough state: in the smooth one the terms of the energy rate are so small that round-off exceeds the relative tolerance
     randomize_state(setup.x0[0])
     x_tangency.project(setup.x0[0])
     tendency = euler_tendency(build_like(setup, case))
