@@ -763,6 +763,9 @@ class ParametricInitialCondition():
     def _project(self, key, target, expr):
         """Project expr onto target with the PersistentProjector stored under key (built on first use).
 
+        The last entry of key is the name of the variable: a tangential velocity (Model.get_tangency) is projected among the
+        tangential fields, as in Model.initialize. This is a fixed linear map, so it holds for the tangents alike.
+
         target and expr must be the same objects on every call with that key, as they are for the
         fixed symbolic expressions of this map; only their coefficient values change.
         """
@@ -771,7 +774,8 @@ class ParametricInitialCondition():
         projector = self._projectors.get(key)
         if projector is None:
             projector = PersistentProjector(target, expr, self._mass_solvers, self.projection_parameters,
-                                            options_prefix='icmap-mass')
+                                            options_prefix='icmap-mass',
+                                            tangency=getattr(self.model, 'get_tangency', lambda name: None)(key[-1]))
             self._projectors[key] = projector
         return projector.project()
 

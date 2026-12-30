@@ -608,6 +608,37 @@ class Model():
         self._essential_aux_bcs = [bc for aux in aux_names if aux in self.dynamics.auxvarlist
                                    for bc in boundary.essential_bcs(self.dynamics.auxspace, self.dynamics.auxvarlist.index(aux))]
 
+    def constrain_to_surface(self, variables):
+        """Keep the velocities with Cartesian components tangential on a sphere (after the dynamics is built; no-op on flat meshes and for CF).
+
+        Args:
+            variables: the variable set (``VariablesBase.cartesian_velocities``). Its ``tangency`` is set, for the initial projection.
+        """
+        if variables.cartesian_velocities is None or not is_surface_mesh(self.mesh):
+            return
+        from .tangency import TangencyConstraint
+        name, aux_names = variables.cartesian_velocities
+        dynamics = self.dynamics
+        index = dynamics.xvarlist.index(name)
+        self._x_tangency = TangencyConstraint(dynamics.xspace, (index,))
+        variables.tangency = {name: self._x_tangency.field(index)}
+        self._tangency_by_name = variables.tangency
+        aux_indices = tuple(dynamics.auxvarlist.index(aux) for aux in aux_names if aux in dynamics.auxvarlist)
+        if aux_indices:
+            self._aux_tangency = TangencyConstraint(dynamics.auxspace, aux_indices)
+
+    def get_x_tangency(self):
+        """The TangencyConstraint of the velocity in the x space (H1 and LP on a sphere), or None. The time steppers impose it on the stage solves."""
+        return getattr(self, '_x_tangency', None)
+
+    def get_aux_tangency(self):
+        """The TangencyConstraint of the velocity-like aux variables in the aux space, or None."""
+        return getattr(self, '_aux_tangency', None)
+
+    def get_tangency(self, name):
+        """The TangencyConstraint of one state variable on its own space, for projections onto it, or None."""
+        return getattr(self, '_tangency_by_name', {}).get(name)
+
     def apply_essential_bcs(self, xn):
         """Set the constrained (wall) entries of the state xn to zero (no-op without essential walls).
 
@@ -879,6 +910,7 @@ class AdvDensH1Model(AdvDensModel):
         self.dynamics = AdvDensCF_H1_Dynamics(parameters, self.mesh, self.spaces, vars, hamiltonian, forcing_terms, logger,
                                               thermodynamics=thermodynamics)
         self._constrain_walls(self.boundary)
+        self.constrain_to_surface(vars)
 
 class MetriplecticModel(AdvDensModel):
     """Metriplectic advected-density model (``model.type: metriplectic``).
@@ -1005,6 +1037,7 @@ class MetriplecticModel(AdvDensModel):
                                              hamiltonian, entropy, forcing_terms, logger, thermodynamics=thermodynamics)
         # CF walls: v . n = 0 on the x space and F . n = 0 on the aux space (F = dH/dv), imposed by the time steppers
         self._constrain_walls(self.boundary)
+        self.constrain_to_surface(vars)
 
 
 def get_model(parameters, logger, has_dynamics_statistics=True, mesh=None):

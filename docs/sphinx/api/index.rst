@@ -31,6 +31,7 @@ act on, and the models and dynamics assembled from them.
 
    dimswe.models
    dimswe.variables
+   dimswe.tangency
    dimswe.operators
    dimswe.poisson_brackets
    dimswe.metric_brackets

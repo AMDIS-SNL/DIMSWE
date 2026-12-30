@@ -539,6 +539,11 @@ class GeneralRK(TimeStepper):
         # and the step update need none: the constrained entries of x_n are carried unchanged.
         self.x_bcs = list(getattr(self.model, 'get_essential_bcs', list)())
         self.aux_bcs = list(getattr(self.model, 'get_essential_aux_bcs', list)())
+        # The tangential velocities of the H1 and LP models on a sphere (TangencyConstraint, or None), in the same places as
+        # the conditions of the walls. The lambda increments need no constraint either: a stage adjoint only sees their action on
+        # tangential test functions
+        self.x_tangency = getattr(self.model, 'get_x_tangency', lambda: None)()
+        self.aux_tangency = getattr(self.model, 'get_aux_tangency', lambda: None)()
 
         self.xk, self.xk_sub, self.xk_split = self.model.get_full_var('xk', split_x_and_aux=self.is_explicit)
 
@@ -810,11 +815,11 @@ class GeneralRK(TimeStepper):
                     self.mass_muaux.append(adjoint(self.mass_aux[i]))
                     if depends_on(self.mass_aux[i], self.Fi[i][0][1]):
                         raise NotImplementedError('auxiliary variables with a left-hand side that is nonlinear in them are not supported')
-                    self.auxsolvers.append(self._affine_solver('aux'+str(i), residuals_aux[i], self.Fi[i][0][1], self.mass_aux[i], xtrial[1], 'erkstage-aux', 'erk-aux', bcs=self.aux_bcs))
-                    self.muauxsolvers.append(self._affine_solver('muaux'+str(i), residuals_muaux[i], self.mui[i][0][1], self.mass_muaux[i], xtrial[1], 'erkstage-muaux', 'erk-muaux', bcs=self.aux_bcs))
+                    self.auxsolvers.append(self._affine_solver('aux'+str(i), residuals_aux[i], self.Fi[i][0][1], self.mass_aux[i], xtrial[1], 'erkstage-aux', 'erk-aux', bcs=self.aux_bcs, tangency=self.aux_tangency))
+                    self.muauxsolvers.append(self._affine_solver('muaux'+str(i), residuals_muaux[i], self.mui[i][0][1], self.mass_muaux[i], xtrial[1], 'erkstage-muaux', 'erk-muaux', bcs=self.aux_bcs, tangency=self.aux_tangency))
 
-                self.Fsolvers.append(self._affine_solver('F'+str(i), residuals_F[i], self.Fi[i][0][0], self.mass_x, xtrial[0], 'erkstage-f', 'erk-f', bcs=self.x_bcs))
-                self.musolvers.append(self._affine_solver('mu'+str(i), residuals_mu[i], self.mui[i][0][0], self.mass_x, xtrial[0], 'erkstage-mu', 'erk-mu', bcs=self.x_bcs))
+                self.Fsolvers.append(self._affine_solver('F'+str(i), residuals_F[i], self.Fi[i][0][0], self.mass_x, xtrial[0], 'erkstage-f', 'erk-f', bcs=self.x_bcs, tangency=self.x_tangency))
+                self.musolvers.append(self._affine_solver('mu'+str(i), residuals_mu[i], self.mui[i][0][0], self.mass_x, xtrial[0], 'erkstage-mu', 'erk-mu', bcs=self.x_bcs, tangency=self.x_tangency))
             self._increment_solvers['L_delta_lambda'] = self._affine_solver(None, residual_xk, self.delta_lambda_var, self.mass_x, xtrial[0], 'erk-dlambda', 'erk-lambda', returns_rhs=True)
             self._build_step_field_solvers()
             if model.has_coeff():
@@ -1146,22 +1151,22 @@ class GeneralRK(TimeStepper):
                 self.tlm_auxsolvers.append(DummySolver())
             else:
                 residual = directional_derivative(self.residuals_aux[i], forward_pairs)
-                self.tlm_auxsolvers.append(self._affine_solver('tlm_aux'+str(i), residual, self.Fdoti[i][0][1], self.mass_aux[i], self.xtrial[1], 'erkstage-aux', 'erk-tlm-aux', bcs=self.aux_bcs))
+                self.tlm_auxsolvers.append(self._affine_solver('tlm_aux'+str(i), residual, self.Fdoti[i][0][1], self.mass_aux[i], self.xtrial[1], 'erkstage-aux', 'erk-tlm-aux', bcs=self.aux_bcs, tangency=self.aux_tangency))
             residual = directional_derivative(self.residuals_F[i], forward_pairs)
-            self.tlm_Fsolvers.append(self._affine_solver('tlm_F'+str(i), residual, self.Fdoti[i][0][0], self.mass_x, self.xtrial[0], 'erkstage-f', 'erk-tlm-f', bcs=self.x_bcs))
+            self.tlm_Fsolvers.append(self._affine_solver('tlm_F'+str(i), residual, self.Fdoti[i][0][0], self.mass_x, self.xtrial[0], 'erkstage-f', 'erk-tlm-f', bcs=self.x_bcs, tangency=self.x_tangency))
 
         # second-order adjoint stage solvers, M mu_dot_i = ... and M_W nu_dot_i = ...
         self.soa_musolvers = []
         self.soa_muauxsolvers = []
         for i in range(self.nstages):
             residual = directional_derivative(self.residuals_mu[i], all_pairs)
-            self.soa_musolvers.append(self._affine_solver('soa_mu'+str(i), residual, self.mudoti[i][0][0], self.mass_x, self.xtrial[0], 'erkstage-mu', 'erk-soa-mu', bcs=self.x_bcs))
+            self.soa_musolvers.append(self._affine_solver('soa_mu'+str(i), residual, self.mudoti[i][0][0], self.mass_x, self.xtrial[0], 'erkstage-mu', 'erk-soa-mu', bcs=self.x_bcs, tangency=self.x_tangency))
             # mirror the first-order muauxsolvers, which exist exactly when the aux residual does
             if (not has_aux) or is_zero_form(self.residuals_aux[i]) or is_zero_form(self.residuals_muaux[i]):
                 self.soa_muauxsolvers.append(DummySolver())
             else:
                 residual = directional_derivative(self.residuals_muaux[i], all_pairs)
-                self.soa_muauxsolvers.append(self._affine_solver('soa_muaux'+str(i), residual, self.mudoti[i][0][1], self.mass_muaux[i], self.xtrial[1], 'erkstage-muaux', 'erk-soa-muaux', bcs=self.aux_bcs))
+                self.soa_muauxsolvers.append(self._affine_solver('soa_muaux'+str(i), residual, self.mudoti[i][0][1], self.mass_muaux[i], self.xtrial[1], 'erkstage-muaux', 'erk-soa-muaux', bcs=self.aux_bcs, tangency=self.aux_tangency))
 
         # tangents and second-order adjoints of the dependent aux
         self.tlm_dependentsolvers = [
@@ -1224,7 +1229,7 @@ class GeneralRK(TimeStepper):
         return not (id(self.t) in constants or id(self.dt) in constants)
 
     def _affine_solver(self, name, residual, var, mass_form, trial, parameters_key, options_prefix, returns_rhs=False,
-                       bcs=None):
+                       bcs=None, tangency=None):
         """Return an AffineSolver for residual(var) = 0, registered in _stage_solvers under name (if given).
 
         residual is affine in var with operator mass_form, so the solve is one assembly of the
@@ -1240,6 +1245,9 @@ class GeneralRK(TimeStepper):
 
         bcs: homogeneous DirichletBCs on var (the essential walls, see GeneralRK.__init__); the
         operator is then constrained and var vanishes on the constrained nodes.
+
+        tangency: the TangencyConstraint of var's space (see GeneralRK.__init__), or None. It needs a constant operator and direct
+        solver parameters.
         """
         solver_parameters = self.solver_parameters[parameters_key]
         constant = self._operator_is_constant(mass_form)
@@ -1252,8 +1260,8 @@ class GeneralRK(TimeStepper):
 
         mass_solver = None
         if constant and is_direct_solver(solver_parameters):
-            mass_solver = shared_mass_solver(self._mass_solvers, mass_form, solver_parameters, bcs=bcs)
-        solver = AffineSolver(residual, var, mass_solver, make_reference, returns_rhs=returns_rhs, bcs=bcs)
+            mass_solver = shared_mass_solver(self._mass_solvers, mass_form, solver_parameters, bcs=bcs, tangency=tangency)
+        solver = AffineSolver(residual, var, mass_solver, make_reference, returns_rhs=returns_rhs, bcs=bcs, tangency=tangency)
         if not constant:
             solver.fallback_reason = 'state-dependent operator (reassembled on every solve)'
 
