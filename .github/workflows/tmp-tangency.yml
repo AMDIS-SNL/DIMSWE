@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         firedrake: [release, main]
-        name: [solver, models, neighbours, mpi]
+        name: [models]
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
       options: --user root

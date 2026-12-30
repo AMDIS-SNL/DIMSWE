@@ -14,7 +14,7 @@ from firedrake import Function, assemble, dot  # noqa: E402
 from dimswe.optimize_common import ParametricInitialCondition, taylor_test  # noqa: E402
 from tests.gradient_helpers import (assert_repeatable, assert_taylor_convergence, build_model, flat, reduced_hessian_taylor_test,  # noqa: E402
                                     setup_problem)
-from tests.surface_helpers import energy_rate, euler_tendency, mass_rate, sphere_parameters  # noqa: E402
+from tests.surface_helpers import energy_rate, euler_tendency, mass_rate, randomize_state, sphere_parameters  # noqa: E402
 from tests.tangential_helpers import MODELS, enable_surface_models, rotated_cosine, surface_parameters  # noqa: E402
 
 #: case -> (arguments of surface_parameters, the inverses of the x and aux mass matrices)
@@ -66,6 +66,9 @@ def test_steps_keep_the_velocity_tangential(case):
     solvers = stepper._stage_solvers
     assert all(solver.strategy == 'mass' for solver in solvers.values()), {name: s.fallback_reason for name, s in solvers.items()}
     assert solvers['F0'].mass_solver.method.startswith(CASES[case][1]) and solvers['aux0'].mass_solver.method.startswith(CASES[case][2])
+    # energy and mass for a rough state: in the smooth one the exchange of kinetic and potential energy almost cancels by symmetry
+    randomize_state(setup.x0[0])
+    x_tangency.project(setup.x0[0])
     tendency = euler_tendency(build_like(setup, case))
     rate, size = energy_rate(setup, tendency)
     assert abs(rate) < 1e-10 * size
