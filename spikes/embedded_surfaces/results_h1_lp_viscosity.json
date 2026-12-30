@@ -398,6 +398,270 @@
    435.9,
    553.2,
    553.2
+  ],
+  "cf, order 2, mesh degree 1, 6 cells": [
+   1510.2,
+   80.8,
+   96.0,
+   96.0
+  ],
+  "cf, order 2, mesh degree 1, 24 cells": [
+   728.3,
+   98.5,
+   115.9,
+   115.9
+  ],
+  "cf, order 2, mesh degree 1, 96 cells": [
+   324.5,
+   105.5,
+   118.3,
+   118.3
+  ],
+  "cf, order 2, mesh degree 1, 384 cells": [
+   284.1,
+   113.1,
+   122.6,
+   122.6
+  ],
+  "cf, order 2, mesh degree 1, 1536 cells": [
+   273.4,
+   116.2,
+   122.4,
+   122.4
+  ],
+  "cf, order 2, mesh degree 2, 6 cells": [
+   522.5,
+   124.8,
+   105.6,
+   105.6
+  ],
+  "cf, order 2, mesh degree 2, 24 cells": [
+   416.2,
+   110.0,
+   115.4,
+   115.4
+  ],
+  "cf, order 2, mesh degree 2, 96 cells": [
+   292.9,
+   108.4,
+   117.9,
+   117.9
+  ],
+  "cf, order 2, mesh degree 2, 384 cells": [
+   277.8,
+   113.8,
+   122.5,
+   122.5
+  ],
+  "cf, order 2, mesh degree 2, 1536 cells": [
+   271.9,
+   116.4,
+   122.4,
+   122.4
+  ],
+  "cf, order 3, mesh degree 1, 6 cells": [
+   761.8,
+   250.8,
+   353.5,
+   353.5
+  ],
+  "cf, order 3, mesh degree 1, 24 cells": [
+   822.9,
+   255.1,
+   431.0,
+   431.0
+  ],
+  "cf, order 3, mesh degree 1, 96 cells": [
+   878.3,
+   298.7,
+   445.2,
+   445.2
+  ],
+  "cf, order 3, mesh degree 1, 384 cells": [
+   883.4,
+   327.6,
+   457.4,
+   457.4
+  ],
+  "cf, order 3, mesh degree 1, 1536 cells": [
+   883.9,
+   335.9,
+   452.5,
+   452.5
+  ],
+  "cf, order 3, mesh degree 2, 6 cells": [
+   1524.8,
+   358.0,
+   376.1,
+   376.1
+  ],
+  "cf, order 3, mesh degree 2, 24 cells": [
+   1157.8,
+   323.8,
+   424.4,
+   424.4
+  ],
+  "cf, order 3, mesh degree 2, 96 cells": [
+   944.2,
+   318.1,
+   442.4,
+   442.4
+  ],
+  "cf, order 3, mesh degree 2, 384 cells": [
+   895.8,
+   332.5,
+   456.7,
+   456.7
+  ],
+  "cf, order 3, mesh degree 2, 1536 cells": [
+   886.0,
+   337.1,
+   452.3,
+   452.3
+  ],
+  "cf-triangle, order 2, mesh degree 1, 20 cells": [
+   309.4,
+   82.1,
+   152.2,
+   152.2
+  ],
+  "cf-triangle, order 2, mesh degree 1, 80 cells": [
+   370.5,
+   100.9,
+   157.5,
+   157.5
+  ],
+  "cf-triangle, order 2, mesh degree 1, 320 cells": [
+   349.0,
+   100.8,
+   147.2,
+   147.2
+  ],
+  "cf-triangle, order 2, mesh degree 2, 20 cells": [
+   303.5,
+   106.1,
+   129.5,
+   129.5
+  ],
+  "cf-triangle, order 2, mesh degree 2, 80 cells": [
+   363.0,
+   109.4,
+   149.1,
+   149.1
+  ],
+  "cf-triangle, order 2, mesh degree 2, 320 cells": [
+   346.8,
+   102.7,
+   145.3,
+   145.3
+  ],
+  "cf-triangle, order 3, mesh degree 1, 20 cells": [
+   965.5,
+   251.4,
+   552.3,
+   552.3
+  ],
+  "cf-triangle, order 3, mesh degree 1, 80 cells": [
+   994.5,
+   277.0,
+   580.1,
+   580.1
+  ],
+  "cf-triangle, order 3, mesh degree 1, 320 cells": [
+   918.6,
+   265.6,
+   532.7,
+   532.7
+  ],
+  "cf-triangle, order 3, mesh degree 2, 20 cells": [
+   706.3,
+   269.6,
+   457.3,
+   457.3
+  ],
+  "cf-triangle, order 3, mesh degree 2, 80 cells": [
+   952.6,
+   284.2,
+   543.8,
+   543.8
+  ],
+  "cf-triangle, order 3, mesh degree 2, 320 cells": [
+   908.3,
+   267.3,
+   525.0,
+   525.0
+  ],
+  "cf-bdm, order 2, mesh degree 1, 20 cells": [
+   373.6,
+   91.3,
+   152.2,
+   152.2
+  ],
+  "cf-bdm, order 2, mesh degree 1, 80 cells": [
+   370.2,
+   107.1,
+   157.5,
+   157.5
+  ],
+  "cf-bdm, order 2, mesh degree 1, 320 cells": [
+   352.3,
+   107.2,
+   147.2,
+   147.2
+  ],
+  "cf-bdm, order 2, mesh degree 2, 20 cells": [
+   297.8,
+   115.7,
+   129.5,
+   129.5
+  ],
+  "cf-bdm, order 2, mesh degree 2, 80 cells": [
+   362.0,
+   114.2,
+   149.1,
+   149.1
+  ],
+  "cf-bdm, order 2, mesh degree 2, 320 cells": [
+   350.1,
+   108.8,
+   145.3,
+   145.3
+  ],
+  "cf-bdm, order 3, mesh degree 1, 20 cells": [
+   1495.6,
+   244.4,
+   552.3,
+   552.3
+  ],
+  "cf-bdm, order 3, mesh degree 1, 80 cells": [
+   997.3,
+   283.6,
+   580.1,
+   580.1
+  ],
+  "cf-bdm, order 3, mesh degree 1, 320 cells": [
+   925.4,
+   272.7,
+   532.7,
+   532.7
+  ],
+  "cf-bdm, order 3, mesh degree 2, 20 cells": [
+   758.7,
+   270.7,
+   457.3,
+   457.3
+  ],
+  "cf-bdm, order 3, mesh degree 2, 80 cells": [
+   961.0,
+   290.8,
+   543.8,
+   543.8
+  ],
+  "cf-bdm, order 3, mesh degree 2, 320 cells": [
+   915.4,
+   274.2,
+   525.0,
+   525.0
   ]
  },
  "lp_galewsky_4_upwind_split_thermal": {

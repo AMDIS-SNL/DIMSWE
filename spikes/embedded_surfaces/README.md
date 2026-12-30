@@ -37,7 +37,7 @@ Largest eigenvalue of shear relative to the constant of flat meshes (CI, Firedra
 | cubed, 3 | 6 / 24 | 0.87 / 0.94 | 1.7 / 1.3 |
 | icosahedral, `P-` and `P+` | 20 to 320 | 0.57 to 0.99 | 0.47 to 0.67 |
 
-`dimswe.thermoviscous.surface_shear_factor` bounds the values above 1 by `1 + 4 Δx²` (flat cells) and `1 + Δx²` (curved).
+`dimswe.thermoviscous.surface_stiffness_factors` bounds the ratios above 1 (shear: `1.02 + 4 Δx²` with flat cells, `1.02 + Δx²` with curved ones; finer meshes in `results_h1_lp_viscosity.json`).
 
 ## Results of `spike_h1_lp.py`
 
@@ -120,5 +120,6 @@ All runs and the stiffness constants in `results_h1_lp_viscosity.json`.
 - **A rotating flow is not slowed down,** and the energy that viscosity takes from the flow comes back as heat, so the total stays constant. `hyperviscosity` loses it.
 - **The noise of LP goes down by a factor of 4** with `C_s: 0.2`. H1 needs no `hyperviscosity` then, but keeps a little more small-scale vorticity than with it.
 - The range of `S/h` (initially 1.048 to 1.061) widens slightly. Viscous heating and conduction, which acts on the temperature and so on the depth as well, both change `S/h`.
+- `tswe-lp-sphere-galewsky.cfg` (`C_s: 0.2`, limiter, SSPKG64 and SSPRK33): 6 days, energy -3e-10, mass -1e-15, the limiter never active.
 - **Time step:** `stiffness_sphere.py` gives the largest eigenvalues for all spaces. On the cubed sphere the skewed cells at the corners of the cube raise those of a lumped mass by
   about 30 % on fine meshes and by more on coarse ones; the factors are in `dimswe.thermoviscous.surface_stiffness_factors`.

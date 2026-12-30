@@ -472,7 +472,7 @@ def surface_stiffness_factors(formulation, cell_size, quadrilaterals, coordinate
     On the icosahedral sphere every constant is below the flat one. On the cubed sphere two things raise them: coarse curved or flat cells, whose effect
     vanishes with Δx, and the skewed cells at the eight corners of the cube (angles of 120 degrees), whose effect does not. H1 with a lumped mass feels both most:
     on 24 cells of order 3 the eigenvalues of shear and conduction are 2.2 times those of squares, on 1536 cells 1.3 times. The factors bound the measured
-    eigenvalues from 6 to 1536 cells for H1 and LP, and to 96 cells for CF (spikes/embedded_surfaces/stiffness_sphere.py).
+    eigenvalues from 6 to 1536 cells (spikes/embedded_surfaces/stiffness_sphere.py).
 
     Args:
         formulation: the key in STIFFNESS_CONSTANTS.
@@ -483,9 +483,10 @@ def surface_stiffness_factors(formulation, cell_size, quadrilaterals, coordinate
     if not quadrilaterals:
         return 1.0, 1.0, 1.0, 1.0
     squared = cell_size ** 2
-    if formulation.startswith('cf'):
-        return 1.0 + (1.0 if coordinate_degree >= 2 else 4.0) * squared, 1.0, 1.0, 1.0
+    # conduction and water in DG densities (LP, CF)
     diffusion = 1.05 + 0.15 * squared
+    if formulation.startswith('cf'):
+        return 1.02 + (1.0 if coordinate_degree >= 2 else 4.0) * squared, 1.05, diffusion, diffusion
     if formulation == 'h1-lumped':
         lumped = max(1.35, 1.2 + 1.5 * cell_size)
         return lumped, lumped, lumped, diffusion

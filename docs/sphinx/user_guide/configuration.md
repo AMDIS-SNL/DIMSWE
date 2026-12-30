@@ -602,7 +602,7 @@ on coarse meshes and of the skewed cells at the corners of the cube on all.
 
 | Model | $c_\nu$ | $c_\lambda$ | $c_\kappa$ | $c_D$ |
 |---|---|---|---|---|
-| CF | $1 + \Delta x^2$ (flat cells: $1 + 4\Delta x^2$) | 1 | 1 | 1 |
+| CF | $1.02 + \Delta x^2$ (flat cells: $1.02 + 4\Delta x^2$) | 1.05 | $1.05 + 0.15\Delta x^2$ | $1.05 + 0.15\Delta x^2$ |
 | LP | 1.2 | 1.3 | $1.05 + 0.15\Delta x^2$ | $1.05 + 0.15\Delta x^2$ |
 | H1, `lump_mass` | $\max(1.35, 1.2 + 1.5\Delta x)$ | as $c_\nu$ | as $c_\nu$ | $1.05 + 0.15\Delta x^2$ |
 | H1 | 1.15 | 1.25 | $1.05 + 0.6\Delta x^2$ | $1.05 + 0.15\Delta x^2$ |
