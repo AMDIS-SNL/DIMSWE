@@ -174,8 +174,8 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other mo
 | `torus`, `cylinder-surface` | 2 (in 3D) | Immersed surfaces; the cylinder has faces `bottom`, `top`. |
 | `file` | from file | Reads `meshfile`. |
 
-Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic models. Of the shallow-water models only CF works on surfaces, with
-the initial conditions for spheres (`sphere-tc2`, `sphere-tc5`, `sphere-galewsky`, {ref}`cfg-tswe-ics`); the planar cases raise an error.
+Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic models. Of the shallow-water models CF ({ref}`metri-surfaces`) and H1 ({ref}`h1-sphere`)
+work on spheres, with the initial conditions for spheres (`sphere-tc2`, `sphere-tc5`, `sphere-galewsky`, {ref}`cfg-tswe-ics`); the planar cases raise an error.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -188,7 +188,7 @@ the initial conditions for spheres (`sphere-tc2`, `sphere-tc5`, `sphere-galewsky
 | `x_coords`, `y_coords`, `z_coords` | list of floats | *required* (`tensor-*`) | Vertex coordinates per direction. |
 | `refinement` | int | `3` (disk, spheres), `2` (ball) | Firedrake refinement level of disks, balls and spheres. |
 | `radius` | float | `1.0` | Sphere and cylinder radius. |
-| `degree` | int | `1` | Coordinate degree of sphere meshes. Use 2 with `spatial-discretization.order` 2 or higher: flat cells limit the accuracy to second order. |
+| `degree` | int | `1`; H1: `order` | Coordinate degree of sphere meshes. For CF use 2 with `spatial-discretization.order` 2 or higher: flat cells limit the accuracy to second order. |
 | `inner_radius`, `outer_radius` | float | `0.5`, `1.0` | Annulus radii. |
 | `nr`, `nt` | int | `nx` or 4, `4 * nr` | Annulus: radial and angular cells. |
 | `R`, `r`, `nR`, `nr` | float, float, int, int | `2.0`, `0.5`, `16`, `8` | Torus: major and minor radius, cells around each. |
@@ -365,7 +365,7 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 | `doublevortex`, `isolatedvortices`, `geostrophicturbulence`, `gravitywave`, `vortexovertopography`, `densitywave` | 2 | unit square |
 | `TC2`, `TC5` | 2 | unit square (planar analogues of the Williamson test cases, whose domain is $2\pi$ Earth radii long) |
 | `galewsky` | 2 | 1 × `Ly` from `initial-conditions` (default 0.5) |
-| `sphere-tc2`, `sphere-tc5`, `sphere-galewsky` | 2 (in 3D) | sphere of radius 1 (`mesh.radius`), CF model only |
+| `sphere-tc2`, `sphere-tc5`, `sphere-galewsky` | 2 (in 3D) | sphere of radius 1 (`mesh.radius`), CF and H1 models |
 | `gaussian`, `RP1`, `RP2`, `RP3` | 1 | unit interval |
 
 (cfg-tswe-ics)=
@@ -443,7 +443,7 @@ channel.
 | `balance` | `gradient-wind` | `gradient-wind`, or `geostrophic` (exact thermo-geostrophic balance for any `lambda`, without the curvature term) *(not optimizable)*. |
 
 **`sphere-tc2`**, **`sphere-tc5`**, **`sphere-galewsky`**: Williamson's tests 2 and 5 and Galewsky's jet on a sphere of radius 1
-({ref}`tswe-sphere`). They need `mesh.type` `icosahedral-sphere`, `octahedral-sphere` or `cubed-sphere` and the CF model, and refuse `beta`.
+({ref}`tswe-sphere`). They need `mesh.type` `icosahedral-sphere`, `octahedral-sphere` or `cubed-sphere` and the CF or the H1 model, and refuse `beta`.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -487,7 +487,7 @@ for box meshes (centred at the origin for the disk, annulus and ball).
 
 Needed when `model.forcing_terms` contains `hyperviscosity` (required for stability of the H1 formulation).
 It is a biharmonic (fourth-order) term with coefficient $c_0\,h^{s}$, where
-$h = \max(\Delta x, \Delta y)/r$ in units of the domain length. As an optimization target, `c0` has the scale 0.018 and the default
+$h = \max(\Delta x, \Delta y)/r$ in units of the domain length (on a sphere of the radius, with the size of the largest cell). See {ref}`h1-forcing`. As an optimization target, `c0` has the scale 0.018 and the default
 bounds 0.0025 and 0.5, and `s` the bounds 2 and 4.
 
 | Key | Type | Default | Description |
@@ -495,6 +495,8 @@ bounds 0.0025 and 0.5, and `s` the bounds 2 and 4.
 | `c0` | float | *required* | Coefficient $c_0$. |
 | `s` | float | *required* | Exponent $s$. |
 | `treat_as_coeffs` | bool | *required* | `true` makes `c0` and `s` model coefficients (optimization parameters); the values above are then their initial values. |
+| `fields` | list | `[v, h, S]` | The variables it acts on. |
+| `divergence` | float | `0` | Spheres only: weight of the additional damping of divergent flow. |
 
 (cfg-thermodynamics)=
 ## `thermodynamics`

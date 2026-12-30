@@ -121,6 +121,26 @@ energy and mass are conserved as on periodic meshes. The auxiliary fields that s
 `thermoviscousmetric` and the Laplacian $Q_v$ of `hyperviscosity`, get the same condition. The velocity along the wall slips freely, unless
 `thermoviscousmetric.walls` is `no-slip`. The DG1 water is transported by $v$, so none crosses a wall.
 
+(h1-sphere)=
+### Spheres
+
+The model also runs on the cubed and the icosahedral sphere, with the initial conditions of {ref}`tswe-sphere`. The velocity then has three Cartesian
+components. Tangential forces alone do not keep it tangential: every cell of a polynomial mesh has its own tangent plane, and the mass solve mixes the cells.
+
+- **Space.** The velocity, $F$ and the other velocity-like fields are constrained to $v_i \cdot x_i = 0$ at every node $x_i$. With two orthonormal tangent
+  vectors per node in the columns of a matrix $T$, every mass solve $M v = b$ becomes $v = T\,(T^\top M\, T)^{-1} T^\top b$, in the adjoint and second-order
+  solves as well ({py:mod}`dimswe.tangency`). With `lump_mass` it is a division and a projection.
+- **Forms.** Between the nodes such a field has a small normal part. So $v$, $F$ and the velocity test function enter as $P(x)\,v$ with
+  $P = I - x x^\top/|x|^2$. $\nabla^\perp\cdot v$ and $F^\perp$ use the normal $k$ of the cell. Both arguments of $T(u, a, b)$ are replaced alike, so energy is conserved.
+- **Totals.** In plain form the totals of all densities are conserved to round-off. In split form they are conserved up to the quadrature error of the
+  divergence theorem in the curved cells.
+- **DG tracers.** The two cells of a facet have different normals. Both see the normal velocity $v\cdot(n^+ - n^-)/2$, so nothing is lost between them.
+- **Mesh degree.** `mesh.degree` is the degree of the velocity by default. A lower one reduces the order of accuracy. With a higher one a solid-body
+  rotation is not in the velocity space, and `hyperviscosity` damps it slightly.
+
+`thermoviscousmetric` is not available on spheres. When the initial velocity itself is optimized, the state, the gradient and the Hessian-vector products are
+projected, so that it stays tangential.
+
 (h1-forcing)=
 ## Forcing terms
 
@@ -142,7 +162,19 @@ $$
 $$
 
 which integrates by parts to $-\nu\,\Delta^2 q$ (dissipative). `hyperviscosity.c0` and `hyperviscosity.s`
-set $c_0$ and $s$; with `treat_as_coeffs: true` they are optimizable model coefficients.
+set $c_0$ and $s$; with `treat_as_coeffs: true` they are optimizable model coefficients. `hyperviscosity.fields` selects the variables.
+
+On a sphere each Cartesian component of a solid-body rotation is a spherical harmonic, so the form above would damp it at the rate $4\nu$. The velocity therefore
+uses, in both steps, the trace-free part $D'$ of the strain rate $D$ of $P(x)\,v$ in the plane of the cell,
+
+$$
+a_\beta(v, \hat v) = \int 2\, D'(v) : D'(\hat v) + \beta\, (\div v)(\div \hat v)\,\dd x, \qquad
+\ip{\hat Q}{Q_v} = -a_\beta(v, \hat Q), \quad \ip{\hat v}{\partial_t v} \mathrel{+}= \nu\, a_\beta(Q_v, \hat v).
+$$
+
+$D$ vanishes at every point for a rotation, so this is exact for any $\nu$, and the term exerts no torque on any flow. In the plane $a_0$ is the vector Laplacian; on the
+sphere it adds twice the curvature to it, as in HOMME. $\beta$ is `hyperviscosity.divergence`. The spacing $\delta$ is that of the largest cell, from its area.
+Smoothing $h$ and $S$ still slows a balanced rotation down, because its depth varies with latitude; see `hyperviscosity.fields`.
 
 **DG1 tracer transport** ({py:class}`~dimswe.transport_operators.DG1LimiterTransport`, `dg1limiter`)
 transports every DG tracer $d$ with the velocity $v$ in upwinded DG form,

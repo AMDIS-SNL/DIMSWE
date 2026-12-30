@@ -6,7 +6,9 @@ The cases are those of the example cfgs tswe-sphere-<case>.cfg, on the cubed sph
 time series of the energy, the mass, the enstrophy, the noise measure below, the normal part of the velocity and, for tc2, the errors against the exact
 steady state and the angular momentum about the axis of the flow. A run that blows up stops there and reports the day.
 
-Noise: ``|grad zeta|^2 Delta^2 / |zeta|^2`` (integrals, Delta the node spacing). It is small for a resolved flow and of order one for grid-scale noise.
+Noise of a field a: ``|grad a|^2 Delta^2 / |a - mean a|^2`` (integrals, Delta the node spacing). It is small for a resolved flow and of order one for
+grid-scale noise. It is given for the vorticity, for the lumped divergence and for the buoyancy S/h, whose range over the nodes is recorded too: the exact
+buoyancy is transported, so its range cannot grow.
 """
 import argparse
 import json
@@ -19,6 +21,7 @@ SMOOTHING = {
     'all': {'fields': ['v', 'h', 'S']},
     'v': {'fields': ['v']},
     'v-div': {'fields': ['v'], 'divergence': 1.0},
+    'v-S': {'fields': ['v', 'S']},
     'none': None,
 }
 #: days of the paper's runs, and the length of a day in units of radius/c, from the example cfgs
@@ -64,17 +67,17 @@ def main():
     sys.path.insert(0, os.getcwd())
     from firedrake import (COMM_WORLD, Function, SpatialCoordinate, TestFunction, as_vector, assemble, cos, cross, dot, grad, inner, sin)
     from dimswe.meshes import largest_cell_size
-    from dimswe.tangency import surface_curl, tangential
+    from dimswe.tangency import surface_curl, surface_divergence, tangential
     from run_model import run_model
 
     parameters, day = run_parameters(args)
-    name = f'h1_{args.case}_{args.refinement}_{args.smoothing}' + ('_split' if args.split else '')
+    name = f'h1_{args.case}_{args.refinement}_{args.smoothing}' + ('_split' if args.split else '') + ('_thermal' if args.c else '')
     if COMM_WORLD.rank == 0:
         os.makedirs(args.output, exist_ok=True)
     COMM_WORLD.barrier()
     every = max(parameters['timestepping']['num_steps'] // 40, 1)
     parameters['output'].update(outfile_name=os.path.join(args.output, name), output_freq=every, stat_freq=every)
-    series = {key: [] for key in ('days', 'energy', 'mass', 'enstrophy', 'noise', 'normal part', 'depth error', 'velocity error', 'angular momentum')}
+    series = {key: [] for key in ('days', 'energy', 'mass', 'enstrophy', 'noise', 'normal part', 'divergence noise', 'divergence', 'buoyancy noise', 'buoyancy min', 'buoyancy max', 'depth error', 'velocity error', 'angular momentum')}
     initial = {}
 
     class BlewUp(Exception):
@@ -90,12 +93,26 @@ def main():
                            spacing=largest_cell_size(model.mesh) / model.spaces.order, mass=None)
             initial['lumped'] = assemble(TestFunction(h.function_space()) * dx)
             initial['curl'] = surface_curl(tangential(v)) * TestFunction(h.function_space()) * dx
-        rhs = assemble(initial['curl'])
-        zeta = initial['zeta']
-        zeta.dat.data[...] = rhs.dat.data_ro / initial['lumped'].dat.data_ro
+            initial['div'] = surface_divergence(tangential(v)) * TestFunction(h.function_space()) * dx
+            initial['delta'], initial['s'] = Function(h.function_space()), Function(h.function_space())
+            initial['area'] = assemble(1.0 * dx(domain=model.mesh))
+
+        def noise(a):
+            """The noise measure of the module docstring."""
+            mean = assemble(a * dx) / initial['area']
+            variance = assemble((a - mean) ** 2 * dx)
+            return assemble(inner(grad(a), grad(a)) * dx) * initial['spacing'] ** 2 / variance if variance > 1e-24 else 0.0
+        zeta, delta, s = initial['zeta'], initial['delta'], initial['s']
+        zeta.dat.data[...] = assemble(initial['curl']).dat.data_ro / initial['lumped'].dat.data_ro
+        delta.dat.data[...] = assemble(initial['div']).dat.data_ro / initial['lumped'].dat.data_ro
+        s.dat.data[...] = S.dat.data_ro / h.dat.data_ro
+        with s.dat.vec_ro as nodal:
+            lowest, highest = nodal.min()[1], nodal.max()[1]
         enstrophy = assemble(zeta ** 2 * dx)
         values = {'days': step * args.dt / day, 'energy': assemble((0.5 * h * dot(v, v) + 0.5 * h * S + S * model.dynamics.bottom_topography) * dx),
-                  'mass': assemble(h * dx), 'enstrophy': enstrophy, 'noise': assemble(inner(grad(zeta), grad(zeta)) * dx) * initial['spacing'] ** 2 / enstrophy,
+                  'mass': assemble(h * dx), 'enstrophy': enstrophy, 'noise': noise(zeta),
+                  'divergence noise': noise(delta), 'divergence': assemble(delta ** 2 * dx) ** 0.5, 'buoyancy noise': noise(s),
+                  'buoyancy min': lowest, 'buoyancy max': highest,
                   'normal part': model.get_x_tangency().normal_part(xn[0]),
                   'depth error': (assemble((h - initial['h']) ** 2 * dx) / assemble(initial['h'] ** 2 * dx)) ** 0.5,
                   'velocity error': (assemble(inner(v - initial['v'], v - initial['v']) * dx) / assemble(inner(initial['v'], initial['v']) * dx)) ** 0.5,
@@ -115,7 +132,9 @@ def main():
         with open(os.path.join(args.output, name + '.json'), 'w') as stream:
             json.dump(result, stream, indent=1)
         relative = {key: series[key][-1] / series[key][0] - 1 for key in ('energy', 'mass', 'enstrophy', 'angular momentum')}
-        print('RESULT', name, json.dumps(dict(blew_up=blew_up, last_day=series['days'][-1], **relative, noise=[series['noise'][i] for i in (0, len(series['noise']) // 2, -1)],
+        noises = {key: [series[key][i] for i in (0, len(series['days']) // 2, -1)] for key in ('noise', 'divergence noise', 'divergence', 'buoyancy noise',
+                                                                                               'buoyancy min', 'buoyancy max')}
+        print('RESULT', name, json.dumps(dict(blew_up=blew_up, last_day=series['days'][-1], **relative, **noises,
                                               normal=max(series['normal part']), depth_error=series['depth error'][-1],
                                               velocity_error=series['velocity error'][-1])), flush=True)
 

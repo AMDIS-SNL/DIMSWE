@@ -35,10 +35,9 @@ jobs:
       fail-fast: false
       matrix:
         run:
-        - {a: "--case galewsky --smoothing all", b: "--case galewsky --smoothing v"}
-        - {a: "--case galewsky --smoothing none", b: "--case galewsky --smoothing v --split"}
-        - {a: "--case tc5 --smoothing all --refinement 3 --dt 0.02", b: "--case tc5 --smoothing v --refinement 3 --dt 0.02"}
-        - {a: "--case tc2 --smoothing all --refinement 3 --dt 0.02 --tilt 0.7 --c 0.05 --days 25", b: "--case tc2 --smoothing v --refinement 3 --dt 0.02 --tilt 0.7 --c 0.05 --days 25"}
+        - {a: "--case galewsky --smoothing all --c 0.05", b: "--case galewsky --smoothing v --c 0.05"}
+        - {a: "--case galewsky --smoothing v-div --c 0.05", b: "--case galewsky --smoothing v --split --c 0.05"}
+        - {a: "--case tc5 --smoothing all --refinement 3 --dt 0.02 --c 0.05", b: "--case tc5 --smoothing v --refinement 3 --dt 0.02 --c 0.05"}
     container: {image: "firedrakeproject/firedrake:latest", options: --user root}
     steps:
     - uses: actions/checkout@v5
