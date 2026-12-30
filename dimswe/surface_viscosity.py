@@ -25,6 +25,10 @@ the discrete angular momentum ``∫ h v·R_i dx``.
 ``J_s`` of ``v`` less the rotation with the rate ``{c[v]}`` on both sides. They are kept at the nodes of a discontinuous space that are the points of the bracket's cell and facet rules
 (dimswe.ml.point_spaces.NodalPointSpace), so nothing is lost there. In the forms they would make up more than half of all operations.
 
+**H1 and LP.** Their velocities have three Cartesian components and are tangential at the nodes (dimswe.tangency), so they contain ``Ω × x`` itself, if the
+degree of the mesh is not above theirs. ``P sym(∇(Ω × x)) P`` is zero at every point, and both cells see the same ``Ω × x`` on a facet, so nothing needs a correction:
+CartesianStrain uses the strain of the tangential part of ``v`` and plain differences of it, which lie in one plane, that of the sphere.
+
 SurfaceStrain needs UFL only; ``is_sphere``, ``discrete_rotations`` and ``rotation_fields`` use Firedrake.
 """
 import dataclasses
@@ -95,6 +99,29 @@ class SurfaceStrain:
             rate = ufl.avg(ufl.dot(self.fields.inverse, self.rotation_rate(v)))
             own, neighbour = own - ufl.dot(self.fields.values(side), rate), neighbour - ufl.dot(self.fields.values(other), rate)
         return own - neighbour + ufl.dot(neighbour, n(other)) * (n(side) + n(other))
+
+
+class CartesianStrain(SurfaceStrain):
+    """The strain rate and the jumps of a velocity with Cartesian components on a sphere (H1 and LP; module docstring).
+
+    Args:
+        mesh, normal: as SurfaceStrain.
+    """
+
+    def __init__(self, mesh, normal):
+        """Without the fields of a correction."""
+        super().__init__(mesh, normal)
+
+    def strain(self, v):
+        """The strain rate of the tangential part of v in the plane of the cell."""
+        from .tangency import surface_strain
+        return surface_strain(v)
+
+    def jump(self, v, side):
+        """The difference of the tangential parts of v, seen from a side."""
+        from .tangency import tangential
+        w = tangential(v)
+        return w(side) - w(_OTHER[side])
 
 
 def is_sphere(mesh, tolerance=1e-8):

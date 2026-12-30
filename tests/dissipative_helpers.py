@@ -158,7 +158,7 @@ def matrix(form):
     return np.array(assemble(form, mat_type='aij').petscmat.convert('dense').getDenseArray())
 
 
-def stiffness_constants(kind, order, mesh, cell_size, lumped=False, surface=None):
+def stiffness_constants(kind, order, mesh, cell_size, lumped=False, surface=None, tangential=False):
     """The largest eigenvalues, times ``cell_size²``, of the shear, bulk, heat and water channels with unit coefficients.
 
     These are the constants of dimswe.thermoviscous.STIFFNESS_CONSTANTS when the mesh is uniform with that cell size.
@@ -169,6 +169,7 @@ def stiffness_constants(kind, order, mesh, cell_size, lumped=False, surface=None
         cell_size: the spacing that goes with it.
         lumped: use the bracket's own rule for the mass matrix (``lump_mass`` on H1).
         surface: function of the velocity space that gives the SurfaceStrain (surface meshes).
+        tangential: keep the velocity tangential at the nodes (H1 and LP on spheres).
     """
     from scipy.linalg import eigh
     space, _ = model_spaces(mesh, kind, order)
@@ -189,7 +190,11 @@ def stiffness_constants(kind, order, mesh, cell_size, lumped=False, surface=None
     processes = (forces.viscous_channels(shear=2.0 * one), forces.viscous_channels(bulk=one), forces.transport_channels({'theta': one}),
                  forces.transport_channels({'v': one}))
     operators = [matrix(dissipative_form(process, slot(test), slot(trial), measures)) for process in processes]
-    return [float(eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] * cell_size ** 2) for operator in operators]
+    if tangential:
+        from dimswe.tangency import TangencyConstraint
+        basis = np.array(TangencyConstraint(space).basis().convert('dense').getDenseArray())
+        mass, operators = basis.T @ mass @ basis, [basis.T @ operator @ basis for operator in operators]
+    return [float(eigh((operator + operator.T) / 2, (mass + mass.T) / 2, eigvals_only=True)[-1] * cell_size ** 2) for operator in operators]
 
 
 def wall_constants(kind, order, mesh, cell_size, part, lumped=False):

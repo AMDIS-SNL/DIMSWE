@@ -15,7 +15,7 @@ derivatives it reads (``derivative_sources``) to the statistics.
 """
 from .parameters import overall_solver_parameters
 from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
-from .meshes import is_surface_mesh
+from .meshes import cartesian_velocity_degree, is_surface_mesh, surface_mesh_degree
 from .network_config import parse_network_config
 from .nondimensional import transport_report
 from .onsager import BULK_REACTIONS, species_factors
@@ -587,9 +587,9 @@ class ThermoViscousMetricBracket(BracketBase):
     of ``v`` itself. The form ``B(z)`` tested with ``z`` in place of ``v̂/h`` then gives the tendency ``P`` of the velocity by the solve ``(h z, P) = B(z)``, the
     dependent aux variable ``momentum_viscous``. Energy stays exact, because ``(F, P) = (h v, P) = B(v)``, which the heating returns.
 
-    **Surfaces** (CF). ``velocity: U`` is used, with the tangential strain rate of dimswe.surface_viscosity. On spheres it is measured relative to the
-    local rotation of the flow, so solid-body rotation about any axis has no friction and viscosity conserves the angular momentum, to round-off. The odd slopes are
-    multiplied by ``f/2Ω``.
+    **Surfaces.** CF and H1 use ``velocity: U``, LP reads its velocity ``u`` anyway. The strain rate is the tangential one of dimswe.surface_viscosity. On spheres
+    solid-body rotation about any axis has no friction and viscosity conserves the angular momentum, to round-off: on CF the strain is measured relative to the
+    local rotation of the flow, on H1 and LP it is that of tangential Cartesian velocities, which contain the rotations. The odd slopes are multiplied by ``f/2Ω``.
 
     Walls are closed to heat and water. The velocity slips freely along them, or with ``walls: no-slip`` it vanishes. The conditions that
     the space of the velocity does not contain, the tangential one and on LP the normal one, are imposed weakly by the boundary terms of
@@ -672,11 +672,14 @@ class ThermoViscousMetricBracket(BracketBase):
     def _set_up_surface(self, mesh):
         """The strain rate on a surface, on spheres with the discrete rotations it is measured against, and the profile of the odd slopes."""
         from firedrake import Function
-        from .surface_viscosity import SurfaceStrain, is_sphere, rotation_fields
-        # H(div) velocities only: nodally tangential ones contain the rotations exactly (dimswe.tangency)
-        corrected = self.viscous and self.formulation == 'cf' and is_sphere(mesh)
-        fields = rotation_fields(self.vars.momentum.space(self.spaces), self.degree) if corrected else None
-        self.surface = SurfaceStrain(mesh, self.normal, fields)
+        from .surface_viscosity import CartesianStrain, SurfaceStrain, is_sphere, rotation_fields
+        if self.formulation == 'cf':
+            fields = rotation_fields(self.velocity_space(), self.degree) if self.viscous and is_sphere(mesh) else None
+            self.surface, self.rotation_free = SurfaceStrain(mesh, self.normal, fields), fields is not None
+        else:
+            # nodally tangential velocities on a sphere, which contain the rotations if the mesh has no higher degree
+            self.surface = CartesianStrain(mesh, self.normal)
+            self.rotation_free = self.viscous and surface_mesh_degree(self.parameters) <= cartesian_velocity_degree(self.parameters)
         if self.config.couplings('o_'):
             self.odd_profile = Function(self.spaces.CG, name='odd_slope_profile')
 
@@ -685,10 +688,12 @@ class ThermoViscousMetricBracket(BracketBase):
         if self.surface is not None and self.config.couplings('o_'):
             self.odd_profile.interpolate(varexpr['coriolis'] / self.flow.coriolis)
 
-    @property
-    def rotation_free(self):
-        """True when solid-body rotation has no friction (viscosity on a sphere). The initial velocity is then projected with a direct solve."""
-        return self.surface is not None and self.surface.fields is not None
+    #: True when solid-body rotation has no friction (viscosity on a sphere). The initial velocity of CF is then projected with a direct solve.
+    rotation_free = False
+
+    def velocity_space(self):
+        """The space of the prognostic velocity or momentum."""
+        return self.vars.momentum.space(self.spaces)
 
     def _build_network(self, mesh):
         """The network of the learned coefficients (Firedrake main), its weights and its operator.
@@ -710,6 +715,8 @@ class ThermoViscousMetricBracket(BracketBase):
                     else load_params(config.weights_file, self.network))
         self.network_outputs = network_operator(self.network, nodal_point_space(mesh, self.degree), name='transport')
 
+    #: True where the mass matrix is lumped (H1): ``(h z, P)`` is then a division by the depth at the nodes, which ``rhs`` does
+    divides_at_nodes = False
     #: names of the derivatives that do not jump between cells (dimswe.dissipative_forms.FunctionalDerivatives)
     continuous = frozenset()
 
@@ -769,7 +776,9 @@ class ThermoViscousMetricBracket(BracketBase):
         lines = transport_report(self.flow, values, self.cell_size) + coupling_report(self.config, self.thermodynamics.entropy)
         if self.surface is not None and self.viscous:
             lines.append(self.name + (': on a sphere solid-body rotation has no friction' if self.rotation_free else
-                                      ': the surface is not a sphere about the origin, so the friction of its rigid motions vanishes only as the mesh is refined'))
+                                      ': the surface is not a sphere about the origin, so the friction of its rigid motions vanishes only as the mesh is refined'
+                                      if self.formulation == 'cf' else
+                                      ': mesh.degree is above the degree of the velocity, so the friction of solid-body rotation vanishes only as the mesh is refined'))
         if self.config.eddy:
             numbers = [name + ' = ' + format(self.config.values[name], '.4g') for name in EDDY_COEFFS if self.config.values[name]]
             lines.append('eddy viscosity (C_s Delta)^2 S: ' + ', '.join(numbers) + '; ' + format(self.typical_eddy_viscosity(), '.3g')
@@ -1026,7 +1035,8 @@ class ThermoViscousMetricBracket(BracketBase):
         if self.dissipative:
             tests = {name: xhats[name] for name in (self.velocity_name, self.thermo_variable) + tuple('Q' + a for a in self.species)}
             if self.uses_v:
-                form = form + inner(tests.pop(self.velocity_name), xvars[VISCOUS_MOMENTUM]) * self.spaces.dx
+                tendency = xvars[VISCOUS_MOMENTUM] / xvars['h'] if self.divides_at_nodes else xvars[VISCOUS_MOMENTUM]
+                form = form + inner(tests.pop(self.velocity_name), tendency) * self.spaces.dx
             form = form - dissipative_form(self._channels(xvars, coeff, values), self._slot(tests, xvars['h']), self._entropy_slot(xvars),
                                            self.measures, self.config.penalty)
         for name, density in (('D_c', 'Qc'), ('D_r', 'Qr')):
@@ -1037,10 +1047,13 @@ class ThermoViscousMetricBracket(BracketBase):
 
     def get_dependent_aux(self):
         """``momentum_viscous`` with ``velocity: U`` (class docstring), else nothing."""
-        return [(VISCOUS_MOMENTUM, self.vars.momentum.space(self.spaces))] if self.uses_v else []
+        return [(VISCOUS_MOMENTUM, self.velocity_space())] if self.uses_v else []
 
     def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
-        """Add ``(h z, P) = −B(z)``, with the sign of ``rhs``: B is the viscous part of ``(·, S)`` tested with ``z``."""
+        """Add ``(h z, P) = −B(z)``, with the sign of ``rhs``: B is the viscous part of ``(·, S)`` tested with ``z``.
+
+        With ``divides_at_nodes`` it is ``(z, h P) = −B(z)`` for the field ``h P``, whose operator does not change.
+        """
         if not self.uses_v:
             return
         from firedrake import inner
@@ -1048,7 +1061,8 @@ class ThermoViscousMetricBracket(BracketBase):
         z, h = hats[VISCOUS_MOMENTUM], xvars['h']
         viscous = [channel for channel in self.channels(xvars, coeff) if channel.name in ('shear', 'bulk')]
         form = dissipative_form(viscous, self._slot({self.velocity_name: z}, h), self._entropy_slot(xvars), self.measures, self.config.penalty)
-        expressions[VISCOUS_MOMENTUM] = [inner(z, h * xvars[VISCOUS_MOMENTUM]) * self.spaces.dx, -form]
+        weight = 1.0 if self.divides_at_nodes else h
+        expressions[VISCOUS_MOMENTUM] = [inner(z, weight * xvars[VISCOUS_MOMENTUM]) * self.spaces.dx, -form]
 
     # --- statistics -----------------------------------------------------------------------
 
@@ -1133,7 +1147,8 @@ class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
     The same bracket as ThermoViscousMetricBracket, with the H1 discrete derivatives:
 
     - the velocity ``F_v/h`` with ``F_v = P(h v)`` (MassFluxProjection), an aux variable of this term. With ``v`` itself
-      the viscous heating would match the loss of kinetic energy only up to the discretization error;
+      the viscous heating would match the loss of kinetic energy only up to the discretization error. On spheres it is ``v``, with
+      the solve for ``momentum_viscous`` that keeps the energy exact (``velocity: U`` of the base class);
     - ``B_S = h/2 + b`` pointwise, which lies in the CG ``S`` space (plus ``dB_S`` with a learned energy);
     - ``dSdS`` and ``dSdQv``, aux variables shared with ``threewaymetric`` when both brackets are on.
 
@@ -1156,6 +1171,20 @@ class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
         return 'h1', 'v', MassFluxProjection.name
 
     @property
+    def divides_at_nodes(self):
+        """With ``lump_mass`` the nodes are the points of the model's measure."""
+        return self.lumped
+
+    def velocity_space(self):
+        """The CG velocity space."""
+        return self.spaces.CGV
+
+    @property
+    def _reads_mass_flux(self):
+        """Whether ``F_v`` is read: with viscosity, unless the stress is that of ``v``."""
+        return self.viscous and not self.uses_v
+
+    @property
     def stiffness_key(self):
         """``'h1-lumped'`` with ``lump_mass``: the lumped CG mass gives much smaller largest eigenvalues."""
         return 'h1-lumped' if self.lumped else super().stiffness_key
@@ -1170,14 +1199,14 @@ class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
 
     def derivative_sources(self):
         """``F_v``, the entropy derivatives and, with a learned energy, ``dB_S``, for the statistics."""
-        sources = [(self.mass_flux, [self.mass_flux.name] if self.viscous else []), (self.entropy_functional, self.entropy_aux_names())]
+        sources = [(self.mass_flux, [self.mass_flux.name] if self._reads_mass_flux else []), (self.entropy_functional, self.entropy_aux_names())]
         if self.hamiltonian_aux_names():
             sources.append((self.hamiltonian.h1_derivatives, self.hamiltonian_aux_names()))
         return sources
 
     def get_aux_vars_list(self):
-        """``F_v`` with viscosity, and the entropy derivatives read."""
-        return ([self.mass_flux.name] if self.viscous else []) + self.entropy_aux_names()
+        """``F_v`` with viscosity (not on spheres), and the entropy derivatives read."""
+        return ([self.mass_flux.name] if self._reads_mass_flux else []) + self.entropy_aux_names()
 
     def shared_aux_names(self):
         """The aux variables other metric terms of the H1 model may own as well (one entropy, one equation each)."""
@@ -1186,11 +1215,11 @@ class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
     def get_spacelist(self):
         """The spaces of ``get_aux_vars_list``: CG vector, then those of ``S`` and ``Qv``."""
         entropy_spaces = dict(zip(self.entropy_functional.get_aux_vars_list(), self.entropy_functional.get_spacelist()))
-        return (self.mass_flux.get_spacelist() if self.viscous else []) + [entropy_spaces[name] for name in self.entropy_aux_names()]
+        return (self.mass_flux.get_spacelist() if self._reads_mass_flux else []) + [entropy_spaces[name] for name in self.entropy_aux_names()]
 
     def compute_aux_expressions(self, x, t, coeff, xhats, expressions):
         """The L2 projections of ``h v`` and of the entropy derivatives."""
-        if self.viscous:
+        if self._reads_mass_flux:
             self.mass_flux.compute_dfdx_expressions(x, t, coeff, xhats, expressions)
         self.entropy_functional.compute_dfdx_expressions(x, t, coeff, xhats, expressions, names=self.entropy_aux_names())
 
