@@ -1,0 +1,1073 @@
+{
+ "solver": {
+  "solver, H1, cubed, degree 3, lumped": {
+   "strategy": "diagonal",
+   "against the factorization": 1.2673285286149272e-16,
+   "asymmetry": 1.7462164563306906e-17,
+   "residual": 1.0832938881557374e-16,
+   "normal part": 5.655953508226782e-17,
+   "mixed space against the fields alone": 1.4166063820847384e-16,
+   "passed": true
+  },
+  "solver, H1, cubed, degree 2": {
+   "strategy": "factor",
+   "against the factorization": 0.0,
+   "asymmetry": 2.1233692711028316e-17,
+   "residual": 3.738223215989855e-16,
+   "normal part": 1.0726968077906096e-16,
+   "mixed space against the fields alone": 3.4534157089408205e-16,
+   "passed": true
+  },
+  "solver, H1, icosahedral, degree 2": {
+   "strategy": "factor",
+   "against the factorization": 0.0,
+   "asymmetry": 1.1404547861457913e-17,
+   "residual": 2.7035195219112e-16,
+   "normal part": 8.85272351840503e-17,
+   "mixed space against the fields alone": 2.4841734771464495e-16,
+   "passed": true
+  },
+  "solver, LP, cubed, degree 1": {
+   "strategy": "cellwise",
+   "against the factorization": 3.1703196693211835e-16,
+   "asymmetry": 2.171860578150985e-17,
+   "residual": 2.1897033299537803e-16,
+   "normal part": 1.4446871698145046e-16,
+   "mixed space against the fields alone": 2.560412019883418e-16,
+   "passed": true
+  },
+  "solver, LP, cubed, degree 2": {
+   "strategy": "cellwise",
+   "against the factorization": 4.1230641392807667e-16,
+   "asymmetry": 9.384893428696825e-18,
+   "residual": 2.4933386145799614e-16,
+   "normal part": 3.076031889531409e-16,
+   "mixed space against the fields alone": 3.4049663073368297e-16,
+   "passed": true
+  },
+  "solver, LP, icosahedral, degree 2": {
+   "strategy": "cellwise",
+   "against the factorization": 2.8078674896501564e-16,
+   "asymmetry": 3.846339742090951e-18,
+   "residual": 1.9191652193154474e-16,
+   "normal part": 2.140495131670006e-16,
+   "mixed space against the fields alone": 2.635727995917214e-16,
+   "passed": true
+  }
+ },
+ "structure": {
+  "structure, H1, cubed, degree 3, lumped": {
+   "energy": 8.09356481193481e-17,
+   "mass": 4.161322370885489e-17,
+   "normal part": 1.043853003350573e-16,
+   "passed": true
+  },
+  "structure, H1, cubed, degree 2": {
+   "energy": 4.658173777008789e-16,
+   "mass": 4.9211052092824487e-17,
+   "normal part": 7.82550873418198e-17,
+   "passed": true
+  },
+  "structure, H1, icosahedral, degree 2": {
+   "energy": 2.0848411096733603e-15,
+   "mass": 3.761978051998418e-17,
+   "normal part": 3.529484987062658e-17,
+   "passed": true
+  },
+  "structure, LP, cubed, degree 1": {
+   "energy": 1.6401561963589783e-15,
+   "mass": 9.098040857161711e-18,
+   "normal part": 9.286667585725738e-17,
+   "passed": true
+  },
+  "structure, LP, cubed, degree 2": {
+   "energy": 1.403945943400687e-16,
+   "mass": 3.0715800999230376e-17,
+   "normal part": 1.3009936915267683e-16,
+   "passed": true
+  },
+  "structure, LP, icosahedral, degree 1": {
+   "energy": 8.126105298188079e-16,
+   "mass": 0.0,
+   "normal part": 8.42114153118212e-17,
+   "passed": true
+  },
+  "structure, LP, icosahedral, degree 2": {
+   "energy": 1.7947788940787857e-17,
+   "mass": 1.3801277619922715e-17,
+   "normal part": 1.0208732472362968e-16,
+   "passed": true
+  },
+  "50 steps, H1, cubed, degree 3, constrained": {
+   "energy change": -1.2296164086933459e-11,
+   "normal part": 7.120500422586755e-16,
+   "passed": true
+  },
+  "50 steps, H1, cubed, degree 3, not constrained (control)": {
+   "energy change": -1.2300827023636884e-11,
+   "normal part": 0.02369815008983243,
+   "passed": true
+  },
+  "50 steps, LP, icosahedral, degree 1, constrained": {
+   "energy change": -7.27985449699986e-11,
+   "normal part": 4.708641752335435e-16,
+   "passed": true
+  },
+  "50 steps, LP, icosahedral, degree 1, not constrained (control)": {
+   "energy change": -7.522449330110703e-11,
+   "normal part": 0.11503646172661382,
+   "passed": true
+  }
+ },
+ "convergence": {
+  "convergence, H1, cubed, degree 2": {
+   "v": {
+    "errors": [
+     0.008140207982954202,
+     0.002760309048472433,
+     0.0008120139796299749
+    ],
+    "rates": [
+     1.56,
+     1.77
+    ]
+   },
+   "h": {
+    "errors": [
+     0.021300154932940733,
+     0.0077856717558629045,
+     0.0021693962369752928
+    ],
+    "rates": [
+     1.45,
+     1.84
+    ]
+   },
+   "S": {
+    "errors": [
+     0.021359417814060404,
+     0.007804784930542255,
+     0.002174664080561327
+    ],
+    "rates": [
+     1.45,
+     1.84
+    ]
+   },
+   "passed": true
+  },
+  "convergence, H1, cubed, degree 3, lumped": {
+   "v": {
+    "errors": [
+     0.0028685073811703004,
+     0.0003468691788782484,
+     4.268706792579848e-05
+    ],
+    "rates": [
+     3.05,
+     3.02
+    ]
+   },
+   "h": {
+    "errors": [
+     0.008236858037520499,
+     0.001036795378485315,
+     0.00012983474768033548
+    ],
+    "rates": [
+     2.99,
+     3.0
+    ]
+   },
+   "S": {
+    "errors": [
+     0.008299960922999252,
+     0.0010448209119776645,
+     0.0001308363410380576
+    ],
+    "rates": [
+     2.99,
+     3.0
+    ]
+   },
+   "passed": true
+  },
+  "convergence, H1, icosahedral, degree 2": {
+   "v": {
+    "errors": [
+     0.0181909442491045,
+     0.005306859077441056,
+     0.0016688175319058945
+    ],
+    "rates": [
+     1.78,
+     1.67
+    ]
+   },
+   "h": {
+    "errors": [
+     0.02735794920787906,
+     0.01304803888165104,
+     0.004053503944191506
+    ],
+    "rates": [
+     1.07,
+     1.69
+    ]
+   },
+   "S": {
+    "errors": [
+     0.027472852155727395,
+     0.013080224244660503,
+     0.004062972271802493
+    ],
+    "rates": [
+     1.07,
+     1.69
+    ]
+   },
+   "passed": true
+  },
+  "convergence, H1, icosahedral, degree 3": {
+   "v": {
+    "errors": [
+     0.005473888902550544,
+     0.0003856678946020245,
+     3.386851465587196e-05
+    ],
+    "rates": [
+     3.83,
+     3.51
+    ]
+   },
+   "h": {
+    "errors": [
+     0.007861816174884734,
+     0.0005264050297621117,
+     3.9427399941848316e-05
+    ],
+    "rates": [
+     3.9,
+     3.74
+    ]
+   },
+   "S": {
+    "errors": [
+     0.007892642043203803,
+     0.0005282805144875859,
+     3.955520157364123e-05
+    ],
+    "rates": [
+     3.9,
+     3.74
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, cubed, degree 1": {
+   "m": {
+    "errors": [
+     0.18824515485307466,
+     0.09929618273364599,
+     0.05038268503907306
+    ],
+    "rates": [
+     0.92,
+     0.98
+    ]
+   },
+   "h": {
+    "errors": [
+     0.23351801037403783,
+     0.13220146494418966,
+     0.06834564271203336
+    ],
+    "rates": [
+     0.82,
+     0.95
+    ]
+   },
+   "S": {
+    "errors": [
+     0.23445275679570737,
+     0.13269548217977523,
+     0.06859708291651855
+    ],
+    "rates": [
+     0.82,
+     0.95
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, cubed, degree 2": {
+   "m": {
+    "errors": [
+     0.008816241405968005,
+     0.0011856486313877057,
+     0.0001574551910650938
+    ],
+    "rates": [
+     2.89,
+     2.91
+    ]
+   },
+   "h": {
+    "errors": [
+     0.015594194412926043,
+     0.0021803761020341983,
+     0.00031372237666088825
+    ],
+    "rates": [
+     2.84,
+     2.8
+    ]
+   },
+   "S": {
+    "errors": [
+     0.015638691165093577,
+     0.002186301341925795,
+     0.0003145318130824431
+    ],
+    "rates": [
+     2.84,
+     2.8
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, icosahedral, degree 1": {
+   "m": {
+    "errors": [
+     0.20712256135539456,
+     0.107658072285842,
+     0.05448002027322382
+    ],
+    "rates": [
+     0.94,
+     0.98
+    ]
+   },
+   "h": {
+    "errors": [
+     0.3080510920068844,
+     0.16952471846791914,
+     0.0869256010794119
+    ],
+    "rates": [
+     0.86,
+     0.96
+    ]
+   },
+   "S": {
+    "errors": [
+     0.3092068952293427,
+     0.17013709218435902,
+     0.08723766465702755
+    ],
+    "rates": [
+     0.86,
+     0.96
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, icosahedral, degree 2": {
+   "m": {
+    "errors": [
+     0.024750469947341817,
+     0.004095850544450869,
+     0.0007675718697263973
+    ],
+    "rates": [
+     2.6,
+     2.42
+    ]
+   },
+   "h": {
+    "errors": [
+     0.04605476426257027,
+     0.008825066594440741,
+     0.0019043455900302152
+    ],
+    "rates": [
+     2.38,
+     2.21
+    ]
+   },
+   "S": {
+    "errors": [
+     0.046188298783066184,
+     0.008846478505062389,
+     0.0019084375661056114
+    ],
+    "rates": [
+     2.38,
+     2.21
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, icosahedral, degree 3": {
+   "m": {
+    "errors": [
+     0.010403221680101056,
+     0.0015055435202548262,
+     0.00019637413893000875
+    ],
+    "rates": [
+     2.79,
+     2.94
+    ]
+   },
+   "h": {
+    "errors": [
+     0.016560068689325098,
+     0.0024425184864220397,
+     0.0003204851174460811
+    ],
+    "rates": [
+     2.76,
+     2.93
+    ]
+   },
+   "S": {
+    "errors": [
+     0.016611943014875806,
+     0.0024504853943373094,
+     0.00032153704990610827
+    ],
+    "rates": [
+     2.76,
+     2.93
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, icosahedral, degree 2, without P(x)": {
+   "m": {
+    "errors": [
+     0.02475101343333717,
+     0.004055141416852998,
+     0.0007680621134141755
+    ],
+    "rates": [
+     2.61,
+     2.4
+    ]
+   },
+   "h": {
+    "errors": [
+     0.04614332143454013,
+     0.008827924362533124,
+     0.0019044057488348
+    ],
+    "rates": [
+     2.39,
+     2.21
+    ]
+   },
+   "S": {
+    "errors": [
+     0.04627705794126506,
+     0.008849344397906649,
+     0.0019084979194608526
+    ],
+    "rates": [
+     2.39,
+     2.21
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, icosahedral, degree 3, without P(x)": {
+   "m": {
+    "errors": [
+     0.010522388799463423,
+     0.0016142717043880722,
+     0.0002634168900486805
+    ],
+    "rates": [
+     2.7,
+     2.62
+    ]
+   },
+   "h": {
+    "errors": [
+     0.016574484741654207,
+     0.002442677271340694,
+     0.00032048650113352095
+    ],
+    "rates": [
+     2.76,
+     2.93
+    ]
+   },
+   "S": {
+    "errors": [
+     0.016626388005119102,
+     0.002450644730735748,
+     0.0003215384387886023
+    ],
+    "rates": [
+     2.76,
+     2.93
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, icosahedral, degree 2, equispaced nodes": {
+   "m": {
+    "errors": [
+     0.029919083843984107,
+     0.0048736304464777214,
+     0.0008444588990524245
+    ],
+    "rates": [
+     2.62,
+     2.53
+    ]
+   },
+   "h": {
+    "errors": [
+     0.0561286284043838,
+     0.010211329248857643,
+     0.002025553700764521
+    ],
+    "rates": [
+     2.46,
+     2.33
+    ]
+   },
+   "S": {
+    "errors": [
+     0.05628335979983715,
+     0.010236468111629697,
+     0.0020300100791994197
+    ],
+    "rates": [
+     2.46,
+     2.33
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, icosahedral, degree 3, equispaced nodes": {
+   "m": {
+    "errors": [
+     0.010010529643535852,
+     0.0014843978870125963,
+     0.00019561166955059115
+    ],
+    "rates": [
+     2.75,
+     2.92
+    ]
+   },
+   "h": {
+    "errors": [
+     0.015036958122713329,
+     0.002373253769056786,
+     0.00031805377349362386
+    ],
+    "rates": [
+     2.66,
+     2.9
+    ]
+   },
+   "S": {
+    "errors": [
+     0.01508557594184768,
+     0.0023810875294276927,
+     0.00031910113484439256
+    ],
+    "rates": [
+     2.66,
+     2.9
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, icosahedral, degree 2, equispaced nodes, without P(x) (control)": {
+   "m": {
+    "errors": [
+     0.04942619787397281,
+     0.019346474087790444,
+     0.009191971472038086
+    ],
+    "rates": [
+     1.35,
+     1.07
+    ]
+   },
+   "h": {
+    "errors": [
+     0.05612918674816745,
+     0.010210967849826618,
+     0.002025543103167878
+    ],
+    "rates": [
+     2.46,
+     2.33
+    ]
+   },
+   "S": {
+    "errors": [
+     0.056283879435461884,
+     0.010236105454348122,
+     0.002029999448736705
+    ],
+    "rates": [
+     2.46,
+     2.33
+    ]
+   },
+   "passed": true
+  },
+  "convergence, LP, icosahedral, degree 3, equispaced nodes, without P(x) (control)": {
+   "m": {
+    "errors": [
+     0.02015654822363029,
+     0.011041982554762464,
+     0.005826857865485911
+    ],
+    "rates": [
+     0.87,
+     0.92
+    ]
+   },
+   "h": {
+    "errors": [
+     0.015028585801169756,
+     0.002373184235263756,
+     0.0003180531666571111
+    ],
+    "rates": [
+     2.66,
+     2.9
+    ]
+   },
+   "S": {
+    "errors": [
+     0.015077156047918358,
+     0.0023810178264714087,
+     0.0003191005268046864
+    ],
+    "rates": [
+     2.66,
+     2.9
+    ]
+   },
+   "passed": true
+  }
+ },
+ "viscosity": {
+  "viscous bracket, LP, cubed, degree 1, mesh degree 1": {
+   "force of rotation": 3.699506963376504e-17,
+   "heating of rotation": 3.21477453635083e-33,
+   "asymmetry": 1.2728879368561767e-16,
+   "energy": 5.137878806790997e-17,
+   "smallest / largest eigenvalue": -3.7029750134494125e-17,
+   "zero eigenvalues, velocity block": 3,
+   "smallest / largest, penalty 0.05": -0.5236312628466647,
+   "passed": true
+  },
+  "viscous bracket, LP, cubed, degree 2, mesh degree 2": {
+   "force of rotation": 4.791734398192463e-17,
+   "heating of rotation": 2.7819928034752393e-33,
+   "asymmetry": 3.435308942570005e-17,
+   "energy": 4.457494500738321e-17,
+   "smallest / largest eigenvalue": -2.683228557056261e-17,
+   "zero eigenvalues, velocity block": 3,
+   "smallest / largest, penalty 0.05": -1.290665325667835,
+   "passed": true
+  },
+  "viscous bracket, LP, icosahedral, degree 1, mesh degree 1": {
+   "force of rotation": 6.93078078194982e-17,
+   "heating of rotation": 8.570299018199528e-33,
+   "asymmetry": 4.516066391750775e-17,
+   "energy": 8.850467924132083e-17,
+   "smallest / largest eigenvalue": -1.0822721890900264e-16,
+   "zero eigenvalues, velocity block": 3,
+   "smallest / largest, penalty 0.05": -0.3929286868227554,
+   "passed": true
+  },
+  "viscous bracket, LP, icosahedral, degree 2, mesh degree 2": {
+   "force of rotation": 7.780122488478185e-17,
+   "heating of rotation": 5.9741571087132905e-33,
+   "asymmetry": 1.5365855220037537e-17,
+   "energy": 3.979355654977191e-17,
+   "smallest / largest eigenvalue": -1.3627447279292309e-17,
+   "zero eigenvalues, velocity block": 3,
+   "smallest / largest, penalty 0.05": -0.9154901954761929,
+   "passed": true
+  },
+  "viscous bracket, H1, cubed, degree 2, mesh degree 2": {
+   "force of rotation": 3.293829406342875e-17,
+   "heating of rotation": 1.6152665847075853e-33,
+   "asymmetry": 4.340330746542464e-17,
+   "energy": 4.724927980012291e-17,
+   "smallest / largest eigenvalue": -1.6248813744620665e-17,
+   "zero eigenvalues, velocity block": 3,
+   "passed": true
+  },
+  "viscous bracket, H1, cubed, degree 3, mesh degree 3": {
+   "force of rotation": 4.179970428189203e-17,
+   "heating of rotation": 5.067082104340632e-34,
+   "asymmetry": 1.9093839732953526e-17,
+   "energy": 2.9893224256609157e-17,
+   "smallest / largest eigenvalue": -3.482510276352191e-18,
+   "zero eigenvalues, velocity block": 3,
+   "passed": true
+  },
+  "viscous bracket, H1, icosahedral, degree 2, mesh degree 2": {
+   "force of rotation": 3.435063994237038e-17,
+   "heating of rotation": 2.9110036035808497e-33,
+   "asymmetry": 3.408876907364256e-17,
+   "energy": 7.271814474357916e-17,
+   "smallest / largest eigenvalue": -2.5318396992900895e-17,
+   "zero eigenvalues, velocity block": 3,
+   "passed": true
+  },
+  "viscous bracket, LP, cubed, degree 1, mesh degree 2 (control)": {
+   "force of rotation": 0.0026777568585139547,
+   "heating of rotation": 0.00029365845620538486,
+   "asymmetry": 5.782309391389598e-17,
+   "energy": 4.120392513180083e-17,
+   "smallest / largest eigenvalue": 2.9444849380485885e-19,
+   "zero eigenvalues, velocity block": 0,
+   "smallest / largest, penalty 0.05": -0.7841491336435837,
+   "passed": true
+  },
+  "hyperviscosity, cubed, degree 3, lumped": {
+   "damping rate of rotation": 1.122303975891534e-28,
+   "today": 4.0021706270830775,
+   "tendency of rotation / of a rough flow": 5.0452048513198143e-17,
+   "change of the angular momentum of a rough flow": 1.3108572540843903e-18,
+   "error of the smooth dissipation": [
+    0.00018860787524177525,
+    7.968177374251262e-06,
+    1.3457146275097642e-07
+   ],
+   "rates": [
+    4.56,
+    5.89
+   ],
+   "passed": true
+  },
+  "hyperviscosity, cubed, degree 2": {
+   "damping rate of rotation": -2.3891283203932547e-29,
+   "today": 4.011528624974314,
+   "tendency of rotation / of a rough flow": 3.828346205098572e-17,
+   "change of the angular momentum of a rough flow": 6.795543965772942e-18,
+   "error of the smooth dissipation": [
+    0.020096300558578806,
+    0.001487874496381103,
+    8.637724198945484e-05
+   ],
+   "rates": [
+    3.76,
+    4.11
+   ],
+   "passed": true
+  },
+  "hyperviscosity, icosahedral, degree 2": {
+   "damping rate of rotation": -2.3967014649208852e-30,
+   "today": 4.221899250010281,
+   "tendency of rotation / of a rough flow": 3.2847920655618445e-17,
+   "change of the angular momentum of a rough flow": 8.53641141964293e-17,
+   "error of the smooth dissipation": [
+    0.08435494957782286,
+    0.007470490976883903,
+    0.0005094280300810272
+   ],
+   "rates": [
+    3.5,
+    3.87
+   ],
+   "passed": true
+  },
+  "initial momentum of LP, cubed": {
+   "strategy": "cellwise",
+   "error of u for m = P(h v)": 0.009568182322964192,
+   "for (z, m/h) = (z, v)": 9.992007221626409e-16,
+   "passed": true
+  },
+  "initial momentum of LP, icosahedral": {
+   "strategy": "cellwise",
+   "error of u for m = P(h v)": 0.006697182921133554,
+   "for (z, m/h) = (z, v)": 7.771561172376096e-16,
+   "passed": true
+  },
+  "viscous velocity solve of H1, cubed": {
+   "strategy": "diagonal",
+   "work (F, P) against B(v)": 0.0,
+   "tendency of rotation / of a rough flow": 4.007891717153136e-17,
+   "passed": true
+  },
+  "viscous velocity solve of H1, icosahedral": {
+   "strategy": "factor",
+   "work (F, P) against B(v)": 4.440892098500626e-16,
+   "tendency of rotation / of a rough flow": 2.7617057397926023e-17,
+   "passed": true
+  }
+ },
+ "cost": {
+  "cost, LP, cubed, degree 1, without P(x)": {
+   "cells": 1536,
+   "forward": {
+    "first [s]": 2.7,
+    "later [ms]": 1.78,
+    "peak memory [GB]": 0.38
+   },
+   "adjoint": {
+    "first [s]": 10.81,
+    "later [ms]": 6.83,
+    "peak memory [GB]": 0.43
+   },
+   "second order": {
+    "first [s]": 11.03,
+    "later [ms]": 7.0,
+    "peak memory [GB]": 0.48
+   },
+   "passed": true
+  },
+  "cost, LP, cubed, degree 1, with P(x)": {
+   "cells": 1536,
+   "forward": {
+    "first [s]": 3.96,
+    "later [ms]": 2.5,
+    "peak memory [GB]": 0.5
+   },
+   "adjoint": {
+    "first [s]": 13.56,
+    "later [ms]": 8.91,
+    "peak memory [GB]": 0.55
+   },
+   "second order": {
+    "first [s]": 14.02,
+    "later [ms]": 9.11,
+    "peak memory [GB]": 0.61
+   },
+   "solve [ms]": {
+    "constrained": 0.149,
+    "unconstrained": 0.079,
+    "strategies": [
+     "cellwise",
+     "cellwise"
+    ]
+   },
+   "passed": true
+  },
+  "cost, LP, icosahedral, degree 1, without P(x)": {
+   "cells": 1280,
+   "forward": {
+    "first [s]": 2.13,
+    "later [ms]": 0.77,
+    "peak memory [GB]": 0.63
+   },
+   "adjoint": {
+    "first [s]": 8.37,
+    "later [ms]": 2.45,
+    "peak memory [GB]": 0.66
+   },
+   "second order": {
+    "first [s]": 8.2,
+    "later [ms]": 2.48,
+    "peak memory [GB]": 0.69
+   },
+   "passed": true
+  },
+  "cost, LP, icosahedral, degree 1, with P(x)": {
+   "cells": 1280,
+   "forward": {
+    "first [s]": 3.36,
+    "later [ms]": 1.39,
+    "peak memory [GB]": 0.71
+   },
+   "adjoint": {
+    "first [s]": 10.57,
+    "later [ms]": 3.53,
+    "peak memory [GB]": 0.75
+   },
+   "second order": {
+    "first [s]": 11.08,
+    "later [ms]": 3.59,
+    "peak memory [GB]": 0.79
+   },
+   "solve [ms]": {
+    "constrained": 0.105,
+    "unconstrained": 0.039,
+    "strategies": [
+     "cellwise",
+     "cellwise"
+    ]
+   },
+   "passed": true
+  },
+  "cost, H1, cubed, degree 3, without P(x)": {
+   "cells": 1536,
+   "forward": {
+    "first [s]": 0.94,
+    "later [ms]": 0.76,
+    "peak memory [GB]": 0.88
+   },
+   "adjoint": {
+    "first [s]": 5.08,
+    "later [ms]": 3.47,
+    "peak memory [GB]": 0.88
+   },
+   "second order": {
+    "first [s]": 4.95,
+    "later [ms]": 3.45,
+    "peak memory [GB]": 0.9
+   },
+   "passed": true
+  },
+  "cost, H1, cubed, degree 3, with P(x)": {
+   "cells": 1536,
+   "forward": {
+    "first [s]": 1.15,
+    "later [ms]": 0.82,
+    "peak memory [GB]": 0.97
+   },
+   "adjoint": {
+    "first [s]": 7.29,
+    "later [ms]": 4.58,
+    "peak memory [GB]": 0.98
+   },
+   "second order": {
+    "first [s]": 7.48,
+    "later [ms]": 4.56,
+    "peak memory [GB]": 0.99
+   },
+   "solve [ms]": {
+    "constrained": 0.254,
+    "unconstrained": 0.015,
+    "strategies": [
+     "diagonal",
+     "diagonal"
+    ]
+   },
+   "passed": true
+  }
+ },
+ "mpi": {
+  "solver, H1, cubed, degree 3, lumped": {
+   "strategy": "diagonal",
+   "against the factorization": 9.628318380987837e-17,
+   "asymmetry": 2.868932448760981e-17,
+   "residual": 1.0856288702718131e-16,
+   "normal part": 1.010402493003895e-16,
+   "mixed space against the fields alone": 1.492310904292718e-16,
+   "passed": true
+  },
+  "solver, H1, cubed, degree 2": {
+   "strategy": "factor",
+   "against the factorization": 0.0,
+   "asymmetry": 1.5621926391150586e-17,
+   "residual": 2.652657980340666e-16,
+   "normal part": 4.117468172705751e-17,
+   "mixed space against the fields alone": 2.888696165214643e-16,
+   "passed": true
+  },
+  "solver, H1, icosahedral, degree 2": {
+   "strategy": "factor",
+   "against the factorization": 0.0,
+   "asymmetry": 4.052591323286522e-17,
+   "residual": 2.9111810436054095e-16,
+   "normal part": 8.605021362633368e-17,
+   "mixed space against the fields alone": 2.8775484106151865e-16,
+   "passed": true
+  },
+  "solver, LP, cubed, degree 1": {
+   "strategy": "cellwise",
+   "against the factorization": 2.534256549139161e-16,
+   "asymmetry": 1.3833025202189226e-17,
+   "residual": 1.559564456576905e-16,
+   "normal part": 1.615716050749361e-16,
+   "mixed space against the fields alone": 2.496977528365095e-16,
+   "passed": true
+  },
+  "solver, LP, cubed, degree 2": {
+   "strategy": "cellwise",
+   "against the factorization": 2.6136973134295734e-16,
+   "asymmetry": 0.0,
+   "residual": 1.734973563624077e-16,
+   "normal part": 1.739488633238606e-16,
+   "mixed space against the fields alone": 2.75964961716465e-16,
+   "passed": true
+  },
+  "solver, LP, icosahedral, degree 2": {
+   "strategy": "cellwise",
+   "against the factorization": 2.710528429238788e-16,
+   "asymmetry": 1.841328525813222e-18,
+   "residual": 1.7996428256981837e-16,
+   "normal part": 1.31043237397269e-16,
+   "mixed space against the fields alone": 2.624530423415508e-16,
+   "passed": true
+  },
+  "structure, H1, cubed, degree 3, lumped": {
+   "energy": 1.5537232925862176e-16,
+   "mass": 4.1603685846868864e-17,
+   "normal part": 6.308798059438743e-17,
+   "passed": true
+  },
+  "structure, H1, cubed, degree 2": {
+   "energy": 3.080982185587504e-16,
+   "mass": 2.815109703233057e-17,
+   "normal part": 8.873277041101724e-17,
+   "passed": true
+  },
+  "structure, H1, icosahedral, degree 2": {
+   "energy": 1.0711056632675794e-15,
+   "mass": 1.7582872232255864e-17,
+   "normal part": 9.117896556983311e-17,
+   "passed": true
+  },
+  "structure, LP, cubed, degree 1": {
+   "energy": 7.245126192492845e-17,
+   "mass": 7.95761287222127e-17,
+   "normal part": 1.1543344332559336e-16,
+   "passed": true
+  },
+  "structure, LP, cubed, degree 2": {
+   "energy": 3.0075353454132083e-16,
+   "mass": 1.4614832614216046e-17,
+   "normal part": 2.818000804143854e-16,
+   "passed": true
+  },
+  "structure, LP, icosahedral, degree 1": {
+   "energy": 1.2881329715564306e-15,
+   "mass": 1.7445619947261063e-17,
+   "normal part": 1.8548210876617855e-16,
+   "passed": true
+  },
+  "structure, LP, icosahedral, degree 2": {
+   "energy": 1.83994102711402e-16,
+   "mass": 3.340054675141529e-17,
+   "normal part": 1.0924168899004943e-16,
+   "passed": true
+  },
+  "50 steps, H1, cubed, degree 3, constrained": {
+   "energy change": -1.2295942042328534e-11,
+   "normal part": 6.29704119004271e-16,
+   "passed": true
+  },
+  "50 steps, H1, cubed, degree 3, not constrained (control)": {
+   "energy change": -1.2301271112846734e-11,
+   "normal part": 0.023698150089832476,
+   "passed": true
+  },
+  "50 steps, LP, icosahedral, degree 1, constrained": {
+   "energy change": -7.279865599230106e-11,
+   "normal part": 4.278137363550488e-16,
+   "passed": true
+  },
+  "50 steps, LP, icosahedral, degree 1, not constrained (control)": {
+   "energy change": -7.522471534571196e-11,
+   "normal part": 0.11503646172661335,
+   "passed": true
+  }
+ }
+}
