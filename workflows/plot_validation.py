@@ -144,7 +144,10 @@ def scalar_view(function: Any) -> Any:
 
     if not is_vector_quantity(function.name()) and len(function.ufl_shape) == 0:
         return function
+    from dimswe.plotting.sphere import orient_sphere
+
     mesh = function.function_space().mesh()
+    orient_sphere(mesh)
     element = function.function_space().ufl_element()
     degree = getattr(element, "embedded_superdegree", None)
     if not isinstance(degree, int):
@@ -207,7 +210,7 @@ def value_limits(panels: list[dict[str, Any]]) -> tuple[tuple[float, float], flo
 
 def draw_field_panels(figure: Any, axes: Any, panels: list[dict[str, Any]], frame_label: str) -> tuple[Any, Any]:
     """Draw field panels with one shared value colorbar and one difference colorbar."""
-    from firedrake.pyplot import tripcolor
+    from dimswe.plotting.sphere import draw_scalar
 
     (low, high), limit = value_limits(panels)
     value_artist = None
@@ -216,13 +219,13 @@ def draw_field_panels(figure: Any, axes: Any, panels: list[dict[str, Any]], fram
         axis.clear()
         axis.grid(False)
         if panel["key"] == "difference":
-            artist = tripcolor(panel["function"], axes=axis, cmap=diverging_cmap(), vmin=-limit, vmax=limit)
+            artist = draw_scalar(panel["function"], axes=axis, cmap=diverging_cmap(), vmin=-limit, vmax=limit)
             difference_artist = artist
         elif panel["key"] == "difference-magnitude":
-            artist = tripcolor(panel["function"], axes=axis, cmap=sequential_cmap(), vmin=0.0, vmax=limit)
+            artist = draw_scalar(panel["function"], axes=axis, cmap=sequential_cmap(), vmin=0.0, vmax=limit)
             difference_artist = artist
         else:
-            artist = tripcolor(panel["function"], axes=axis, cmap=sequential_cmap(), vmin=low, vmax=high)
+            artist = draw_scalar(panel["function"], axes=axis, cmap=sequential_cmap(), vmin=low, vmax=high)
             value_artist = artist
         axis.set_title(f"{panel['title']} — {frame_label}", fontsize=10)
         axis.set_aspect("equal")

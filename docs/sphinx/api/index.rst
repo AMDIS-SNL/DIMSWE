@@ -202,6 +202,7 @@ Plotting routines for saved runs (``plot_model.py``).
    :nosignatures:
 
    dimswe.plotting.plotting
+   dimswe.plotting.sphere
    dimswe.plotting.plot_adv_dens
    dimswe.plotting.plot_advection
    dimswe.plotting.plot_maxwell

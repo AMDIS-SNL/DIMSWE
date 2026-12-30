@@ -293,3 +293,23 @@ def test_viscosity_on_a_distributed_sphere(sphere):
     assert abs(rate) <= 1e-10 * scale
     setup.x0[0].subfunctions[0].assign(velocity)
     assert norm(euler_tendency(setup).subfunctions[0]) < 1e-10 * noisy
+
+
+def test_maps_of_a_distributed_sphere():
+    """The longitude-latitude map of a field and of a vector is put together on rank 0 from the cells of all ranks."""
+    import numpy as np
+    from firedrake import CubedSphereMesh, Function, FunctionSpace, SpatialCoordinate, VectorFunctionSpace, as_vector
+
+    from dimswe.plotting.sphere import lonlat_sampler
+
+    mesh = CubedSphereMesh(1.0, 3, degree=2)
+    X = SpatialCoordinate(mesh)
+    sampler = lonlat_sampler(mesh, (30, 60))
+    scalar = sampler.sample(Function(FunctionSpace(mesh, 'CG', 3)).interpolate(X[0] * X[1] + X[2]))
+    vector = sampler.sample(Function(VectorFunctionSpace(mesh, 'CG', 2)).interpolate(as_vector([-X[1], X[0], 0.0])))
+    if COMM_WORLD.rank == 0:
+        d = sampler.directions
+        assert np.abs(scalar - (d[..., 0] * d[..., 1] + d[..., 2])).max() < 2e-3
+        assert np.abs(vector[..., 0] - np.hypot(d[..., 0], d[..., 1])).max() < 2e-3
+    else:
+        assert scalar is None and vector is None

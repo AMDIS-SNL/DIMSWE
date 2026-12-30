@@ -1,0 +1,77 @@
+name: Temporary sphere runs
+
+# TEMPORARY (sphere-plots branch): coarse runs of the spherical cases with run_sphere.py; the results are printed to the log.
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/tmp-sphere-runs.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmp-sphere-runs-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {name: tc2, runs: "tc2 2 8 5 0 full;tc2 3 4 5 0 full;tc2 4 2 5 0 full;tc2 2 8 5 1e5 full;tc2 3 4 5 1e5 full;tc2 4 2 5 1e5 full"}
+        - {name: tc5-3, runs: "tc5 3 4 25 0 full;tc5 3 4 25 1e5 full;tc5 3 4 25 0 velocity"}
+        - {name: tc5-4, runs: "tc5 4 2 25 0 full"}
+        - {name: tc5-4-viscous, runs: "tc5 4 2 25 1e5 full"}
+        - {name: galewsky-4, runs: "galewsky 4 4 6 0 full;galewsky 4 4 6 1e5 full;galewsky 4 4 6 0 velocity"}
+        - {name: galewsky-5, runs: "galewsky 5 2 6 0 full"}
+        - {name: galewsky-5-viscous, runs: "galewsky 5 2 6 1e5 full"}
+    name: ${{ matrix.name }}
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      OMP_NUM_THREADS: "1"
+    steps:
+    - uses: actions/checkout@v5
+    - name: Choose the kernel compile target
+      uses: ./.github/actions/kernel-target
+      with:
+        firedrake: release
+    - run: pip install pyyaml scipy matplotlib
+    - name: Run
+      env:
+        RUNS: ${{ matrix.runs }}
+      shell: bash
+      run: |
+        IFS=';' read -ra runs <<< "$RUNS"
+        for run in "${runs[@]}"; do
+          read -r case level factor days viscosity variant <<< "$run"
+          echo "== $run"
+          mpiexec -n 4 python3 spikes/embedded_surfaces/run_sphere.py --case "$case" --refinement "$level" --dt-factor "$factor" --days "$days" \
+            --viscosity "$viscosity" --variant "$variant" --maps --output runs > run.log 2>&1 || { echo "FAILED $run"; tail -n 60 run.log; }
+          grep -E "RESULT|calculated|friction" run.log || true
+          rm -f runs/*.h5
+        done
+    - name: Print the results
+      if: always()
+      run: |
+        python3 - <<'PY'
+        import base64, glob, io, zlib, json, os
+        import numpy as np
+        for path in sorted(glob.glob('runs/*.json')):
+            print('JSON', os.path.basename(path), json.dumps(json.load(open(path))))
+        for path in sorted(glob.glob('runs/*.npz')):
+            data = np.load(path)
+            for key in ('surface', 'zeta', 'q'):
+                a = data[key].astype(float); low, high = a.min(), a.max()
+                packed = np.rint((a - low) / (high - low) * 65535).astype(np.uint16)
+                text = base64.b64encode(zlib.compress(np.diff(packed, axis=1, prepend=0).tobytes(), 9)).decode()
+                print('MAP', os.path.basename(path), key, repr(low), repr(high), len(text))
+                for i in range(0, len(text), 3000):
+                    print('B64', text[i:i + 3000])
+        PY
