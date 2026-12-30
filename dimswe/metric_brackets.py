@@ -22,7 +22,8 @@ from .onsager import BULK_REACTIONS, species_factors
 from .operators import BracketBase, ForcingBase, FunctionalBase
 from .thermoviscous import (BULK_COEFFS, DIAGONAL_COEFFS, EDDY_COEFFS, EDDY_DIFFUSIVITIES, POSITIVE_COEFFS, THERMOVISCOUSMETRIC,
                             THERMOVISCOUS_COEFFS, check_thermoviscous_setup, coupling_report, diffusive_time_step, eddy_viscosity,
-                            lie_split_stage, parse_thermoviscous_config, resolve_velocity, rule_degree, warn_if_unstable, water_limiter_advice)
+                            lie_split_stage, parse_thermoviscous_config, resolve_velocity, rule_degree, surface_shear_factor,
+                            warn_if_unstable, water_limiter_advice)
 from .ufl_helpers import ufl_attribute
 
 class DissipativeMaxwell(BracketBase):
@@ -671,9 +672,9 @@ class ThermoViscousMetricBracket(BracketBase):
     def _set_up_surface(self, mesh):
         """The strain rate on a surface, on spheres with the discrete rotations it is measured against, and the profile of the odd slopes."""
         from firedrake import Function
-        from .surface_viscosity import SurfaceStrain, discrete_rotations, is_sphere
-        rotations = discrete_rotations(self.vars.momentum.space(self.spaces)) if self.viscous and is_sphere(mesh) else None
-        self.surface = SurfaceStrain(mesh, self.normal, rotations)
+        from .surface_viscosity import SurfaceStrain, is_sphere, rotation_fields
+        fields = rotation_fields(self.vars.momentum.space(self.spaces), self.degree) if self.viscous and is_sphere(mesh) else None
+        self.surface = SurfaceStrain(mesh, self.normal, fields)
         if self.config.couplings('o_'):
             self.odd_profile = Function(self.spaces.CG, name='odd_slope_profile')
 
@@ -685,7 +686,7 @@ class ThermoViscousMetricBracket(BracketBase):
     @property
     def rotation_free(self):
         """True when solid-body rotation has no friction (viscosity on a sphere). The initial velocity is then projected with a direct solve."""
-        return self.surface is not None and self.surface.rotations is not None
+        return self.surface is not None and self.surface.fields is not None
 
     def _build_network(self, mesh):
         """The network of the learned coefficients (Firedrake main), its weights and its operator.
@@ -735,9 +736,17 @@ class ThermoViscousMetricBracket(BracketBase):
         """
         config = self.config.with_eddy_viscosity(self.typical_eddy_viscosity())
         self.time_step = diffusive_time_step(self.parameters, config, self.stiffness_key, self.degree, self.cell_size, dt,
-                                             self.thermodynamics.entropy)
+                                             self.thermodynamics.entropy, self._shear_factor())
         network = self.config.network
         warn_if_unstable(self.time_step, *((network.max_factor, network.power) if network is not None and network.bounded else ()))
+
+    def _shear_factor(self):
+        """The factor of the shear constant in the time-step rule: 1 on flat meshes (dimswe.thermoviscous.surface_shear_factor)."""
+        if self.surface is None:
+            return 1.0
+        mesh = self.spaces.mesh
+        return surface_shear_factor(self.cell_size, ufl_attribute(mesh.ufl_cell(), 'cellname') == 'quadrilateral',
+                                    mesh.coordinates.function_space().ufl_element().degree())
 
     def typical_eddy_viscosity(self):
         """``(C_s Δ)² S`` for the smallest cell and the strain rate ``Fr/ℓ*`` of the initial flow (0 without a velocity scale).

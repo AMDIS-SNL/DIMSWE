@@ -13,7 +13,7 @@ sys.path.insert(0, os.getcwd())
 from firedrake import CubedSphereMesh, FacetNormal, IcosahedralSphereMesh, SpatialCoordinate  # noqa: E402
 
 from dimswe.metric_brackets import smallest_cell_size  # noqa: E402
-from dimswe.surface_viscosity import SurfaceStrain, discrete_rotations  # noqa: E402
+from dimswe.surface_viscosity import SurfaceStrain, rotation_fields  # noqa: E402
 from dimswe.thermoviscous import STIFFNESS_CONSTANTS  # noqa: E402
 from tests.dissipative_helpers import stiffness_constants  # noqa: E402
 
@@ -28,7 +28,7 @@ def main():
                         mesh = build(1.0, refinement_level=refinement, degree=degree)
                         mesh.init_cell_orientations(SpatialCoordinate(mesh))
                         values = stiffness_constants(kind, order, mesh, smallest_cell_size(mesh),
-                                                     surface=lambda space: SurfaceStrain(mesh, FacetNormal(mesh), discrete_rotations(space)))  # noqa: B023
+                                                     surface=lambda space: SurfaceStrain(mesh, FacetNormal(mesh), rotation_fields(space, order)))  # noqa: B023
                         ratios = [value / flat for value, flat in zip(values, STIFFNESS_CONSTANTS[key, order])]
                         print('stiffness', key, 'order', order, 'degree', degree, 'cells', mesh.num_cells(), ' '.join(format(value, '.1f') for value in values),
                               '| ratio', ' '.join(format(value, '.2f') for value in ratios), flush=True)

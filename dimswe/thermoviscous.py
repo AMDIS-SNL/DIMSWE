@@ -464,6 +464,23 @@ NO_SLIP_SHEAR = {('h1-lumped', 2): 98.5, ('h1-lumped', 3): 348.0, ('h1-triangle'
                  ('lp', 2): 182.0, ('lp', 3): 666.0, ('lp-triangle', 3): 1360.0}
 
 
+def surface_shear_factor(cell_size, quadrilaterals, coordinate_degree):
+    """The factor by which the shear constant of flat squares is raised on a coarse surface mesh, ``1 + c Δx²`` (Δx in units of the radius).
+
+    On the cubed sphere the largest shear eigenvalue exceeds that of squares by 7 % (curved cells) and 18 % (flat cells) on 96 cells, by 52 % and
+    166 % on 24. ``c = 1`` and ``c = 4`` bound these and those of 6 cells. On the icosahedral sphere every constant is below the
+    flat one, and so are the bulk, heat and water constants on both (to 5 % on 6 cells). Measured by spikes/embedded_surfaces/stiffness_sphere.py.
+
+    Args:
+        cell_size: Δx.
+        quadrilaterals: True for quadrilateral cells.
+        coordinate_degree: the polynomial degree of the mesh's coordinates.
+    """
+    if not quadrilaterals:
+        return 1.0
+    return 1.0 + (1.0 if coordinate_degree >= 2 else 4.0) * cell_size ** 2
+
+
 def lie_split_stage(parameters, name):
     """The time integrator that advances a term, and its number of substeps.
 
@@ -637,7 +654,7 @@ def coupling_report(config, entropy):
     return lines
 
 
-def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, entropy=None):
+def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, entropy=None, shear_factor=1.0):
     """The explicit stability rule of the ``thermoviscousmetric`` stage (plan section 6).
 
     ``dt_sub · λ_max ≤ β_R(method)`` with ``λ_max = C max(c_ν ν + c_λ λ, c_κ κ, c_D max(D_v, D_c, D_r))/Δx²``, the constants
@@ -655,6 +672,7 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
         cell_size: Δx in model units.
         dt: the full time step.
         entropy: the model's MoistEntropy with numeric parameters (needed with cross effects only).
+        shear_factor: factor of the shear constant (surface_shear_factor).
 
     Returns:
         DiffusiveTimeStep, or None when the rule is not known: a method without tableau, an order without constants, no
@@ -670,7 +688,7 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
     if config.no_slip:
         shear = max(shear, NO_SLIP_SHEAR.get((formulation, order), 0.0))
     values = config.values
-    viscous = shear * values['nu'] + bulk_stiffness(config, entropy, bulk, cell_size)
+    viscous = shear_factor * shear * values['nu'] + bulk_stiffness(config, entropy, bulk, cell_size)
     diffusive = max(transport_stiffness(config, entropy, heat, water), water * max(values['D_c'], values['D_r']))
     total = viscous + diffusive if config.couplings('a_') else max(viscous, diffusive)
     rate = config.penalty * total / cell_size ** 2

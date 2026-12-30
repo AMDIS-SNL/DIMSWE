@@ -36,7 +36,7 @@ def sphere_parameters(sphere='cubed', degree=2, refinement=None, limiter=None, h
     parameters['model'].update(hamiltonian=hamiltonian, tracer_names=['T1'] if tracer else [])
     parameters['initial-conditions'] = dict(ic or {'name': 'sphere-tc2', 'c': 0.05}, dg_tracer_init_conds=[],
                                             tracer_init_conds=['block'] if tracer else [])
-    parameters['spatial-discretization'].update(family=family, positivity_limiter=limiter or {'densities': []}, **discretization)
+    parameters['spatial-discretization'].update({'family': family, 'positivity_limiter': limiter or {'densities': []}, **discretization})
     parameters['timestepping'].update(method='Euler', dt=1e-3)
     if viscosity is not None:
         parameters['model']['metric_bracket'] = 'thermoviscousmetric'

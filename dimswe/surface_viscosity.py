@@ -3,14 +3,14 @@
 
 **Tangential strain.** In a cell with the normal ``k`` the strain rate is ``D(v) = P sym(∇v) P``, ``P = I − k kᵀ``. Neighbouring cells have
 different tangent planes, so the neighbour's velocity is turned about the common edge before it is subtracted. Seen from side s, with o the
-other side,
+other side::
 
     J_s(v) = v_s − v_o + (v_o·n_o)(n_s + n_o),
 
-which is ``v_s − v_o`` for ``n_o = −n_s``.
+This is ``v_s − v_o`` for ``n_o = −n_s``.
 
 **Solid-body rotation.** ``Ω × x`` has no strain on the sphere, but on a mesh neither ``D`` nor the jumps of its discrete version vanish. Both
-are therefore measured relative to the local rotation of the flow. With the discrete rotations ``R_i`` (the projections of ``e_i × x`` into the velocity space)
+are therefore measured relative to the local rotation of the flow. With the discrete rotations ``R_i`` (the projections of ``e_i × x`` into the velocity space)::
 
     w[v] = (x × v)/|x|² + x (x·curl v)/(2|x|²),     W_ij = w_i[R_j],     c[v] = W⁻¹ w[v],
 
@@ -21,12 +21,35 @@ discretization errors, so the correction does not lower the order of convergence
 and the sign of the entropy production need (dimswe.dissipative_forms). As the test function ``R_i`` has no strain either, viscosity conserves
 the discrete angular momentum ``∫ h v·R_i dx``.
 
-SurfaceStrain needs UFL only; ``is_sphere`` and ``discrete_rotations`` use Firedrake.
+**What is stored.** ``R_i``, ``W⁻¹`` and ``E_k = Σ_i (W⁻¹)_ik D(R_i)`` depend on the mesh only, and the corrections are ``Σ_k w_k[v] E_k`` for the strain and, for the jump,
+``J_s`` of ``v`` less the rotation with the rate ``{c[v]}`` on both sides. They are kept at the nodes of a discontinuous space that are the points of the bracket's cell and facet rules
+(dimswe.ml.point_spaces.NodalPointSpace), so nothing is lost there. In the forms they would make up more than half of all operations.
+
+SurfaceStrain needs UFL only; ``is_sphere``, ``discrete_rotations`` and ``rotation_fields`` use Firedrake.
 """
+import dataclasses
+
 import numpy as np
 import ufl
 
 _OTHER = {'+': '-', '-': '+'}
+
+
+@dataclasses.dataclass(frozen=True)
+class RotationFields:
+    """The mesh-dependent fields of the correction for solid-body rotation (module docstring).
+
+    Attributes:
+        rotations: ``[R_1, R_2, R_3]`` in the velocity space.
+        values: the matrix with the columns ``R_i``, at the nodes.
+        inverse: ``W⁻¹`` at the nodes.
+        strains: ``[E_1, E_2, E_3]`` at the nodes.
+    """
+
+    rotations: list
+    values: object
+    inverse: object
+    strains: list
 
 
 class SurfaceStrain:
@@ -35,12 +58,12 @@ class SurfaceStrain:
     Args:
         mesh: the surface mesh (its cells need orientations: they define the cell normal).
         normal: the facet normal.
-        rotations: the discrete rotations ``R_1, R_2, R_3`` (discrete_rotations), or None: the plain strain, without the correction.
+        fields: RotationFields of a sphere, or None: the plain strain, without the correction.
     """
 
-    def __init__(self, mesh, normal, rotations=None):
-        """Store the geometry and the rotations."""
-        self.x, self.normal, self.rotations = ufl.SpatialCoordinate(mesh), normal, rotations
+    def __init__(self, mesh, normal, fields=None):
+        """Store the geometry and the fields of the correction."""
+        self.x, self.normal, self.fields = ufl.SpatialCoordinate(mesh), normal, fields
         self.cell_normal = ufl.CellNormal(mesh)
         self.projection = ufl.Identity(3) - ufl.outer(self.cell_normal, self.cell_normal)
 
@@ -50,35 +73,28 @@ class SurfaceStrain:
         curl = ufl.as_vector([grad[2, 1] - grad[1, 2], grad[0, 2] - grad[2, 0], grad[1, 0] - grad[0, 1]])
         return (ufl.cross(x, v) + 0.5 * x * ufl.dot(x, curl)) / ufl.dot(x, x)
 
-    def rotation_coefficients(self, v):
-        """``c[v] = W⁻¹ w[v]``, exactly ``ω`` for ``v = Σ ω_i R_i``."""
-        columns = [self.rotation_rate(R) for R in self.rotations]
-        W = ufl.as_matrix([[column[i] for column in columns] for i in range(3)])
-        return ufl.dot(ufl.inv(W), self.rotation_rate(v))
-
-    def _relative(self, operator, v, coefficients):
-        """``operator(v) − Σ c_i operator(R_i)`` for a linear operator."""
-        value = operator(v)
-        for i, R in enumerate(self.rotations):
-            value = value - coefficients[i] * operator(R)
-        return value
+    def plain_strain(self, v):
+        """``P sym(∇v) P``."""
+        return self.projection * ufl.sym(ufl.grad(v)) * self.projection
 
     def strain(self, v):
         """The strain rate in a cell, a symmetric tangential 3 × 3 tensor."""
-        def plain(w):
-            """``sym ∇w`` (projected below)."""
-            return ufl.sym(ufl.grad(w))
-        strain = plain(v) if self.rotations is None else self._relative(plain, v, self.rotation_coefficients(v))
-        return self.projection * strain * self.projection
+        strain = self.plain_strain(v)
+        if self.fields is not None:
+            rate = self.rotation_rate(v)
+            for k, E in enumerate(self.fields.strains):
+                strain = strain - rate[k] * E
+        return strain
 
     def jump(self, v, side):
         """The jump of the velocity seen from a side, a vector in the plane of that side's cell."""
         n, other = self.normal, _OTHER[side]
-
-        def plain(w):
-            """``J_s(w)``."""
-            return w(side) - w(other) + ufl.dot(w(other), n(other)) * (n(side) + n(other))
-        return plain(v) if self.rotations is None else self._relative(plain, v, ufl.avg(self.rotation_coefficients(v)))
+        own, neighbour = v(side), v(other)
+        if self.fields is not None:
+            # both relative to the solid-body rotation with the mean of the two local rates
+            rate = ufl.avg(ufl.dot(self.fields.inverse, self.rotation_rate(v)))
+            own, neighbour = own - ufl.dot(self.fields.values(side), rate), neighbour - ufl.dot(self.fields.values(other), rate)
+        return own - neighbour + ufl.dot(neighbour, n(other)) * (n(side) + n(other))
 
 
 def is_sphere(mesh, tolerance=1e-8):
@@ -108,3 +124,23 @@ def discrete_rotations(space):
     axes = [ufl.as_vector([float(i == j) for j in range(3)]) for i in range(3)]
     return [Function(space, name='rotation_' + str(i)).project(ufl.cross(axis, x), solver_parameters=DIRECT_PROJECTION)
             for i, axis in enumerate(axes)]
+
+
+def rotation_fields(space, degree):
+    """The RotationFields of a velocity space on a sphere.
+
+    Args:
+        space: the H(div) space.
+        degree: the degree of the bracket's quadrature (bracket_measures), whose points are the nodes of the fields.
+    """
+    from firedrake import Function
+    from .ml.point_spaces import nodal_point_space
+    mesh = space.mesh()
+    rotations, plain = discrete_rotations(space), SurfaceStrain(mesh, None)
+    tensors = nodal_point_space(mesh, degree).space((3, 3))
+    rates = [plain.rotation_rate(R) for R in rotations]
+    inverse = Function(tensors, name='rotation_inverse').interpolate(ufl.inv(ufl.as_matrix([[rate[i] for rate in rates] for i in range(3)])))
+    strains = [Function(tensors, name='rotation_strain_' + str(k)).interpolate(sum((inverse[i, k] * plain.plain_strain(rotations[i]) for i in (1, 2)),
+                                                                                  inverse[0, k] * plain.plain_strain(rotations[0]))) for k in range(3)]
+    values = Function(tensors, name='rotation_values').interpolate(ufl.as_matrix([[R[i] for R in rotations] for i in range(3)]))
+    return RotationFields(rotations, values, inverse, strains)

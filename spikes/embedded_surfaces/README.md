@@ -7,6 +7,7 @@ forms are here until phase 3 of the plan moves them into `dimswe/dissipative_for
 |---|---|---|---|
 | `prototype_rotation.py` | numpy, scipy, FIAT | the shear dissipation on both spheres with H(div) velocities: solid-body rotation, a smooth flow, positivity | printed |
 | `spike_viscous.py` | Firedrake | the same forms in Firedrake with heat: friction of solid-body rotation, energy, positivity, convergence, and the cost of the forward, adjoint and second-order forms | `results_viscous.json` |
+| `stiffness_sphere.py` | Firedrake | the constants of the explicit time-step rule on both spheres | printed; below |
 | `run_sphere.py` | Firedrake, MPI | the spherical cases of Wimmer et al. (2020) with their upwinding choices: energy, mass, depth error | one JSON per run |
 
 Run from the repository root, for example `python spikes/embedded_surfaces/spike_viscous.py`.
@@ -23,3 +24,15 @@ Firedrake release and main give the same numbers (`results_viscous.json`, from C
 - **Time step.** The largest eigenvalue grows by at most 2 % on curved cells and by 77 % on the cubed sphere with flat cells.
 - **Cost.** About 2 to 2.5 times the plain form: later assemblies 23 against 11 ms (1536 quadrilaterals), first assembly with compilation 41 against 18 s forward and
   154 against 71 s for the second-order adjoint, peak memory at most 1.1 GB.
+
+## Results of `stiffness_sphere.py`
+
+Largest eigenvalue of shear relative to the constant of flat meshes (CI, Firedrake release). The other processes are below theirs, except bulk on 6 curved cells (1.05).
+
+| sphere, order | cells | flat cells | curved cells |
+|---|---|---|---|
+| cubed, 2 | 6 / 24 / 96 | 5.5 / 2.7 / 1.18 | 1.9 / 1.5 / 1.07 |
+| cubed, 3 | 6 / 24 | 0.87 / 0.94 | 1.7 / 1.3 |
+| icosahedral, `P-` and `P+` | 20 to 320 | 0.57 to 0.99 | 0.47 to 0.67 |
+
+`dimswe.thermoviscous.surface_shear_factor` bounds the values above 1 by `1 + 4 Δx²` (flat cells) and `1 + Δx²` (curved).

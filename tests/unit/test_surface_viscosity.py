@@ -96,7 +96,7 @@ def test_only_rotations_are_free_of_friction(sphere, degree):
 def angular_momentum_rates(setup, tendency):
     """The rates of ``∫ h v·R_i dx``, relative to the integrals of the sizes (the bracket does not change h)."""
     v_rate, h, dx = tendency.subfunctions[0], setup.x0_sub['h'], setup.model.spaces.dx
-    rotations = metric_term(setup.model).surface.rotations
+    rotations = metric_term(setup.model).surface.fields.rotations
     return [abs(float(assemble(h * dot(v_rate, R) * dx))) / float(assemble(h * sqrt(dot(v_rate, v_rate)) * dx)) for R in rotations]
 
 
@@ -109,6 +109,12 @@ def test_conservation_and_entropy_production(sphere, degree, form):
     setup = sphere_setup(sphere, degree, block, moist=True, form=form)
     model = setup.model
     randomize_state(setup.x0[0])
+    if form == 'Eta':
+        # from a rough buoyancy: independent noise in Eta, h and Qv can exceed the largest entropy there is
+        Eta, h, Qv = (setup.x0_sub[name] for name in ('Eta', 'h', 'Qv'))
+        theta = Function(h.function_space())
+        theta.dat.data[...] = 1.0 + 0.05 * np.random.default_rng(1).uniform(-1, 1, size=theta.dat.data_ro.shape)
+        Eta.interpolate(h * model.dynamics.thermodynamics.entropy.eta(theta, Qv / h))
     tendency = euler_tendency(setup)
     assert sizes(tendency)[0] > 0
     rate, scale = energy_rate(setup, tendency)
@@ -294,6 +300,23 @@ def test_hessian_vector_product_on_the_sphere():
                                                        eps_list=list(5e-2 * 0.5 ** np.arange(5)))
     print(remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
+
+
+# ---------------------------------------------------------------------------------------------------- time step
+@pytest.mark.parametrize('sphere, degree', SPHERES)
+def test_time_step_rule_bounds_the_eigenvalues(sphere, degree):
+    """The constants of the rule bound the largest eigenvalue of each process on a coarse sphere, and not by more than a factor of 2."""
+    from dimswe.metric_brackets import smallest_cell_size
+    from dimswe.thermoviscous import STIFFNESS_CONSTANTS
+    from tests.dissipative_helpers import stiffness_constants
+    metric = metric_term(sphere_setup(sphere, degree, {'nu': 1e-3, 'lam': 0.0}, refinement=1).model)
+    mesh = metric.spaces.mesh
+    values = stiffness_constants('cf', 2, mesh, smallest_cell_size(mesh), surface=lambda space: metric.surface)
+    bounds = np.array(STIFFNESS_CONSTANTS[metric.stiffness_key, 2]) * [metric._shear_factor(), 1.0, 1.0, 1.0]
+    print(sphere, degree, values / bounds)
+    assert (values <= bounds).all() and (values > bounds / 2).all()
+    expected = bounds[0] * 1e-3 / metric.cell_size ** 2 * metric.time_step.substeps
+    assert metric.time_step.product == pytest.approx(1e-3 * expected)  # dt = 1e-3
 
 
 # --------------------------------------------------------------------------------------------- learned coefficients
