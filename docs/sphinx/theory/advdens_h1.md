@@ -174,7 +174,12 @@ $$
 
 $D$ vanishes at every point for a rotation, so this is exact for any $\nu$, and the term exerts no torque on any flow. In the plane $a_0$ is the vector Laplacian; on the
 sphere it adds twice the curvature to it, as in HOMME. $\beta$ is `hyperviscosity.divergence`. The spacing $\delta$ is that of the largest cell, from its area.
-Smoothing $h$ and $S$ still slows a balanced rotation down, because its depth varies with latitude; see `hyperviscosity.fields`.
+
+**What to smooth on a sphere.** Smoothing $h$ and $S$ slows a balanced rotation down, because its depth varies with latitude. So `hyperviscosity.fields` is `[v]`
+there by default. Without any hyperviscosity the vorticity fills with grid-scale noise. With `[v]` the test cases run stably and $v$ and $h$ are as smooth as with all
+three. But nothing then removes noise from a buoyancy $S/h$ that varies. In plain form it grows, and the range of $S/h$ with it. The **split form**
+(`use_split_form: true`) keeps it bounded or slowly growing, so use it with `[v]`; a warning reminds of this. If the buoyancy must be as smooth as possible and the
+slow loss of angular momentum does not matter, use `fields: [v, h, S]`. The runs are in `spikes/embedded_surfaces/README.md`.
 
 **DG1 tracer transport** ({py:class}`~dimswe.transport_operators.DG1LimiterTransport`, `dg1limiter`)
 transports every DG tracer $d$ with the velocity $v$ in upwinded DG form,

@@ -457,7 +457,7 @@ Example cfgs at the repository root: `tswe-isolatedvortices.cfg`, `tswe-galewsky
 `tswe-galewsky-channel.cfg`, `tswe-gravitywave.cfg`, `tswe-gravitywave-planewave.cfg`,
 `tswe-geostrophicturbulence.cfg`, `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`),
 `tswe-isolatedvortices-betachannel.cfg` (one cyclone in a CF channel on a β-plane), and `tswe-sphere-tc2.cfg`, `tswe-sphere-tc5.cfg` and
-`tswe-sphere-galewsky.cfg` (large runs: 20 480 and 81 920 cells).
+`tswe-sphere-galewsky.cfg` (large runs: 20 480 and 81 920 cells). `tswe-h1-sphere-galewsky.cfg` is the jet with the H1 model on 1536 cells.
 
 (cfg-advection-ics)=
 ### Advection initial conditions
@@ -495,7 +495,7 @@ bounds 0.0025 and 0.5, and `s` the bounds 2 and 4.
 | `c0` | float | *required* | Coefficient $c_0$. |
 | `s` | float | *required* | Exponent $s$. |
 | `treat_as_coeffs` | bool | *required* | `true` makes `c0` and `s` model coefficients (optimization parameters); the values above are then their initial values. |
-| `fields` | list | `[v, h, S]` | The variables it acts on. |
+| `fields` | list | `[v, h, S]`; spheres: `[v]` | The variables it acts on. On a sphere with varying buoyancy use `use_split_form: true` with `[v]` ({ref}`h1-forcing`). |
 | `divergence` | float | `0` | Spheres only: weight of the additional damping of divergent flow. |
 
 (cfg-thermodynamics)=

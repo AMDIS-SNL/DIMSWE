@@ -181,10 +181,16 @@ def test_hyperviscosity_leaves_rotation_alone(case, learned, monkeypatch):
 
 
 def test_hyperviscosity_divergence_and_fields():
-    """divergence adds damping of a divergent flow only; fields selects the variables; wrong entries raise."""
+    """divergence adds damping of a divergent flow only; fields selects the variables, v by default; an unsmoothed S in plain form warns; wrong entries raise."""
     works = {}
+    with pytest.warns(UserWarning, match='use_split_form'):
+        setup = build_model(parameters=h1_parameters(terms=['hyperviscosity']))
+    assert setup.model.dynamics.forcing_terms[0].get_aux_vars_list() == ['Q_v']
     for divergence in (0.0, 1.0):
-        setup = build_model(parameters=h1_parameters(terms=['hyperviscosity'], hyperviscosity={'divergence': divergence}))
+        with warnings.catch_warnings():
+            warnings.filterwarnings('error', message='hyperviscosity')
+            build_model(parameters=h1_parameters(split=True, terms=['hyperviscosity'], hyperviscosity={'divergence': divergence}))
+            setup = build_model(parameters=h1_parameters(terms=['hyperviscosity'], hyperviscosity={'divergence': divergence, 'fields': ['S', 'h', 'v']}))
         assert setup.model.dynamics.forcing_terms[0].get_aux_vars_list() == ['Q_v', 'Q_h', 'Q_S']
         v, x = setup.x0[0].subfunctions[0], SpatialCoordinate(setup.model.mesh)
         psi = x[0] * x[1] * x[2]

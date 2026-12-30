@@ -15,6 +15,7 @@ an optimizable coefficient (``treat_as_coeffs = True``), in which case ``c0`` an
 updated by the optimizer.
 """
 
+import warnings
 from math import pow
 from .operators import ForcingBase
 from firedrake import inner, grad, tr, TestFunction, TrialFunction, FunctionSpace, Constant, VectorFunctionSpace, as_vector
@@ -24,23 +25,30 @@ from .meshes import is_surface_mesh, largest_cell_size
 from .tangency import surface_strain
 
 
-def hyperviscosity_fields(parameters, names):
-    """The variables that ``hyperviscosity`` acts on, from ``hyperviscosity.fields`` (default: all of names), in the order of names.
+def hyperviscosity_fields(parameters, names, on_surface=False):
+    """The variables that ``hyperviscosity`` acts on, from ``hyperviscosity.fields``, in the order of names.
+
+    The default is all of names, and only the velocity on a sphere: smoothing the densities slows a balanced rotation down.
 
     Args:
         parameters: the cfg dict.
         names: the velocity and the active densities of the model.
+        on_surface: whether the mesh is a sphere. A buoyancy density that is neither smoothed nor transported in split form warns there.
 
     Raises:
         ValueError: an empty entry, or names that are not among these variables.
     """
     fields = parameters['hyperviscosity'].get('fields')
     if fields is None:
-        return list(names)
+        fields = names[:1] if on_surface else names
     fields = [fields] if isinstance(fields, str) else list(fields)
     unknown = [name for name in fields if name not in names]
     if unknown or not fields:
         raise ValueError("hyperviscosity.fields must name one or more of " + str(list(names)) + ", got " + repr(fields))
+    split = (parameters.get('spatial-discretization') or {}).get('use_split_form') or False
+    if on_surface and 'S' in names and 'S' not in fields and not (split if isinstance(split, bool) else split.get('S', False)):
+        warnings.warn("hyperviscosity does not smooth S (hyperviscosity.fields), and S is transported in plain form: a buoyancy S/h that varies "
+                      "becomes noisy; set spatial-discretization.use_split_form: true, or add S and h to hyperviscosity.fields", stacklevel=2)
     return [name for name in names if name in fields]
 
 #THIS IS PRETTY SPECIFIC TO CG METHODS IE ADV DENS H1 MODEl
@@ -59,8 +67,8 @@ class Hyperviscosity(ForcingBase):
 
     where ``factor`` is the mesh cell size divided by the polynomial order (on a sphere: of the largest cell, from its area).
 
-    ``hyperviscosity.fields`` lists the variables it acts on (default: all). On a sphere a balanced rotation has a depth that varies with
-    latitude, so smoothing ``h`` and ``S`` slows it down, although the velocity term does not.
+    ``hyperviscosity.fields`` lists the variables it acts on (default: all, on a sphere ``v`` only). On a sphere a balanced rotation has a depth
+    that varies with latitude, so smoothing ``h`` and ``S`` slows it down, although the velocity term does not.
 
     On a sphere the velocity uses, in both steps, instead of ``(grad(v_hat), grad(v))``::
 
@@ -95,9 +103,9 @@ class Hyperviscosity(ForcingBase):
     """
 
     def __init__(self, parameters, vars, spaces):
-        self.varlist = hyperviscosity_fields(parameters, ['v'] + vars.active_density_names)
+        self.on_surface = spaces is not None and is_surface_mesh(spaces.mesh)
+        self.varlist = hyperviscosity_fields(parameters, ['v'] + vars.active_density_names, self.on_surface)
         self.divergence = float(parameters['hyperviscosity'].get('divergence') or 0.0)
-        self.on_surface = False
 
         self.spaces = spaces
 
@@ -123,7 +131,6 @@ class Hyperviscosity(ForcingBase):
             #self.mu_space = FunctionSpace(self.spaces.mesh, 'CG', self.spaces.order, variant="spectral")
             all_spaces = dict(zip(vars.get_varlist(), vars.get_spacelist()))
             self.spacelist = [all_spaces[name] for name in self.varlist]
-            self.on_surface = is_surface_mesh(spaces.mesh)
             if self.divergence < 0 or (self.divergence and not self.on_surface):
                 raise ValueError("hyperviscosity.divergence must not be negative, and it is only available on spheres; got " + str(self.divergence))
             if self.on_surface:
