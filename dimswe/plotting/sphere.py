@@ -117,9 +117,10 @@ def _is_quadrilateral(mesh):
 
 def _cell_values(function):
     """The nodal values of a discontinuous Function on the process's own cells, shape (cells, nodes) + value shape."""
-    mesh = function.function_space().mesh()
-    nodes = function.function_space().cell_node_map().values[:mesh.cell_set.size]
-    return function.dat.data_ro_with_halos[nodes]
+    from ..firedrake_compat import cell_node_array
+    nodes, values = cell_node_array(function.function_space()), function.dat.data_ro
+    # nodes are not shared in a discontinuous space: a cell is the process's own if its nodes are
+    return values[nodes[nodes.max(axis=1) < len(values)]]
 
 
 class LonLatSampler:
