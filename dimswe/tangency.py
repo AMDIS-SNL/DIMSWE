@@ -6,14 +6,14 @@ mass solve mixes the cells. So they are constrained to
 
     V_T = {v : v_i . x_i = 0 at every node x_i},
 
-with the normal x/|x| of the sphere itself, which all cells at a node share. Every mass solve M v = b for such a field becomes
+with the normal ``x/|x|`` of the sphere itself, which all cells at a node share. Every mass solve M v = b for such a field becomes
 
     v = T (T^T M T)^{-1} T^T b,
 
 where the columns of T are two orthonormal tangent vectors per node. The solution is the Galerkin one in V_T, does not depend on the choice of the tangent
 vectors, and the solution operator is symmetric, so the adjoint, tangent-linear and second-order adjoint solves use the same one.
 
-- TangencyConstraint describes the constrained fields of a (mixed) space: the matrix T, and the nodal projection I - x x^T/|x|^2 on
+- TangencyConstraint describes the constrained fields of a (mixed) space: the matrix T, and the nodal projection ``I - x x^T/|x|^2`` on
   values and right-hand sides. dimswe.assembly.MassSolver and AffineSolver take it like the homogeneous boundary conditions of walls.
 - tangential(v) is the same projection as a UFL expression, at every point. A field of V_T is tangential at the nodes only; between them it has a
   small normal part, which costs accuracy where the integrand has a normal part of its own (plans/embedded-manifolds-h1-lp-plan.md, section 2.1).
@@ -24,12 +24,12 @@ from .differential_forms import immersed_domain
 from .firedrake_compat import field_index_sets
 from .numpy_helpers import component_dats, write_owned_values
 
-#: the relative variation of |x| over the coordinate nodes up to which a mesh counts as a sphere around the origin
+#: the relative variation of ``|x|`` over the coordinate nodes up to which a mesh counts as a sphere around the origin
 SPHERE_RTOL = 1e-8
 
 
 def tangential(v):
-    """The part v - x (x . v)/|x|^2 of a vector field tangential to the sphere through each point (v itself on a flat mesh).
+    """The part ``v - x (x . v)/|x|^2`` of a vector field tangential to the sphere through each point (v itself on a flat mesh).
 
     Args:
         v: a UFL vector expression that lives on a mesh (a Function, a test function, ...).
