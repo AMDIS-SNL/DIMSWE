@@ -66,7 +66,7 @@ from ufl import as_ufl
 from ufl.restriction import Restricted
 
 from .meshes import DIRECTIONS
-from .ufl_helpers import curl2D, skewgrad, ufl_attribute
+from .ufl_helpers import curl2D, immersed_domain, skewgrad, ufl_attribute
 
 # Allowed names for the 2D complexes.
 COMPLEXES = ('grad-curl', 'curl-div')
@@ -210,26 +210,6 @@ def form_space(spaces, k, dim, complex):
     complex = normalize_complex(dim, complex)
     _check_degree(k, dim)
     return get_diff_form_space(spaces, 'S', k, dim, complex)
-
-
-def immersed_domain(*exprs):
-    """The mesh of the expressions if it is a surface immersed in 3D, else None.
-
-    The mesh is taken from the first expression with a domain. A surface has geometric dimension 3 and topological
-    dimension 2. None for a flat mesh, and if no expression has a domain.
-    """
-    from ufl.domain import extract_unique_domain
-    for expr in exprs:
-        try:
-            domain = extract_unique_domain(expr)
-        except Exception:
-            domain = None
-        if domain is None:
-            continue
-        gdim = ufl_attribute(domain, 'geometric_dimension')
-        tdim = ufl_attribute(domain, 'topological_dimension')
-        return domain if gdim == 3 and tdim == 2 else None
-    return None
 
 
 def surface_normal(*exprs):

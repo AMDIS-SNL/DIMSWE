@@ -62,9 +62,11 @@ _CARRIER = {**{'s_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in S
             **{'o_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in SLOPES if name in ACTIVE_SLOPES},
             **{name: 'lam' for name in BULK_COEFFS}}
 _BLOCK_KEYS = (DIAGONAL_COEFFS + tuple(TRANSPORT_NUMBERS)
-               + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS + ('walls', 'coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
+               + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS + ('walls', 'velocity', 'coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
 #: values of ``walls``: what the viscous stress does at the walls (essential faces)
 WALLS = ('free-slip', 'no-slip')
+#: values of ``velocity``: what the viscous stress of CF is made from, ``F/h`` or the velocity ``v`` itself
+VELOCITIES = ('F', 'U')
 #: slopes the closure has but no entropy of DIMSWE acts through
 _INERT_COEFFS = tuple(prefix + name for prefix in ('s_', 'o_') for name, _, _ in SLOPES if name not in ACTIVE_SLOPES)
 
@@ -112,6 +114,7 @@ class ThermoviscousConfig:
         reynolds: ``Re`` when it gives the viscosity, else None. Then ``ν = Fr ℓ*/Re`` depends on the initial condition.
         network: TransportNetworkConfig with its outputs resolved, or None.
         no_slip: the velocity vanishes at the walls (``walls: no-slip``); otherwise they carry no stress.
+        velocity: ``'F'``, ``'U'`` or None when not given (resolve_velocity).
     """
 
     values: dict
@@ -122,6 +125,7 @@ class ThermoviscousConfig:
     reynolds: float | None = None
     network: TransportNetworkConfig | None = None
     no_slip: bool = False
+    velocity: str | None = None
 
     def flow_viscosity(self, flow):
         """The viscosity that ``Re`` gives for a flow (FlowNumbers; ``Fr`` may be symbolic), or None without ``Re``."""
@@ -330,6 +334,10 @@ def parse_thermoviscous_config(parameters, flow):
     if walls not in WALLS:
         raise ValueError(THERMOVISCOUSMETRIC + '.walls must be one of ' + str(list(WALLS)) + ', got ' + repr(walls))
 
+    velocity = block.get('velocity')
+    if velocity not in VELOCITIES + (None,):
+        raise ValueError(THERMOVISCOUSMETRIC + '.velocity must be one of ' + str(list(VELOCITIES)) + ', got ' + repr(velocity))
+
     coeffs = _select_coeffs(block, values, bulk_tied)
     missing = [name for name in EDDY_DIFFUSIVITIES if name in coeffs and not values[name]]
     if missing:
@@ -345,7 +353,7 @@ def parse_thermoviscous_config(parameters, flow):
                          + ' and '.join(TRANSPORT_NUMBERS[number] + ' = ' + format(values[TRANSPORT_NUMBERS[number]], '.6g')
                                         for number in relative) + ' instead')
     config = ThermoviscousConfig(values, bulk_tied, coupling_scale, penalty, coeffs,
-                                 None if block.get('Re') is None else float(block['Re']), network, walls == 'no-slip')
+                                 None if block.get('Re') is None else float(block['Re']), network, walls == 'no-slip', velocity)
     if config.no_slip and not config.active('nu'):
         # not an error, as for the couplings below
         warnings.warn(THERMOVISCOUSMETRIC + ': walls: no-slip has no effect without shear viscosity (nu or C_s)', stacklevel=2)
@@ -400,6 +408,27 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
         raise ValueError(THERMOVISCOUSMETRIC + ' needs order >= ' + ('3' if family == 'P+' else '2') + ' on CF and LP with family ' + family
                          + ': below that the densities are constant in each cell, so their gradients vanish and the diffusivity '
                          'would be set by the penalty')
+
+
+def resolve_velocity(config, formulation, surface):
+    """What the viscous stress is made from: ``'F'`` (the derivative ``F/h`` or ``u`` of the energy) or ``'U'`` (the velocity ``v``; CF only).
+
+    ``F`` is the projection of ``h v``, so where the depth varies ``F/h`` is not ``v``, and a uniform flow or a solid-body rotation has some friction.
+    On surfaces ``'U'`` is therefore the only choice, on flat meshes ``'F'`` is the default.
+
+    Args:
+        config: ThermoviscousConfig.
+        formulation: ``'cf'``, ``'lp'`` or ``'h1'``.
+        surface: True on an immersed surface.
+
+    Raises:
+        ValueError: ``'U'`` on LP or H1, or ``'F'`` on a surface.
+    """
+    if config.velocity == 'U' and formulation != 'cf':
+        raise ValueError(THERMOVISCOUSMETRIC + '.velocity: U is for the CF model (LP reads its velocity u already)')
+    if config.velocity == 'F' and surface:
+        raise ValueError(THERMOVISCOUSMETRIC + '.velocity: F is not available on surfaces: solid-body rotation would have friction where the depth varies')
+    return 'U' if surface else config.velocity or 'F'
 
 
 def rule_degree(formulation, order, family):

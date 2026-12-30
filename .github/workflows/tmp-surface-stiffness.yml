@@ -1,0 +1,30 @@
+name: Temporary surface stiffness
+
+# TEMPORARY (surface-viscosity branch): runs spikes/embedded_surfaces/stiffness_sphere.py; removed before the pull request is ready.
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/tmp-surface-stiffness.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  stiffness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      OMP_NUM_THREADS: "2"
+    steps:
+    - uses: actions/checkout@v5
+    - name: Choose the kernel compile target
+      uses: ./.github/actions/kernel-target
+      with:
+        firedrake: release
+    - run: pip install pyyaml scipy
+    - run: python3 spikes/embedded_surfaces/stiffness_sphere.py
