@@ -128,13 +128,17 @@ ROOT_CFGS = [path for path in sorted(Path(__file__).resolve().parents[2].glob('*
 
 @pytest.mark.parametrize('path', ROOT_CFGS, ids=lambda path: path.stem)
 def test_root_cfgs_run_with_the_default_limiter(path):
-    """Every cfg (without learned components) builds, limits its densities, and limits the moist ones on the state too."""
+    """Every cfg (without learned components) builds, limits its densities (if it has any to limit), and limits the moist ones on the state too."""
     parameters = get_parameters(str(path))
     parameters['mesh'].update(nx=4, ny=4, refinement=0)
     assert 'positivity_limiter' not in parameters['spatial-discretization']
     model = get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
-    assert model.initial_state_limiter is not None
     terms = [term.name for term in model.dynamics.forcing_terms]
+    if parameters['model']['type'] == 'advdens-cf-h1' and not model.dynamics.variableset.dg_inactive_density_names:
+        # the limiter of H1 acts on the DG tracers only: nothing to limit in the dry model
+        assert model.initial_state_limiter is None and 'positivitylimiter' not in terms
+        return
+    assert model.initial_state_limiter is not None
     assert ('positivitylimiter' in terms) == (parameters['timestepping']['method'] == 'LieSplit')
 
 

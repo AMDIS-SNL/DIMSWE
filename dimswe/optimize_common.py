@@ -340,11 +340,15 @@ class ReducedProblem():
         comm: optional mpi4py communicator of the mesh; None means serial.
         segments: optional list of Segment, whose sizes add up to len(x0_full); default one
             replicated segment named 'parameters'.
+        project: optional orthogonal projection of full vectors, a symmetric linear map (for initial velocities on a sphere, which
+            must be tangential: ``initial_state_projection`` of the optimizer). The problem is then f(project(x)): points, results, gradients
+            and Hessian-vector products are projected. The entries of z normal to the sphere have no effect.
     """
 
     def __init__(self, full_fun, full_jac, x0_full, free_mask=None, scaling_factors=None, bounds=None, full_hessp=None,
-                 comm=None, segments=None):
+                 comm=None, segments=None, project=None):
         self.full_fun = full_fun
+        self.project = project
         self.full_jac = full_jac
         self.full_hessp = full_hessp
         self.x0_full = np.array(x0_full, dtype=float).copy()
@@ -491,7 +495,11 @@ class ReducedProblem():
         """Map reduced, scaled variables back to the full parameter vector."""
         x = self.x0_full.copy()
         x[self.free_mask] = np.asarray(z) * self.scale[self.free_mask]
-        return x
+        return self._projected(x)
+
+    def _projected(self, x):
+        """x after the projection of the problem (x itself without one)."""
+        return x if self.project is None else self.project(x)
 
     def to_reduced(self, x):
         """Map a full parameter vector to reduced, scaled variables."""
@@ -524,7 +532,7 @@ class ReducedProblem():
         """Gradient in reduced variables: chain rule through the scaling (memoized)."""
         if self._same_point(self._jac_cache, z):
             return self._jac_cache[1]
-        g_full = np.asarray(self.full_jac(self.to_full(z)))
+        g_full = self._projected(np.asarray(self.full_jac(self.to_full(z))))
         g = g_full[self.free_mask] * self.scale[self.free_mask]
         self.njev += 1
         self._assert_replicated(g, 'gradient')
@@ -542,7 +550,7 @@ class ReducedProblem():
         """
         v = np.zeros_like(self.x0_full)
         v[self.free_mask] = np.asarray(p, dtype=float) * self.scale[self.free_mask]
-        return v
+        return self._projected(v)
 
     def hessp(self, z, p):
         """Reduced Hessian-vector product H_z p = (H_full(x) v_full)[free] * scale[free].
@@ -557,6 +565,7 @@ class ReducedProblem():
         if hv_full.shape != self.x0_full.shape:
             raise ValueError('full_hessp returned shape ' + str(hv_full.shape) + ', expected ' + str(self.x0_full.shape))
         self.nhvp += 1
+        hv_full = self._projected(hv_full)
         return hv_full[self.free_mask] * self.scale[self.free_mask]
 
     def cached_fun(self, z):
@@ -1797,7 +1806,29 @@ class _ODEConstrainedOptimization():
             if hasattr(self, 'full_hessp') and not (self.running_cost is not None and self.running_cost.active) else None
         segments = self._segments(opt_type, np.size(initial_guess))
         return ReducedProblem(full_fun, full_jac, initial_guess, free_mask=free_mask, scaling_factors=scaling_factors,
-                              bounds=bounds, full_hessp=full_hessp, comm=self.model.mesh.comm, segments=segments)
+                              bounds=bounds, full_hessp=full_hessp, comm=self.model.mesh.comm, segments=segments,
+                              project=self.initial_state_projection(opt_type))
+
+    def initial_state_projection(self, opt_type):
+        """The projection of the full vector of an opt_type for ReducedProblem: initial velocities of H1 on a sphere are kept tangential.
+
+        Returns None for the opt_types without a discrete initial state and for models without a tangency constraint
+        (Model.get_x_tangency). With several data blocks every block is projected.
+        """
+        tangency = getattr(self.model, 'get_x_tangency', lambda: None)()
+        if tangency is None or opt_type not in ('ics', 'coeffs+ics'):
+            return None
+        size, nblocks = self.local_x_size, self.objective.num_data_blocks
+
+        def project(x):
+            """x with the normal parts of the initial velocities removed; the parameters before them are unchanged."""
+            x = np.array(x, dtype=float)
+            start = x.size - nblocks * size
+            for block in range(nblocks):
+                piece = slice(start + block * size, start + (block + 1) * size)
+                x[piece] = tangency.project_flat(x[piece])
+            return x
+        return project
 
     def _parameter_segments(self, size):
         """Segments of the parameter vector [scalar coefficients, network weights], all replicated.

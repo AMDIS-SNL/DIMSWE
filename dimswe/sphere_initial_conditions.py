@@ -1,4 +1,4 @@
-"""Thermal shallow-water initial conditions on the sphere, for the CF model (plans/embedded-manifolds-plan.md section 2).
+"""Thermal shallow-water initial conditions on the sphere, for the CF and H1 models (plans/embedded-manifolds-plan.md section 2).
 
 The cases are those of Wimmer, Cotter and Bauer (J. Comput. Phys. 401 (2020) 109016, section 3), with their parameters as the defaults:
 

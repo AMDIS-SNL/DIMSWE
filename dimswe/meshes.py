@@ -463,19 +463,47 @@ def _build_radial_mesh(mp):
     raise ValueError("no builder for radial mesh " + str(mesh_type))
 
 
-def _build_manifold_mesh(mp):
+def surface_mesh_degree(parameters):
+    """The coordinate degree of a sphere: ``mesh.degree``, or by default the degree of the velocity for the H1 model and 1 for the others.
+
+    The H1 velocity loses order on a mesh of a lower degree, and on one of a higher degree a solid-body rotation is not in its space, so that
+    ``hyperviscosity`` damps it slightly.
+
+    Args:
+        parameters: the cfg dict.
+    """
+    degree = parameters['mesh'].get('degree')
+    if degree is None and (parameters.get('model') or {}).get('type') == 'advdens-cf-h1':
+        degree = parameters['spatial-discretization']['order']
+    return 1 if degree is None else int(degree)
+
+
+def largest_cell_size(mesh):
+    """The largest cell size of a surface mesh, from the cell areas (all ranks): ``sqrt(area)``, on triangles ``sqrt(2 area)``.
+
+    For a right isosceles triangle this is the length of a leg, the ``mesh.dx`` of a box of such triangles.
+    """
+    from firedrake import CellVolume
+    triangles = ufl_attribute(mesh.ufl_cell(), 'cellname') == 'triangle'
+    areas = Function(FunctionSpace(mesh, 'DG', 0)).interpolate(CellVolume(mesh))
+    with areas.dat.vec_ro as values:
+        return float(((2.0 if triangles else 1.0) * values.max()[1]) ** 0.5)
+
+
+def _build_manifold_mesh(mp, degree=1):
     """Build an immersed 2-manifold mesh (sphere, torus, cylinder surface) with outward cell orientations.
 
     cfg entries (all optional): radius (1; spheres, cylinder), refinement (Firedrake
-    refinement_level, default 3 for spheres), degree (coordinate degree, default 1);
+    refinement_level, default 3 for spheres);
     torus: R (major radius, 2), r (minor, 0.5), nR (16), nr (8); cylinder-surface: nr (angular, 16),
     nl (layers, 4), height (1). Quadrilateral cells where Firedrake offers them
     (cubed-sphere always; torus and cylinder unless simplicial_cells: true).
+
+    degree: the coordinate degree of spheres (surface_mesh_degree).
     """
     from firedrake import CylinderMesh, IcosahedralSphereMesh, OctahedralSphereMesh, CubedSphereMesh, TorusMesh
     mesh_type = mp['type']
     radius = _radial_value(mp, 'radius', 1.0)
-    degree = int(mp.get('degree', 1))
     quadrilateral = not mp.get('simplicial_cells', False)
     if mesh_type == 'icosahedral-sphere':
         mesh = IcosahedralSphereMesh(radius, refinement_level=int(mp.get('refinement', 3)), degree=degree)
@@ -621,16 +649,16 @@ def _boundary_vertex_nodes(mesh):
     return numpy.asarray(nodes, dtype=int)
 
 
-def _build_curved_hierarchy(mp, levels):
+def _build_curved_hierarchy(mp, levels, degree=1):
     """MeshHierarchy of a radial or manifold coarse mesh, snapped to the exact geometry per level.
 
     Extruded coarse meshes (Firedrake's quadrilateral AnnulusMesh, a periodic extrusion, and any
-    extruded torus/cylinder) would need an ExtrudedMeshHierarchy and are not supported.
+    extruded torus/cylinder) would need an ExtrudedMeshHierarchy and are not supported. degree: see _build_manifold_mesh.
     """
     from firedrake import MeshHierarchy
     mesh_type = mp['type']
     spec = get_mesh_spec(mesh_type)
-    coarse = _build_manifold_mesh(mp) if spec.topology == 'manifold' else _build_radial_mesh(mp)
+    coarse = _build_manifold_mesh(mp, degree) if spec.topology == 'manifold' else _build_radial_mesh(mp)
     if isinstance(ufl_attribute(coarse, 'cell_dimension'), tuple):
         raise NotImplementedError("mesh.refinement_levels is not supported for extruded " + mesh_type
                                   + " meshes (use simplicial_cells: true)")
@@ -664,8 +692,8 @@ def build_mesh(parameters, domain):
         raise ValueError("mesh type " + mesh_type + " only exists with simplicial cells: set simplicial_cells: true")
     if spec is not None and spec.topology in ('manifold', 'radial'):
         if levels > 0:
-            return _build_curved_hierarchy(mp, levels)
-        return _build_manifold_mesh(mp) if spec.topology == 'manifold' else _build_radial_mesh(mp)
+            return _build_curved_hierarchy(mp, levels, surface_mesh_degree(parameters))
+        return _build_manifold_mesh(mp, surface_mesh_degree(parameters)) if spec.topology == 'manifold' else _build_radial_mesh(mp)
     if mesh_type.startswith('tensor-'):
         if levels > 0:
             raise NotImplementedError("mesh.refinement_levels is not supported for tensor-* meshes")

@@ -558,8 +558,8 @@ terms take this into account:
 The same facet values stand in the transport and in the diamond terms, so energy and the totals of all densities are conserved as on flat meshes. On
 flat meshes the forms are unchanged.
 
-**What is available.** The CF model with densities and 0-form tracers. LP and H1 raise an error, because their momentum and velocity have three Cartesian
-components that nothing keeps tangential; so do 1-form tracers and the planar initial conditions. Viscosity and diffusion are described in {ref}`metri-viscosity-surfaces`. The cases for the sphere are in {ref}`tswe-sphere`. Use curved cells
+**What is available.** The CF model with densities and 0-form tracers. LP raises an error, because the forms for its momentum, which has three Cartesian
+components, are not written for surfaces yet; so do 1-form tracers and the planar initial conditions. Viscosity and diffusion are described in {ref}`metri-viscosity-surfaces`. The cases for the sphere are in {ref}`tswe-sphere`. H1 on spheres: {ref}`h1-sphere`. Use curved cells
 (`mesh.degree: 2`) from order 2 on: flat cells limit the accuracy to second order.
 
 (metri-lp)=

@@ -266,13 +266,9 @@ def test_cell_spacing_on_a_sphere(degree):
 
 
 def test_unsupported_models_and_cases_raise():
-    """LP, H1, planar cases and the viscous bracket raise on a sphere with a message; flat cells at order 2 warn."""
+    """LP, planar cases and the viscous bracket raise on a sphere with a message; flat cells at order 2 warn."""
     parameters = sphere_parameters()
     parameters['model']['poisson_bracket'] = 'lp'
-    with pytest.raises(ValueError, match='only the CF model'):
-        get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
-    parameters = sphere_parameters()
-    parameters['model'].update(type='advdens-cf-h1', poisson_bracket='none')
     with pytest.raises(ValueError, match='only the CF model'):
         get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
     parameters = sphere_parameters()
