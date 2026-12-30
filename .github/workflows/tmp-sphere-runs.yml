@@ -52,11 +52,12 @@ jobs:
         for run in "${runs[@]}"; do
           read -r case level factor days viscosity variant <<< "$run"
           echo "== $run"
-          mpiexec -n 4 python3 spikes/embedded_surfaces/run_sphere.py --case "$case" --refinement "$level" --dt-factor "$factor" --days "$days" \
-            --viscosity "$viscosity" --variant "$variant" --maps --output runs > run.log 2>&1 || { echo "FAILED $run"; tail -n 60 run.log; }
+          mpiexec --allow-run-as-root --oversubscribe -n 4 python3 spikes/embedded_surfaces/run_sphere.py --case "$case" --refinement "$level" --dt-factor "$factor" --days "$days" \
+            --viscosity "$viscosity" --variant "$variant" --maps --output runs > run.log 2>&1 || { echo "FAILED $run"; tail -n 60 run.log; failed=1; }
           grep -E "RESULT|calculated|friction" run.log || true
           rm -f runs/*.h5
         done
+        exit ${failed:-0}
     - name: Print the results
       if: always()
       run: |
