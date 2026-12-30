@@ -24,10 +24,12 @@ VARIANTS = {
 def store_maps(path, h, diagnostics, day):
     """Store maps of the free surface, the relative and the potential vorticity (half precision; written by rank 0)."""
     import numpy as np
-    from firedrake import COMM_WORLD
+    from firedrake import COMM_WORLD, Function
     from dimswe.plotting.sphere import lonlat_sampler
+    # the mountain in the space of h: the depth cannot follow it closer, and the difference would look like noise in the surface
+    b = Function(h.function_space().collapse()).project(diagnostics['bottom_topography'])
     sampler = lonlat_sampler(h.function_space().mesh())
-    maps = {name: sampler.sample(field) for name, field in (('h', h), ('b', diagnostics['bottom_topography']), ('zeta', diagnostics['zeta']), ('q', diagnostics['q']))}
+    maps = {name: sampler.sample(field) for name, field in (('h', h), ('b', b), ('zeta', diagnostics['zeta']), ('q', diagnostics['q']))}
     if COMM_WORLD.rank == 0:
         np.savez_compressed(path, day=day, surface=(maps['h'] + maps['b']).astype(np.float32), zeta=maps['zeta'].astype(np.float32), q=maps['q'].astype(np.float32))
 

@@ -448,6 +448,7 @@ def create_panel_figure(nruns: int, ndifferences: int, quantity: str,
         squeeze=False,
         figsize=(6 * (nruns + ndifferences) + 0.8 * (use_value_colorbar + (ndifferences > 0)), 4),
         gridspec_kw={"width_ratios": width_ratios},
+        layout="none",  # also where matplotlib's default is another one (plot_validation's style): tight_layout is used below
     )
     axes_row = list(axes[0])
     panel_axes = axes_row[:nruns]
