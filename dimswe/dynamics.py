@@ -26,7 +26,7 @@ from .poisson_brackets import check_no_u_form
 from .positivity_limiter import warn_small_densities
 from .split_form import ratio_expressions, ratio_name, split_cell_terms
 from .ufl_helpers import skewgrad, curl2D, rot2D
-from .variables import (WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
+from .variables import (DIRECT_PROJECTION, WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
                         well_balanced_expressions)
 
 import numpy as np
@@ -1281,15 +1281,17 @@ class MetriplecticDynamics(Dynamics):
     def initial_projection_parameters(self, varexpr):
         """PETSc options per state variable for its initial projection: direct for h and the
         rescaled densities (S, Qv, Qc, Qr) when the initialization of varexpr is rebalanced (their
-        balance must hold to round-off), else none (the default solvers, as before).
+        balance must hold to round-off), and for the velocity when solid-body rotation has no friction (thermoviscousmetric on
+        a sphere), which holds for the exact projection. Else none (the default solvers, as before).
 
         Args:
             varexpr: dict of initial-condition expressions (before ``initial_expressions``).
         """
+        velocity = {self.vars.momentum.name: DIRECT_PROJECTION} if any(getattr(bracket, 'rotation_free', False) for bracket in self.metric_brackets) else {}
         if not (self.uses_well_balanced_init() and changes_with_balancing(varexpr)):
-            return {}
+            return velocity
         varlist = self.vars.get_varlist()
-        return {name: WELL_BALANCED_PROJECTION for name in ('h',) + WELL_BALANCED_DENSITIES if name in varlist}
+        return velocity | {name: WELL_BALANCED_PROJECTION for name in ('h',) + WELL_BALANCED_DENSITIES if name in varlist}
 
     def initialize(self, x, varexpr):
         """Initialize the Hamiltonian, the variable set, all brackets, and all forcing terms.
@@ -1373,8 +1375,10 @@ class MetriplecticDynamics(Dynamics):
         return names
 
     def _dependent_aux_owners(self, terms):
-        """The Poisson brackets with dependent aux variables, if 'model' is selected (split form, U forms of CF)."""
-        brackets = self.poisson_brackets if terms == 'all' or 'model' in terms else []
+        """The selected brackets with dependent aux variables: Poisson brackets with 'model' (split form, U forms of CF), metric brackets by
+        their name (viscosity with ``velocity: U``)."""
+        brackets = list(self.poisson_brackets) if terms == 'all' or 'model' in terms else []
+        brackets += [bracket for bracket in self.metric_brackets if self._selected(getattr(bracket, 'name', None), terms)]
         return [bracket for bracket in brackets if getattr(bracket, 'get_dependent_aux', list)()]
 
     def _step_field_terms(self, terms):

@@ -97,10 +97,12 @@ def project_tangentially(expr, target, tangency):
     PersistentProjector(target, expr, {}, {'ksp_type': 'preonly', 'pc_type': 'lu'}, tangency=tangency).project()
 
 
-#: PETSc options of the well-balanced projections of h and S: a direct solve, since the lake at rest
+#: PETSc options of the projections that must be exact to round-off: those of solid-body rotations on spheres
+#: (dimswe.surface_viscosity) and the well-balanced ones of h and S, a direct solve, since the lake at rest
 #: is discretely steady only if h + P(b) is constant and S = s0 h to round-off (TODO-thermal-sw-
 #: initial-conditions.md §11).
-WELL_BALANCED_PROJECTION = {'ksp_type': 'preonly', 'pc_type': 'lu'}
+DIRECT_PROJECTION = {'ksp_type': 'preonly', 'pc_type': 'lu'}
+WELL_BALANCED_PROJECTION = DIRECT_PROJECTION
 
 
 def _is_plain_zero(expr):

@@ -559,7 +559,7 @@ The same facet values stand in the transport and in the diamond terms, so energy
 flat meshes the forms are unchanged.
 
 **What is available.** The CF model with densities and 0-form tracers. LP and H1 raise an error, because their momentum and velocity have three Cartesian
-components that nothing keeps tangential; so do 1-form tracers, `thermoviscousmetric` and the planar initial conditions. The cases for the sphere are in {ref}`tswe-sphere`. Use curved cells
+components that nothing keeps tangential; so do 1-form tracers and the planar initial conditions. Viscosity and diffusion are described in {ref}`metri-viscosity-surfaces`. The cases for the sphere are in {ref}`tswe-sphere`. Use curved cells
 (`mesh.degree: 2`) from order 2 on: flat cells limit the accuracy to second order.
 
 (metri-lp)=
@@ -855,6 +855,51 @@ Here one cell alone supplies the share of the cell integral, so its penalty is $
 before. Since $y[\mathcal H] = 0$, energy is exact: the walls do no work, and their friction becomes heat. Momentum along the walls is lost
 at the rate of the stress. On CF and LP the time-step rule hardly changes, because interior facets have the same kind of penalty; on H1, whose velocity
 has none, the largest eigenvalue of shear grows by up to a half ({ref}`cfg-thermoviscousmetric`).
+
+(metri-viscosity-surfaces)=
+### The velocity itself, and spheres
+
+**`velocity: U`** (CF). $F = P(hv)$ is a projection, so $F/h$ is not $v$ where the depth varies, and even a uniform flow has some friction. With this
+option the stress is that of $v$, and the bracket is tested with $z$ in the place of $\hat v/h$. If $\mathcal B(z)$ is the result, the tendency $P$ of the velocity solves
+
+$$
+\ip{h z}{P} = \mathcal B(z) \qquad \text{for all } z \in H(\mathrm{div}),
+$$
+
+one solve per stage, like that of the U forms of the transport. Energy stays exact: $\ip{F}{P} = \ip{hv}{P} = \mathcal B(v)$ is what the heating returns.
+
+**Surfaces.** The strain rate is $D(v) = \mathsf P\, \mathrm{sym}(\nabla v)\, \mathsf P$ with $\mathsf P = I - k k^\mathsf{T}$ and the normal $k$ of the cell. The other cell of a facet has
+another tangent plane, so its velocity is turned about the common edge before it is subtracted: seen from side $s$, with $o$ the other side,
+
+$$
+J_s(v) = v_s - v_o + (v_o\cdot n_o)(n_s + n_o), \qquad y_s = \mathrm{sym}(J_s(v) \otimes n_s) .
+$$
+
+Scalars jump by $(a_s - a_o)\, n_s$. The form above holds for each side separately, so energy, water and the second law are as on flat meshes. The rotation of the
+odd slopes is $k \times$, and they are multiplied by $f/2\Omega$, which changes sign across the equator.
+
+**Solid-body rotation has no friction** on a sphere, about any axis, for any viscosities, depth and temperature, to round-off. The rotation $e_i \times x$ has no strain on the
+sphere, but its projection $R_i$ into the velocity space does on a mesh. So the strain is measured relative to the local rotation of the flow. With
+
+$$
+w[v] = \frac{x\times v}{|x|^2} + \frac{x\,(x\cdot\nabla\times v)}{2|x|^2}, \qquad W_{ij} = w_i[R_j], \qquad c[v] = W^{-1} w[v],
+$$
+
+$w$ is the angular velocity of the flow at a point and $c[R_j] = e_j$ exactly, and the forces and jumps are
+
+$$
+D(v) - \sum_i c_i[v]\, D(R_i), \qquad J_s(v) - \sum_i \{c_i[v]\}\, J_s(R_i)
+$$
+
+({py:mod}`~dimswe.surface_viscosity`). $D(R_i)$ and $J_s(R_i)$ are discretization errors, so the order of convergence is unchanged, and the correction is linear in $v$ and pointwise, so the bracket
+keeps its structure. As $R_i$ is a test function without strain, viscosity also conserves the discrete angular momentum $\int h\, v\cdot R_i$. The eddy viscosity and the features of a
+network use the corrected strain. The mesh-dependent parts, $R_i$, $W^{-1}$ and $\sum_i (W^{-1})_{ik} D(R_i)$, are stored at the quadrature points.
+
+- Only the viscous part is zero. Conduction and diffusion act on the gradients of temperature and vapour that a rotating flow has, and can set it in motion.
+- The velocity must be a combination of the $R_i$. The initial velocities of `sphere-tc2` and `sphere-tc5` are; a velocity interpolated from elsewhere is one up to the discretization error.
+- The forms are about twice as large as with the plain strain, so they take longer to compile when they are first used. For Hessian-vector products they are about four times those
+  of a flat mesh, and the first one takes half an hour or more. The compiled kernels are cached.
+- On a surface that is not a sphere about the origin the plain strain is used, whose friction for rigid motions vanishes as the mesh is refined. The setup log says which applies.
 
 (metri-learned-transport)=
 ### Learned viscosities, diffusivities and couplings

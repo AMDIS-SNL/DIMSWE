@@ -62,9 +62,11 @@ _CARRIER = {**{'s_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in S
             **{'o_' + name: _CHANNEL_DIAGONAL[channel] for name, _, channel in SLOPES if name in ACTIVE_SLOPES},
             **{name: 'lam' for name in BULK_COEFFS}}
 _BLOCK_KEYS = (DIAGONAL_COEFFS + tuple(TRANSPORT_NUMBERS)
-               + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS + ('walls', 'coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
+               + SLOPE_COEFFS + ODD_SLOPE_COEFFS + BULK_COEFFS + EDDY_COEFFS + ('walls', 'velocity', 'coupling_scale', 'penalty', 'treat_as_coeffs', 'coeffs', 'networks'))
 #: values of ``walls``: what the viscous stress does at the walls (essential faces)
 WALLS = ('free-slip', 'no-slip')
+#: values of ``velocity``: what the viscous stress of CF is made from, ``F/h`` or the velocity ``v`` itself
+VELOCITIES = ('F', 'U')
 #: slopes the closure has but no entropy of DIMSWE acts through
 _INERT_COEFFS = tuple(prefix + name for prefix in ('s_', 'o_') for name, _, _ in SLOPES if name not in ACTIVE_SLOPES)
 
@@ -112,6 +114,7 @@ class ThermoviscousConfig:
         reynolds: ``Re`` when it gives the viscosity, else None. Then ``ν = Fr ℓ*/Re`` depends on the initial condition.
         network: TransportNetworkConfig with its outputs resolved, or None.
         no_slip: the velocity vanishes at the walls (``walls: no-slip``); otherwise they carry no stress.
+        velocity: ``'F'``, ``'U'`` or None when not given (resolve_velocity).
     """
 
     values: dict
@@ -122,6 +125,7 @@ class ThermoviscousConfig:
     reynolds: float | None = None
     network: TransportNetworkConfig | None = None
     no_slip: bool = False
+    velocity: str | None = None
 
     def flow_viscosity(self, flow):
         """The viscosity that ``Re`` gives for a flow (FlowNumbers; ``Fr`` may be symbolic), or None without ``Re``."""
@@ -330,6 +334,10 @@ def parse_thermoviscous_config(parameters, flow):
     if walls not in WALLS:
         raise ValueError(THERMOVISCOUSMETRIC + '.walls must be one of ' + str(list(WALLS)) + ', got ' + repr(walls))
 
+    velocity = block.get('velocity')
+    if velocity not in VELOCITIES + (None,):
+        raise ValueError(THERMOVISCOUSMETRIC + '.velocity must be one of ' + str(list(VELOCITIES)) + ', got ' + repr(velocity))
+
     coeffs = _select_coeffs(block, values, bulk_tied)
     missing = [name for name in EDDY_DIFFUSIVITIES if name in coeffs and not values[name]]
     if missing:
@@ -345,7 +353,7 @@ def parse_thermoviscous_config(parameters, flow):
                          + ' and '.join(TRANSPORT_NUMBERS[number] + ' = ' + format(values[TRANSPORT_NUMBERS[number]], '.6g')
                                         for number in relative) + ' instead')
     config = ThermoviscousConfig(values, bulk_tied, coupling_scale, penalty, coeffs,
-                                 None if block.get('Re') is None else float(block['Re']), network, walls == 'no-slip')
+                                 None if block.get('Re') is None else float(block['Re']), network, walls == 'no-slip', velocity)
     if config.no_slip and not config.active('nu'):
         # not an error, as for the couplings below
         warnings.warn(THERMOVISCOUSMETRIC + ': walls: no-slip has no effect without shear viscosity (nu or C_s)', stacklevel=2)
@@ -402,6 +410,27 @@ def check_thermoviscous_setup(config, moist, dim, rotation, formulation, order, 
                          'would be set by the penalty')
 
 
+def resolve_velocity(config, formulation, surface):
+    """What the viscous stress is made from: ``'F'`` (the derivative ``F/h`` or ``u`` of the energy) or ``'U'`` (the velocity ``v``; CF only).
+
+    ``F`` is the projection of ``h v``, so where the depth varies ``F/h`` is not ``v``, and a uniform flow or a solid-body rotation has some friction.
+    On surfaces ``'U'`` is therefore the only choice for CF, on flat meshes ``'F'`` is the default.
+
+    Args:
+        config: ThermoviscousConfig.
+        formulation: ``'cf'``, ``'lp'`` or ``'h1'``.
+        surface: True on an immersed surface.
+
+    Raises:
+        ValueError: ``'U'`` on LP or H1, or ``'F'`` on a surface.
+    """
+    if config.velocity == 'U' and formulation != 'cf':
+        raise ValueError(THERMOVISCOUSMETRIC + '.velocity: U is for the CF model (LP reads its velocity u already)')
+    if config.velocity == 'F' and surface:
+        raise ValueError(THERMOVISCOUSMETRIC + '.velocity: F is not available on surfaces: solid-body rotation would have friction where the depth varies')
+    return 'U' if surface and formulation == 'cf' else config.velocity or 'F'
+
+
 def rule_degree(formulation, order, family):
     """The polynomial degree the bracket's quadrature is made for.
 
@@ -433,6 +462,23 @@ STIFFNESS_CONSTANTS = {('lp', 2): (180.0, 72.0, 120.0, 120.0), ('lp', 3): (655.0
 #: interior facet terms, and slightly on LP (measured by spikes/thermoviscous_metric/stiffness.py --walls)
 NO_SLIP_SHEAR = {('h1-lumped', 2): 98.5, ('h1-lumped', 3): 348.0, ('h1-triangle', 2): 290.0, ('h1-triangle', 3): 825.0,
                  ('lp', 2): 182.0, ('lp', 3): 666.0, ('lp-triangle', 3): 1360.0}
+
+
+def surface_shear_factor(cell_size, quadrilaterals, coordinate_degree):
+    """The factor by which the shear constant of flat squares is raised on a coarse surface mesh, ``1 + c Δx²`` (Δx in units of the radius).
+
+    On the cubed sphere the largest shear eigenvalue exceeds that of squares by 7 % (curved cells) and 18 % (flat cells) on 96 cells, by 52 % and
+    166 % on 24. ``c = 1`` and ``c = 4`` bound these and those of 6 cells. On the icosahedral sphere every constant is below the
+    flat one, and so are the bulk, heat and water constants on both (to 5 % on 6 cells). Measured by spikes/embedded_surfaces/stiffness_sphere.py.
+
+    Args:
+        cell_size: Δx.
+        quadrilaterals: True for quadrilateral cells.
+        coordinate_degree: the polynomial degree of the mesh's coordinates.
+    """
+    if not quadrilaterals:
+        return 1.0
+    return 1.0 + (1.0 if coordinate_degree >= 2 else 4.0) * cell_size ** 2
 
 
 def lie_split_stage(parameters, name):
@@ -608,7 +654,7 @@ def coupling_report(config, entropy):
     return lines
 
 
-def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, entropy=None):
+def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, entropy=None, shear_factor=1.0):
     """The explicit stability rule of the ``thermoviscousmetric`` stage (plan section 6).
 
     ``dt_sub · λ_max ≤ β_R(method)`` with ``λ_max = C max(c_ν ν + c_λ λ, c_κ κ, c_D max(D_v, D_c, D_r))/Δx²``, the constants
@@ -626,6 +672,7 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
         cell_size: Δx in model units.
         dt: the full time step.
         entropy: the model's MoistEntropy with numeric parameters (needed with cross effects only).
+        shear_factor: factor of the shear constant (surface_shear_factor).
 
     Returns:
         DiffusiveTimeStep, or None when the rule is not known: a method without tableau, an order without constants, no
@@ -641,7 +688,7 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
     if config.no_slip:
         shear = max(shear, NO_SLIP_SHEAR.get((formulation, order), 0.0))
     values = config.values
-    viscous = shear * values['nu'] + bulk_stiffness(config, entropy, bulk, cell_size)
+    viscous = shear_factor * shear * values['nu'] + bulk_stiffness(config, entropy, bulk, cell_size)
     diffusive = max(transport_stiffness(config, entropy, heat, water), water * max(values['D_c'], values['D_r']))
     total = viscous + diffusive if config.couplings('a_') else max(viscous, diffusive)
     rate = config.penalty * total / cell_size ** 2
