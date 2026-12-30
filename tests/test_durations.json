@@ -31,6 +31,7 @@
  "tests/integration/test_relaxation_factors_workflow.py": 450.0,
  "tests/integration/test_run_model_cfl.py": 176.5,
  "tests/integration/test_run_model_time_integrators.py": 584.7,
+ "tests/integration/test_run_sphere_script.py": 300.0,
  "tests/integration/test_shallow_water_references.py": 900.0,
  "tests/integration/test_steady_state_optimization_workflow.py": 59.1,
  "tests/integration/test_thermoviscous_examples.py": 700.0,
