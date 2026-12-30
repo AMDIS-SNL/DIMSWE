@@ -5,28 +5,6 @@ concurrency: {group: tmp-h1-sphere, cancel-in-progress: true}
 permissions: {contents: read}
 env: {OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1"}
 jobs:
-  tests:
-    name: ${{ matrix.firedrake }} (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        firedrake: [release, main]
-        name: [h1, neighbours]
-    container:
-      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
-      options: --user root
-    steps:
-    - uses: actions/checkout@v5
-    - run: pip install pytest pytest-xdist pyyaml jax
-    - shell: bash
-      run: |
-        export PYTHONPATH="$GITHUB_WORKSPACE"
-        case "${{ matrix.name }}" in
-          h1) pytest tests/unit/test_h1_sphere.py -rfEsP -n 4 --durations=20 ;;
-          neighbours) pytest tests/unit/test_tangential_velocities.py tests/unit/test_surface_transport.py tests/unit/test_h1_tracer_transport.py tests/unit/test_aux_spaces.py tests/unit/test_walls_lp_h1.py tests/unit/test_density_advection.py tests/unit/test_optimize_hvp.py -rfEs -n 4 --durations=10 ;;
-        esac
   runs:
     name: run ${{ matrix.run.a }}
     runs-on: ubuntu-latest
@@ -35,9 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         run:
-        - {a: "--case galewsky --smoothing all --c 0.05", b: "--case galewsky --smoothing v --c 0.05"}
-        - {a: "--case galewsky --smoothing v-div --c 0.05", b: "--case galewsky --smoothing v --split --c 0.05"}
-        - {a: "--case tc5 --smoothing all --refinement 3 --dt 0.02 --c 0.05", b: "--case tc5 --smoothing v --refinement 3 --dt 0.02 --c 0.05"}
+        - {a: "--case tc5 --smoothing v --split --refinement 3 --dt 0.02 --c 0.05", b: "--case tc5 --smoothing all --split --refinement 3 --dt 0.02 --c 0.05"}
+        - {a: "--case galewsky --smoothing v --split --c 0.05 --days 15", b: "--case galewsky --smoothing all --split --c 0.05 --days 15"}
+        - {a: "--case tc2 --smoothing v --split --refinement 3 --dt 0.02 --tilt 0.7 --c 0.05 --days 25", b: "--case tc5 --smoothing v --split --refinement 4 --c 0.05 --days 15"}
     container: {image: "firedrakeproject/firedrake:latest", options: --user root}
     steps:
     - uses: actions/checkout@v5
