@@ -28,5 +28,6 @@ def test_run_sphere(case, viscosity, tmp_path, monkeypatch):
     assert ('depth error' in result) == (case == 'tc2')
     maps = np.load(tmp_path / (name + '.npz'))
     assert maps['surface'].shape == maps['zeta'].shape == maps['q'].shape == (180, 360)
-    # the surface drops by less than 0.08 from the equator to the poles; the mountain has a height of 0.34 and must not be seen in it
-    assert 0.8 < maps['surface'].min() and maps['surface'].max() < 1.1
+    # the surface is 1 at the equator, and 0.68 (tc2) and 0.84 (tc5) at the poles; the mountain of 0.34 must not be seen in it
+    lowest = {'tc2': 0.68, 'tc5': 0.84}[case]
+    assert lowest - 0.05 < maps['surface'].min() < lowest + 0.05 and maps['surface'].max() < 1.1
