@@ -57,7 +57,7 @@ def rotation_friction(sphere, degree, block=VISCOSITIES, order=2):
     noisy = sizes(euler_tendency(setup))
     x0.subfunctions[0].dat.data[...] = velocity
     result = sizes(euler_tendency(setup))
-    assert result[1] == 0  # the depth
+    assert result[1] < 1e-11  # the depth does not change (up to its mass solve)
     return result[[0, 2]] / noisy[[0, 2]]
 
 
@@ -110,10 +110,10 @@ def test_conservation_and_entropy_production(sphere, degree, form):
     model = setup.model
     randomize_state(setup.x0[0])
     if form == 'Eta':
-        # from a rough buoyancy: independent noise in Eta, h and Qv can exceed the largest entropy there is
+        # from a rough buoyancy: the entropy has an upper bound, which larger noise at the nodes exceeds at the corners of the cells
         Eta, h, Qv = (setup.x0_sub[name] for name in ('Eta', 'h', 'Qv'))
         theta = Function(h.function_space())
-        theta.dat.data[...] = 1.0 + 0.05 * np.random.default_rng(1).uniform(-1, 1, size=theta.dat.data_ro.shape)
+        theta.dat.data[...] = 1.0 + 0.01 * np.random.default_rng(1).uniform(-1, 1, size=theta.dat.data_ro.shape)
         Eta.interpolate(h * model.dynamics.thermodynamics.entropy.eta(theta, Qv / h))
     tendency = euler_tendency(setup)
     assert sizes(tendency)[0] > 0
@@ -270,16 +270,16 @@ def optimization(parameters):
     return setup_problem(3, parameters=parameters, prepare=lambda setup: randomize_state(setup.x0[0]))
 
 
-def sphere_optimization():
-    """The adjoint problem on the cubed sphere, with conduction and an eddy viscosity."""
-    return optimization(sphere_parameters('cubed', 2, 0, viscosity={'nu': 2e-3, 'kappa': 1.5e-3, 'C_s': 0.2}))
+def sphere_optimization(**block):
+    """The adjoint problem on the cubed sphere, with viscosity, conduction and more entries of the block."""
+    return optimization(sphere_parameters('cubed', 2, 0, viscosity={'nu': 2e-3, 'kappa': 1.5e-3, **block}))
 
 
 @pytest.mark.slow
 def test_gradients_on_the_sphere():
-    """Taylor tests of the adjoint gradient in the coefficients and in the initial state."""
+    """Taylor tests of the adjoint gradient in the coefficients and in the initial state, with an eddy viscosity."""
     from tests.gradient_helpers import assert_taylor_convergence, reduced_taylor_test
-    setup = sphere_optimization()
+    setup = sphere_optimization(C_s=0.2)
     x, start = 1.2 * flat(setup.coeff), flat(setup.x0[0])
     perturbed = start * (1.0 + 0.05 * np.random.default_rng(3).uniform(-1, 1, size=start.shape))
     for kind, point, vector in (('coeffs', x, x * np.array([1.0, -0.7, 0.6])), ('ics', perturbed, 0.05 * perturbed)):
@@ -291,12 +291,15 @@ def test_gradients_on_the_sphere():
 
 @pytest.mark.slow
 def test_hessian_vector_product_on_the_sphere():
-    """The second-order adjoint in the coefficients against differences of gradients."""
+    """The second-order adjoint in the coefficients against differences of gradients.
+
+    With constant viscosity: with ``C_s`` the test passes too, but its forms take half an hour to compile.
+    """
     from tests.gradient_helpers import assert_taylor_convergence, hessian_taylor_test
     setup = sphere_optimization()
     x = 1.2 * flat(setup.coeff)
     make = setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=np.ones(x.size))
-    _, remainders, rates, change = hessian_taylor_test(make.full_jac, setup.optimizer.full_hessp('coeffs'), x, x * np.array([0.8, 1.0, -0.6]),
+    _, remainders, rates, change = hessian_taylor_test(make.full_jac, setup.optimizer.full_hessp('coeffs'), x, x * np.array([0.8, -0.6]),
                                                        eps_list=list(5e-2 * 0.5 ** np.arange(5)))
     print(remainders, rates)
     assert_taylor_convergence(rates, remainders=remainders, change=change)
