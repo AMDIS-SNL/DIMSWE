@@ -953,7 +953,9 @@ network use the corrected strain. The mesh-dependent parts, $R_i$, $W^{-1}$ and 
 - On a surface that is not a sphere about the origin the plain strain is used, whose friction for rigid motions vanishes as the mesh is refined. The setup log says which applies.
 
 (metri-viscosity-cartesian)=
-**H1 and LP on spheres.** Their velocities have three Cartesian components and are tangential at the nodes ({ref}`h1-sphere`, {ref}`metri-lp-sphere`). A solid-body rotation
+#### Viscosity of H1 and LP on spheres
+
+Their velocities have three Cartesian components and are tangential at the nodes ({ref}`h1-sphere`, {ref}`metri-lp-sphere`). A solid-body rotation
 $\Omega\times x$ is one of them, so no correction is needed. With $P(x) = I - x x^\mathsf{T}/|x|^2$ the strain rate and the jumps are
 
 $$
