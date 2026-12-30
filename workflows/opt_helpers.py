@@ -391,15 +391,21 @@ def project_initial_state(model: Any, parameters: dict[str, Any], name: str) -> 
     varexpr = model.initial_state_expressions(analytic)
     solver_parameters = model.initial_projection_parameters(analytic)
     state, state_sub, _ = model.get_x_var(name)
+    momentum_map = model.get_momentum_map()
     for var in model.get_x_var_list():
         expr = varexpr.get(var, 0)
         if not (isinstance(expr, (int, float)) and expr == 0):
+            if var == 'm' and momentum_map is not None:
+                continue
             if model.get_tangency(var) is not None:
                 project_tangentially(expr, state_sub[var], model.get_tangency(var))
             elif var in solver_parameters:
                 state_sub[var].project(expr, solver_parameters=solver_parameters[var])
             else:
                 state_sub[var].project(expr)
+    if momentum_map is not None:
+        # LP on a sphere: the momentum follows from the velocity and the discrete depth
+        momentum_map.solve(state_sub['m'], varexpr['v'], state_sub['h'])
     return state
 
 

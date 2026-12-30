@@ -174,7 +174,7 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other mo
 | `torus`, `cylinder-surface` | 2 (in 3D) | Immersed surfaces; the cylinder has faces `bottom`, `top`. |
 | `file` | from file | Reads `meshfile`. |
 
-Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic models. Of the shallow-water models CF ({ref}`metri-surfaces`) and H1 ({ref}`h1-sphere`)
+Disks, annuli, balls, surfaces and file meshes are mainly used by the elliptic models. Of the shallow-water models CF ({ref}`metri-surfaces`), LP ({ref}`metri-lp-sphere`) and H1 ({ref}`h1-sphere`)
 work on spheres, with the initial conditions for spheres (`sphere-tc2`, `sphere-tc5`, `sphere-galewsky`, {ref}`cfg-tswe-ics`); the planar cases raise an error.
 
 | Key | Type | Default | Description |
@@ -188,7 +188,7 @@ work on spheres, with the initial conditions for spheres (`sphere-tc2`, `sphere-
 | `x_coords`, `y_coords`, `z_coords` | list of floats | *required* (`tensor-*`) | Vertex coordinates per direction. |
 | `refinement` | int | `3` (disk, spheres), `2` (ball) | Firedrake refinement level of disks, balls and spheres. |
 | `radius` | float | `1.0` | Sphere and cylinder radius. |
-| `degree` | int | `1`; H1: `order` | Coordinate degree of sphere meshes. For CF use 2 with `spatial-discretization.order` 2 or higher: flat cells limit the accuracy to second order. |
+| `degree` | int | `1`; H1: `order`; LP: `order - 1` | Coordinate degree of sphere meshes. For CF use 2 with `spatial-discretization.order` 2 or higher: flat cells limit the accuracy to second order. |
 | `inner_radius`, `outer_radius` | float | `0.5`, `1.0` | Annulus radii. |
 | `nr`, `nt` | int | `nx` or 4, `4 * nr` | Annulus: radial and angular cells. |
 | `R`, `r`, `nR`, `nr` | float, float, int, int | `2.0`, `0.5`, `16`, `8` | Torus: major and minor radius, cells around each. |
@@ -365,7 +365,7 @@ dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the 
 | `doublevortex`, `isolatedvortices`, `geostrophicturbulence`, `gravitywave`, `vortexovertopography`, `densitywave` | 2 | unit square |
 | `TC2`, `TC5` | 2 | unit square (planar analogues of the Williamson test cases, whose domain is $2\pi$ Earth radii long) |
 | `galewsky` | 2 | 1 × `Ly` from `initial-conditions` (default 0.5) |
-| `sphere-tc2`, `sphere-tc5`, `sphere-galewsky` | 2 (in 3D) | sphere of radius 1 (`mesh.radius`), CF and H1 models |
+| `sphere-tc2`, `sphere-tc5`, `sphere-galewsky` | 2 (in 3D) | sphere of radius 1 (`mesh.radius`), CF, LP and H1 models |
 | `gaussian`, `RP1`, `RP2`, `RP3` | 1 | unit interval |
 
 (cfg-tswe-ics)=
@@ -443,7 +443,7 @@ channel.
 | `balance` | `gradient-wind` | `gradient-wind`, or `geostrophic` (exact thermo-geostrophic balance for any `lambda`, without the curvature term) *(not optimizable)*. |
 
 **`sphere-tc2`**, **`sphere-tc5`**, **`sphere-galewsky`**: Williamson's tests 2 and 5 and Galewsky's jet on a sphere of radius 1
-({ref}`tswe-sphere`). They need `mesh.type` `icosahedral-sphere`, `octahedral-sphere` or `cubed-sphere` and the CF or the H1 model, and refuse `beta`.
+({ref}`tswe-sphere`). They need `mesh.type` `icosahedral-sphere`, `octahedral-sphere` or `cubed-sphere` and the CF, LP or H1 model, and refuse `beta`.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -457,7 +457,7 @@ Example cfgs at the repository root: `tswe-isolatedvortices.cfg`, `tswe-galewsky
 `tswe-galewsky-channel.cfg`, `tswe-gravitywave.cfg`, `tswe-gravitywave-planewave.cfg`,
 `tswe-geostrophicturbulence.cfg`, `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`),
 `tswe-isolatedvortices-betachannel.cfg` (one cyclone in a CF channel on a β-plane), and `tswe-sphere-tc2.cfg`, `tswe-sphere-tc5.cfg` and
-`tswe-sphere-galewsky.cfg` (large runs: 20 480 and 81 920 cells). `tswe-h1-sphere-galewsky.cfg` is the jet with the H1 model on 1536 cells.
+`tswe-sphere-galewsky.cfg` (large runs: 20 480 and 81 920 cells). `tswe-h1-sphere-galewsky.cfg` and `tswe-lp-sphere-galewsky.cfg` are the jet with the H1 and the LP model on 1536 cells.
 
 (cfg-advection-ics)=
 ### Advection initial conditions

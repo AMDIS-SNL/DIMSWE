@@ -190,7 +190,7 @@ setting below.
 ### On the sphere
 
 {py:mod}`dimswe.sphere_initial_conditions` has the three spherical test cases of Wimmer, Cotter and Bauer (2020), for the CF
-({ref}`metri-surfaces`) and the H1 model ({ref}`h1-sphere`). The unit of length is the radius, $f = 2\Omega \sin\varphi$ with the latitude $\varphi$, and
+({ref}`metri-surfaces`), LP ({ref}`metri-lp-sphere`) and H1 models ({ref}`h1-sphere`). The unit of length is the radius, $f = 2\Omega \sin\varphi$ with the latitude $\varphi$, and
 $\mathrm{Bu} = (c/(2\Omega a))^2$, $\mathrm{Ro} = V/(2\Omega a)$ with the radius $a$. A zonal flow $u(\varphi)$ is steady if
 
 ```{math}
@@ -215,7 +215,7 @@ classical case ($c = 0$, the default), and each balanced case has a thermal vers
 
 `tilt` turns the axis of the flow and of the rotation, so the flow is not aligned with the mesh. The example cfgs have the paper's meshes, spaces and
 end times, but an explicit time integrator. `spikes/embedded_surfaces/run_sphere.py` runs them for several discretizations and reports the energy, mass
-and depth errors; `run_h1_sphere.py` there does so for H1. `plot_model.py` and `workflows/compare_runs.py` draw runs on spheres as longitude–latitude maps ({py:mod}`dimswe.plotting.sphere`); the longitude and the latitude are
+and depth errors; `run_h1_lp_sphere.py` there does so for H1 and LP. `plot_model.py` and `workflows/compare_runs.py` draw runs on spheres as longitude–latitude maps ({py:mod}`dimswe.plotting.sphere`); the longitude and the latitude are
 those of the mesh, so a `tilt` is visible in them.
 
 (tswe-beta-plane)=

@@ -18,8 +18,9 @@ serves every dimension and complex. Implemented (TODO-diff-forms steps 2 and 5):
 Covector-valued forms of lower degree raise NotImplementedError (they need vector-valued
 Hcurl/Hdiv spaces). Vector-valued forms (bundle 'VV') are not implemented for any degree.
 
-On immersed surfaces (spheres) densities and 0-forms are supported (dimswe.dg_forms.facet_velocity); 1-forms and
-covector-valued forms raise NotImplementedError there (check_immersed).
+On immersed surfaces (spheres) densities and 0-forms are supported (dimswe.dg_forms.facet_velocity), and covector-valued top
+forms with Cartesian components whose velocity and test function are tangential at every point (_surface_covector_terms); 1-forms
+raise NotImplementedError there (check_immersed).
 
 ``SVLieDerivative`` and ``CVLieDerivative`` are the previous interface, kept as thin wrappers over
 ``lie_derivative`` that reproduce the previous forms (``VVLieDerivative`` raises).
@@ -35,11 +36,11 @@ from ufl.checks import is_cellwise_constant
 from ufl.classes import Zero
 
 from .dg_forms import (UpwindSwitch, cellwise_weak_d, exterior_facet_pairing, exterior_llf_flux,
-                       exterior_upwind_trace, facet_velocity, llf_facet_flux, normal_component, upwind_trace)
+                       exterior_upwind_trace, facet_normal_vector, facet_velocity, llf_facet_flux, normal_component, upwind_trace)
 from .differential_forms import (FormType, boundary_pairing, exterior_derivative, immersed_domain, interior_product,
                                  interior_product_adjoint)
 from .operators import ForcingBase
-from .tangency import surface_divergence, tangential
+from .tangency import surface_divergence, surface_gradient, tangential
 
 # Where the missing cases are planned.
 PLAN_REFERENCE = "see TODO-diff-forms.md"
@@ -77,6 +78,24 @@ class TransportVelocity:
         if scale is None:
             return cls(cell=w, facet=facet_velocity(w), upwind=w if upwind is None else upwind, field=w)
         return cls(cell=w / scale, facet=facet_velocity(w) / avg(scale), upwind=w if upwind is None else upwind, field=w)
+
+    @classmethod
+    def from_tangential_field(cls, w, n, upwind=None):
+        """Transport velocity w of a discontinuous field with Cartesian components, tangential to a sphere at every point (from_field on a flat mesh).
+
+        Both values of w on a facet lie in the tangent plane of the sphere at the same point, so their average is a tangential vector there. The
+        normal flux of the facet value is avg(w) . (n^+ - n^-) / 2, seen with opposite signs from the two cells. Only this flux of the facet value
+        is meaningful (it has no part along the facet), which is all that densities and covector-valued top forms use.
+
+        Args:
+            w: the velocity: tangential(u), or that of a test function.
+            n: the FacetNormal.
+            upwind: field that decides the upwind side; defaults to w.
+        """
+        if immersed_domain(w) is None:
+            return cls.from_field(w, upwind=upwind)
+        flux = 0.5 * dot(avg(w), n('+') - n('-'))
+        return cls(cell=w, facet=flux * facet_normal_vector(n), upwind=w if upwind is None else upwind, field=w)
 
 
 def _scaled(w, scale):
@@ -158,8 +177,8 @@ def check_implemented(form):
 def check_immersed(form, *exprs):
     """Raise NotImplementedError for the form types that lie_derivative does not support on immersed surfaces.
 
-    Densities and 0-forms work there. The facet terms of the others combine vectors of two cells with different tangent
-    planes: the interior product with a 1-form, and the components of a covector-valued form.
+    Densities, 0-forms and covector-valued top forms (with tangential fields, see _surface_covector_terms) work there. The facet
+    terms of 1-forms combine vectors of two cells with different tangent planes.
 
     Args:
         form: the FormType.
@@ -167,10 +186,9 @@ def check_immersed(form, *exprs):
     """
     if immersed_domain(*exprs) is None:
         return
-    if form.bundle != 'S' or 0 < form.degree < form.dim:
-        raise NotImplementedError("the transport of " + ("covector-valued forms" if form.bundle != 'S' else "1-forms")
-                                  + " is not available on immersed surfaces (spheres, torus, cylinder-surface); densities and "
-                                  "0-forms are")
+    if 0 < form.degree < form.dim:
+        raise NotImplementedError("the transport of 1-forms is not available on immersed surfaces (spheres, torus, cylinder-surface); "
+                                  "densities and 0-forms are")
 
 
 def _scalar_boundary_terms(form, boundary, a, ahat, alpha_s, n, flux=None):
@@ -255,6 +273,33 @@ def _scalar_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cel
     return expr
 
 
+def _surface_covector_terms(velocity, a, ahat, a_trace, n, dx, dS):
+    """The weak Lie derivative of the momentum on a sphere, for fields with Cartesian components (plans/embedded-manifolds-h1-lp-plan.md 2.3).
+
+    -(a, (grad ahat) u - (grad u) ahat) dx + ((avg(u) . d) [ahat] - (avg(ahat) . d) [u]) . a~ dS,    d = (n^+ - n^-) / 2, [w] = w^+ - w^-.
+
+    These are the terms of _covector_lie_derivative. Two things differ:
+
+    - The connection of the sphere. Each of the two parts d(i_u a) and a_j d_i u_j contains Christoffel symbols, which cancel in the sum only.
+      The components here use the flat connection of R^3, which differs from that of the sphere by a vector along the normal. In the commutator of
+      two vector fields (grad ahat) u - (grad u) ahat that normal part vanishes if both are tangential at every point, not only at the nodes. So u
+      and ahat must be dimswe.tangency.tangential(...). The gradients are taken along the cell (surface_gradient).
+    - The facet normals of two cells are not opposite, so both sides use d. [u] and [ahat] are differences of vectors in one tangent plane, that
+      of the sphere at that point, and need no transport between planes.
+
+    It is antisymmetric in (u, ahat) for a fixed trace.
+
+    Args:
+        velocity: TransportVelocity.from_tangential_field(u, n).
+        a: the momentum; ahat: tangential test function; a_trace: the facet value of a.
+        n, dx, dS: the FacetNormal and the measures.
+    """
+    u = velocity.cell
+    un, wn = normal_component(velocity.facet, n('+')), 0.5 * dot(avg(ahat), n('+') - n('-'))
+    facet = un * dot(a_trace, ahat('+') - ahat('-')) - wn * dot(a_trace, u('+') - u('-'))
+    return facet * dS - dot(a, dot(surface_gradient(ahat), u) - dot(surface_gradient(u), ahat)) * dx
+
+
 def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms, boundary=None,
                              facet_normal_velocity=None, traces=None):
     """Weak Lie derivative of a covector-valued top form (the momentum m), tested with ahat.
@@ -271,6 +316,10 @@ def _covector_lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_c
     """
     _require_density_for_llf(form, alpha_s)
     a_trace, a_boundary = (upwind_trace(a, velocity.upwind, n, alpha_s, facet_normal_velocity), None) if traces is None else traces
+    if immersed_domain(a, ahat, velocity.cell) is not None:
+        if boundary is not None:
+            raise NotImplementedError("the momentum on an immersed surface with boundaries")
+        return _surface_covector_terms(velocity, a, ahat, a_trace, n, dx, dS)
     scalar_form = FormType(form.degree, form.dim, 'S', form.complex)
     skip_transport = _skip(skip_cell_terms, ahat)
     # Componentwise transport: sum_i of the scalar top-form transport of a_i, tested with ahat_i.
@@ -361,7 +410,7 @@ def lie_derivative(form, velocity, a, ahat, alpha_s, n, dx, dS, skip_cell_terms=
 
     Raises:
         NotImplementedError: vector-valued forms (every degree) and covector-valued forms below
-            top degree; on immersed surfaces also 1-forms and all covector-valued forms (check_immersed).
+            top degree; on immersed surfaces also 1-forms (check_immersed).
         ValueError: the 'llf' switch for anything but a scalar density.
     """
     check_implemented(form)

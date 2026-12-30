@@ -1,0 +1,230 @@
+{
+ "galewsky, 1536 cells, velocity, thermal, 6 days": {
+  "last day": 5.93,
+  "blew up on day": null,
+  "change of the energy": -1.5e-08,
+  "change of the mass": 8.9e-16,
+  "change of the angular momentum": -0.05,
+  "change of the enstrophy": -0.29,
+  "noise": [
+   0.275,
+   1.1,
+   1.04,
+   1.43,
+   1.83
+  ],
+  "divergence noise": [
+   16.3,
+   20.1,
+   19.4,
+   21.8,
+   21.1
+  ],
+  "buoyancy noise": [
+   0.0138,
+   0.0158,
+   0.0258,
+   0.0984,
+   0.288
+  ],
+  "buoyancy range, start and end": [
+   1.0485,
+   1.0608,
+   1.0389,
+   1.0673
+  ],
+  "depth error": 0.0092,
+  "velocity error": 0.667,
+  "normal part": 5e-15
+ },
+ "galewsky, 1536 cells, whole, thermal, 6 days": {
+  "last day": 5.93,
+  "blew up on day": null,
+  "change of the energy": -1.1e-08,
+  "change of the mass": 8.9e-16,
+  "change of the angular momentum": -0.053,
+  "change of the enstrophy": -0.3,
+  "noise": [
+   0.275,
+   1.04,
+   1.03,
+   1.37,
+   1.62
+  ],
+  "divergence noise": [
+   16.3,
+   20.2,
+   19.9,
+   21.8,
+   21.1
+  ],
+  "buoyancy noise": [
+   0.0138,
+   0.0147,
+   0.02,
+   0.064,
+   0.154
+  ],
+  "buoyancy range, start and end": [
+   1.0485,
+   1.0608,
+   1.0464,
+   1.0633
+  ],
+  "depth error": 0.00921,
+  "velocity error": 0.677,
+  "normal part": 4e-15
+ },
+ "tc2, 384 cells, upwind, thermal, 25 days": {
+  "last day": 24.89,
+  "blew up on day": null,
+  "change of the energy": -4.7e-13,
+  "change of the mass": -6.7e-16,
+  "change of the angular momentum": 2e-06,
+  "change of the enstrophy": 1.5e-05,
+  "noise": [
+   0.00846,
+   0.00852,
+   0.00852,
+   0.00852,
+   0.00852
+  ],
+  "divergence noise": [
+   8.19,
+   27.4,
+   27.4,
+   27.3,
+   27.3
+  ],
+  "buoyancy noise": [
+   0.0267,
+   0.0267,
+   0.0267,
+   0.0267,
+   0.0267
+  ],
+  "buoyancy range, start and end": [
+   1.05,
+   1.108,
+   1.05,
+   1.108
+  ],
+  "depth error": 8.43e-06,
+  "velocity error": 0.000218,
+  "normal part": 7e-15
+ },
+ "tc5, 384 cells, upwind, thermal, 25 days": {
+  "last day": 24.89,
+  "blew up on day": null,
+  "change of the energy": -8.6e-10,
+  "change of the mass": -3.3e-16,
+  "change of the angular momentum": -0.2,
+  "change of the enstrophy": 12.0,
+  "noise": [
+   0.00846,
+   0.263,
+   0.268,
+   0.331,
+   0.446
+  ],
+  "divergence noise": [
+   17.2,
+   2.3,
+   2.35,
+   4.72,
+   11.5
+  ],
+  "buoyancy noise": [
+   0.1,
+   0.0996,
+   0.0785,
+   0.0831,
+   0.126
+  ],
+  "buoyancy range, start and end": [
+   1.05,
+   1.1143,
+   1.0489,
+   1.0785
+  ],
+  "depth error": 0.0198,
+  "velocity error": 0.723,
+  "normal part": 5e-15
+ },
+ "galewsky, 1536 cells, upwind, split, thermal, 6 days": {
+  "last day": 5.93,
+  "blew up on day": null,
+  "change of the energy": -1.1e-08,
+  "change of the mass": 1.1e-15,
+  "change of the angular momentum": -0.053,
+  "change of the enstrophy": -0.3,
+  "noise": [
+   0.275,
+   1.04,
+   1.03,
+   1.37,
+   1.62
+  ],
+  "divergence noise": [
+   16.3,
+   20.2,
+   19.9,
+   21.8,
+   21.1
+  ],
+  "buoyancy noise": [
+   0.0138,
+   0.0147,
+   0.02,
+   0.064,
+   0.154
+  ],
+  "buoyancy range, start and end": [
+   1.0485,
+   1.0608,
+   1.0464,
+   1.0633
+  ],
+  "depth error": 0.00921,
+  "velocity error": 0.677,
+  "normal part": 4e-15
+ },
+ "galewsky, 1536 cells, upwind, thermal, 6 days": {
+  "last day": 5.93,
+  "blew up on day": null,
+  "change of the energy": -1.1e-08,
+  "change of the mass": 2.2e-15,
+  "change of the angular momentum": -0.053,
+  "change of the enstrophy": -0.3,
+  "noise": [
+   0.275,
+   1.04,
+   1.03,
+   1.37,
+   1.62
+  ],
+  "divergence noise": [
+   16.3,
+   20.2,
+   19.9,
+   21.8,
+   21.1
+  ],
+  "buoyancy noise": [
+   0.0138,
+   0.0147,
+   0.02,
+   0.064,
+   0.154
+  ],
+  "buoyancy range, start and end": [
+   1.0485,
+   1.0608,
+   1.0464,
+   1.0633
+  ],
+  "depth error": 0.00921,
+  "velocity error": 0.677,
+  "normal part": 3e-15
+ }
+}

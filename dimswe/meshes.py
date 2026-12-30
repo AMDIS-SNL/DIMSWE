@@ -463,19 +463,33 @@ def _build_radial_mesh(mp):
     raise ValueError("no builder for radial mesh " + str(mesh_type))
 
 
-def surface_mesh_degree(parameters):
-    """The coordinate degree of a sphere: ``mesh.degree``, or by default the degree of the velocity for the H1 model and 1 for the others.
+def cartesian_velocity_degree(parameters):
+    """The degree of the velocity of H1 (``order``) or of the momentum of LP (``order - 1``, family P+: ``order - 2``); None for the other models.
 
-    The H1 velocity loses order on a mesh of a lower degree, and on one of a higher degree a solid-body rotation is not in its space, so that
-    ``hyperviscosity`` damps it slightly.
+    Args:
+        parameters: the cfg dict.
+    """
+    model, disc = parameters.get('model') or {}, parameters.get('spatial-discretization') or {}
+    if model.get('type') == 'advdens-cf-h1':
+        return int(disc['order'])
+    if model.get('type') == 'metriplectic' and model.get('poisson_bracket') == 'lp':
+        return int(disc['order']) - (2 if disc.get('family') == 'P+' else 1)
+    return None
+
+
+def surface_mesh_degree(parameters):
+    """The coordinate degree of a sphere: ``mesh.degree``, or by default the degree of the velocity for the H1 and LP models and 1 for the others.
+
+    The velocities of H1 and LP have Cartesian components. They lose order on a mesh of a lower degree, and on one of a higher degree a solid-body
+    rotation is not in their space, so that ``hyperviscosity`` (H1) damps it slightly.
 
     Args:
         parameters: the cfg dict.
     """
     degree = parameters['mesh'].get('degree')
-    if degree is None and (parameters.get('model') or {}).get('type') == 'advdens-cf-h1':
-        degree = parameters['spatial-discretization']['order']
-    return 1 if degree is None else int(degree)
+    if degree is None:
+        degree = max(cartesian_velocity_degree(parameters) or 1, 1)
+    return int(degree)
 
 
 def largest_cell_size(mesh):
