@@ -29,7 +29,9 @@ SPHERE_RTOL = 1e-8
 
 
 def tangential(v):
-    """The part ``v - x (x . v)/|x|^2`` of a vector field tangential to the sphere through each point (v itself on a flat mesh).
+    """The part of a vector field tangential to the sphere through each point, as a UFL expression (v itself on a flat mesh).
+
+    This is ``v - x (x . v)/|x|^2`` with the position x.
 
     Args:
         v: a UFL vector expression that lives on a mesh (a Function, a test function, ...).
