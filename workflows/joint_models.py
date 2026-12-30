@@ -105,7 +105,7 @@ class JointModelsJob:
         combined = ReducedProblem(full_fun, full_jac, problem.x0_full, free_mask=problem.free_mask,
                                   scaling_factors=problem.scale, bounds=problem.bounds,
                                   full_hessp=full_hessp if all(part.has_hessp() for part in self.problems) else None,
-                                  comm=problem.comm, segments=problem.segments)
+                                  comm=problem.comm, segments=problem.segments, project=problem.project)
         return combined, names, resolved
 
     def loss_weighting(self) -> dict[str, Any]:

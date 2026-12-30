@@ -15,6 +15,8 @@ vectors, and the solution operator is symmetric, so the adjoint, tangent-linear 
 
 - TangencyConstraint describes the constrained fields of a (mixed) space: the matrix T, and the nodal projection ``I - x x^T/|x|^2`` on
   values and right-hand sides. dimswe.assembly.MassSolver and AffineSolver take it like the homogeneous boundary conditions of walls.
+- surface_divergence, surface_curl and surface_strain differentiate such fields. UFL's own div is wrong for them, since it differentiates the
+  position x in tangential(v) in all three directions.
 - tangential(v) is the same projection as a UFL expression, at every point. A field of V_T is tangential at the nodes only; between them it has a
   small normal part, which costs accuracy where the integrand has a normal part of its own (plans/embedded-manifolds-h1-lp-plan.md, section 2.1).
 """
@@ -23,6 +25,7 @@ import numpy as np
 from .differential_forms import immersed_domain
 from .firedrake_compat import field_index_sets
 from .numpy_helpers import component_dats, write_owned_values
+from .ufl_helpers import curl2D
 
 #: the relative variation of ``|x|`` over the coordinate nodes up to which a mesh counts as a sphere around the origin
 SPHERE_RTOL = 1e-8
@@ -42,6 +45,55 @@ def tangential(v):
         return v
     x = SpatialCoordinate(domain)
     return v - x * (dot(x, v) / dot(x, x))
+
+
+def surface_divergence(w):
+    """The divergence in each cell of the part of a vector field tangential to the cell (div w on a flat mesh).
+
+    With the cell normal k this is ``tr((I - k k^T) grad w) - (w . k) div k``. The first term alone obeys the divergence theorem in a curved cell only up to
+    the normal part of w, which is not zero for tangential(v), because k is not exactly x/|x|.
+
+    Args:
+        w: a UFL vector expression, which may contain tangential(v).
+    """
+    from firedrake import CellNormal, Identity, div, dot, grad, inner, outer
+    domain = immersed_domain(w)
+    if domain is None:
+        return div(w)
+    k = CellNormal(domain)
+    projection = Identity(3) - outer(k, k)
+    return inner(grad(w), projection) - dot(w, k) * inner(grad(k), projection)
+
+
+def surface_curl(w):
+    """The scalar curl ``k . curl w`` of a vector field (``curl2D`` on a flat mesh).
+
+    Only derivatives along the cell enter, so it needs no projection. Unlike ``differential_forms._curl2d`` it may be applied to tangential(v).
+
+    Args:
+        w: a UFL vector expression.
+    """
+    from firedrake import CellNormal, as_vector, dot, grad
+    domain = immersed_domain(w)
+    if domain is None:
+        return curl2D(w)
+    G = grad(w)
+    return dot(CellNormal(domain), as_vector([G[2, 1] - G[1, 2], G[0, 2] - G[2, 0], G[1, 0] - G[0, 1]]))
+
+
+def surface_strain(v):
+    """The strain rate of tangential(v) in the plane of the cell, ``K sym(grad v) K`` with ``K = I - k k^T`` (on a surface only).
+
+    It is zero at every point for a solid-body rotation, whose gradient is antisymmetric, if the rotation lies in the space of v: if the
+    coordinate degree of the mesh is not above the degree of v.
+
+    Args:
+        v: a UFL vector expression on an immersed surface.
+    """
+    from firedrake import CellNormal, Identity, dot, grad, outer, sym
+    k = CellNormal(immersed_domain(v))
+    projection = Identity(3) - outer(k, k)
+    return dot(projection, dot(sym(grad(tangential(v))), projection))
 
 
 def is_origin_sphere(mesh):

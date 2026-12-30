@@ -91,6 +91,21 @@ def facet_velocity(w):
     return flux * facet_normal_vector(n) + avg(w - dot(w, n) * n)
 
 
+def continuous_normal_velocity(v, n):
+    """The normal velocity on interior facets, oriented from '+' to '-', of a continuous velocity (H1).
+
+    v . n^+ on a flat mesh. On an immersed surface it is v . (n^+ - n^-) / 2, the normal flux of facet_velocity: the two cells
+    have different tangent planes, so v . n^+ and -v . n^- differ, and a flux built from both would not conserve mass.
+
+    Args:
+        v: the velocity, a vector expression that both cells share.
+        n: FacetNormal.
+    """
+    if immersed_domain(v) is None:
+        return normal_component(v('+'), n('+'))
+    return 0.5 * dot(v('+'), n('+') - n('-'))
+
+
 # Allowed values of spatial-discretization.upwind_switch, and the default velocity scale delta of
 # the smooth switches (spatial-discretization.upwind_width). delta is a velocity: it is compared
 # with the normal velocity v . n, in the units of the model.

@@ -1,13 +1,13 @@
 """H1 and LP models on spheres for the tests of tangential velocities (dimswe.tangency).
 
-The package does not support these models on surfaces yet (models.check_surface_support): the constraint of the velocity is there, the forms are
-not. ``enable_surface_models`` lifts the check and puts surface versions of the two right-hand sides in place, those of
-spikes/embedded_surfaces/spike_h1_lp.py, so the time steppers, their adjoints and the initialization run as they are.
+The package does not support LP on surfaces yet (models.check_surface_support): the constraint of the momentum is there, the forms are
+not. ``enable_surface_models`` lifts the check for LP and puts a surface version of its right-hand side in place, that of
+spikes/embedded_surfaces/spike_h1_lp.py, so the time steppers, their adjoints and the initialization run as they are. H1 needs none of this.
 """
 import copy
 
 import ufl
-from firedrake import CellNormal, FacetNormal, SpatialCoordinate, as_vector, avg, cross, dot, grad, inner
+from firedrake import CellNormal, FacetNormal, SpatialCoordinate, as_vector, avg, cross, dot, grad, inner, sqrt
 
 from dimswe.parameters import get_parameters
 from dimswe.tangency import tangential
@@ -21,18 +21,8 @@ def surface_grad(v, k):
     return dot(grad(v), ufl.Identity(3) - ufl.outer(k, k))
 
 
-def h1_rhs(self, xvars, t, coeff, xhats):
-    """AdvDensCF_H1_Dynamics._rhs on a sphere, unsplit, without tracers."""
-    k, h, S = CellNormal(self.mesh), xvars['h'], xvars['S']
-    z, F = tangential(xhats['v']), tangential(xvars['F'])
-    G = surface_grad(tangential(xvars['v']), k)
-    zeta = dot(k, as_vector([G[2, 1] - G[1, 2], G[0, 2] - G[2, 0], G[1, 0] - G[0, 1]]))
-    form = -inner(z, (zeta + self.coriolis) / h * cross(k, F) + grad(xvars['B_h']) + 0.5 * S / h * grad(h))
-    return (form + dot(F, grad(xhats['h'])) + S / h * dot(F, grad(xhats['S']))) * self.dx
-
-
 def lp_rhs(self, xvars, t, coeff, xhats):
-    """LiePoisson_AdvectedQuantities_Bracket.rhs on a sphere, with centred fluxes."""
+    """LiePoisson_AdvectedQuantities_Bracket.rhs on a sphere, with centred fluxes (M dx/dt = -rhs)."""
     k, n = CellNormal(self.spaces.mesh), FacetNormal(self.spaces.mesh)
     m, u, z = xvars['m'], tangential(xvars['u']), tangential(xhats['m'])
     d = 0.5 * (n('+') - n('-'))
@@ -43,13 +33,15 @@ def lp_rhs(self, xvars, t, coeff, xhats):
         a, B, q = xvars[name], xvars['B_' + name], xhats[name]
         cell = cell - a * dot(z, grad(B)) + a * dot(u, grad(q))
         facet = facet + avg(a) * (B('+') - B('-')) * dot(avg(z), d) - avg(a) * un * (q('+') - q('-'))
-    return cell * self.dx + facet * self.dS
+    return -(cell * self.dx + facet * self.dS)
 
 
 def enable_surface_models(monkeypatch):
-    """Lift the check for surfaces and use the right-hand sides above (undone with the pytest fixture)."""
-    monkeypatch.setattr('dimswe.models.check_surface_support', lambda *args: None)
-    monkeypatch.setattr('dimswe.dynamics.AdvDensCF_H1_Dynamics._rhs', h1_rhs)
+    """Lift the check for surfaces for the LP model and use the right-hand side above (undone with the pytest fixture)."""
+    from dimswe import models
+    original = models.check_surface_support
+    monkeypatch.setattr(models, 'check_surface_support', lambda parameters, *args: None if parameters['model'].get('poisson_bracket') == 'lp'
+                        else original(parameters, *args))
     monkeypatch.setattr('dimswe.poisson_brackets.LiePoisson_AdvectedQuantities_Bracket.rhs', lp_rhs)
 
 
@@ -61,8 +53,9 @@ def surface_parameters(model, sphere='cubed', order=2, lump_mass=False, method='
         method: the Runge-Kutta method; dt: its step.
     """
     parameters = copy.deepcopy(get_parameters(MODELS[model][0]))
-    parameters['mesh'] = {'type': sphere + '-sphere', 'refinement': 1 if sphere == 'cubed' else 0, 'degree': order if model == 'H1' else order - 1,
-                          'simplicial_cells': sphere != 'cubed'}
+    parameters['mesh'] = {'type': sphere + '-sphere', 'refinement': 1 if sphere == 'cubed' else 0, 'simplicial_cells': sphere != 'cubed'}
+    if model == 'LP':
+        parameters['mesh']['degree'] = order - 1  # H1 has its velocity degree by default
     parameters['model'].update(hamiltonian='tswe', forcing_terms=[], tracer_names=[], dg_tracer_names=[])
     parameters['initial-conditions'] = {'name': 'sphere-tc2', 'c': 0.05, 'tilt': 0.3, 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
     parameters['spatial-discretization'].update(order=order, family='Q' if sphere == 'cubed' else 'P-', lump_mass=lump_mass, use_split_form=False)
@@ -74,3 +67,32 @@ def rotated_cosine(mesh):
     """A smooth scalar on the sphere that is not balanced with the flow, to perturb the depth."""
     x = SpatialCoordinate(mesh)
     return 0.05 * x[0] * x[1] + 0.03 * x[2]
+
+
+def smooth_flow(mesh):
+    """A sheared, divergent flow with variable depth and buoyancy on the unit sphere with ``f = 2 z``, and its exact tendencies.
+
+    Only scalars are differentiated: the vorticity and the divergence are known in closed form.
+
+    Returns:
+        ``((v, h, S), (dv, dh, dS))`` as UFL expressions.
+    """
+    X = SpatialCoordinate(mesh)
+    r = sqrt(dot(X, X))
+    s = X / r
+    x, y, z = s[0], s[1], s[2]
+
+    def part(g):
+        """The tangential part on the exact sphere."""
+        return g - dot(g, s) * s
+
+    def slope(a):
+        """The surface gradient on the unit sphere of a function of X / |X|."""
+        return r * grad(a)
+    u = 0.2 * (cross(s, part(as_vector([y * z, x * z, x * y]))) + 0.5 * part(as_vector([2 * x, -2 * y, 0 * z])))
+    h = 1 + 0.2 * x * z + 0.1 * y
+    S = h * (1 + 0.1 * y * z - 0.1 * x)
+    zeta, divergence, f = -2.4 * x * y * z, -0.6 * (x ** 2 - y ** 2), 2 * z
+    dh, dS = -(h * divergence + dot(u, slope(h))), -(S * divergence + dot(u, slope(S)))
+    dv = -(zeta + f) * cross(s, u) - 0.5 * slope(dot(u, u)) - 0.5 * slope(S) - 0.5 * S / h * slope(h)
+    return (u, h, S), (dv, dh, dS)
