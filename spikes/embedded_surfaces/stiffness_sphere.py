@@ -28,12 +28,12 @@ def hdiv_velocities():
     """The spaces of CF, with the strain measured relative to the local rotation."""
     for build, kinds in ((CubedSphereMesh, (('cf', 'cf'),)), (IcosahedralSphereMesh, (('cf', 'cf-triangle'), ('cf-bdm', 'cf-bdm')))):
         for kind, key in kinds:
-            for order, refinements in ((2, (0, 1, 2)), (3, (0, 1))):
+            for order in (2, 3):
                 for degree in (1, 2):
-                    for refinement in refinements:
+                    for refinement in (0, 1, 2, 3, 4) if kind == 'cf' and build is CubedSphereMesh else (0, 1, 2):
                         mesh = build(1.0, refinement_level=refinement, degree=degree)
                         mesh.init_cell_orientations(SpatialCoordinate(mesh))
-                        values = stiffness_constants(kind, order, mesh, smallest_cell_size(mesh),
+                        values = stiffness_constants(kind, order, mesh, smallest_cell_size(mesh), iterative=refinement > 1,
                                                      surface=lambda space: SurfaceStrain(mesh, FacetNormal(mesh), rotation_fields(space, order)))  # noqa: B023
                         ratios = [value / flat for value, flat in zip(values, STIFFNESS_CONSTANTS[key, order])]
                         print('stiffness', key, 'order', order, 'degree', degree, 'cells', mesh.num_cells(), ' '.join(format(value, '.1f') for value in values),

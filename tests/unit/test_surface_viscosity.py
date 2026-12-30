@@ -315,7 +315,7 @@ def test_time_step_rule_bounds_the_eigenvalues(sphere, degree):
     metric = metric_term(sphere_setup(sphere, degree, {'nu': 1e-3, 'lam': 0.0}, refinement=1).model)
     mesh = metric.spaces.mesh
     values = stiffness_constants('cf', 2, mesh, smallest_cell_size(mesh), surface=lambda space: metric.surface)
-    bounds = np.array(STIFFNESS_CONSTANTS[metric.stiffness_key, 2]) * [metric._shear_factor(), 1.0, 1.0, 1.0]
+    bounds = np.array(STIFFNESS_CONSTANTS[metric.stiffness_key, 2]) * metric.stiffness_factors()
     print(sphere, degree, values / bounds)
     assert (values <= bounds).all() and (values > bounds / 2).all()
     expected = bounds[0] * 1e-3 / metric.cell_size ** 2 * metric.time_step.substeps

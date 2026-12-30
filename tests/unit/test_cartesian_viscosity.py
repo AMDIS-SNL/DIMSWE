@@ -223,7 +223,7 @@ def test_time_step_rule_bounds_the_eigenvalues(case):
     mesh, (model, options) = metric.spaces.mesh, CASES[case]
     values = stiffness_constants(model.lower(), options['order'], mesh, smallest_cell_size(mesh), lumped=options.get('lump_mass', False),
                                  surface=lambda space: metric.surface, tangential=True)
-    bounds = np.array(STIFFNESS_CONSTANTS[metric.stiffness_key, options['order']]) * [metric._shear_factor(), 1.0, 1.0, 1.0]
+    bounds = np.array(STIFFNESS_CONSTANTS[metric.stiffness_key, options['order']]) * metric.stiffness_factors()
     print(case, values / bounds)
     assert (values <= bounds).all() and (values > bounds / 2.2).all()
 

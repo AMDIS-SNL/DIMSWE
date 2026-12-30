@@ -597,8 +597,15 @@ along one diagonal.
 
 No-slip walls raise $c_\nu$ on H1 to 98.5 / 348 with `lump_mass` and to 290 / 825 on triangles, by up to 4 % on LP and not on CF.
 
-On spheres the constants of CF hold too, with $c_\nu$ multiplied by $1 + \Delta x^2$ on the cubed sphere ($1 + 4\Delta x^2$ with flat cells, $\Delta x$ in units of the
-radius), which matters on coarse meshes only.
+On the icosahedral sphere the constants hold too. On the cubed sphere they are multiplied by the factors below ($\Delta x$ in units of the radius), because of the curved cells
+on coarse meshes and of the skewed cells at the corners of the cube on all.
+
+| Model | $c_\nu$ | $c_\lambda$ | $c_\kappa$ | $c_D$ |
+|---|---|---|---|---|
+| CF | $1 + \Delta x^2$ (flat cells: $1 + 4\Delta x^2$) | 1 | 1 | 1 |
+| LP | 1.2 | 1.3 | $1.05 + 0.15\Delta x^2$ | $1.05 + 0.15\Delta x^2$ |
+| H1, `lump_mass` | $\max(1.35, 1.2 + 1.5\Delta x)$ | as $c_\nu$ | as $c_\nu$ | $1.05 + 0.15\Delta x^2$ |
+| H1 | 1.15 | 1.25 | $1.05 + 0.6\Delta x^2$ | $1.05 + 0.15\Delta x^2$ |
 
 So on H1 lumping allows a viscous step five to six times larger. The setup log reports the ratio, and a step beyond the limit warns with the substeps needed.
 

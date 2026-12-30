@@ -466,21 +466,32 @@ NO_SLIP_SHEAR = {('h1-lumped', 2): 98.5, ('h1-lumped', 3): 348.0, ('h1-triangle'
                  ('lp', 2): 182.0, ('lp', 3): 666.0, ('lp-triangle', 3): 1360.0}
 
 
-def surface_shear_factor(cell_size, quadrilaterals, coordinate_degree):
-    """The factor by which the shear constant of flat squares is raised on a coarse surface mesh, ``1 + c Δx²`` (Δx in units of the radius).
+def surface_stiffness_factors(formulation, cell_size, quadrilaterals, coordinate_degree):
+    """The factors by which the constants of flat meshes are raised on spheres, in the order of STIFFNESS_CONSTANTS (Δx in units of the radius).
 
-    On the cubed sphere the largest shear eigenvalue exceeds that of squares by 7 % (curved cells) and 18 % (flat cells) on 96 cells, by 52 % and
-    166 % on 24. ``c = 1`` and ``c = 4`` bound these and those of 6 cells. On the icosahedral sphere every constant is below the
-    flat one, and so are the bulk, heat and water constants on both (to 5 % on 6 cells). Measured by spikes/embedded_surfaces/stiffness_sphere.py.
+    On the icosahedral sphere every constant is below the flat one. On the cubed sphere two things raise them: coarse curved or flat cells, whose effect
+    vanishes with Δx, and the skewed cells at the eight corners of the cube (angles of 120 degrees), whose effect does not. H1 with a lumped mass feels both most:
+    on 24 cells of order 3 the eigenvalues of shear and conduction are 2.2 times those of squares, on 1536 cells 1.3 times. The factors bound the measured
+    eigenvalues from 6 to 1536 cells for H1 and LP, and to 96 cells for CF (spikes/embedded_surfaces/stiffness_sphere.py).
 
     Args:
+        formulation: the key in STIFFNESS_CONSTANTS.
         cell_size: Δx.
         quadrilaterals: True for quadrilateral cells.
-        coordinate_degree: the polynomial degree of the mesh's coordinates.
+        coordinate_degree: the polynomial degree of the mesh's coordinates (it matters for CF; H1 and LP need that of their velocity).
     """
     if not quadrilaterals:
-        return 1.0
-    return 1.0 + (1.0 if coordinate_degree >= 2 else 4.0) * cell_size ** 2
+        return 1.0, 1.0, 1.0, 1.0
+    squared = cell_size ** 2
+    if formulation.startswith('cf'):
+        return 1.0 + (1.0 if coordinate_degree >= 2 else 4.0) * squared, 1.0, 1.0, 1.0
+    diffusion = 1.05 + 0.15 * squared
+    if formulation == 'h1-lumped':
+        lumped = max(1.35, 1.2 + 1.5 * cell_size)
+        return lumped, lumped, lumped, diffusion
+    if formulation == 'h1':
+        return 1.15, 1.25, 1.05 + 0.6 * squared, diffusion
+    return 1.2, 1.3, diffusion, diffusion
 
 
 def lie_split_stage(parameters, name):
@@ -656,7 +667,7 @@ def coupling_report(config, entropy):
     return lines
 
 
-def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, entropy=None, shear_factor=1.0):
+def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, entropy=None, factors=(1.0, 1.0, 1.0, 1.0)):
     """The explicit stability rule of the ``thermoviscousmetric`` stage (plan section 6).
 
     ``dt_sub · λ_max ≤ β_R(method)`` with ``λ_max = C max(c_ν ν + c_λ λ, c_κ κ, c_D max(D_v, D_c, D_r))/Δx²``, the constants
@@ -674,7 +685,7 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
         cell_size: Δx in model units.
         dt: the full time step.
         entropy: the model's MoistEntropy with numeric parameters (needed with cross effects only).
-        shear_factor: factor of the shear constant (surface_shear_factor).
+        factors: factors of the four constants (surface_stiffness_factors).
 
     Returns:
         DiffusiveTimeStep, or None when the rule is not known: a method without tableau, an order without constants, no
@@ -689,8 +700,9 @@ def diffusive_time_step(parameters, config, formulation, order, cell_size, dt, e
     shear, bulk, heat, water = constants
     if config.no_slip:
         shear = max(shear, NO_SLIP_SHEAR.get((formulation, order), 0.0))
+    shear, bulk, heat, water = (constant * factor for constant, factor in zip((shear, bulk, heat, water), factors))
     values = config.values
-    viscous = shear_factor * shear * values['nu'] + bulk_stiffness(config, entropy, bulk, cell_size)
+    viscous = shear * values['nu'] + bulk_stiffness(config, entropy, bulk, cell_size)
     diffusive = max(transport_stiffness(config, entropy, heat, water), water * max(values['D_c'], values['D_r']))
     total = viscous + diffusive if config.couplings('a_') else max(viscous, diffusive)
     rate = config.penalty * total / cell_size ** 2

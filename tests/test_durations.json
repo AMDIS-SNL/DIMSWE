@@ -52,6 +52,7 @@
  "tests/unit/test_boundary_conditions.py": 135.1,
  "tests/unit/test_campaign.py": 15.0,
  "tests/unit/test_campaign_report.py": 40.0,
+ "tests/unit/test_cartesian_viscosity.py": 1500.0,
  "tests/unit/test_cfl_time_step.py": 4.7,
  "tests/unit/test_compare_runs.py": 0,
  "tests/unit/test_convert_state.py": 0.1,

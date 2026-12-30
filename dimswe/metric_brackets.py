@@ -22,7 +22,7 @@ from .onsager import BULK_REACTIONS, species_factors
 from .operators import BracketBase, ForcingBase, FunctionalBase
 from .thermoviscous import (BULK_COEFFS, DIAGONAL_COEFFS, EDDY_COEFFS, EDDY_DIFFUSIVITIES, POSITIVE_COEFFS, THERMOVISCOUSMETRIC,
                             THERMOVISCOUS_COEFFS, check_thermoviscous_setup, coupling_report, diffusive_time_step, eddy_viscosity,
-                            lie_split_stage, parse_thermoviscous_config, resolve_velocity, rule_degree, surface_shear_factor,
+                            lie_split_stage, parse_thermoviscous_config, resolve_velocity, rule_degree, surface_stiffness_factors,
                             warn_if_unstable, water_limiter_advice)
 from .ufl_helpers import ufl_attribute
 
@@ -745,17 +745,17 @@ class ThermoViscousMetricBracket(BracketBase):
         """
         config = self.config.with_eddy_viscosity(self.typical_eddy_viscosity())
         self.time_step = diffusive_time_step(self.parameters, config, self.stiffness_key, self.degree, self.cell_size, dt,
-                                             self.thermodynamics.entropy, self._shear_factor())
+                                             self.thermodynamics.entropy, self.stiffness_factors())
         network = self.config.network
         warn_if_unstable(self.time_step, *((network.max_factor, network.power) if network is not None and network.bounded else ()))
 
-    def _shear_factor(self):
-        """The factor of the shear constant in the time-step rule: 1 on flat meshes (dimswe.thermoviscous.surface_shear_factor)."""
+    def stiffness_factors(self):
+        """The factors of the four constants in the time-step rule: 1 on flat meshes (dimswe.thermoviscous.surface_stiffness_factors)."""
         if self.surface is None:
-            return 1.0
+            return 1.0, 1.0, 1.0, 1.0
         mesh = self.spaces.mesh
-        return surface_shear_factor(self.cell_size, ufl_attribute(mesh.ufl_cell(), 'cellname') == 'quadrilateral',
-                                    mesh.coordinates.function_space().ufl_element().degree())
+        return surface_stiffness_factors(self.stiffness_key, self.cell_size, ufl_attribute(mesh.ufl_cell(), 'cellname') == 'quadrilateral',
+                                         mesh.coordinates.function_space().ufl_element().degree())
 
     def typical_eddy_viscosity(self):
         """``(C_s Δ)² S`` for the smallest cell and the strain rate ``Fr/ℓ*`` of the initial flow (0 without a velocity scale).

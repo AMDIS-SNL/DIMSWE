@@ -627,7 +627,8 @@ which is the same on the sphere and in $\mathbb R^3$. It is antisymmetric in $(u
 - **Order.** `spatial-discretization.order: 1` raises an error (`P+`: also 2): a constant vector per cell cannot be tangential to the sphere.
 - The totals of all densities are conserved to round-off, in split form with the cell means of {ref}`metri-split-curved`.
 - **Viscosity.** `thermoviscousmetric` leaves solid-body rotation without friction ({ref}`metri-viscosity-cartesian`). The spherical test cases run stably with upwinding alone, but in the
-  unstable jet of `sphere-galewsky` the vorticity becomes noisier at the grid scale than with H1 and `hyperviscosity` (`spikes/embedded_surfaces/README.md`).
+  unstable jet of `sphere-galewsky` the vorticity becomes noisy at the grid scale. The eddy viscosity `C_s: 0.2` lowers that noise by a factor of 4, and the energy stays
+  constant (`spikes/embedded_surfaces/README.md`).
 
 (metri-properties)=
 ### Discrete conservation properties

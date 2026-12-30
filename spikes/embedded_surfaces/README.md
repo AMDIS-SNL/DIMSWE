@@ -79,7 +79,8 @@ The noise of a field is `|grad a|^2 Delta^2 / |a - mean a|^2`; the exact range o
 
 - **No run blew up.** Smoothing `v` alone keeps `v` and `h` as smooth as smoothing everything, and does not touch a balanced rotation.
 - **It leaves a varying buoyancy without dissipation.** The split form controls the noise there, but does not remove it.
-- **The split form changes the mass** by 1e-9 (1536 cells) to 1e-7 (384 cells) of its value over a run. The plain form keeps it to round-off.
+- **The split form changed the mass** in these runs by 1e-9 (1536 cells) to 1e-7 (384 cells) of its value. It is exact since the cell means are taken out
+  (`dimswe/split_form.py`): tc2 on 384 cells, 25 days, `v` in split form: mass 3e-16, depth error 8e-6.
 - `divergence: 1` changes little in these cases.
 - Not run: moist cases, finer meshes, long climate-like runs, a reference solution for accuracy.
 
@@ -96,7 +97,28 @@ LP of order 3 (momentum and densities of degree 2) on the cubed sphere, thermal,
 
 - **No run blew up,** energy changes by 2e-8 or less and mass by round-off.
 - **The vorticity gets noisier than that of H1 with `hyperviscosity`** (galewsky 0.145, tc5 0.23, by the same measure), although much less than that of H1 without it (6.4).
-  Upwinding dissipates enstrophy (30 % in 6 days of galewsky, H1 with `hyperviscosity` about 50 %), but not enough to remove the grid scale. LP has no viscosity on
-  spheres yet.
+  Upwinding dissipates enstrophy (30 % in 6 days of galewsky, H1 with `hyperviscosity` about 50 %), but not enough to remove the grid scale. See the viscosity below.
 - Upwinding the depth as well as the velocity keeps `S/h` in its range; `alpha_m: 1` equals the default there, as all weights are 1.
-- `tswe-lp-sphere-galewsky.cfg` with its limiter and SSPKG64: 6 days, energy -5e-9, mass to round-off, the limiter never active.
+- `tswe-lp-sphere-galewsky.cfg` with its limiter and SSPKG64, before it got the eddy viscosity: 6 days, energy -5e-9, mass to round-off, the limiter never active.
+
+## Viscosity of H1 and LP: `run_h1_lp_sphere.py --C_s`
+
+`thermoviscousmetric` with the eddy viscosity `(C_s Delta)^2 S` and `Pr_t: 1`, in a stage of its own (SSPRK33), thermal; H1 in split form, without `hyperviscosity`.
+All runs and the stiffness constants in `results_h1_lp_viscosity.json`.
+
+| case | cells, days | model | noise of the vorticity: start, end | change of the energy | enstrophy | range of `S/h` at the end |
+|---|---|---|---|---|---|---|
+| galewsky | 1536, 6 | LP, no viscosity, split form | 0.28, 1.63 | -2e-8 | -30 % | 1.046 to 1.063 |
+| | | LP, `C_s: 0.1` | 0.28, 0.77 | -9e-9 | -38 % | 1.047 to 1.063 |
+| | | LP, `C_s: 0.2` | 0.28, **0.41** | -3e-9 | -46 % | 1.048 to 1.065 |
+| | | H1, `C_s: 0.2` | 0.28, **0.28** | -6e-10 | -41 % | 1.047 to 1.066 |
+| | | H1, `hyperviscosity` on `v` | 0.28, 0.146 | -5e-4 | -51 % | 1.047 to 1.063 |
+| tc5 | 384, 25 | LP, `C_s: 0.2` | 0.008, 0.31 (without: 0.45) | -1e-10 | | 1.050 to 1.076 |
+| tc2, tilted | 384, 25 | LP, `C_s: 0.2` | 0.008, 0.009 | -7e-14 | | depth error 8e-6, angular momentum +2e-6 |
+| | | H1, `C_s: 0.2` | 0.008, 0.010 | -2e-12 | | depth error 2e-5, angular momentum +9e-7 |
+
+- **A rotating flow is not slowed down,** and the energy that viscosity takes from the flow comes back as heat, so the total stays constant. `hyperviscosity` loses it.
+- **The noise of LP goes down by a factor of 4** with `C_s: 0.2`. H1 needs no `hyperviscosity` then, but keeps a little more small-scale vorticity than with it.
+- The range of `S/h` (initially 1.048 to 1.061) widens slightly. Viscous heating and conduction, which acts on the temperature and so on the depth as well, both change `S/h`.
+- **Time step:** `stiffness_sphere.py` gives the largest eigenvalues for all spaces. On the cubed sphere the skewed cells at the corners of the cube raise those of a lumped mass by
+  about 30 % on fine meshes and by more on coarse ones; the factors are in `dimswe.thermoviscous.surface_stiffness_factors`.
