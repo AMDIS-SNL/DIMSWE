@@ -53,3 +53,24 @@ convergence errors of main agree to 3e-11). The solver and structure parts also 
   positive only at the nodes the bracket is indefinite.
 - **Hyperviscosity** with the trace-free strain damps rotation at the rate 1e-28; today's componentwise form at 4.0 to 4.2.
 - **Cost of `P(x)`** (release): later assemblies 1.1 to 1.8 times for the forward form, 1.3 to 1.4 for the adjoint; compilation at most 1.6 times.
+
+## Results of `run_sphere.py`: coarse runs
+
+`results_sphere_runs.json`; CI, Firedrake release, 4 processes on one hosted runner. The spaces of Wimmer et al. (DG1, BDM2, CG3), SSPKG64, with the time step of the cfgs scaled with the
+cell size. Viscosity 0 or 1e5 m²/s. All 16 runs are stable to the end.
+
+| case, end | cells | largest relative energy change | seconds per step, without / with viscosity |
+|---|---|---|---|
+| `tc2`, 5 days | 320 / 1,280 / 5,120 | 9e-10 / 5e-11 / 4e-12 | 0.11 / 0.17, 0.16 / 0.25, 0.44 / 0.70 |
+| `tc5`, 25 days | 1,280 / 5,120 | 2e-9 / 3e-10 | 0.18 / 0.29, 0.42 / 0.68 |
+| `galewsky`, 6 days | 5,120 / 20,480 | 9e-10 / 5e-11 | 0.42 / 0.65, 1.06 / 2.47 |
+
+- **Mass** is constant to 1e-12 or better. Energy is conserved up to the time stepping, with viscosity too: the dissipated kinetic energy heats (`S` grows by 6e-4 in `tc5` and `galewsky`).
+- **`tc2` is as steady with viscosity as without**: after 5 days the depth has moved by 9.2e-5, 1.2e-5 and 1.6e-6 (relative, L2) without and by 9.1e-5, 1.2e-5 and 1.6e-6 with viscosity, third order.
+  This is the drift from the projected initial state.
+- **`tc5`**: the free surface on 1,280 cells differs from that on 5,120 by 3 % (of its variation); with viscosity by 2.3 %. Maps of these runs show wiggles over the mountain where the cubic mountain was added
+  to the linear depth; the script now projects the mountain first.
+- **`galewsky`**: on 5,120 cells the mesh sets off waves all along the jet. On 20,480 cells it is quiet away from the initial bump. Viscosity prevents the roll-up. The vorticity is not converged:
+  the two meshes differ by 100 % without and 37 % with viscosity.
+- **Depth upwinding or not** (`velocity`): 1 % in the free surface of `tc5` (1,280 cells), 2.6 % in that of `galewsky` (5,120 cells), 21 % in its vorticity. The energy change is 1.5 to 3 times larger without.
+- The time per step differs between runners (the last viscous `galewsky` run was slow), so the factor for viscosity is 1.5 to 2.3.
