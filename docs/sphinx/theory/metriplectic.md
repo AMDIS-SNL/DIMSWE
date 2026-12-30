@@ -624,8 +624,8 @@ which is the same on the sphere and in $\mathbb R^3$. It is antisymmetric in $(u
 - **Mesh degree.** `mesh.degree` is the degree of the momentum by default: `order - 1`, with the family `P+` `order - 2`. A lower one reduces the order of accuracy.
 - **Order.** `spatial-discretization.order: 1` raises an error (`P+`: also 2): a constant vector per cell cannot be tangential to the sphere.
 - The totals of all densities are conserved to round-off, in split form with the cell means of {ref}`metri-split-curved`.
-- `thermoviscousmetric` is not available for LP on spheres. The spherical test cases run stably with upwinding alone, but in the unstable jet of `sphere-galewsky` the vorticity becomes
-  noisier at the grid scale than with H1 and `hyperviscosity` (`spikes/embedded_surfaces/README.md`).
+- **Viscosity.** `thermoviscousmetric` leaves solid-body rotation without friction ({ref}`metri-viscosity-cartesian`). The spherical test cases run stably with upwinding alone, but in the
+  unstable jet of `sphere-galewsky` the vorticity becomes noisier at the grid scale than with H1 and `hyperviscosity` (`spikes/embedded_surfaces/README.md`).
 
 (metri-properties)=
 ### Discrete conservation properties
@@ -949,6 +949,23 @@ network use the corrected strain. The mesh-dependent parts, $R_i$, $W^{-1}$ and 
 - The forms are about twice as large as with the plain strain, so they take longer to compile when they are first used. For Hessian-vector products they are about four times those
   of a flat mesh, and the first one takes half an hour or more. The compiled kernels are cached.
 - On a surface that is not a sphere about the origin the plain strain is used, whose friction for rigid motions vanishes as the mesh is refined. The setup log says which applies.
+
+(metri-viscosity-cartesian)=
+**H1 and LP on spheres.** Their velocities have three Cartesian components and are tangential at the nodes ({ref}`h1-sphere`, {ref}`metri-lp-sphere`). A solid-body rotation
+$\Omega\times x$ is one of them, so no correction is needed. With $P(x) = I - x x^\mathsf{T}/|x|^2$ the strain rate and the jumps are
+
+$$
+D(v) = \mathsf P\, \mathrm{sym}(\nabla (P v))\, \mathsf P, \qquad J_s(v) = (P v)_s - (P v)_o .
+$$
+
+$P(\Omega\times x) = \Omega\times x$ has an antisymmetric gradient and is continuous, so both vanish at every point. The two values of a jump lie in one plane, that of the
+sphere, and $y_s = \mathrm{sym}(J_s \otimes n_s)$ uses the normal of the side's own cell. H1 has no jumps of the velocity.
+
+- **LP** reads $u$, which for the initial momentum of {ref}`metri-lp-sphere` is the given velocity, and is tested with $\hat m$ as on flat meshes.
+- **H1** uses the stress of $v$, as with `velocity: U`: $\ip{h z}{P} = \mathcal B(z)$ for all tangential $z$ in the CG space. With `lump_mass` this is a division by the depth at the nodes.
+  On triangles it is a linear solve per stage whose matrix changes with the depth, which makes the stage expensive.
+- The rotation is exact if `mesh.degree` is not above the degree of the velocity, as by default. With a higher one there is a little friction, and the setup log says so.
+- The angular momentum $\int h\, v\cdot(e_i\times x)$ (LP: $\int m\cdot(e_i\times x)$) is conserved by the viscosity.
 
 (metri-learned-transport)=
 ### Learned viscosities, diffusivities and couplings
