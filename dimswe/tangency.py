@@ -51,7 +51,7 @@ def surface_divergence(w):
     """The divergence in each cell of the part of a vector field tangential to the cell (div w on a flat mesh).
 
     With the cell normal k this is ``tr((I - k k^T) grad w) - (w . k) div k``. The first term alone obeys the divergence theorem in a curved cell only up to
-    the normal part of w, which is not zero for tangential(v), because k is not exactly x/|x|.
+    the normal part of w, which is not zero for tangential(v), because k is not exactly ``x/|x|``.
 
     Args:
         w: a UFL vector expression, which may contain tangential(v).
@@ -66,9 +66,9 @@ def surface_divergence(w):
 
 
 def surface_curl(w):
-    """The scalar curl ``k . curl w`` of a vector field (``curl2D`` on a flat mesh).
+    """The scalar curl of a vector field about the cell normal (``curl2D`` on a flat mesh).
 
-    Only derivatives along the cell enter, so it needs no projection. Unlike ``differential_forms._curl2d`` it may be applied to tangential(v).
+    This is ``k . curl w``. Only derivatives along the cell enter, so it needs no projection. Unlike ``differential_forms._curl2d`` it may be applied to tangential(v).
 
     Args:
         w: a UFL vector expression.
