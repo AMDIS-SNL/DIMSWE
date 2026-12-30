@@ -73,6 +73,7 @@
  "tests/unit/test_essential_walls.py": 757.5,
  "tests/unit/test_forcing_terms.py": 0,
  "tests/unit/test_form_variables.py": 0.5,
+ "tests/unit/test_h1_sphere.py": 1100.0,
  "tests/unit/test_h1_tracer_transport.py": 28.5,
  "tests/unit/test_harmonic_forms.py": 48.7,
  "tests/unit/test_ic_bounds.py": 9.3,

@@ -9,6 +9,7 @@ forms are here until phase 3 of the plan moves them into `dimswe/dissipative_for
 | `spike_viscous.py` | Firedrake | the same forms in Firedrake with heat: friction of solid-body rotation, energy, positivity, convergence, and the cost of the forward, adjoint and second-order forms | `results_viscous.json` |
 | `stiffness_sphere.py` | Firedrake | the constants of the explicit time-step rule on both spheres | printed; below |
 | `spike_h1_lp.py` | Firedrake | H1 and LP on spheres (plan: `plans/embedded-manifolds-h1-lp-plan.md`): the constrained mass solve, structure, convergence, viscosity, hyperviscosity, cost | `results_h1_lp.json` |
+| `run_h1_sphere.py` | Firedrake, MPI | the same cases with the H1 model: what `hyperviscosity` should smooth on a sphere | one JSON per run; `results_h1_sphere.json` |
 | `run_sphere.py` | Firedrake, MPI | the spherical cases of Wimmer et al. (2020) with their upwinding choices: energy, mass, depth error | one JSON per run |
 
 Run from the repository root, for example `python spikes/embedded_surfaces/spike_viscous.py`.
@@ -53,3 +54,31 @@ convergence errors of main agree to 3e-11). The solver and structure parts also 
   positive only at the nodes the bracket is indefinite.
 - **Hyperviscosity** with the trace-free strain damps rotation at the rate 1e-28; today's componentwise form at 4.0 to 4.2.
 - **Cost of `P(x)`** (release): later assemblies 1.1 to 1.8 times for the forward form, 1.3 to 1.4 for the adjoint; compilation at most 1.6 times.
+
+## Results of `run_h1_sphere.py`
+
+H1 of order 3 with lumped mass on the cubed sphere, `c0: 0.0178`, `s: 3.2`. Summary of all runs in `results_h1_sphere.json`. "Thermal" is the buoyancy `1 + 0.05/h^2`.
+The noise of a field is `|grad a|^2 Delta^2 / |a - mean a|^2`; the exact range of `S/h` cannot grow.
+
+| case | cells, days | smoothed | noise of the vorticity | range of `S/h`: start, end | |
+|---|---|---|---|---|---|
+| tc2, tilted, thermal | 384, 25 | `v, h, S` | 0.008 | | depth error 5e-4 and growing, angular momentum -2.3e-3 |
+| | | `v` | 0.008 | | depth error 4e-6, constant; angular momentum -3e-7 |
+| | | `v`, split form | 0.009 | 1.050 to 1.108, unchanged | depth error 3e-5; angular momentum -2e-6 |
+| galewsky | 1536, 6 | nothing | **6.4** | | vorticity full of grid-scale noise |
+| | | `v, h, S` | 0.144 | | |
+| | | `v` | 0.145 | | |
+| galewsky, thermal | 1536, 6 | `v, h, S` | 0.144 | 1.048 to 1.061, 1.048 to 1.061 | |
+| | | `v` | 0.145 | 1.048 to 1.061, **1.031 to 1.089** | noise of `S/h` 0.57 and growing |
+| | | `v`, split form | 0.146 | 1.048 to 1.061, 1.047 to 1.063 | noise of `S/h` 0.019 |
+| galewsky, thermal | 1536, 15 | `v`, split form | 0.087 | 1.048 to 1.061, 1.044 to 1.064 | noise of `S/h` 0.085, still growing slowly |
+| tc5, thermal | 384, 25 | `v, h, S` | 0.23 | 1.050 to 1.125, 1.049 to 1.071 | |
+| | | `v` | 0.23 | 1.050 to 1.125, **1.009 to 1.123** | noise of `S/h` 3.9 and growing |
+| | | `v`, split form | 0.23 | 1.050 to 1.125, 1.041 to 1.100 | noise of `S/h` 0.4 to 0.6 from day 5 on |
+| tc5, thermal | 1536, 15 | `v`, split form | 0.06 | 1.050 to 1.126, 1.041 to 1.098 | noise of `S/h` 0.33 to 0.37 from day 6 on |
+
+- **No run blew up.** Smoothing `v` alone keeps `v` and `h` as smooth as smoothing everything, and does not touch a balanced rotation.
+- **It leaves a varying buoyancy without dissipation.** The split form controls the noise there, but does not remove it.
+- **The split form changes the mass** by 1e-9 (1536 cells) to 1e-7 (384 cells) of its value over a run. The plain form keeps it to round-off.
+- `divergence: 1` changes little in these cases.
+- Not run: moist cases, finer meshes, long climate-like runs, a reference solution for accuracy.

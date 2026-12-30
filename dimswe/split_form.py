@@ -57,7 +57,7 @@ def split_form_densities(parameters, density_names):
     return [name for name in density_names if value.get(name, False)]
 
 
-def split_cell_terms(form, velocity, a, ahat, n, dx, dS=None, ds=None):
+def split_cell_terms(form, velocity, a, ahat, n, dx, dS=None, ds=None, divergence=None):
     """The split cell terms of the weak d(i_u a) of a density, tested with ahat (module docstring).
 
     sum_K [(flux, delta ahat)_K + (d flux, ahat)_K - int_dK B(flux, ahat) ds] / 2 with flux = i_u a. They replace the
@@ -74,13 +74,15 @@ def split_cell_terms(form, velocity, a, ahat, n, dx, dS=None, ds=None):
         dS: interior-facet measure, or None when velocity . n, a and ahat are continuous, so that the facet terms of the
             two sides cancel (H1).
         ds: measure of all exterior facets, or None on a mesh without them or with velocity . n = 0 there.
+        divergence: function that returns d flux, or None for the exterior derivative. The H1 velocity on a sphere needs
+            dimswe.tangency.surface_divergence.
 
     Returns:
         A UFL form.
     """
     k, dim, cx = form.degree, form.dim, form.complex
     flux = interior_product(velocity, a, k, dim, cx)
-    cell = inner(exterior_derivative(flux, k - 1, dim, cx), ahat)
+    cell = inner(exterior_derivative(flux, k - 1, dim, cx) if divergence is None else divergence(flux), ahat)
     if not is_cellwise_constant(as_ufl(ahat)):
         cell = cell + inner(flux, codifferential(ahat, k, dim, cx))
     terms = 0.5 * cell * dx

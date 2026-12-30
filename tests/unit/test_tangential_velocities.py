@@ -1,6 +1,6 @@
 """The time steppers and their adjoints with velocities that are kept tangential on spheres (dimswe.tangency), for whole H1 and LP models.
 
-The H1 and LP models are not supported on surfaces yet, so their right-hand sides come from tests/tangential_helpers.py; everything else is the package:
+The LP model is not supported on surfaces yet, so its right-hand side comes from tests/tangential_helpers.py; everything else is the package:
 the initial projection, the Runge-Kutta stages with their aux solves, and the adjoint, tangent-linear and second-order adjoint steps. The cases
 cover the three inverses of the constrained mass matrix: division (H1 with lumping), a factorization (H1 without) and cell blocks (LP).
 """
@@ -28,7 +28,7 @@ CASES = {
 
 @pytest.fixture(autouse=True)
 def surface_models(monkeypatch):
-    """H1 and LP models on surfaces for every test here."""
+    """LP models on surfaces for every test here (H1 needs nothing)."""
     enable_surface_models(monkeypatch)
 
 
@@ -160,9 +160,8 @@ def test_other_models_are_not_constrained(monkeypatch):
         assert velocity.dat.data_ro.shape[1] == 2 and assemble(dot(velocity, velocity) * setup.model.spaces.dx) > 0
 
 
-@pytest.mark.parametrize('model', MODELS)
-def test_the_models_still_raise_on_surfaces(model, monkeypatch):
-    """Until their forms are ported (plans/embedded-manifolds-h1-lp-plan.md, phases 2 and 3), H1 and LP raise on spheres as before."""
+def test_lp_still_raises_on_surfaces(monkeypatch):
+    """Until its forms are ported (plans/embedded-manifolds-h1-lp-plan.md, phase 3), LP raises on spheres as before."""
     monkeypatch.undo()
     with pytest.raises(ValueError, match='only the CF model'):
-        build_model(parameters=surface_parameters(model))
+        build_model(parameters=surface_parameters('LP'))

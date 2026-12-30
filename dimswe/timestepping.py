@@ -22,6 +22,9 @@ from .assembly import (AffineSolver, OperatorRefreshingSolver, PersistentAssembl
                        replace_operators_for_solver, shared_mass_solver)
 from .rk_tableaux import EXPLICIT_TABLEAUX
 
+#: the solver of stage equations whose velocity is kept tangential on a sphere (dimswe.tangency): the direct solve of MassSolver
+TANGENTIAL_SOLVE = {'ksp_type': 'preonly', 'pc_type': 'lu'}
+
 def add_stage_substitution(mapping, key, value):
     """Add key -> value to a UFL replace() mapping, together with every fixed component of key.
 
@@ -1246,10 +1249,12 @@ class GeneralRK(TimeStepper):
         bcs: homogeneous DirichletBCs on var (the essential walls, see GeneralRK.__init__); the
         operator is then constrained and var vanishes on the constrained nodes.
 
-        tangency: the TangencyConstraint of var's space (see GeneralRK.__init__), or None. It needs a constant operator and direct
-        solver parameters.
+        tangency: the TangencyConstraint of var's space (see GeneralRK.__init__), or None. It needs a constant operator, and is always
+        solved directly (TANGENTIAL_SOLVE), also with iterative solver parameters, which know no constraint.
         """
         solver_parameters = self.solver_parameters[parameters_key]
+        if tangency is not None and not is_direct_solver(solver_parameters):
+            solver_parameters = TANGENTIAL_SOLVE
         constant = self._operator_is_constant(mass_form)
 
         def make_reference():

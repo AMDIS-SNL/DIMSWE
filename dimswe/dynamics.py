@@ -21,11 +21,12 @@ auxiliary space.  ``linear_rhs`` raises ``NotImplementedError``.
 """
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF
 from firedrake import Function, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
-from .differential_forms import FormType
+from .differential_forms import FormType, _rot, immersed_domain
 from .poisson_brackets import check_no_u_form
 from .positivity_limiter import warn_small_densities
 from .split_form import ratio_expressions, ratio_name, split_cell_terms
-from .ufl_helpers import skewgrad, curl2D, rot2D
+from .tangency import surface_curl, surface_divergence, tangential
+from .ufl_helpers import skewgrad
 from .variables import (DIRECT_PROJECTION, WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
                         well_balanced_expressions)
 
@@ -782,6 +783,10 @@ class AdvDensCF_H1_Dynamics(Dynamics):
     plan ``metriplectic-moist-tswe-plan.md`` section 8.2), as aux variables of ``'model'``;
     the moist physics terms read ``dB_S`` too.
 
+    On a sphere immersed in 3D ``v`` has three Cartesian components. The mass solves keep it tangential at the nodes (dimswe.tangency), and in
+    the forms ``v``, ``F`` and the velocity test function enter as their tangential parts at every point. Both arguments of T are replaced
+    alike, so the energy argument is unchanged.
+
     ``linear_rhs`` raises ``NotImplementedError``.
 
     Args:
@@ -1038,11 +1043,9 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             A UFL form for the H1 model contribution to the evolution equations.
         """
 
-        v = xvars['v']
+        # tangential parts on a sphere, the fields themselves on a flat mesh
+        v, vtest, F = tangential(xvars['v']), tangential(xhats['v']), tangential(xvars['F'])
         total_dens = self.total_density_func(xvars)
-        vtest = xhats['v']
-
-        F = xvars['F']
         # the raw derivatives without the projected B_h: only B_S is read
         raw = {}
         self.hamiltonian.compute_raw_dfdx_expressions(xvars, t, coeff, raw)
@@ -1051,8 +1054,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         if self.dim == 1:
             raise NotImplementedError
         elif self.dim == 2:
-            rhs_expr = inner(vtest, self.coriolis / total_dens * rot2D(F))*self.dx
-            rhs_expr = rhs_expr + inner(vtest, curl2D(v) / total_dens * rot2D(F))*self.dx
+            rhs_expr = inner(vtest, self.coriolis / total_dens * _rot(F))*self.dx
+            rhs_expr = rhs_expr + inner(vtest, surface_curl(v) / total_dens * _rot(F))*self.dx
         elif self.dim == 3:
             raise NotImplementedError
 
@@ -1079,17 +1082,19 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
         - plain: -((a/h) flux, grad b), which gives the momentum term (vhat, (a/h) grad B_a);
         - split (``use_split_form[name]``): [(b, div(s flux)) - (s flux, grad b)] / 2 with the discrete ratio s = P(a/h)
-          (dimswe.split_form).
+          (dimswe.split_form). On a sphere the facet terms do not cancel, because the normals of two cells are not opposite, and are
+          included. The total is then conserved up to the quadrature of the divergence theorem in the curved cells.
 
         Args:
             name: the density's name.
-            flux: the mass flux F or the velocity test function.
+            flux: the mass flux F or the velocity test function (their tangential parts on a sphere).
             b: the density's test function or B_a.
             xvars: dict of the state and aux variables.
         """
         if self.use_split_form[name]:
             form = FormType(self.dim, self.dim, 'S', 'curl-div')
-            return split_cell_terms(form, flux, xvars[ratio_name(name)], b, self.spaces.n, self.dx)
+            surface = {} if immersed_domain(flux) is None else {'dS': self.spaces.dS, 'divergence': surface_divergence}
+            return split_cell_terms(form, flux, xvars[ratio_name(name)], b, self.spaces.n, self.dx, **surface)
         return -inner(xvars[name] / self.total_density_func(xvars) * flux, grad(b)) * self.dx
 
     def rhs(self, xvars, t, coeff, xhats, terms='all'):

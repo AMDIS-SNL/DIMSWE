@@ -17,7 +17,6 @@ The main class is ``AdvDensDiagnostics``.  Three subclasses override
 from firedrake import Function, LinearVariationalProblem, LinearVariationalSolver
 from firedrake import FunctionSpace, TestFunction, TrialFunction, inner, curl, grad, div
 from .differential_forms import boundary_pairing, codifferential
-from .ufl_helpers import curl2D
 from .variables import COVECTOR_COMPLEX
 from .parameters import overall_solver_parameters
 from .statistics import positive_density_names, total_entropy_density
@@ -295,7 +294,8 @@ class AdvDensDiagnostics_CF_H1(AdvDensDiagnostics):
     """Diagnostics for the H1 curl-form formulation.
 
     Overrides ``create_diagnostics`` to build PV, absolute vorticity, and relative
-    vorticity solvers using ``curl2D(v)`` directly (since ``v`` lives in an H1 space).
+    vorticity solvers using ``curl2D(v)`` directly (since ``v`` lives in an H1 space); on a sphere the scalar curl of its
+    tangential part (dimswe.tangency).
     """
 
     def create_diagnostics(self, xn, t, coeff):
@@ -314,14 +314,15 @@ class AdvDensDiagnostics_CF_H1(AdvDensDiagnostics):
         AdvDensDiagnostics.create_diagnostics(self, xn, t, coeff)
         self.total_dens = self.hamiltonian.vars.get_total_density_expr(self.xn)
 
-        v = xn['v']
+        from .tangency import surface_curl, tangential
         qhat = self.testvars['q']
         qtrial = self.trialvars['q']
 
         if self.dim == 2:
-            pv_expr = [inner(qhat, self.total_dens * qtrial)*self.dx, inner(qhat, curl2D(v))*self.dx + inner(qhat, self.coriolis)*self.dx]
-            eta_expr = [inner(qhat, qtrial)*self.dx, inner(qhat, curl2D(v))*self.dx + inner(qhat, self.coriolis)*self.dx]
-            zeta_expr = [inner(qhat, qtrial)*self.dx, inner(qhat, curl2D(v))*self.dx]
+            curl = surface_curl(tangential(xn['v']))
+            pv_expr = [inner(qhat, self.total_dens * qtrial)*self.dx, inner(qhat, curl)*self.dx + inner(qhat, self.coriolis)*self.dx]
+            eta_expr = [inner(qhat, qtrial)*self.dx, inner(qhat, curl)*self.dx + inner(qhat, self.coriolis)*self.dx]
+            zeta_expr = [inner(qhat, qtrial)*self.dx, inner(qhat, curl)*self.dx]
         if self.dim == 3:
             pass
         if self.dim >=2:

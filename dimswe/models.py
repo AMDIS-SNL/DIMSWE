@@ -29,7 +29,7 @@ from .statistics import AdvDensStatistics_CF_H1, AdvDensStatistics_CF, AdvDensSt
 from .diagnostics import AdvDensDiagnostics_CF_H1, AdvDensDiagnostics_CF, AdvDensDiagnostics_LP
 from .dynamics import AdvDensCF_H1_Dynamics, MetriplecticDynamics, complete_model_thermo_expressions
 from .initial_conditions import get_advdens_initcond
-from .meshes import get_mesh_and_spaces, is_surface_mesh
+from .meshes import get_mesh_and_spaces, is_surface_mesh, surface_mesh_degree
 from .nondimensional import check_model_units
 from .output_units import read_physical_scales
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
@@ -97,8 +97,8 @@ def split_hamiltonian_name(name):
 def check_surface_support(parameters, mesh, initcond):
     """Raise on an immersed surface (sphere, torus, ...) for the shallow-water models and cases that do not work there.
 
-    Only the CF bracket does: its velocity space H(div) is tangential to the surface. The momentum of LP and the velocity of
-    H1 have three Cartesian components, which nothing keeps tangential. The initial condition must be written for surfaces
+    The CF model works there, whose velocity space H(div) is tangential to the surface, and the H1 model, whose three velocity
+    components are kept tangential by the mass solves (dimswe.tangency; spheres only). The forms of LP are not ported yet. The initial condition must be written for surfaces
     (``IC.supports_surfaces``): the planar cases have two velocity components and a box as their domain.
 
     Args:
@@ -112,12 +112,23 @@ def check_surface_support(parameters, mesh, initcond):
     if not is_surface_mesh(mesh):
         return
     where = " on immersed surfaces (mesh.type: " + str(parameters['mesh']['type']) + ")"
-    if parameters['model']['type'] != 'metriplectic' or parameters['model']['poisson_bracket'] != 'cf':
-        raise ValueError("only the CF model (model.type: metriplectic, poisson_bracket: cf) runs" + where)
+    h1 = parameters['model']['type'] == 'advdens-cf-h1'
+    if not h1 and (parameters['model']['type'] != 'metriplectic' or parameters['model']['poisson_bracket'] != 'cf'):
+        raise ValueError("only the CF model (model.type: metriplectic, poisson_bracket: cf) and the H1 model (advdens-cf-h1) run" + where)
     if not getattr(initcond, 'supports_surfaces', False):
         raise ValueError("initial-conditions.name: " + str(parameters['initial-conditions'].get('name')) + " is a planar case and "
                          "is not defined" + where)
-    if parameters['spatial-discretization']['order'] >= 2 and int(parameters['mesh'].get('degree') or 1) < 2:
+    if h1 and THERMOVISCOUSMETRIC in metric_bracket_names(parameters):
+        raise ValueError("model.metric_bracket: " + THERMOVISCOUSMETRIC + " is only available with the CF model" + where)
+    order, degree = int(parameters['spatial-discretization']['order']), surface_mesh_degree(parameters)
+    if h1:
+        if degree < order:
+            warnings.warn("mesh.degree: " + str(degree) + " is below the degree " + str(order) + " of the H1 velocity, which reduces the order of "
+                          "accuracy; leave mesh.degree out to use " + str(order), stacklevel=2)
+        elif degree > order:
+            warnings.warn("mesh.degree: " + str(degree) + " is above the degree " + str(order) + " of the H1 velocity, so hyperviscosity slightly "
+                          "damps solid-body rotation; leave mesh.degree out to use " + str(order), stacklevel=2)
+    elif order >= 2 and degree < 2:
         warnings.warn("mesh.degree: 1 gives flat cells, which limit the accuracy to second order; use mesh.degree: 2 with "
                       "spatial-discretization.order " + str(parameters['spatial-discretization']['order']), stacklevel=2)
 

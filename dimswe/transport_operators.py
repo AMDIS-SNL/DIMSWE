@@ -39,6 +39,7 @@ from .dg_forms import (UpwindSwitch, cellwise_weak_d, exterior_facet_pairing, ex
 from .differential_forms import (FormType, boundary_pairing, exterior_derivative, immersed_domain, interior_product,
                                  interior_product_adjoint)
 from .operators import ForcingBase
+from .tangency import surface_divergence, tangential
 
 # Where the missing cases are planned.
 PLAN_REFERENCE = "see TODO-diff-forms.md"
@@ -493,6 +494,9 @@ class DG1LimiterTransport(ForcingBase):
     - **Split form** (``use_split_form: {<dens>: true}``, dimswe.split_form): the cell term of the density is the split one.
       Densities without an entry use the plain form.
 
+    On a sphere the velocity enters as its tangential part at every point (dimswe.tangency.tangential), and both cells of a facet see the
+    normal velocity of dg_forms.continuous_normal_velocity, so the totals are conserved.
+
     There are no exterior-facet terms (as before): the H1 model takes no model.boundary_conditions, so it
     is meant for periodic meshes. ``linear_rhs`` raises.
 
@@ -552,7 +556,8 @@ class DG1LimiterTransport(ForcingBase):
         """The cell terms of a DG tracer's transport, plain or split. (v . n = 0 on walls: no exterior-facet part.)"""
         if name in self.split_names:
             from .split_form import split_cell_terms
-            return split_cell_terms(self.form, v, q, qhat, self.spaces.n, self.dx, self.dS)
+            return split_cell_terms(self.form, v, q, qhat, self.spaces.n, self.dx, self.dS,
+                                    divergence=None if immersed_domain(v) is None else surface_divergence)
         return -inner(grad(qhat), q * v) * self.dx
 
     def _limited_transport(self, name, v, n, xvars, xhats):
@@ -561,10 +566,10 @@ class DG1LimiterTransport(ForcingBase):
         rhs = sum_F (qhat^+ - qhat^-) Fhat dS - (grad qhat, Lambda(q) v) dx, with the facet flux Fhat
         along n^+ (the time steppers' convention M dq/dt = -rhs).
         """
-        from .dg_forms import llf_speed, normal_component
+        from .dg_forms import continuous_normal_velocity, llf_speed
         qhat = xhats[name]
         q = self._transported_value(name, xvars)
-        un = normal_component(v('+'), n('+'))
+        un = continuous_normal_velocity(v, n)
         if self.limited_switch.kind == 'llf':
             flux = un * avg(q) + 0.5 * llf_speed(un, self.limited_switch.width) * (q('+') - q('-'))
         else:
@@ -593,10 +598,14 @@ class DG1LimiterTransport(ForcingBase):
             v = xvars['v']
         elif 'u' in xvars.keys():
             v = xvars['u']
+        from .dg_forms import continuous_normal_velocity
+        v = tangential(v)
+        on_surface = immersed_domain(v) is not None
 
         rhs_expr = 0
         n = self.spaces.n
-        alpha = self.alpha_s * sign(dot(v('+'),n('+')))
+        un = continuous_normal_velocity(v, n)
+        alpha = self.alpha_s * sign(un)
         for dens_name in self.dg_density_names:
             if dens_name in self.bounds:
                 rhs_expr = rhs_expr + self._limited_transport(dens_name, v, n, xvars, xhats)
@@ -605,7 +614,10 @@ class DG1LimiterTransport(ForcingBase):
             dens = xvars[dens_name]
             # no exterior-facet terms (H1 takes no boundary conditions)
             denstilde = 0.5 * ((1. + alpha) * dens('+') + (1. - alpha)*dens('-'))
-            rhs_expr = rhs_expr + (denstest('+')*inner(v('+'), n('+')) + denstest('-')*inner(v('-'), n('-')))*denstilde*self.dS
+            if on_surface:
+                rhs_expr = rhs_expr + (denstest('+') - denstest('-'))*un*denstilde*self.dS
+            else:
+                rhs_expr = rhs_expr + (denstest('+')*inner(v('+'), n('+')) + denstest('-')*inner(v('-'), n('-')))*denstilde*self.dS
             rhs_expr = rhs_expr + self._cell_terms(dens_name, dens, v, denstest)
         return rhs_expr
 
