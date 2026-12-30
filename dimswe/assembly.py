@@ -288,33 +288,34 @@ def bcs_key(bcs):
     return tuple((id(bc.function_space()), repr(bc.sub_domain)) for bc in (bcs or ()))
 
 
-def mass_solver_key(form, solver_parameters, bcs=None):
+def mass_solver_key(form, solver_parameters, bcs=None, tangency=None):
     """Return a hashable key under which equal mass matrices share one MassSolver.
 
     Two operator forms get the same matrix when they have the same signature (structure and
     elements), the same coefficients and constants (the signature renumbers them, so they are
     compared by count), the same argument spaces (compared by identity), the same solver
-    parameters and the same essential boundary conditions (bcs_key).
+    parameters, the same essential boundary conditions (bcs_key) and the same tangential fields (tangency, a
+    dimswe.tangency.TangencyConstraint or None).
     """
     coefficients = tuple(c.count() for c in form.coefficients())
     constants = tuple(c.count() for c in getattr(form, 'constants', lambda: ())())
     spaces = tuple(id(argument.function_space()) for argument in form.arguments())
     parameters = tuple(sorted((key, repr(value)) for key, value in solver_parameters.items()))
-    return (form.signature(), coefficients, constants, spaces, parameters, bcs_key(bcs))
+    return (form.signature(), coefficients, constants, spaces, parameters, bcs_key(bcs), None if tangency is None else tangency.key)
 
 
-def shared_mass_solver(cache, form, solver_parameters, options_prefix='erk-mass', bcs=None):
+def shared_mass_solver(cache, form, solver_parameters, options_prefix='erk-mass', bcs=None, tangency=None):
     """Return the MassSolver for the operator form from cache (a dict), creating it on first use.
 
     The cache is shared by every sub-integrator of a model (GeneralRK keeps it on the model), so
     all the stage, adjoint, tangent, second-order adjoint and increment solves of one space use
-    a single assembled and factored matrix. bcs (homogeneous DirichletBCs) give a separate,
-    constrained operator (see MassSolver).
+    a single assembled and factored matrix. bcs (homogeneous DirichletBCs) and tangency (tangential
+    velocities on a sphere) give a separate, constrained operator (see MassSolver).
     """
-    key = mass_solver_key(form, solver_parameters, bcs)
+    key = mass_solver_key(form, solver_parameters, bcs, tangency)
     solver = cache.get(key)
     if solver is None:
-        solver = MassSolver(form, solver_parameters, options_prefix=options_prefix, bcs=bcs)
+        solver = MassSolver(form, solver_parameters, options_prefix=options_prefix, bcs=bcs, tangency=tangency)
         cache[key] = solver
     return solver
 
@@ -425,9 +426,14 @@ class MassSolver():
     back v from A v to INVERSE_RTOL. If that fails (or raises), the whole matrix is factored
     instead and inverse_notes says why. method describes the inverse in use ('diagonal',
     'cellwise', 'fieldsplit(diagonal, cellwise, ksp)', 'ksp' or 'linear_solver').
+
+    With tangency (dimswe.tangency), velocities on a sphere are kept tangential at the nodes: solve
+    then returns T (T^T M T)^{-1} T^T b. The reduced matrix T^T M T keeps the structure of M, so the
+    same inverses apply to it: division for a lumped mass, inverse cell blocks for discontinuous
+    fields (computed from the matrix, since Slate does not see T), a factorization otherwise.
     """
 
-    def __init__(self, form, solver_parameters, options_prefix='erk-mass', petscmat=None, bcs=None):
+    def __init__(self, form, solver_parameters, options_prefix='erk-mass', petscmat=None, bcs=None, tangency=None):
         """form: the operator form (for one field of a mixed operator possibly None);
         solver_parameters: direct solver parameters, optionally with mass_inverse;
         petscmat: an already assembled PETSc matrix to invert instead of assembling form (the
@@ -435,10 +441,16 @@ class MassSolver():
         bcs: homogeneous DirichletBCs (essential walls). The matrix is then assembled with their
         rows and columns eliminated (identity on the constrained nodes), and solve zeroes the
         constrained rows of the right-hand side, so the solution vanishes there and the other
-        rows are those of the unconstrained operator.
+        rows are those of the unconstrained operator;
+        tangency: a TangencyConstraint of the space of the form (see the class doc), or None.
         """
         self.form = form
         self.bcs = list(bcs or [])
+        self.tangency = tangency
+        if self.bcs and tangency is not None:
+            raise NotImplementedError('essential boundary conditions together with tangential velocities on a surface')
+        # with tangency: T^T M T, and vectors of its size for the right-hand side and the solution
+        self._reduced = None
         self._given_petscmat = petscmat
         self.solver_parameters = dict(solver_parameters)
         self.options_prefix = options_prefix
@@ -493,6 +505,15 @@ class MassSolver():
             return self._given_petscmat
         return self._assemble_matrix().petscmat
 
+    def _operator(self):
+        """Return the PETSc matrix that diagonal, cell blocks and factorization invert: M, or T^T M T with tangency."""
+        if self.tangency is None:
+            return self._petscmat()
+        if self._reduced is None:
+            matrix = self.tangency.reduce(self._petscmat())
+            self._reduced = matrix, matrix.createVecLeft(), matrix.createVecRight()
+        return self._reduced[0]
+
     def _row_space(self):
         """Return the function space of the test function (the rows of M), or None without a form."""
         return None if self.form is None else self.form.arguments()[0].function_space()
@@ -532,7 +553,7 @@ class MassSolver():
         """
         from firedrake.petsc import PETSc
 
-        petscmat = self._petscmat()
+        petscmat = self._operator()
         diagonal = petscmat.createVecLeft()
         petscmat.getDiagonal(diagonal)
         probe = self._probe(petscmat)
@@ -554,13 +575,43 @@ class MassSolver():
         return True
 
     def _try_cellwise(self):
-        """Use the cellwise inverse, assembled from the Slate tensor inverse of the form."""
+        """Use the cellwise inverse, assembled from the Slate tensor inverse of the form (with tangency: _try_blockwise)."""
+        if self.tangency is not None:
+            return self._try_blockwise()
         from firedrake import Tensor, assemble
 
         inverse = assemble(Tensor(self.form).inv, mat_type='aij')
         # keep the Firedrake matrix alive with its PETSc Mat
         self._inverse = inverse
         self.inverse_matrix, self.kind = inverse.petscmat, 'cellwise'
+        return True
+
+    def _try_blockwise(self):
+        """Use T (T^T M T)^{-1} T^T as one matrix if T^T M T consists of dense blocks of consecutive rows, one per cell; return whether it does.
+
+        This is the reduced matrix of a discontinuous field, whose nodes are numbered cell by cell. The blocks are read off
+        its sparsity pattern, so nothing is assumed about the numbering.
+        """
+        from firedrake.petsc import PETSc
+
+        reduced = self._operator()
+        pointers, columns, values = reduced.getValuesCSR()
+        start = reduced.getOwnershipRange()[0]
+        nrows = len(pointers) - 1
+        # a rank without cells agrees with any block size
+        size = int(pointers[1] - pointers[0]) if nrows else 1
+        blocks = size > 0 and nrows % size == 0 and bool(np.all(np.diff(pointers) == size))
+        if blocks and nrows:
+            block_starts = start + size * (np.arange(nrows) // size)
+            blocks = np.array_equal(columns.reshape(nrows, size), block_starts[:, None] + np.arange(size))
+        if not self._all_ranks(blocks):
+            self.inverse_notes.append('the tangential operator has no dense blocks of consecutive rows')
+            return False
+        inverse = np.linalg.inv(values.reshape(-1, size, size)) if nrows else values
+        inverse = PETSc.Mat().createAIJ(reduced.getSizes(), csr=(pointers, columns, np.ravel(inverse)), comm=reduced.getComm())
+        basis, transpose = self.tangency.basis(), PETSc.Mat()
+        basis.transpose(transpose)
+        self.inverse_matrix, self.kind = basis.matMult(inverse).matMult(transpose), 'cellwise'
         return True
 
     def _field_forms(self, nfields):
@@ -619,7 +670,8 @@ class MassSolver():
         for index in range(nfields):
             block = petscmat.createSubMatrix(field_ises[index], field_ises[index])
             component = MassSolver(forms.get(index), self.solver_parameters,
-                                   options_prefix=self.options_prefix + '_f' + str(index), petscmat=block)
+                                   options_prefix=self.options_prefix + '_f' + str(index), petscmat=block,
+                                   tangency=None if self.tangency is None else self.tangency.field(index))
             component._setup_cheap(allow_split=False)
             components.append(component)
         if all(component.kind is None for component in components):
@@ -646,7 +698,10 @@ class MassSolver():
                     if allow_split:
                         self._try_fieldsplit()
                 elif self.mass_inverse in ('auto', 'cellwise'):
-                    if space is None:
+                    if self.tangency is not None:
+                        # a single tangential field (a mixed space comes here field by field)
+                        self._try_blockwise()
+                    elif space is None:
                         self.inverse_notes.append('no form for a cellwise inverse')
                     elif is_l2_space(space):
                         self._try_cellwise()
@@ -670,6 +725,10 @@ class MassSolver():
 
         petscmat = self._petscmat()
         probe = self._probe(petscmat)
+        if self.tangency is not None:
+            # only tangential fields can be recovered
+            basis = self.tangency.basis()
+            basis.mult(self._probe(basis), probe)
         image = petscmat.createVecLeft()
         petscmat.mult(probe, image)
         recovered = probe.duplicate()
@@ -717,7 +776,7 @@ class MassSolver():
         """
         from firedrake.petsc import PETSc
 
-        petscmat = self._petscmat()
+        petscmat = self._operator()
         ksp = PETSc.KSP().create(comm=petscmat.getComm())
         ksp.setOperators(petscmat)
         prefix = self.options_prefix + '_' + str(next(_MASS_SOLVER_IDS)) + '_'
@@ -738,8 +797,8 @@ class MassSolver():
     def _setup_linear_solver(self, error):
         """Fall back to Firedrake's LinearSolver after the bare KSP raised error."""
         from firedrake import LinearSolver
-        if self._given_petscmat is not None:
-            # a field block has no Firedrake matrix to fall back on
+        if self._given_petscmat is not None or self.tangency is not None:
+            # a field block has no Firedrake matrix to fall back on, and LinearSolver knows no tangential fields
             raise error
         self.ksp_error = repr(error)
         self.solver = LinearSolver(self._assemble_matrix(), solver_parameters=petsc_solver_parameters(self.solver_parameters),
@@ -747,7 +806,21 @@ class MassSolver():
         self.ksp, self.kind = None, 'linear_solver'
 
     def _apply(self, rhs, solution):
-        """Set the PETSc Vec solution to M^{-1} rhs with the inverse in use (not 'linear_solver')."""
+        """Set the PETSc Vec solution to M^{-1} rhs with the inverse in use (not 'linear_solver').
+
+        With tangency, division and factorization act on the reduced system, between T^T and T; the matrix of the cell blocks
+        contains both, and the components of a fieldsplit have their own constraint.
+        """
+        if self.tangency is not None and self.kind in ('diagonal', 'ksp'):
+            _, reduced_rhs, reduced_solution = self._reduced
+            self.tangency.basis().multTranspose(rhs, reduced_rhs)
+            self._apply_inverse(reduced_rhs, reduced_solution)
+            self.tangency.basis().mult(reduced_solution, solution)
+        else:
+            self._apply_inverse(rhs, solution)
+
+    def _apply_inverse(self, rhs, solution):
+        """_apply with the inverse as it was set up (on the reduced system with tangency, see _apply)."""
         if self.kind == 'diagonal':
             solution.pointwiseMult(rhs, self.inverse_diagonal)
         elif self.kind == 'cellwise':
@@ -836,7 +909,7 @@ class AffineSolver():
     """
 
     def __init__(self, residual, var, mass_solver, make_reference, validate_calls=2, returns_rhs=False,
-                 backend=None, make_assembler=None, make_rhs=None, bcs=None):
+                 backend=None, make_assembler=None, make_rhs=None, bcs=None, tangency=None):
         """residual: the UFL residual form (affine in var); var: the unknown Function;
         mass_solver: a MassSolver for the operator, or None to use the reference solver only;
         make_reference: returns the fallback solver (an object with solve());
@@ -847,9 +920,15 @@ class AffineSolver():
         bcs: homogeneous DirichletBCs of the equation (essential walls). The mass solver must be
         built with the same bcs (constrained operator); the residual check then only compares
         the unconstrained rows, and the reference solver (make_reference) must impose them too.
+        tangency: the TangencyConstraint of the unknown (tangential velocities on a sphere), with which the mass solver must be
+        built. The residual check then compares the tangential parts. The reference solver does not know the constraint, so there is no
+        fallback: a failed check raises.
         """
         self.residual = residual
         self.bcs = list(bcs or [])
+        self.tangency = tangency
+        if tangency is not None and mass_solver is None:
+            raise ValueError('tangential velocities on a surface need a mass solver: a constant operator and direct solver parameters')
         self._mask = None
         self.var = var
         self.mass_solver = mass_solver
@@ -872,7 +951,9 @@ class AffineSolver():
         self._error = None
 
     def _unconstrained(self, flat):
-        """flat with the entries of the essential-BC rows set to zero (flat itself without bcs)."""
+        """The part of the flattened residual that the solve makes vanish: without the essential-BC rows and the normal parts of tangential fields."""
+        if self.tangency is not None:
+            return self.tangency.project_flat(flat)
         if not self.bcs:
             return flat
         if self._mask is None:
@@ -962,6 +1043,8 @@ class AffineSolver():
         if failed:
             # drop the mass path; the validated assembler of the reference path is created afresh
             self.fallback_reason = reason
+            if self.tangency is not None:
+                raise RuntimeError('the constrained mass solve of a tangential velocity failed: ' + reason)
             self.strategy = 'reference'
             self.assembler = None
             return self._solve_reference()
@@ -989,10 +1072,12 @@ class PersistentProjector():
     call after the mass solve raised (fallback_reason says why).
     """
 
-    def __init__(self, target, expr, mass_cache, solver_parameters, options_prefix='projection-mass'):
+    def __init__(self, target, expr, mass_cache, solver_parameters, options_prefix='projection-mass', tangency=None):
         """target: the Function (possibly a subfunction of a mixed Function) to project onto;
         expr: the UFL expression (or number) to project; mass_cache: the dict of shared
-        MassSolvers (see shared_mass_solver); solver_parameters: those of the projection.
+        MassSolvers (see shared_mass_solver); solver_parameters: those of the projection;
+        tangency: a TangencyConstraint of the target's space, for the projection among the tangential fields. It needs direct solver
+        parameters, and has no fallback.
         """
         import ufl
         from firedrake import TestFunction, TrialFunction, dx, inner
@@ -1004,14 +1089,17 @@ class PersistentProjector():
         self.mass_solver = None
         self.assembler = None
         self._rhs = None
+        self.tangency = tangency
         if not is_direct_solver(self.solver_parameters):
+            if tangency is not None:
+                raise ValueError('the projection onto tangential velocities needs direct solver parameters')
             self.fallback_reason = 'iterative solver parameters'
             return
         space = target.function_space()
         test, trial = TestFunction(space), TrialFunction(space)
         # the forms of firedrake.projection: a = inner(u, v)*dx, L = inner(expr, v)*dx
         self.mass_solver = shared_mass_solver(mass_cache, inner(trial, test)*dx, self.solver_parameters,
-                                              options_prefix=options_prefix)
+                                              options_prefix=options_prefix, tangency=tangency)
         self.assembler = PersistentAssembler(inner(ufl.as_ufl(expr), test)*dx)
 
     @property
@@ -1048,6 +1136,8 @@ class PersistentProjector():
             if not comm.allreduce(error is not None, op=_mpi_lor()):
                 return self.target
             self.fallback_reason = 'mass solve raised: ' + (repr(error) if error is not None else 'on another rank')
+            if self.tangency is not None:
+                raise RuntimeError('the projection onto tangential velocities failed: ' + self.fallback_reason) from error
             if comm.rank == 0:
                 import warnings
                 warnings.warn('PersistentProjector falls back to Function.project: ' + self.fallback_reason)

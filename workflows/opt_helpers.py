@@ -385,6 +385,8 @@ def project_initial_state(model: Any, parameters: dict[str, Any], name: str) -> 
     model.initialize it projects the well-balanced expressions (model.initial_state_expressions)
     against the model's own (unperturbed) topography.
     """
+    from dimswe.variables import project_tangentially
+
     analytic = model.get_initial_expressions(parameters, model.get_t_var())
     varexpr = model.initial_state_expressions(analytic)
     solver_parameters = model.initial_projection_parameters(analytic)
@@ -392,7 +394,9 @@ def project_initial_state(model: Any, parameters: dict[str, Any], name: str) -> 
     for var in model.get_x_var_list():
         expr = varexpr.get(var, 0)
         if not (isinstance(expr, (int, float)) and expr == 0):
-            if var in solver_parameters:
+            if model.get_tangency(var) is not None:
+                project_tangentially(expr, state_sub[var], model.get_tangency(var))
+            elif var in solver_parameters:
                 state_sub[var].project(expr, solver_parameters=solver_parameters[var])
             else:
                 state_sub[var].project(expr)
