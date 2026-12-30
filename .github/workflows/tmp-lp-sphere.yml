@@ -6,35 +6,21 @@ permissions: {contents: read}
 env: {OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1"}
 jobs:
   tests:
-    name: release (${{ matrix.name }})
+    name: ${{ matrix.firedrake }} (lp)
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        name: [lp, neighbours]
-    container: {image: "firedrakeproject/firedrake:latest", options: --user root}
+    strategy: {fail-fast: false, matrix: {firedrake: [release, main]}}
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
     steps:
     - uses: actions/checkout@v5
     - run: pip install pytest pytest-xdist pyyaml jax
-    - shell: bash
-      run: |
-        export PYTHONPATH="$GITHUB_WORKSPACE"
-        case "${{ matrix.name }}" in
-          lp) pytest tests/unit/test_lp_sphere.py -rfEsP -n 4 --durations=20 ;;
-          neighbours) pytest tests/unit/test_tangential_velocities.py tests/unit/test_surface_transport.py tests/unit/test_walls_lp_h1.py tests/unit/test_density_advection.py tests/unit/test_initial_state_limiter.py -rfEs -n 4 --durations=10 ;;
-        esac
+    - run: PYTHONPATH="$GITHUB_WORKSPACE" pytest tests/unit/test_lp_sphere.py -rfEsP -n 4 --durations=20
   runs:
-    name: run ${{ matrix.run.a }}
+    name: run the example
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        run:
-        - {a: "--case tc2 --refinement 3 --dt 0.015 --tilt 0.7 --c 0.05 --days 25", b: "--case tc5 --refinement 3 --dt 0.015 --c 0.05"}
-        - {a: "--case galewsky --dt 0.0075 --c 0.05", b: "--case galewsky --dt 0.0075 --c 0.05 --split"}
-        - {a: "--case galewsky --dt 0.0075 --c 0.05 --upwinding velocity", b: "--case galewsky --dt 0.0075 --c 0.05 --upwinding whole"}
     container: {image: "firedrakeproject/firedrake:latest", options: --user root}
     steps:
     - uses: actions/checkout@v5
@@ -42,10 +28,21 @@ jobs:
     - shell: bash
       run: |
         export PYTHONPATH="$GITHUB_WORKSPACE"
-        for args in "${{ matrix.run.a }}" "${{ matrix.run.b }}"; do
-          log="log$RANDOM.txt"
-          (mpiexec --allow-run-as-root --use-hwthread-cpus --bind-to none -n 2 python3 spikes/embedded_surfaces/run_h1_lp_sphere.py --model lp $args --output runs > $log 2>&1 || { tail -60 $log | cut -c1-300; touch failed; }; grep RESULT $log) &
-        done
-        wait
-        for f in runs/*.json; do echo "JSON $(python3 -c "import json,sys;print(json.dumps(json.load(open(sys.argv[1]))))" $f)"; done
-        [ ! -e failed ]
+        cat > ex.py <<'P'
+        import numpy as np
+        from firedrake import COMM_WORLD
+        from dimswe.parameters import get_parameters
+        from run_model import run_model
+        p = get_parameters('tswe-lp-sphere-galewsky.cfg')
+        low = []
+        def record(model, xn, xn_sub, t, step, output_step):
+            low.append((step, model.get_x_tangency().normal_part(xn[0])))
+        model = run_model(p, output_callback=record)
+        if COMM_WORLD.rank == 0:
+            for k, v in model.get_statistics().items():
+                v = np.asarray(v, dtype=float)
+                if v.ndim == 1 and v.size and v[0]: print('RESULT', k, v[0], v[-1] / v[0] - 1)
+            print('RESULT normal', low)
+        P
+        mpiexec --allow-run-as-root --use-hwthread-cpus -n 4 python3 ex.py > log.txt 2>&1 || { tail -60 log.txt | cut -c1-300; exit 1; }
+        grep RESULT log.txt

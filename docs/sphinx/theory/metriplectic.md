@@ -558,8 +558,7 @@ terms take this into account:
 The same facet values stand in the transport and in the diamond terms, so energy and the totals of all densities are conserved as on flat meshes. On
 flat meshes the forms are unchanged.
 
-**What is available.** The CF model with densities and 0-form tracers. LP raises an error, because the forms for its momentum, which has three Cartesian
-components, are not written for surfaces yet; so do 1-form tracers and the planar initial conditions. Viscosity and diffusion are described in {ref}`metri-viscosity-surfaces`. The cases for the sphere are in {ref}`tswe-sphere`. H1 on spheres: {ref}`h1-sphere`. Use curved cells
+**What is available.** The CF model with densities and 0-form tracers; 1-form tracers and the planar initial conditions raise an error. Viscosity and diffusion are described in {ref}`metri-viscosity-surfaces`. The cases for the sphere are in {ref}`tswe-sphere`. LP and H1 on spheres: {ref}`metri-lp-sphere`, {ref}`h1-sphere`. Use curved cells
 (`mesh.degree: 2`) from order 2 on: flat cells limit the accuracy to second order.
 
 (metri-lp)=
@@ -577,6 +576,40 @@ $$
 
 with weight $\phi = 1$ and the facet values upwinded with $u$. Inactive densities are transported by $u$ and
 have no diamond term.
+
+(metri-lp-sphere)=
+### LP on spheres
+
+On the cubed and the icosahedral sphere the momentum has three Cartesian components. As for the H1 model ({ref}`h1-sphere`), $m$ and $u$ are constrained to
+$m_i\cdot x_i = 0$ at every node by the mass solves, which stay cellwise, and $u$ and the test function $\hat m$ enter the forms as $P(x)\,u$ and $P(x)\,\hat m$ with
+$P = I - x x^\top/|x|^2$ ({py:mod}`dimswe.tangency`).
+
+**Connection.** The Lie derivative of the momentum needs no connection, but the code computes it as two terms that each do,
+$L_u m = \nabla\cdot(u\otimes m) + (\nabla u)^\top m$. On a curved surface each contains Christoffel symbols, which cancel in the sum only. With Cartesian components the
+transport of each component uses the flat connection of $\mathbb R^3$. It differs from that of the sphere by a normal vector: on the unit sphere
+
+$$
+(u\cdot\nabla)\, m = \nabla^{S}_u m - (u\cdot m)\, k .
+$$
+
+So the extra term is the normal part, and testing with $P(x)\,\hat m$ removes exactly it. In weak form the two terms are the commutator of two tangential vector fields,
+
+$$
+\mathcal T_m(u, m, \hat m) = -\sum_K \big( m,\ (u\cdot\nabla)\,\hat m - (\hat m\cdot\nabla)\, u \big)_K
+  + \sum_F \int_F \tilde m\cdot\big( u_d\, [\hat m] - \hat m_d\, [u] \big)\,\dd S,
+\qquad w_d = \{w\}\cdot d,\quad d = \tfrac12 (n^+ - n^-),
+$$
+
+which is the same on the sphere and in $\mathbb R^3$. It is antisymmetric in $(u, \hat m)$, so energy is conserved.
+
+- **Facets.** Both values of $u$ (and of $m$, $\hat m$) on a facet lie in the tangent plane of the sphere at that point, so their jumps and averages need no transport between the
+  cells. The normals of the cells differ, so all terms use the one normal flux $u_d$, for the densities too. It also decides the upwind side.
+- **Initial momentum.** The model transports with $u$, the projection of $m/h$. The initial $m$ solves $\ip{z}{m/h} = \ip{z}{v}$ for all tangential $z$, with the
+  discrete depth. Then $u$ is the projection of the given velocity, and a solid-body rotation is represented exactly. The projection of $hv$ would not give that.
+- **Mesh degree.** `mesh.degree` is the degree of the momentum by default: `order - 1`, with the family `P+` `order - 2`. A lower one reduces the order of accuracy.
+- **Order.** `spatial-discretization.order: 1` raises an error (`P+`: also 2): a constant vector per cell cannot be tangential to the sphere.
+- The totals of all densities are conserved to round-off; in split form up to the quadrature error of the divergence theorem in curved cells.
+- `thermoviscousmetric` is not available for LP on spheres.
 
 (metri-properties)=
 ### Discrete conservation properties

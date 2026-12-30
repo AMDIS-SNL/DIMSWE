@@ -190,7 +190,7 @@ setting below.
 ### On the sphere
 
 {py:mod}`dimswe.sphere_initial_conditions` has the three spherical test cases of Wimmer, Cotter and Bauer (2020), for the CF
-({ref}`metri-surfaces`) and the H1 model ({ref}`h1-sphere`). The unit of length is the radius, $f = 2\Omega \sin\varphi$ with the latitude $\varphi$, and
+({ref}`metri-surfaces`), LP ({ref}`metri-lp-sphere`) and H1 models ({ref}`h1-sphere`). The unit of length is the radius, $f = 2\Omega \sin\varphi$ with the latitude $\varphi$, and
 $\mathrm{Bu} = (c/(2\Omega a))^2$, $\mathrm{Ro} = V/(2\Omega a)$ with the radius $a$. A zonal flow $u(\varphi)$ is steady if
 
 ```{math}

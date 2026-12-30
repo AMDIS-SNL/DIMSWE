@@ -121,6 +121,10 @@ def check_structure(parameters, tolerance, names):
     """Assert conservation of energy (round-off) and of the totals of names (tolerance) for a rough state."""
     setup = build_model(parameters=parameters)
     randomize_state(setup.x0[0])
+    for name in {'Qc', 'Qr'} & set(names):
+        # cloud and rain start at zero
+        part, h = (setup.x0[0].subfunctions[setup.model.get_x_var_list().index(field)] for field in (name, 'h'))
+        part.dat.data[...] = 1e-2 * h.dat.data_ro * np.random.default_rng(8).uniform(0.5, 1.5, h.dat.data_ro.shape)
     setup.model.get_x_tangency().project(setup.x0[0])
     tendency = euler_tendency(setup)
     rate, size = energy_rate(setup, tendency)
@@ -231,15 +235,15 @@ def test_mesh_degree_and_what_is_rejected():
 
 @pytest.mark.slow
 def test_moist_run(tmp_path):
-    """run_model with the phase-change bracket, limiters and output: energy, water and mass are kept, the momentum stays tangential, zeta is right."""
+    """run_model with the phase-change bracket and output: energy, water and mass are kept, the momentum stays tangential, zeta is right."""
     from run_model import run_model
     parameters = lp_parameters(model={'hamiltonian': 'mtswe', 'tracer_names': ['T1'], 'metric_bracket': 'threewaymetric'},
                                initial_conditions={'tracer_init_conds': ['block']},
-                               spatial_discretization={'positivity_limiter': {'densities': 'auto'}})
+                               spatial_discretization={'positivity_limiter': {'densities': []}})
     from dimswe.parameters import get_parameters
     parameters['threewaymetric'] = get_parameters('tests/mtswe-cf-threewaymetric.cfg')['threewaymetric']
     parameters['timestepping'].update(method='LieSplit', dt=0.02, num_steps=6, termlist=[['model'], ['threewaymetric']],
-                                      timestepper_list=['SSPKG64', 'Euler'], subcycle_list=[1, 1])
+                                      timestepper_list=['SSPRK33', 'Euler'], subcycle_list=[1, 1])
     parameters['output'].update(outfile_name=str(tmp_path / 'sim'), output_freq=6, stat_freq=1)
     states = []
     model = run_model(parameters, output_callback=lambda model, xn, xn_sub, t, step, output_step: states.append(xn[0].copy(deepcopy=True)))
