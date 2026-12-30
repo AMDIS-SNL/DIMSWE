@@ -25,7 +25,7 @@ from dimswe.tangency import surface_curl, surface_divergence, surface_strain, ta
 from dimswe.timestepping import INTEGRATORS  # noqa: E402
 from tests.gradient_helpers import (SOLVER_PARAMETERS, assert_repeatable, assert_taylor_convergence, build_model, flat,  # noqa: E402
                                     reduced_hessian_taylor_test, reduced_taylor_test, setup_problem)
-from tests.surface_helpers import energy_rate, euler_tendency, mass_rate, randomize_state  # noqa: E402
+from tests.surface_helpers import energy_rate, euler_tendency, mass_rate, randomize_state, resting_force  # noqa: E402
 from tests.tangential_helpers import smooth_flow, surface_parameters  # noqa: E402
 
 OMEGA = (0.3, -0.5, 0.8)
@@ -112,7 +112,7 @@ def test_tendencies_converge(case, split):
 @pytest.mark.parametrize('split', [False, True], ids=['plain', 'split'])
 @pytest.mark.parametrize('case', CASES)
 def test_energy_and_totals(case, split):
-    """A rough state conserves energy to round-off, and the totals of h, S and of a CG and two DG tracers (limited and not)."""
+    """A rough state conserves energy and the totals of h, S and of a CG and two DG tracers (limited and not) to round-off."""
     parameters = h1_parameters(case, split=split, terms=['dg1limiter'], model={'tracer_names': ['T1'], 'dg_tracer_names': ['DGT1', 'DGT2']},
                                initial_conditions={'tracer_init_conds': ['gaussian'], 'dg_tracer_init_conds': ['gaussian', 'block']},
                                spatial_discretization={'positivity_limiter': {'densities': ['DGT2']}})
@@ -124,8 +124,14 @@ def test_energy_and_totals(case, split):
     totals = {name: mass_rate(setup, tendency, name) for name in ('h', 'S', 'T1', 'DGT1', 'DGT2')}
     print(case, split, 'energy', abs(rate) / size, 'totals', totals)
     assert size > 0 and abs(rate) < ROUNDOFF * size
-    assert max(totals.values()) < (1e-3 if split else ROUNDOFF)
+    assert max(totals.values()) < ROUNDOFF
     assert setup.model.get_x_tangency().normal_part(tendency) < 1e-12
+
+
+@pytest.mark.parametrize('case', CASES)
+def test_split_form_at_rest(case):
+    """Constant potentials exert no force in split form, although the divergence theorem is not exact in the curved cells."""
+    assert resting_force(build_model(parameters=h1_parameters(case, split=True))) < 1e-11
 
 
 @pytest.mark.parametrize('case', CASES)
@@ -250,8 +256,11 @@ def test_viscous_bracket_still_raises():
 @pytest.mark.slow
 @pytest.mark.parametrize('opt_type', ['ics', 'coeffs+ics'])
 def test_optimized_initial_velocity_is_tangential(opt_type):
-    """The problem projects its points, gradients and Hessian-vector products; a guess and a direction with normal parts have none left."""
-    parameters = h1_parameters('triangles', method='SSPRK22', terms=['hyperviscosity', 'dg1limiter'], timestepping={'dt': 2e-2},
+    """The problem projects its points, gradients and Hessian-vector products; a guess and a direction with normal parts have none left.
+
+    'ics' uses the split form, so it differentiates the cell means of dimswe.split_form as well.
+    """
+    parameters = h1_parameters('triangles', split=opt_type == 'ics', method='SSPRK22', terms=['hyperviscosity', 'dg1limiter'], timestepping={'dt': 2e-2},
                                model={'dg_tracer_names': ['DGT1']}, initial_conditions={'dg_tracer_init_conds': ['gaussian']},
                                hyperviscosity={'treat_as_coeffs': True})
     setup = setup_problem(2, parameters=parameters)

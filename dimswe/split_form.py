@@ -16,8 +16,18 @@ the split form differs from the plain one where the quadrature is not exact, for
   CF, and H1), the flux (a / h) F is not a polynomial for the pointwise ratio. There the split form uses the discrete ratio
   s = P(a / h), the projection into the space of a (ratio_name, ratio_expressions): s F is a polynomial, and the mass of
   every cell changes only through the facet fluxes. For a = c h it is c, exactly.
+- **Curved cells.** For the Cartesian velocities of H1 and LP on a sphere the flux is not a polynomial in the reference cell, so
+  the defect does not vanish. There the cell mean of ahat is taken out of the split terms (T is split_cell_terms, bar the cell mean):
+
+      T(u, a, ahat) - T(u, a, bar ahat),
+
+  which vanishes for ahat = 1. In the momentum equation bar B_a is a cellwise constant field (potential_mean_name). In the density
+  equation the cell mean of a test function is not available in a form, but T(u, a, bar ahat) = (ahat, D) with the cellwise
+  constant defect D, (phi, D) = T(u, a, phi) for all cellwise constant phi (defect_name). With the same measure in both solves,
+  (B_a, D) = (bar B_a, D) = T(u, a, bar B_a), so the energy still cancels exactly. A constant B_a now exerts no force either.
+  D and bar B_a depend on the projected derivatives, so they are dependent aux variables (cell_mean_fields, cell_mean_expressions).
 """
-from firedrake import inner
+from firedrake import FunctionSpace, inner
 from ufl import as_ufl
 from ufl.checks import is_cellwise_constant
 
@@ -111,3 +121,43 @@ def ratio_expressions(name, a, total_density, xvars, hats, dx):
     """
     shat = hats[ratio_name(name)]
     return [inner(shat, xvars[ratio_name(name)]) * dx, inner(shat, a / total_density) * dx]
+
+
+def defect_name(name):
+    """Name of the cellwise constant defect D of the split form of the density name (module docstring, curved cells)."""
+    return name + '_split_defect'
+
+
+def potential_mean_name(derivative_name):
+    """Name of the cell mean of a functional derivative B_a, which is called derivative_name."""
+    return derivative_name + '_cell_mean'
+
+
+def cell_mean_fields(spaces, name, derivative_name=None):
+    """The [(name, space)] of the dependent aux variables that keep the mass of a split density exact in curved cells.
+
+    Args:
+        spaces: the model's spaces (their mesh).
+        name: the density.
+        derivative_name: the name of its functional derivative, or None for a density without a momentum term.
+    """
+    constants = FunctionSpace(spaces.mesh, 'DG', 0)
+    return [(field, constants) for field in [defect_name(name)] + ([] if derivative_name is None else [potential_mean_name(derivative_name)])]
+
+
+def cell_mean_expressions(name, split_terms, xvars, hats, dx, derivative_name=None, potential=None):
+    """The {name: [lhs, rhs]} of cell_mean_fields: (phi, D) = T(u, a, phi) and (phi, bar B_a) = (phi, B_a).
+
+    Args:
+        name: the density.
+        split_terms: function phi -> T(u, a, phi), the split cell terms of its transport.
+        xvars, hats: dicts with the fields and their test functions.
+        dx: the model's cell measure (the one of the pairing with D in the density equation).
+        derivative_name, potential: name and value of B_a, or None.
+    """
+    phi = hats[defect_name(name)]
+    expressions = {defect_name(name): [inner(phi, xvars[defect_name(name)]) * dx, split_terms(phi)]}
+    if derivative_name is not None:
+        mean = potential_mean_name(derivative_name)
+        expressions[mean] = [inner(hats[mean], xvars[mean]) * dx, inner(hats[mean], potential) * dx]
+    return expressions

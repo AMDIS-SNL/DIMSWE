@@ -76,6 +76,14 @@ def energy_rate(setup, tendency):
     return sum(parts), sum(abs(part) for part in parts)
 
 
+def resting_force(setup):
+    """The largest nodal tendency of the velocity or momentum of a fluid at rest with uniform depth and buoyancy (0 without quadrature errors)."""
+    values = {'h': 1.3, 'S': 1.4}
+    for name, part in zip(setup.model.get_x_var_list(), setup.x0[0].subfunctions):
+        part.assign(values.get(name, 0.0))
+    return np.abs(euler_tendency(setup).subfunctions[0].dat.data_ro).max()
+
+
 def mass_rate(setup, tendency, name):
     """The relative rate of the total of a density: the integral of its tendency over that of the tendency's size."""
     part = tendency.subfunctions[setup.model.get_x_var_list().index(name)]

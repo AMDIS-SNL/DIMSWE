@@ -23,6 +23,7 @@ time-stepping is ``rhs``; ``compute_q_expressions`` is called first by ``Metripl
 to solve for auxiliary variables.
 """
 import dataclasses
+import functools
 import warnings
 
 from firedrake import Constant, Function, inner
@@ -37,7 +38,8 @@ from .operators import BracketBase
 from .positivity_limiter import (BernsteinBound, DepthRatioBound, LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
                                  make_bound, shallow_water_limiter)
 from .ratio_limiter import RATIO_DENSITIES, TransportRatioLimiter, check_ratio_limiter_config
-from .split_form import ratio_expressions, ratio_name, split_cell_terms, split_form_densities
+from .split_form import (cell_mean_expressions, cell_mean_fields, defect_name, potential_mean_name, ratio_expressions, ratio_name, split_cell_terms,
+                         split_form_densities)
 from .tangency import surface_divergence, tangential
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 # The velocity and momentum components are grad-curl 1-form proxies; the variable spaces use the
@@ -154,7 +156,8 @@ class AdvectedQuantitiesBracket(PoissonBracket):
     Split form (``spatial-discretization.use_split_form``, dimswe.split_form): the transport and the diamond term of a
     density get the same split cell terms, so the bracket stays antisymmetric. When the densities are transported by a
     mass flux (the F form of CF) they hold its discrete ratio to the total density, a dependent aux variable
-    (get_dependent_aux).
+    (get_dependent_aux). Where the flux is not a polynomial (LP on a sphere: split_divergence is set), the cell means are taken
+    out of the split terms, with two more dependent aux variables, so that the mass is exact (corrected_quantities).
     """
 
     #: whether the densities are transported by a mass flux divided by the total density (the F form of CF)
@@ -258,12 +261,24 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         """The split densities whose cell terms hold the discrete ratio to the total density."""
         return [var for var in self.active + self.inactive if var.name in self.split_names] if self.divides_by_density else []
 
+    def corrected_quantities(self):
+        """The split densities whose split terms lose their cell means (dimswe.split_form, curved cells)."""
+        return [var for var in self.active + self.inactive if var.name in self.split_names] if self.split_divergence is not None else []
+
     def get_dependent_aux(self):
         """[(name, space)] of the bracket's aux variables that depend on other aux variables (DependentAux)."""
-        return [(ratio_name(var.name), var.space(self.spaces)) for var in self.ratio_quantities()]
+        fields = [(ratio_name(var.name), var.space(self.spaces)) for var in self.ratio_quantities()]
+        for var in self.corrected_quantities():
+            fields += cell_mean_fields(self.spaces, var.name, var.dfdx_name if var.role == 'active' else None)
+        return fields
 
     def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
-        """Add the [lhs, rhs] pairs of get_dependent_aux to expressions: here the discrete ratios of the split form."""
+        """Add the [lhs, rhs] pairs of get_dependent_aux to expressions: the discrete ratios and the cell means of the split form."""
+        for var in self.corrected_quantities():
+            derivative = var.dfdx_name if var.role == 'active' else None
+            expressions.update(cell_mean_expressions(
+                var.name, functools.partial(self._split_terms, var, xvars, self.density_transport_velocity(xvars)), xvars, hats, self.dx,
+                derivative, None if derivative is None else xvars[derivative]))
         for var in self.ratio_quantities():
             expressions[ratio_name(var.name)] = ratio_expressions(var.name, self.transported_value(var, xvars),
                                                                   self.total_density_func(xvars), xvars, hats, self.dx)
@@ -472,6 +487,8 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             terms.append(wall)
         if split:
             terms.append(self._split_terms(var, xvars, velocity, ahat))
+            if self.split_divergence is not None:
+                terms.append(-inner(ahat, xvars[defect_name(var.name)]) * self.dx)
         return terms
 
     def _diamond(self, var, xvars, velocity, test_velocity):
@@ -486,7 +503,10 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         terms = [lie_derivative(var.form, test_velocity, a, xvars[var.dfdx_name], switch, self.n, self.dx, self.dS,
                                 skip_cell_terms=split or self.skip_cell_terms(var), facet_normal_velocity=un)]
         if split:
-            terms.append(self._split_terms(var, xvars, test_velocity, xvars[var.dfdx_name]))
+            potential = xvars[var.dfdx_name]
+            if self.split_divergence is not None:
+                potential = potential - xvars[potential_mean_name(var.dfdx_name)]
+            terms.append(self._split_terms(var, xvars, test_velocity, potential))
         return terms
 
 

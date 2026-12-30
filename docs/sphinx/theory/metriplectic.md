@@ -454,6 +454,21 @@ $\ip{\hat s}{s_a} = \ip{\hat s}{a/h}$ (with the limited value $\Lambda(a)$ of a 
 - **Lake at rest.** The active densities must use the split form together, so that their diamond terms still combine
   ({ref}`tswe-well-balanced`).
 
+(metri-split-curved)=
+**Curved cells.** On spheres LP and H1 use Cartesian velocities, so $g$ is not a polynomial in the reference cell, and the defect of the divergence
+theorem does not vanish. (The Piola-mapped velocities of CF have no such defect.) With $\mathcal{S}(w, a, \hat a)$ for the split terms above, the
+models use
+
+$$
+\mathcal{S}(w, a, \hat a) - \mathcal{S}(w, a, \bar{\hat a}),
+$$
+
+where the bar is the mean over the cell. This vanishes for $\hat a = 1$, so the mass of every cell again changes only through the facet fluxes, to round-off.
+In the momentum equation $\bar B_a$ is a cellwise constant field. In the density equation the second term is $\ip{\hat a}{D_a}$ with the cellwise constant
+defect $D_a$, $\ip{\phi}{D_a} = \mathcal{S}(w, a, \phi)$ for all cellwise constant $\phi$. With the same measure in all pairings
+$\ip{B_a}{D_a} = \ip{\bar B_a}{D_a} = \mathcal{S}(w, a, \bar B_a)$, so the energy is still conserved exactly. A constant $B_a$ exerts no force, as in the plain
+form. $D_a$ and $\bar B_a$ are dependent auxiliary variables ({ref}`ts-dependent`), two numbers per cell for an active density and one for a tracer.
+
 (metri-cf)=
 ### CF: discrete curl-form bracket
 
@@ -608,7 +623,7 @@ which is the same on the sphere and in $\mathbb R^3$. It is antisymmetric in $(u
   discrete depth. Then $u$ is the projection of the given velocity, and a solid-body rotation is represented exactly. The projection of $hv$ would not give that.
 - **Mesh degree.** `mesh.degree` is the degree of the momentum by default: `order - 1`, with the family `P+` `order - 2`. A lower one reduces the order of accuracy.
 - **Order.** `spatial-discretization.order: 1` raises an error (`P+`: also 2): a constant vector per cell cannot be tangential to the sphere.
-- The totals of all densities are conserved to round-off; in split form up to the quadrature error of the divergence theorem in curved cells.
+- The totals of all densities are conserved to round-off, in split form with the cell means of {ref}`metri-split-curved`.
 - `thermoviscousmetric` is not available for LP on spheres. The spherical test cases run stably with upwinding alone, but in the unstable jet of `sphere-galewsky` the vorticity becomes
   noisier at the grid scale than with H1 and `hyperviscosity` (`spikes/embedded_surfaces/README.md`).
 

@@ -110,7 +110,7 @@ $$
 
 The split form replaces $T$ in both equations, so the energy is conserved for any quadrature. The totals are conserved because $s_a F$ is
 a polynomial, for which the quadrature of $\int\div(s_a F)$ is exact (on affine cells also with `lump_mass`); with the pointwise ratio
-it is not. For $a = h$, $s_h = 1$. The ratios are dependent auxiliary variables ({ref}`ts-dependent`). See also {ref}`metri-split-form`.
+it is not. For $a = h$, $s_h = 1$. The ratios depend only on the state and are auxiliary variables like $F$. See also {ref}`metri-split-form`.
 
 (h1-walls)=
 ### Walls
@@ -132,8 +132,8 @@ components. Tangential forces alone do not keep it tangential: every cell of a p
   solves as well ({py:mod}`dimswe.tangency`). With `lump_mass` it is a division and a projection.
 - **Forms.** Between the nodes such a field has a small normal part. So $v$, $F$ and the velocity test function enter as $P(x)\,v$ with
   $P = I - x x^\top/|x|^2$. $\nabla^\perp\cdot v$ and $F^\perp$ use the normal $k$ of the cell. Both arguments of $T(u, a, b)$ are replaced alike, so energy is conserved.
-- **Totals.** In plain form the totals of all densities are conserved to round-off. In split form they are conserved up to the quadrature error of the
-  divergence theorem in the curved cells.
+- **Totals.** The totals of all densities are conserved to round-off. In split form the quadrature of the divergence theorem is not exact in the curved
+  cells, so the cell means are taken out of the split terms ({ref}`metri-split-curved`).
 - **DG tracers.** The two cells of a facet have different normals. Both see the normal velocity $v\cdot(n^+ - n^-)/2$, so nothing is lost between them.
 - **Mesh degree.** `mesh.degree` is the degree of the velocity by default. A lower one reduces the order of accuracy. With a higher one a solid-body
   rotation is not in the velocity space, and `hyperviscosity` damps it slightly.

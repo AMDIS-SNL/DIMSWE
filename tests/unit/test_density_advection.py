@@ -142,14 +142,16 @@ def test_invalid_models_raise():
 
 
 def test_dependent_aux_variables_of_each_option():
-    """The U forms share the weighted momentum term, and the split F form and split H1 have the discrete ratios."""
+    """The U forms share the weighted momentum term, and the split F form has the discrete ratios. Those of H1 are ordinary aux variables."""
     ratios = [name + '_ratio' for name in ('h', 'S', 'Qv', 'Qc', 'Qr')]
     expected = {('cf', 'plain'): [], ('cf', 'split'): ratios, ('cf', 'U'): ['momentum_U'], ('cf', 'U-vorticity'): ['momentum_U'],
-                ('cf', 'UU-split'): ['momentum_U'], ('lp', 'split'): [], ('h1', 'plain'): [], ('h1', 'split'): ['h_ratio', 'S_ratio', 'T1_ratio']}
+                ('cf', 'UU-split'): ['momentum_U'], ('lp', 'split'): [], ('h1', 'plain'): [], ('h1', 'split'): []}
     for (kind, option), names in expected.items():
         model = get_model(option_parameters(kind, option, moist=True), EmptyLogger(), has_dynamics_statistics=False)
         assert [name for name, _ in model.get_dependent_aux()] == names, (kind, option)
         assert model.get_dependent_aux(terms=['threewayphysics']) == []
+        h1_ratios = ['h_ratio', 'S_ratio', 'T1_ratio'] if (kind, option) == ('h1', 'split') else []
+        assert kind != 'h1' or [name for name in model.get_aux_var_list() if name.endswith('_ratio')] == h1_ratios
 
 
 # ------------------------------------------------------------------------------------- energy and mass
@@ -285,7 +287,8 @@ def test_balanced_lake_stays_at_rest(kind, option):
 
 # ------------------------------------------------------------------------------------- derivatives
 # Walls on 6 x 6 cells: (model, option, integrator, limiter on). SSPRK22 has a stage that depends on another one through the
-# dependent aux. The limiter makes their equations nonlinear in the aux variables; one stage keeps those forms small.
+# dependent aux. The limiter makes their equations nonlinear in the aux variables; one stage keeps those forms small. The ratios of H1 are
+# ordinary aux variables.
 DERIVATIVE_CASES = [('cf-walls', 'UU', 'SSPRK22', False), ('cf-walls', 'split', 'SSPRK22', False), ('cf-walls', 'U', 'Euler', True),
                     ('h1-walls', 'split', 'SSPRK22', False)]
 
@@ -294,7 +297,7 @@ def derivative_setup(kind, option, method, limited):
     """The model and integrator of a derivative test, with random directions (w, lam, lam_dot)."""
     setup = build_model(parameters=option_parameters(kind, option, method=method, limited=limited))
     model = setup.model
-    assert setup.timestepper.dependent_aux is not None
+    assert (setup.timestepper.dependent_aux is None) == (kind == 'h1-walls')
     w, _, _ = model.get_full_var('w_direction', split_x_and_aux=True)
     lam, _, _ = model.get_x_var('lam_base')
     lam_dot, _, _ = model.get_x_var('lam_direction')

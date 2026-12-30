@@ -22,9 +22,10 @@ auxiliary space.  ``linear_rhs`` raises ``NotImplementedError``.
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF
 from firedrake import Function, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
 from .differential_forms import FormType, _rot, immersed_domain
+from .meshes import is_surface_mesh
 from .poisson_brackets import check_no_u_form
 from .positivity_limiter import warn_small_densities
-from .split_form import ratio_expressions, ratio_name, split_cell_terms
+from .split_form import cell_mean_expressions, cell_mean_fields, defect_name, potential_mean_name, ratio_expressions, ratio_name, split_cell_terms
 from .tangency import surface_curl, surface_divergence, tangential
 from .ufl_helpers import skewgrad
 from .variables import (DIRECT_PROJECTION, WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
@@ -846,6 +847,10 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         if spaces is not None:
             self.auxvarlist += self.derivative_names
             self.auxspacelist += [spaces.CGV, spaces.CG]
+            # the discrete ratios s_a = P(a/h) of the split densities depend on the state only (dimswe.split_form)
+            self.auxvarlist += [ratio_name(name) for name in self.split_densities()]
+            self.auxspacelist += [spaces.CG for name in self.split_densities()]
+        self.on_surface = spaces is not None and is_surface_mesh(spaces.mesh)
         # the learned Hamiltonian's projected learned parts dB_h, dB_S (None for the analytic one)
         self.hamiltonian_derivatives = getattr(self.hamiltonian, 'h1_derivatives', None)
         if self.hamiltonian_derivatives is not None:
@@ -955,6 +960,7 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
         if terms == 'all' or 'model' in terms:
             add(self.derivative_names)
+            add([ratio_name(name) for name in self.split_densities()])
         provided = self.hamiltonian_derivatives.get_aux_vars_list() if self.hamiltonian_derivatives else []
         if self.hamiltonian_derivatives is not None and (terms == 'all' or 'model' in terms):
             add(provided)
@@ -973,16 +979,40 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         """The CG densities whose transport uses the split form."""
         return [name for name in self.density_names + self.cg_tracer_names if self.use_split_form[name]]
 
+    def corrected_densities(self, terms='all'):
+        """The CG densities whose split terms lose their cell means: on a sphere, with the term ``'model'`` (dimswe.split_form)."""
+        return self.split_densities() if self.on_surface and (terms == 'all' or 'model' in terms) else []
+
+    def _dependent_aux_owners(self, terms):
+        """The selected forcing terms with dependent aux variables (``dg1limiter`` with split DG tracers on a sphere)."""
+        return [term for term in self.forcing_terms
+                if (terms == 'all' or term.name in terms) and getattr(term, 'get_dependent_aux', list)()]
+
     def get_dependent_aux(self, terms='all'):
-        """[(name, space)] of the discrete ratios s_a = P(a/h) of the split densities (``'model'``; dimswe.split_form)."""
-        if not (terms == 'all' or 'model' in terms):
-            return []
-        return [(ratio_name(name), self.spaces.CG) for name in self.split_densities()]
+        """[(name, space)] of the cellwise constant fields that keep the mass exact in split form on a sphere, and those of the terms."""
+        fields = []
+        for name in self.corrected_densities(terms):
+            fields += cell_mean_fields(self.spaces, name, 'B_' + name if name in self.density_names else None)
+        return fields + super().get_dependent_aux(terms)
 
     def compute_dependent_aux_expressions(self, x, t, coeff, hats, terms='all'):
         """The equations of get_dependent_aux."""
-        return {ratio_name(name): ratio_expressions(name, x[name], self.total_density_func(x), x, hats, self.dx)
-                for name in self.split_densities()}
+        expressions = super().compute_dependent_aux_expressions(x, t, coeff, hats, terms)
+        names = self.corrected_densities(terms)
+        if names:
+            potentials, F = self._potentials(x, t, coeff), tangential(x['F'])
+            for name in names:
+                active = name in self.density_names
+                expressions.update(cell_mean_expressions(name, lambda phi, name=name: self._density_form(name, F, phi, x), x, hats, self.dx,
+                                                         'B_' + name if active else None, potentials[name] if active else None))
+        return expressions
+
+    def _potentials(self, xvars, t, coeff):
+        """{density: B_a} of the active densities: the projected B_h (and dB_h of a learned Hamiltonian), and the pointwise B_S."""
+        # the raw derivatives without the projected B_h: only B_S is read
+        raw = {}
+        self.hamiltonian.compute_raw_dfdx_expressions(xvars, t, coeff, raw)
+        return {'h': xvars['B_h'] if self.hamiltonian_derivatives is None else xvars['B_h'] + xvars['dB_h'], 'S': raw['B_S']}
 
     def compute_aux_expressions(self, x, t, coeff, xhats, terms='all'):
         """Collect the auxiliary-variable weak-form pairs of the selected terms: F and B_h (``'model'``), the learned
@@ -1006,6 +1036,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             self.hamiltonian.compute_raw_dfdx_expressions(pointwise, t, coeff, raw)
             for name in self.derivative_names:
                 expressions[name] = [inner(xhats[name], x[name]) * self.dx, inner(xhats[name], raw[name]) * self.dx]
+            for name in self.split_densities():
+                expressions[ratio_name(name)] = ratio_expressions(name, x[name], self.total_density_func(x), x, xhats, self.dx)
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:
                 term.compute_aux_expressions(x, t, coeff, xhats, expressions)
@@ -1046,10 +1078,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         # tangential parts on a sphere, the fields themselves on a flat mesh
         v, vtest, F = tangential(xvars['v']), tangential(xhats['v']), tangential(xvars['F'])
         total_dens = self.total_density_func(xvars)
-        # the raw derivatives without the projected B_h: only B_S is read
-        raw = {}
-        self.hamiltonian.compute_raw_dfdx_expressions(xvars, t, coeff, raw)
-        B = {'h': xvars['B_h'] if self.hamiltonian_derivatives is None else xvars['B_h'] + xvars['dB_h'], 'S': raw['B_S']}
+        B = self._potentials(xvars, t, coeff)
+        corrected = self.corrected_densities()
 
         if self.dim == 1:
             raise NotImplementedError
@@ -1062,7 +1092,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         # Active densities (h, S): transported by the mass flux F, and coupled back into the momentum equation by the same
         # form with their Bernoulli potentials B_a as the test function (the diamond terms), so the energy cancels
         for name in self.density_names:
-            rhs_expr = rhs_expr + self._density_form(name, F, xhats[name], xvars) - self._density_form(name, vtest, B[name], xvars)
+            potential = B[name] - xvars[potential_mean_name('B_' + name)] if name in corrected else B[name]
+            rhs_expr = rhs_expr + self._density_form(name, F, xhats[name], xvars) - self._density_form(name, vtest, potential, xvars)
 
         # Passive CG tracers (model.tracer_names): transported by the same mass flux F as the
         # active densities, but with no momentum term (they do not enter the Hamiltonian).
@@ -1070,6 +1101,10 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         # mixing ratio a/h, so a tracer with a/h constant stays constant (consistency).
         for name in self.cg_tracer_names:
             rhs_expr = rhs_expr + self._density_form(name, F, xhats[name], xvars)
+
+        # the cell means taken out of the split terms on a sphere, so that the totals are exact (dimswe.split_form)
+        for name in corrected:
+            rhs_expr = rhs_expr - inner(xhats[name], xvars[defect_name(name)]) * self.dx
 
         return rhs_expr
 
@@ -1083,7 +1118,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         - plain: -((a/h) flux, grad b), which gives the momentum term (vhat, (a/h) grad B_a);
         - split (``use_split_form[name]``): [(b, div(s flux)) - (s flux, grad b)] / 2 with the discrete ratio s = P(a/h)
           (dimswe.split_form). On a sphere the facet terms do not cancel, because the normals of two cells are not opposite, and are
-          included. The total is then conserved up to the quadrature of the divergence theorem in the curved cells.
+          included. The quadrature of the divergence theorem is not exact in the curved cells, so b = 1 gives a small value; the callers
+          take the cell means out (corrected_densities).
 
         Args:
             name: the density's name.
@@ -1383,9 +1419,10 @@ class MetriplecticDynamics(Dynamics):
 
     def _dependent_aux_owners(self, terms):
         """The selected brackets with dependent aux variables: Poisson brackets with 'model' (split form, U forms of CF), metric brackets by
-        their name (viscosity with ``velocity: U``)."""
+        their name (viscosity with ``velocity: U``), and forcing terms."""
         brackets = list(self.poisson_brackets) if terms == 'all' or 'model' in terms else []
-        brackets += [bracket for bracket in self.metric_brackets if self._selected(getattr(bracket, 'name', None), terms)]
+        brackets += [bracket for bracket in list(self.metric_brackets) + list(self.forcing_terms)
+                     if self._selected(getattr(bracket, 'name', None), terms)]
         return [bracket for bracket in brackets if getattr(bracket, 'get_dependent_aux', list)()]
 
     def _step_field_terms(self, terms):
