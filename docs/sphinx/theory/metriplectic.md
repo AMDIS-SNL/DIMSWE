@@ -455,7 +455,9 @@ $\ip{\hat s}{s_a} = \ip{\hat s}{a/h}$ (with the limited value $\Lambda(a)$ of a 
   ({ref}`tswe-well-balanced`).
 
 (metri-split-curved)=
-**Curved cells.** On spheres LP and H1 use Cartesian velocities, so $g$ is not a polynomial in the reference cell, and the defect of the divergence
+#### Split form in curved cells
+
+On spheres LP and H1 use Cartesian velocities, so $g$ is not a polynomial in the reference cell, and the defect of the divergence
 theorem does not vanish. (The Piola-mapped velocities of CF have no such defect.) With $\mathcal{S}(w, a, \hat a)$ for the split terms above, the
 models use
 
