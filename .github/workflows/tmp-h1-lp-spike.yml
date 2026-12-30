@@ -1,0 +1,34 @@
+# Temporary: runs the phase 0 spike of plans/embedded-manifolds-h1-lp-plan.md. Removed again when the results are recorded.
+name: Temporary H1 LP spike
+on: {push: {branches: [embedded-surfaces-h1-lp]}}
+concurrency: {group: tmp-h1-lp-spike, cancel-in-progress: true}
+permissions: {contents: read}
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+jobs:
+  run:
+    name: ${{ matrix.firedrake }} (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        firedrake: [release, main]
+        name: [solver, structure, convergence, viscosity, cost, mpi]
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pyyaml jax
+    - shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"
+        if [ "${{ matrix.name }}" = mpi ]; then
+          mpiexec --allow-run-as-root --use-hwthread-cpus -n 2 python3 spikes/embedded_surfaces/spike_h1_lp.py --part solver structure
+        else
+          python3 spikes/embedded_surfaces/spike_h1_lp.py --part ${{ matrix.name }}
+        fi
+    - if: always()
+      run: cat results_h1_lp.json || true
