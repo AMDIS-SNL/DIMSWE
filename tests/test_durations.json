@@ -89,6 +89,7 @@
  "tests/unit/test_limiter_diagnostics.py": 137.5,
  "tests/unit/test_llf_flux.py": 2.6,
  "tests/unit/test_loss_options.py": 12.0,
+ "tests/unit/test_lp_sphere.py": 1500.0,
  "tests/unit/test_mass_inverse.py": 14.0,
  "tests/unit/test_mesh_types.py": 22.3,
  "tests/unit/test_meshes.py": 25.0,

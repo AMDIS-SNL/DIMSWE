@@ -15,7 +15,7 @@ vectors, and the solution operator is symmetric, so the adjoint, tangent-linear 
 
 - TangencyConstraint describes the constrained fields of a (mixed) space: the matrix T, and the nodal projection ``I - x x^T/|x|^2`` on
   values and right-hand sides. dimswe.assembly.MassSolver and AffineSolver take it like the homogeneous boundary conditions of walls.
-- surface_divergence, surface_curl and surface_strain differentiate such fields. UFL's own div is wrong for them, since it differentiates the
+- surface_gradient, surface_divergence, surface_curl and surface_strain differentiate such fields. UFL's own div is wrong for them, since it differentiates the
   position x in tangential(v) in all three directions.
 - tangential(v) is the same projection as a UFL expression, at every point. A field of V_T is tangential at the nodes only; between them it has a
   small normal part, which costs accuracy where the integrand has a normal part of its own (plans/embedded-manifolds-h1-lp-plan.md, section 2.1).
@@ -45,6 +45,23 @@ def tangential(v):
         return v
     x = SpatialCoordinate(domain)
     return v - x * (dot(x, v) / dot(x, x))
+
+
+def surface_gradient(w):
+    """The gradient of a vector field times the projection onto the plane of the cell (grad w on a flat mesh).
+
+    ``dot(surface_gradient(w), u)`` is the derivative of w along the tangential part of u. For tangential(v) this is not ``dot(grad(w), u)``, because UFL
+    differentiates the position x in all three directions.
+
+    Args:
+        w: a UFL vector expression, which may contain tangential(v).
+    """
+    from firedrake import CellNormal, Identity, dot, grad, outer
+    domain = immersed_domain(w)
+    if domain is None:
+        return grad(w)
+    k = CellNormal(domain)
+    return dot(grad(w), Identity(3) - outer(k, k))
 
 
 def surface_divergence(w):
@@ -232,3 +249,44 @@ class TangencyConstraint:
                 size = max(size, float(np.abs(values).max()))
         normal, size = max(self.comm.allgather(normal)), max(self.comm.allgather(size))
         return normal / size if size > 0.0 else 0.0
+
+
+class MomentumFromVelocity:
+    """The momentum m of LP on a sphere for a given velocity: (z, m / h) = (z, v) for all tangential z, with the discrete depth h.
+
+    The bracket transports with u = dH/dm, the projection of m / h. With this m it is the projection of v itself: a solid-body rotation if v is one and
+    the mesh degree is not above that of the momentum. The projection of h v would give it only up to the discretization error.
+    The operator depends on h, so it is set up again for every depth (its inverse is cellwise and cheap).
+
+    Args:
+        tangency: the TangencyConstraint of the momentum's own space.
+        dx: the model's cell measure, that of the equation for u.
+    """
+
+    def __init__(self, tangency, dx):
+        self.tangency, self.dx = tangency, dx
+
+    def solve(self, target, expression, h, known=()):
+        """Write the tangential m with (z, m / h) = (z, expression) + sum of (z, e) over known.
+
+        Args:
+            target: the Function m.
+            expression: a UFL vector expression, the velocity or a derivative of it, or None for zero.
+            h: the depth Function.
+            known: more UFL vector expressions for the right-hand side, of discrete fields (the derivatives of m / h with respect to h).
+        """
+        from firedrake import TestFunction, TrialFunction, assemble, inner
+        from .assembly import MassSolver
+        space = target.function_space()
+        z = TestFunction(space)
+        terms = ([] if expression is None else [expression]) + list(known)
+        if not terms:
+            target.assign(0)
+            return target
+        operator = MassSolver(inner(z, TrialFunction(space) / h) * self.dx, {'ksp_type': 'preonly', 'pc_type': 'lu'}, options_prefix='initial-momentum',
+                              tangency=self.tangency)
+        rhs = inner(z, terms[0]) * self.dx
+        for term in terms[1:]:
+            rhs = rhs + inner(z, term) * self.dx
+        operator.solve(target, assemble(rhs))
+        return target

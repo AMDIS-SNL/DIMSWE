@@ -266,11 +266,7 @@ def test_cell_spacing_on_a_sphere(degree):
 
 
 def test_unsupported_models_and_cases_raise():
-    """LP, planar cases and the viscous bracket raise on a sphere with a message; flat cells at order 2 warn."""
-    parameters = sphere_parameters()
-    parameters['model']['poisson_bracket'] = 'lp'
-    with pytest.raises(ValueError, match='only the CF model'):
-        get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
+    """Planar cases and the viscous bracket raise on a sphere with a message; flat cells at order 2 warn."""
     parameters = sphere_parameters()
     parameters['initial-conditions'] = get_parameters('tests/mtswe-cf.cfg')['initial-conditions']   # the double vortex
     with pytest.raises(ValueError, match='planar case'):
@@ -283,9 +279,8 @@ def test_unsupported_models_and_cases_raise():
 
 
 def test_unsupported_forms_raise():
-    """The transport of 1-forms and of covector-valued forms raises on a surface."""
+    """The transport of 1-forms raises on a surface."""
     mesh = sphere('icosahedral', 1, 0)
     v, _ = velocity_and_density(mesh, 'icosahedral')
-    for form in (FormType(1, 2, 'S', 'curl-div'), FormType(2, 2, 'CV', 'curl-div')):
-        with pytest.raises(NotImplementedError, match='immersed surfaces'):
-            lie_derivative(form, TransportVelocity.from_field(v), v, TestFunction(v.function_space()), SIGN, FacetNormal(mesh), dx, dS)
+    with pytest.raises(NotImplementedError, match='immersed surfaces'):
+        lie_derivative(FormType(1, 2, 'S', 'curl-div'), TransportVelocity.from_field(v), v, TestFunction(v.function_space()), SIGN, FacetNormal(mesh), dx, dS)

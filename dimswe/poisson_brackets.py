@@ -32,11 +32,13 @@ from ufl.classes import Zero
 from .dg_forms import (BoundaryTrace, UpwindSwitch, cellwise_weak_d, consistent_facet_flux, exterior_consistent_flux, exterior_facet_pairing, exterior_product_trace, exterior_upwind_trace,
                        normal_component, product_trace, shallow_water_upwind_switch, upwind_alpha, upwind_trace, upwind_weight)
 from .differential_forms import codifferential, form_space, interior_product, interior_product_adjoint
+from .meshes import is_surface_mesh
 from .operators import BracketBase
 from .positivity_limiter import (BernsteinBound, DepthRatioBound, LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
                                  make_bound, shallow_water_limiter)
 from .ratio_limiter import RATIO_DENSITIES, TransportRatioLimiter, check_ratio_limiter_config
 from .split_form import ratio_expressions, ratio_name, split_cell_terms, split_form_densities
+from .tangency import surface_divergence, tangential
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
 # The velocity and momentum components are grad-curl 1-form proxies; the variable spaces use the
 # curl-div complex (both conventions are defined in dimswe.variables).
@@ -157,6 +159,8 @@ class AdvectedQuantitiesBracket(PoissonBracket):
 
     #: whether the densities are transported by a mass flux divided by the total density (the F form of CF)
     divides_by_density = False
+    #: the divergence of the split form where that of UFL does not apply (split_cell_terms), or None
+    split_divergence = None
 
     def __init__(self, spaces, vars, parameters, boundary=None):
         self.spaces = spaces
@@ -430,7 +434,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             field, a = velocity.field, xvars[ratio_name(var.name)]
         else:
             field, a = velocity.cell, self.transported_value(var, xvars)
-        return split_cell_terms(var.form, field, a, ahat, self.n, self.dx, self.dS, self.exterior_measure)
+        return split_cell_terms(var.form, field, a, ahat, self.n, self.dx, self.dS, self.exterior_measure, divergence=self.split_divergence)
 
     def consistent_fluxes(self, var, xvars, velocity, boundary_state):
         """The facet values (interior facets, natural faces or None) of the flux of a consistent tracer, from those of h.
@@ -493,6 +497,12 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     Lie derivative; every advected quantity is transported by u, and the active ones add their
     diamond term to the momentum equation. In 2D the Coriolis term is rho i_u(f) = rho f rot(u).
 
+    On a sphere m, u and the test function have three Cartesian components. The mass solves keep them tangential at the nodes, and in the forms u
+    and the test function enter as their tangential parts at every point (dimswe.tangency). This is what the connection of the sphere amounts to
+    here (dimswe.transport_operators._surface_covector_terms). All facet terms use the one normal flux of
+    TransportVelocity.from_tangential_field, which also decides the upwind side. Both velocity slots are replaced alike, so the bracket stays
+    antisymmetric.
+
     Args:
         spaces: DeRhamComplex (or ``None`` during symbolic tracing).
         vars: the LP ``FormVariableSet`` (see ``AdvectedQuantitiesBracket``).
@@ -510,10 +520,22 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             if parameters['spatial-discretization'].get('alpha_velocity') is not None:
                 raise ValueError("spatial-discretization: give alpha_m (the momentum as a whole) or alpha_velocity (its velocity part), not both")
             self.velocity_switch = shallow_water_upwind_switch(parameters, 'alpha_m')
+        self.on_surface = spaces is not None and is_surface_mesh(spaces.mesh)
+        if self.on_surface:
+            self.split_divergence = surface_divergence
+
+    def _velocity(self, w, upwind=None):
+        """The TransportVelocity of u or of the momentum test function (its tangential part at every point on a sphere)."""
+        return TransportVelocity.from_tangential_field(w, self.n, upwind) if self.on_surface else TransportVelocity.from_field(w, upwind=upwind)
+
+    def _facet_options(self, var, velocity):
+        """As the base class. On a sphere every quantity decides the upwind side on the facet's normal flux, which both cells share."""
+        switch, un = AdvectedQuantitiesBracket._facet_options(self, var, velocity)
+        return switch, normal_component(velocity.facet, self.n('+')) if self.on_surface else un
 
     def density_transport_velocity(self, xvars):
         """u = dH/dm, which transports everything."""
-        return TransportVelocity.from_field(xvars[self.momentum.dfdx_name])
+        return self._velocity(tangential(xvars[self.momentum.dfdx_name]))
 
     def momentum_traces(self, xvars, velocity, boundary_state):
         """(facet value, boundary value or None) of m with separate weights for depth and velocity, or None if they are equal.
@@ -554,17 +576,18 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         self.check_dimension()
         momentum = self.momentum
         m = xvars[momentum.name]
-        u = xvars[momentum.dfdx_name]
-        mtest = xhats[momentum.name]
+        # tangential parts on a sphere, the fields themselves on a flat mesh
+        u, mtest = tangential(xvars[momentum.dfdx_name]), tangential(xhats[momentum.name])
         total_dens = self.total_density_func(xvars)
 
-        velocity = TransportVelocity.from_field(u)
+        velocity = self._velocity(u)
         # Diamond terms: the momentum test function in the velocity slot, still upwinded with u.
-        test_velocity = TransportVelocity.from_field(mtest, upwind=u)
+        test_velocity = self._velocity(mtest, upwind=u)
         boundary_state = self.boundary_state(xvars, t)
         trace = None if boundary_state is None else boundary_state.trace(momentum.name)
         rhs_expr = lie_derivative(momentum.form, velocity, m, mtest, self.velocity_switch, self.n, self.dx, self.dS,
                                   skip_cell_terms=self.skip_cell_terms(momentum), boundary=trace,
+                                  facet_normal_velocity=normal_component(velocity.facet, self.n('+')) if self.on_surface else None,
                                   traces=self.momentum_traces(xvars, velocity, boundary_state))
         rhs_expr = rhs_expr + self.transport_terms(xvars, xhats, velocity, test_velocity, boundary_state)
         if self.has_coriolis:
