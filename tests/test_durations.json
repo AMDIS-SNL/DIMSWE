@@ -151,6 +151,7 @@
  "tests/unit/test_steady_regularization.py": 28.2,
  "tests/unit/test_steady_state_workflow.py": 0,
  "tests/unit/test_surface_transport.py": 523.3,
+ "tests/unit/test_surface_viscosity.py": 1594.5,
  "tests/unit/test_tangency.py": 120.0,
  "tests/unit/test_tangential_velocities.py": 900.0,
  "tests/unit/test_thermodynamics.py": 0.1,

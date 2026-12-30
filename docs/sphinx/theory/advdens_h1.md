@@ -138,7 +138,7 @@ components. Tangential forces alone do not keep it tangential: every cell of a p
 - **Mesh degree.** `mesh.degree` is the degree of the velocity by default. A lower one reduces the order of accuracy. With a higher one a solid-body
   rotation is not in the velocity space, and `hyperviscosity` damps it slightly.
 
-`thermoviscousmetric` is not available on spheres. When the initial velocity itself is optimized, the state, the gradient and the Hessian-vector products are
+`thermoviscousmetric` is not available for H1 on spheres (it is for CF: {ref}`metri-viscosity-surfaces`). When the initial velocity itself is optimized, the state, the gradient and the Hessian-vector products are
 projected, so that it stays tangential.
 
 (h1-forcing)=

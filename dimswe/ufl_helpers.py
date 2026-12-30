@@ -4,7 +4,7 @@ This module contains planar (Cartesian) differential-geometry utilities:
 ``skewgrad``, ``curl2D`` and ``rot2D`` for the curl-form shallow-water
 formulations, and ``ufl_attribute`` for compatibility between UFL versions.
 """
-from firedrake import as_vector
+from ufl import as_vector
 
 #CHECK THESE SIGNS!
 #THESE ARE REALLY PLANAR SPECIFIC- IDEALLY THEY DEPEND ON KHAT VECTOR!!!
@@ -29,3 +29,23 @@ def ufl_attribute(obj, name):
     """
     value = getattr(obj, name)
     return value() if callable(value) else value
+
+
+def immersed_domain(*exprs):
+    """The mesh of the expressions if it is a surface immersed in 3D, else None.
+
+    The mesh is taken from the first expression with a domain. A surface has geometric dimension 3 and topological
+    dimension 2. None for a flat mesh, and if no expression has a domain.
+    """
+    from ufl.domain import extract_unique_domain
+    for expr in exprs:
+        try:
+            domain = extract_unique_domain(expr)
+        except Exception:
+            domain = None
+        if domain is None:
+            continue
+        gdim = ufl_attribute(domain, 'geometric_dimension')
+        tdim = ufl_attribute(domain, 'topological_dimension')
+        return domain if gdim == 3 and tdim == 2 else None
+    return None

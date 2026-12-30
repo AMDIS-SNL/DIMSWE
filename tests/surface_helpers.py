@@ -14,7 +14,7 @@ SPHERES = {
 
 
 def sphere_parameters(sphere='cubed', degree=2, refinement=None, limiter=None, hamiltonian='tswe', tracer=False, ic=None,
-                      **discretization):
+                      viscosity=None, **discretization):
     """The cfg of a CF run on a sphere, from tests/mtswe-cf.cfg.
 
     Args:
@@ -25,6 +25,7 @@ def sphere_parameters(sphere='cubed', degree=2, refinement=None, limiter=None, h
         hamiltonian: tswe or mtswe.
         tracer: transport the tracer T1 as well, a block.
         ic: the initial-conditions section without the tracers (default: the thermal sphere-tc2, whose buoyancy varies).
+        viscosity: the thermoviscousmetric block; the bracket is then the only term, advanced by one Euler step (default: no bracket).
         discretization: more keys of the spatial-discretization section.
     """
     parameters = copy.deepcopy(get_parameters('tests/mtswe-cf.cfg'))
@@ -35,8 +36,12 @@ def sphere_parameters(sphere='cubed', degree=2, refinement=None, limiter=None, h
     parameters['model'].update(hamiltonian=hamiltonian, tracer_names=['T1'] if tracer else [])
     parameters['initial-conditions'] = dict(ic or {'name': 'sphere-tc2', 'c': 0.05}, dg_tracer_init_conds=[],
                                             tracer_init_conds=['block'] if tracer else [])
-    parameters['spatial-discretization'].update(family=family, positivity_limiter=limiter or {'densities': []}, **discretization)
+    parameters['spatial-discretization'].update({'family': family, 'positivity_limiter': limiter or {'densities': []}, **discretization})
     parameters['timestepping'].update(method='Euler', dt=1e-3)
+    if viscosity is not None:
+        parameters['model']['metric_bracket'] = 'thermoviscousmetric'
+        parameters['thermoviscousmetric'] = dict(viscosity)
+        parameters['timestepping'].update(method='LieSplit', termlist=[['thermoviscousmetric']], timestepper_list=['Euler'], subcycle_list=[1])
     return parameters
 
 

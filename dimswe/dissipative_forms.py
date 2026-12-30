@@ -26,6 +26,10 @@ Elsewhere on the boundary there is no term, which is the natural condition: no s
 against the energy: with ``R = F_th/H_th`` for the thermodynamic density, a force is (the operator on F) − R (the same
 operator on H), so ``Z_k[H] = y_k[H] = 0`` pointwise and the bracket conserves energy to round-off.
 
+On immersed surfaces the two cells of a facet have different tangent planes. Every jump is then taken in the plane of the side it is seen from: a scalar
+jumps by ``(a_s − a_o) n_s``, and the strain rate and the jump of the velocity are those of dimswe.surface_viscosity. The form and its properties
+stay the same, because they hold for each side separately. On flat meshes ``(a_s − a_o) n_s`` is ``[[a]] n⁺`` for both sides, which is how it is written there.
+
 The module needs UFL only; the measures come from ``bracket_measures`` (Firedrake).
 """
 import dataclasses
@@ -35,7 +39,9 @@ import ufl
 from ufl.geometry import FacetJacobianDeterminant, JacobianDeterminant
 
 from .onsager import BULK_REACTIONS, CHANNELS, combine_forces
+from .surface_viscosity import SurfaceStrain
 from .thermodynamics import REACTIONS
+from .ufl_helpers import immersed_domain
 
 #: species letter of this module → name in dimswe.thermodynamics.REACTIONS
 _SPECIES_NAMES = {'v': 'Qv', 'c': 'Qc', 'r': 'Qr'}
@@ -227,6 +233,11 @@ def trace(strain):
     return ufl.tr(strain) if len(strain.ufl_shape) == 2 else strain[0]
 
 
+def jump_direction(normal, side):
+    """The vector ``e`` for which ``(a⁺ − a⁻) e`` is the jump ``(a_s − a_o) n_s`` seen from a side: ``n⁺``, and on surfaces ``−n⁻`` for side '-'."""
+    return -normal('-') if side == '-' and immersed_domain(normal) is not None else normal('+')
+
+
 def _add(a, b):
     """a + b where None is zero."""
     return b if a is None else a if b is None else a + b
@@ -256,10 +267,16 @@ class ThermoviscousForces:
             (the chain rule of ``Eta = h η(S/h, Q_v/h)``). So the mobilities of dimswe.onsager are the same in both
             forms: the bracket is one operator in two sets of variables (``K̂ = J K Jᵀ``). A pointwise combination of
             forces that annihilate the energy still does.
+        surface: the SurfaceStrain on an immersed surface (default there: without the correction for rotations); None on flat meshes.
+        odd_profile: on a surface, the Coriolis parameter over its reference value, which the odd slopes are multiplied by. It changes sign across
+            the equator, and with it the sense of the rotation that they stand for.
     """
 
-    def __init__(self, energy, normal, uniform=('c', 'r'), conversion=None):
-        """Store the energy derivatives and the conversion to buoyancy form."""
+    def __init__(self, energy, normal, uniform=('c', 'r'), conversion=None, surface=None, odd_profile=1.0):
+        """Store the energy derivatives, the conversion to buoyancy form and the geometry."""
+        domain = immersed_domain(normal)
+        self.surface = SurfaceStrain(domain, normal) if surface is None and domain is not None else surface
+        self.odd_profile = odd_profile
         self.energy = energy
         self.normal = normal
         self.uniform = frozenset(uniform)
@@ -276,6 +293,18 @@ class ThermoviscousForces:
             converted['v'] = _add(forces['v'], eta_qv * heat)
         return converted
 
+    # --- geometry
+    def _strain_rate(self, velocity):
+        """``sym ∇v``, on a surface its tangential part."""
+        return strain_rate(velocity) if self.surface is None else self.surface.strain(velocity)
+
+    def _rotate_transpose(self, side=None):
+        """The function ``J_⊥ᵀ``. On a surface it is ``X → −k × X``, times odd_profile, with the normal ``k`` of the cell (on a side of a facet)."""
+        if self.surface is None:
+            return _rotate_transpose
+        k, profile = _restrict(self.surface.cell_normal, side), _restrict(self.odd_profile, side)
+        return lambda vector: -profile * ufl.cross(k, vector)
+
     # --- cells
     def ratio(self, F):
         """``R = F_th/H_th`` (None when F has no thermal derivative)."""
@@ -283,9 +312,9 @@ class ThermoviscousForces:
 
     def strain(self, F):
         """``D[F]``."""
-        own = None if F.velocity is None else strain_rate(F.velocity)
+        own = None if F.velocity is None else self._strain_rate(F.velocity)
         ratio = self.ratio(F)
-        heating = None if ratio is None or self.energy.velocity is None else -ratio * strain_rate(self.energy.velocity)
+        heating = None if ratio is None or self.energy.velocity is None else -ratio * self._strain_rate(self.energy.velocity)
         return _add(own, heating)
 
     def transport(self, F):
@@ -313,16 +342,19 @@ class ThermoviscousForces:
         return total
 
     # --- facets
-    def _projected_jump(self, value, energy_value, ratio):
-        """``[[F]] − {R}[[H]]`` (None when both parts are absent)."""
-        own = None if value is None else ufl.jump(value)
-        heating = None if ratio is None or energy_value is None else -ufl.avg(ratio) * ufl.jump(energy_value)
+    def _projected_jump(self, value, energy_value, ratio, jump=ufl.jump):
+        """``[[F]] − {R}[[H]]`` (None when both parts are absent), for a linear jump operator."""
+        own = None if value is None else jump(value)
+        heating = None if ratio is None or energy_value is None else -ufl.avg(ratio) * jump(energy_value)
         return _add(own, heating)
 
-    def strain_jump(self, F):
-        """``sym(([[F_M]] − {R}[[u]]) ⊗ n)``, the same seen from both sides."""
+    def strain_jump(self, F, side='+'):
+        """``sym(([[F_M]] − {R}[[u]]) ⊗ n)``: on flat meshes the same seen from both sides, on surfaces in the plane of the side's cell."""
         if 'velocity' in F.continuous:
             return None
+        if self.surface is not None:
+            jump = self._projected_jump(F.velocity, self.energy.velocity, self.ratio(F), lambda v: self.surface.jump(v, side))
+            return None if jump is None else ufl.sym(ufl.outer(jump, self.normal(side)))
         jump = self._projected_jump(F.velocity, self.energy.velocity, self.ratio(F))
         if jump is None:
             return None
@@ -353,7 +385,7 @@ class ThermoviscousForces:
 
     def transport_jumps(self, F, side):
         """``{channel: y_a^±[F]}`` for heat and the species."""
-        ratio, normal = self.ratio(F), self.normal('+')
+        ratio, normal = self.ratio(F), jump_direction(self.normal, side)
         heat = None
         if ratio is not None and 'thermal' not in F.continuous:
             heat = self.energy.thermal(side) * ufl.jump(ratio) * normal
@@ -380,7 +412,7 @@ class ThermoviscousForces:
         wall = None if walls is None else (lambda F: self.strain_wall(F, walls))
         channels = []
         if shear is not None:
-            channels.append(Channel('shear', shear, self.strain, lambda F, side: self.strain_jump(F), wall))
+            channels.append(Channel('shear', shear, self.strain, self.strain_jump, wall))
         if bulk is not None:
             coupling = dict(coupling or {})
 
@@ -395,7 +427,7 @@ class ThermoviscousForces:
 
             def jump(F, side):
                 """The trace of the strain jump (the reactions have none)."""
-                strain = self.strain_jump(F)
+                strain = self.strain_jump(F, side)
                 return None if strain is None else trace(strain)
 
             def wall_jump(F):
@@ -423,12 +455,12 @@ class ThermoviscousForces:
 
             def force(F, channel=channel):
                 """The combined force of this channel."""
-                return combine_forces(self.transport(F), slopes, odd_slopes, _rotate_transpose)[channel]
+                return combine_forces(self.transport(F), slopes, odd_slopes, self._rotate_transpose())[channel]
 
             def jump(F, side, channel=channel):
                 """The same combination of the jumps, with this side's slopes."""
                 return combine_forces(self.transport_jumps(F, side), {k: _restrict(v, side) for k, v in slopes.items()},
-                                      {k: _restrict(v, side) for k, v in odd_slopes.items()}, _rotate_transpose)[channel]
+                                      {k: _restrict(v, side) for k, v in odd_slopes.items()}, self._rotate_transpose(side))[channel]
 
             channels.append(Channel('heat' if channel == 'theta' else 'water', weight, force, jump))
         return channels
@@ -450,10 +482,11 @@ def neutral_diffusion_form(test, density, h, diffusivity, normal, measures, pena
         measures: BracketMeasures.
         penalty: as in dissipative_form.
     """
-    ratio, weight, n = density / h, h * diffusivity, normal('+')
+    ratio, weight = density / h, h * diffusivity
     form = weight * ufl.inner(ufl.grad(ratio), ufl.grad(test)) * measures.dx
     facet = 0
     for side in ('+', '-'):
+        n = jump_direction(normal, side)
         facet = facet - 0.5 * weight(side) * (ufl.jump(test) * ufl.dot(ufl.grad(ratio)(side), n)
                                               + ufl.jump(ratio) * ufl.dot(ufl.grad(test)(side), n))
         facet = facet + penalty * weight(side) / (4.0 * measures.share(side)) * ufl.jump(test) * ufl.jump(ratio)

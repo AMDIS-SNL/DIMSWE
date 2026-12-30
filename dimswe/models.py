@@ -118,6 +118,8 @@ def check_surface_support(parameters, mesh, initcond):
     if not getattr(initcond, 'supports_surfaces', False):
         raise ValueError("initial-conditions.name: " + str(parameters['initial-conditions'].get('name')) + " is a planar case and "
                          "is not defined" + where)
+    if h1 and THERMOVISCOUSMETRIC in metric_bracket_names(parameters):
+        raise ValueError("model.metric_bracket: " + THERMOVISCOUSMETRIC + " is only available with the CF model" + where)
     order, degree = int(parameters['spatial-discretization']['order']), surface_mesh_degree(parameters)
     if h1:
         if degree < order:
@@ -589,17 +591,18 @@ class Model():
     def get_essential_dependent_bcs(self, space, names):
         """Homogeneous DirichletBCs of the essential walls on the dependent aux space (empty list without them).
 
-        ``momentum_U``, the density-weighted part of the momentum equation of the CF U forms, is an H(div) field tested with
-        momentum test functions, so for CF walls its normal trace is constrained like those of v and F.
+        ``momentum_U``, the density-weighted part of the momentum equation of the CF U forms, and ``momentum_viscous``, the viscous one, are
+        H(div) fields tested with momentum test functions, so for CF walls their normal traces are constrained like those of v and F.
 
         Args:
             space: the (mixed) space of the dependent aux variables.
             names: their names, in order.
         """
+        from .metric_brackets import VISCOUS_MOMENTUM
         from .poisson_brackets import WEIGHTED_MOMENTUM
-        if WEIGHTED_MOMENTUM not in names or not self.get_essential_bcs():
+        if not self.get_essential_bcs():
             return []
-        return self._walls.essential_bcs(space, names.index(WEIGHTED_MOMENTUM))
+        return [bc for k, name in enumerate(names) if name in (WEIGHTED_MOMENTUM, VISCOUS_MOMENTUM) for bc in self._walls.essential_bcs(space, k)]
 
     def _constrain_walls(self, boundary):
         """Build the homogeneous conditions of the walls on the x and aux spaces (after the dynamics).

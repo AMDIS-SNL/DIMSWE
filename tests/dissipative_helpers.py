@@ -158,7 +158,7 @@ def matrix(form):
     return np.array(assemble(form, mat_type='aij').petscmat.convert('dense').getDenseArray())
 
 
-def stiffness_constants(kind, order, mesh, cell_size, lumped=False):
+def stiffness_constants(kind, order, mesh, cell_size, lumped=False, surface=None):
     """The largest eigenvalues, times ``cell_size²``, of the shear, bulk, heat and water channels with unit coefficients.
 
     These are the constants of dimswe.thermoviscous.STIFFNESS_CONSTANTS when the mesh is uniform with that cell size.
@@ -168,6 +168,7 @@ def stiffness_constants(kind, order, mesh, cell_size, lumped=False):
         mesh: a small doubly periodic mesh.
         cell_size: the spacing that goes with it.
         lumped: use the bracket's own rule for the mass matrix (``lump_mass`` on H1).
+        surface: function of the velocity space that gives the SurfaceStrain (surface meshes).
     """
     from scipy.linalg import eigh
     space, _ = model_spaces(mesh, kind, order)
@@ -175,7 +176,7 @@ def stiffness_constants(kind, order, mesh, cell_size, lumped=False):
     continuous = frozenset(('velocity', 'thermal')) if kind == 'h1' else frozenset()
     one = 1.0 + 0.0 * SpatialCoordinate(mesh)[0]
     # at rest R = 0 for these variations, so the energy derivatives do not enter
-    forces = ThermoviscousForces(FunctionalDerivatives(thermal=one), FacetNormal(mesh))
+    forces = ThermoviscousForces(FunctionalDerivatives(thermal=one), FacetNormal(mesh), surface=surface(space.sub(0).collapse()) if surface else None)
     measures = bracket_measures(mesh, order)
 
     def slot(function):

@@ -273,3 +273,23 @@ def test_truth_runs_of_one_batch_load_together(tmp_path):
     first, second = (create_flattened_numpy_arr_from_mixed_function(run[0][0]) for run in states)
     difference = COMM_WORLD.allreduce(float(np.max(np.abs(first - second), initial=0.0)))
     assert difference > 0
+
+
+@pytest.mark.parametrize('sphere', ['cubed', 'icosahedral'])
+def test_viscosity_on_a_distributed_sphere(sphere):
+    """Solid-body rotation has no friction on two ranks, and viscosity conserves energy: the sphere is recognized by its nodes on all ranks, and the
+    rotations and the velocity's tendency are solved in parallel."""
+    from firedrake import norm
+
+    from tests.gradient_helpers import build_model
+    from tests.surface_helpers import energy_rate, euler_tendency, randomize_state, sphere_parameters
+
+    setup = build_model(parameters=sphere_parameters(sphere, viscosity={'nu': 2e-3, 'C_s': 0.2}, ic={'name': 'sphere-tc2', 'tilt': 0.7}))
+    velocity = setup.x0[0].subfunctions[0].copy(deepcopy=True)
+    randomize_state(setup.x0[0], seed=COMM_WORLD.rank)
+    tendency = euler_tendency(setup)
+    noisy = norm(tendency.subfunctions[0])
+    rate, scale = energy_rate(setup, tendency)
+    assert abs(rate) <= 1e-10 * scale
+    setup.x0[0].subfunctions[0].assign(velocity)
+    assert norm(euler_tendency(setup).subfunctions[0]) < 1e-10 * noisy

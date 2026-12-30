@@ -17,7 +17,8 @@ parameter is ``f = 2 Omega sin(latitude)``.
 **Axis.** ``tilt`` (radians) turns the axis of the flow, of the rotation and of the mountain from ``z`` towards ``-x``, so that the flow is not aligned
 with the mesh. The solution turns with it.
 
-Positions are projected onto the sphere, because the cells of the mesh lie slightly inside it.
+Positions are projected onto the sphere, because the cells of the mesh lie slightly inside it. The velocity of the solid-body flows is ``Omega x x`` with the
+position on the mesh itself: its projection is a combination of the discrete rotations, for which viscosity has no friction (dimswe.surface_viscosity).
 """
 import math
 
@@ -121,10 +122,15 @@ class SphereIC(ThermalShallowWaterIC):
         """``s = 1 + c/h^2`` (the number 1 for ``c = 0``)."""
         return self.g if is_number(self.c) and self.c == 0 else self.g * (1. + self.c * self.H0 ** 2 / (h * h))
 
-    def solid_body(self, x):
-        """Solid-body flow: the velocity ``u0 cos(latitude)`` eastward and its balanced free surface ``1 - (Omega u0 + u0^2/2) sin^2(latitude)``."""
-        u0 = self.flow.Fr
-        return ufl.as_vector([-u0 * x[1], u0 * x[0], 0. * x[2]]), self.H0 - self.surface_drop() * x[2] ** 2
+    def solid_body(self, mesh, x):
+        """Solid-body flow: the velocity ``u0 cos(latitude)`` eastward and its balanced free surface ``1 - (Omega u0 + u0^2/2) sin^2(latitude)``.
+
+        Args:
+            mesh: a sphere of radius 1.
+            x: from ``position``. The velocity uses the position on the mesh (module docstring).
+        """
+        u0, on_mesh = self.flow.Fr, self._turned(SpatialCoordinate(mesh))
+        return ufl.as_vector([-u0 * on_mesh[1], u0 * on_mesh[0], 0. * on_mesh[2]]), self.H0 - self.surface_drop() * x[2] ** 2
 
     def surface_drop(self):
         """The drop of the free surface of the solid-body flow from the equator to the poles, ``Omega u0 + u0^2/2``."""
@@ -161,7 +167,7 @@ class SphereTC2(SphereIC):
             t: time (unused).
         """
         x = self.position(mesh)
-        u, h = self.solid_body(x)
+        u, h = self.solid_body(mesh, x)
         return self.assemble(x, t, h, u)
 
 
@@ -193,7 +199,7 @@ class SphereTC5(SphereIC):
         lon, lat = self.longitude_latitude(x)
         distance = ufl.sqrt((lon - self.CENTRE[0]) ** 2 + (lat - self.CENTRE[1]) ** 2)
         B = self.mountain_height * (1. - ufl.min_value(distance, self.RADIUS) / self.RADIUS)
-        u, surface = self.solid_body(x)
+        u, surface = self.solid_body(mesh, x)
         return self.assemble(x, t, surface - B, u, B)
 
 
