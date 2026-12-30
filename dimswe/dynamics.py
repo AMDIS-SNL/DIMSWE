@@ -835,6 +835,7 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         # trainable parameters: Hamiltonian, thermodynamics, then the forcing terms in config order
         self._collect_parameters([self.hamiltonian, self.thermodynamics] + list(self.forcing_terms))
 
+        self.on_surface = spaces is not None and is_surface_mesh(spaces.mesh)
         self.xspacelist = []
         self.xvarlist = []
         self.auxspacelist = []
@@ -847,10 +848,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         if spaces is not None:
             self.auxvarlist += self.derivative_names
             self.auxspacelist += [spaces.CGV, spaces.CG]
-            # the discrete ratios s_a = P(a/h) of the split densities depend on the state only (dimswe.split_form)
-            self.auxvarlist += [ratio_name(name) for name in self.split_densities()]
-            self.auxspacelist += [spaces.CG for name in self.split_densities()]
-        self.on_surface = spaces is not None and is_surface_mesh(spaces.mesh)
+            self.auxvarlist += self.ratio_aux_names()
+            self.auxspacelist += [spaces.CG for name in self.ratio_aux_names()]
         # the learned Hamiltonian's projected learned parts dB_h, dB_S (None for the analytic one)
         self.hamiltonian_derivatives = getattr(self.hamiltonian, 'h1_derivatives', None)
         if self.hamiltonian_derivatives is not None:
@@ -960,7 +959,7 @@ class AdvDensCF_H1_Dynamics(Dynamics):
 
         if terms == 'all' or 'model' in terms:
             add(self.derivative_names)
-            add([ratio_name(name) for name in self.split_densities()])
+            add(self.ratio_aux_names())
         provided = self.hamiltonian_derivatives.get_aux_vars_list() if self.hamiltonian_derivatives else []
         if self.hamiltonian_derivatives is not None and (terms == 'all' or 'model' in terms):
             add(provided)
@@ -979,6 +978,13 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         """The CG densities whose transport uses the split form."""
         return [name for name in self.density_names + self.cg_tracer_names if self.use_split_form[name]]
 
+    def ratio_aux_names(self):
+        """The discrete ratios s_a = P(a/h) of the split densities on a sphere, where the cell means of the split form are made from them (dimswe.split_form).
+
+        They depend on the state only, so they can be ordinary aux variables, the level below those means. On flat meshes they are dependent ones.
+        """
+        return [ratio_name(name) for name in self.split_densities()] if self.on_surface else []
+
     def corrected_densities(self, terms='all'):
         """The CG densities whose split terms lose their cell means: on a sphere, with the term ``'model'`` (dimswe.split_form)."""
         return self.split_densities() if self.on_surface and (terms == 'all' or 'model' in terms) else []
@@ -989,8 +995,10 @@ class AdvDensCF_H1_Dynamics(Dynamics):
                 if (terms == 'all' or term.name in terms) and getattr(term, 'get_dependent_aux', list)()]
 
     def get_dependent_aux(self, terms='all'):
-        """[(name, space)] of the cellwise constant fields that keep the mass exact in split form on a sphere, and those of the terms."""
-        fields = []
+        """[(name, space)] of the discrete ratios of the split densities (flat meshes) or of the cellwise constant fields that keep the mass exact
+        in split form (spheres), and those of the terms."""
+        flat_split = [] if self.on_surface or not (terms == 'all' or 'model' in terms) else self.split_densities()
+        fields = [(ratio_name(name), self.spaces.CG) for name in flat_split]
         for name in self.corrected_densities(terms):
             fields += cell_mean_fields(self.spaces, name, 'B_' + name if name in self.density_names else None)
         return fields + super().get_dependent_aux(terms)
@@ -998,6 +1006,9 @@ class AdvDensCF_H1_Dynamics(Dynamics):
     def compute_dependent_aux_expressions(self, x, t, coeff, hats, terms='all'):
         """The equations of get_dependent_aux."""
         expressions = super().compute_dependent_aux_expressions(x, t, coeff, hats, terms)
+        if not self.on_surface and (terms == 'all' or 'model' in terms):
+            for name in self.split_densities():
+                expressions[ratio_name(name)] = ratio_expressions(name, x[name], self.total_density_func(x), x, hats, self.dx)
         names = self.corrected_densities(terms)
         if names:
             potentials, F = self._potentials(x, t, coeff), tangential(x['F'])
@@ -1036,7 +1047,7 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             self.hamiltonian.compute_raw_dfdx_expressions(pointwise, t, coeff, raw)
             for name in self.derivative_names:
                 expressions[name] = [inner(xhats[name], x[name]) * self.dx, inner(xhats[name], raw[name]) * self.dx]
-            for name in self.split_densities():
+            for name in self.split_densities() if self.on_surface else []:
                 expressions[ratio_name(name)] = ratio_expressions(name, x[name], self.total_density_func(x), x, xhats, self.dx)
         for term in self.forcing_terms:
             if terms == 'all' or term.name in terms:

@@ -43,7 +43,7 @@ auxiliary residual.
 
 Because $g$ depends only on the state, the variables $W$ cannot depend on one another. Some fields must: the
 density-weighted part of the momentum equation in the CF U forms ({ref}`metri-u-form`) holds $B_h$ and $B_S$, and the discrete ratios of the
-split form of CF ({ref}`metri-split-form`) hold the limiter's bounds. On spheres the split forms of H1 and LP need cell means of the projected
+split form ({ref}`metri-split-form`) hold the limiter's bounds. On spheres the split forms of H1 and LP need cell means of the projected
 derivatives ({ref}`metri-split-curved`). They are a second level $Z$
 ({py:class}`~dimswe.timestepping.DependentAux`), solved after $W$ in every stage,
 
