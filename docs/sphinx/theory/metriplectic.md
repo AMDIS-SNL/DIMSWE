@@ -609,7 +609,8 @@ which is the same on the sphere and in $\mathbb R^3$. It is antisymmetric in $(u
 - **Mesh degree.** `mesh.degree` is the degree of the momentum by default: `order - 1`, with the family `P+` `order - 2`. A lower one reduces the order of accuracy.
 - **Order.** `spatial-discretization.order: 1` raises an error (`P+`: also 2): a constant vector per cell cannot be tangential to the sphere.
 - The totals of all densities are conserved to round-off; in split form up to the quadrature error of the divergence theorem in curved cells.
-- `thermoviscousmetric` is not available for LP on spheres.
+- `thermoviscousmetric` is not available for LP on spheres. The spherical test cases run stably with upwinding alone, but in the unstable jet of `sphere-galewsky` the vorticity becomes
+  noisier at the grid scale than with H1 and `hyperviscosity` (`spikes/embedded_surfaces/README.md`).
 
 (metri-properties)=
 ### Discrete conservation properties
