@@ -80,14 +80,14 @@ class TangencyConstraint:
     def __init__(self, space, fields=(0,)):
         """Find the unit normals at the nodes of the constrained fields."""
         from firedrake import Function, SpatialCoordinate
-        mesh = space.mesh()
-        fields = tuple(fields)
+        fields, probe = tuple(fields), Function(space)
+        # the mesh of a field: on Firedrake main that of a mixed space is a sequence of meshes
+        mesh = probe.subfunctions[fields[0]].function_space().mesh()
         if not is_origin_sphere(mesh):
             raise ValueError("a velocity can only be kept tangential on spheres around the origin (all coordinate nodes at one distance)")
         # identifies the constraint in the key of a shared mass solver; the space is kept alive with it, so the id stays unique
         self.space, self.key = space, (id(space), fields)
         self.comm = mesh.comm
-        probe = Function(space)
         # per field: the unit normals at its owned nodes, or the number of its owned values if it is not constrained
         self.normals, self.sizes = [], []
         for index, part in enumerate(probe.subfunctions):

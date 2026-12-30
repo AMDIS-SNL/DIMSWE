@@ -42,7 +42,7 @@ def setup_case(case):
     """(vector space, scalar space, measure, expected inverse) of a case."""
     name, element, degree, lumped, expected = CASES[case]
     mesh = sphere(name, degree)
-    measure = dx(scheme=gauss_lobatto_legendre_cube_rule(dimension=2, degree=degree)) if lumped else dx(degree=3 * degree)
+    measure = dx(scheme=gauss_lobatto_legendre_cube_rule(dimension=2, degree=degree)) if lumped else dx(degree=3 * degree + 3)
     return VectorFunctionSpace(mesh, element, degree), FunctionSpace(mesh, element, degree), measure, expected
 
 
@@ -55,7 +55,7 @@ def mass(space, measure):
 
 def random_rhs(space, seed):
     """A random right-hand side, with normal parts."""
-    rng = np.random.default_rng(seed + 100 * space.mesh().comm.rank)
+    rng = np.random.default_rng(seed + 100 * COMM_WORLD.rank)
     b = Cofunction(space.dual())
     for dat in component_dats(b):
         write_owned_values(dat, rng.standard_normal(dat.data_ro.shape))
@@ -185,7 +185,9 @@ def test_constrained_projection():
     expression, target = as_vector([x[1] + 1.0, x[0] ** 2, x[2] - x[0]]), Function(V)
     PersistentProjector(target, expression, {}, DIRECT, tangency=tangency).project()
     assert tangency.normal_part(target) < RTOL
-    residual = assemble(inner(target - expression, TestFunction(V)) * dx)
+    # assembled apart, as in the projection: the estimated quadrature degree of the difference would be another one
+    residual, rhs = (assemble(inner(f, TestFunction(V)) * dx) for f in (target, expression))
+    write_owned_values(residual.dat, residual.dat.data_ro - rhs.dat.data_ro)
     size = np.abs(residual.dat.data_ro).max()
     tangency.project(residual)
     assert np.abs(residual.dat.data_ro).max() < 1e-12 * size
