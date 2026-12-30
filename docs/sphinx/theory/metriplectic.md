@@ -897,8 +897,8 @@ network use the corrected strain. The mesh-dependent parts, $R_i$, $W^{-1}$ and 
 
 - Only the viscous part is zero. Conduction and diffusion act on the gradients of temperature and vapour that a rotating flow has, and can set it in motion.
 - The velocity must be a combination of the $R_i$. The initial velocities of `sphere-tc2` and `sphere-tc5` are; a velocity interpolated from elsewhere is one up to the discretization error.
-- The forms are about twice as large as with the plain strain, so they take longer to compile when they are first used. A Hessian with `C_s` is the extreme: half an hour
-  or more in CI. The compiled kernels are cached.
+- The forms are about twice as large as with the plain strain, so they take longer to compile when they are first used. For Hessian-vector products they are about four times those
+  of a flat mesh, and the first one takes half an hour or more. The compiled kernels are cached.
 - On a surface that is not a sphere about the origin the plain strain is used, whose friction for rigid motions vanishes as the mesh is refined. The setup log says which applies.
 
 (metri-learned-transport)=

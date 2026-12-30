@@ -293,7 +293,7 @@ def test_gradients_on_the_sphere():
 def test_hessian_vector_product_on_the_sphere():
     """The second-order adjoint in the coefficients against differences of gradients.
 
-    With constant viscosity: with ``C_s`` the test passes too, but its forms take half an hour to compile.
+    The second-order forms are about four times those of a flat mesh, so without cached kernels this test takes 30 to 55 minutes. It passes with ``C_s`` too.
     """
     from tests.gradient_helpers import assert_taylor_convergence, hessian_taylor_test
     setup = sphere_optimization()
