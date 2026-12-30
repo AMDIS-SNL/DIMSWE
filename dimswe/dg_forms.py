@@ -33,14 +33,19 @@ velocity scale delta), which makes the discrete operators differentiable where v
 or vanishes. Mass and energy conservation hold for any alpha; the dissipation alpha (v . n) [a]^2
 stays non-negative, and is weaker only where abs(v . n) < delta. The functions below take either a
 plain number alpha_s (sign switch, as before) or an UpwindSwitch.
+
+Immersed surfaces: the tangent planes of two neighbouring cells differ, so their outward normals are not
+opposite, n^- != -n^+. A single facet vector w then gives two cells fluxes w . n^+ and w . n^- that do not
+cancel, unless it is built for that. facet_velocity and facet_normal_vector are: their products with n^+
+and n^- are exactly opposite. On flat meshes they are avg(w) and n^+.
 """
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
-from firedrake import dot, inner, max_value, min_value, sign, sqrt, tanh
-from ufl import as_ufl
+from firedrake import FacetNormal, dot, inner, max_value, min_value, sign, sqrt, tanh
+from ufl import as_ufl, avg
 
-from .differential_forms import boundary_pairing, codifferential, exterior_derivative, interior_product
+from .differential_forms import boundary_pairing, codifferential, exterior_derivative, immersed_domain, interior_product
 
 
 def normal_component(w, n):
@@ -49,6 +54,41 @@ def normal_component(w, n):
     if len(w.ufl_shape) == 0:
         return w * n[0]
     return dot(w, n)
+
+
+def facet_normal_vector(n):
+    """The single-valued unit flux direction on interior facets, oriented from the '+' to the '-' side.
+
+    n^+ on a flat mesh. On an immersed surface m = (n^+ - n^-) / (1 - n^+ . n^-), for which m . n^+ = 1 and
+    m . n^- = -1 exactly, so a flux along m takes from one cell what it gives to the other (n^+ . n^- is only
+    close to -1 there). m reduces to n^+ for n^- = -n^+.
+
+    Args:
+        n: the FacetNormal.
+    """
+    if immersed_domain(n) is None:
+        return n('+')
+    return (n('+') - n('-')) / (1. - dot(n('+'), n('-')))
+
+
+def facet_velocity(w):
+    """The single-valued facet value of a velocity-like field w for the flux between two cells.
+
+    avg(w) on a flat mesh. On an immersed surface it is w_n m + avg(w - (w . n) n), with the normal flux
+    w_n = (w^+ . n^+ - w^- . n^-) / 2, which both sides share for w in H(div), the direction m of facet_normal_vector, and
+    the part of w along the facet. Its fluxes through n^+ and n^- are exactly w_n and -w_n. (avg(w) gives
+    opposite fluxes too for w in H(div), but smaller ones: w_n (1 - n^+ . n^-) / 2, which is not the flux of w.)
+    It is linear in w, so a bracket that uses it in the transport and the diamond terms stays antisymmetric.
+
+    Args:
+        w: a two-valued field: a vector, or a scalar in 1D.
+    """
+    domain = immersed_domain(w)
+    if domain is None:
+        return avg(w)
+    n = FacetNormal(domain)
+    flux = 0.5 * (dot(w('+'), n('+')) - dot(w('-'), n('-')))
+    return flux * facet_normal_vector(n) + avg(w - dot(w, n) * n)
 
 
 # Allowed values of spatial-discretization.upwind_switch, and the default velocity scale delta of
@@ -226,22 +266,22 @@ def llf_facet_flux(a, u_facet, n, width, dim, complex, facet_normal_velocity=Non
 
     i_{u_f}({a}) + i_{n^+}(lambda (a^+ - a^-) / 2), so that its pairing with n^+ is
     u_n {a} + lambda (a^+ - a^-) / 2 with u_n = u_f . n^+ and lambda = sqrt(u_n^2 + width^2).
+    (On immersed surfaces facet_normal_vector takes the place of n^+ in i_{n^+}, so that the mass is conserved.)
     Built with interior_product, which is linear in both slots, so it is the facet value of the same
     (dim - 1)-form proxy as the trace-based flux in every complex. It is single valued, monotone
     (lambda >= abs(u_n)) and smooth in u_n, and it equals upwinding up to a relative width^2 / (2 abs(u_n)).
 
     Args:
         a: the density (DG top form) whose flux is built.
-        u_facet: the single-valued facet velocity (for example avg(u) or avg(F) / avg(rho)).
+        u_facet: the single-valued facet velocity (for example facet_velocity(u) or facet_velocity(F) / avg(rho)).
         n: the FacetNormal; width: the velocity scale delta of lambda.
         dim, complex: the dimension and the complex of the density's form type.
         facet_normal_velocity: u_n if already available (else u_facet . n^+).
     """
-    n_plus = n('+')
-    un = normal_component(u_facet, n_plus) if facet_normal_velocity is None else facet_normal_velocity
+    un = normal_component(u_facet, n('+')) if facet_normal_velocity is None else facet_normal_velocity
     lam = llf_speed(un, width)
     central = interior_product(u_facet, 0.5 * (a('+') + a('-')), dim, dim, complex)
-    dissipation = interior_product(n_plus, 0.5 * lam * (a('+') - a('-')), dim, dim, complex)
+    dissipation = interior_product(facet_normal_vector(n), 0.5 * lam * (a('+') - a('-')), dim, dim, complex)
     return central + dissipation
 
 

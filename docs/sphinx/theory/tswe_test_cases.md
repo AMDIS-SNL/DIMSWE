@@ -129,7 +129,7 @@ no curvature term at all.
 (tswe-cases)=
 ## The cases
 
-All cases use the doubly periodic unit square, unless stated otherwise. Two of the Burger, Rossby and Froude numbers set the
+All cases use the doubly periodic unit square, unless stated otherwise; those on the sphere are in {ref}`tswe-sphere`. Two of the Burger, Rossby and Froude numbers set the
 Coriolis parameter and the strength of the flow ({ref}`scaling-numbers`, {ref}`cfg-flow-numbers`). The default Burger numbers are
 those of `doublevortex`: a 5000 km box with $H_0 = 750$ m at about 25°N ($f = 6.147 \times 10^{-5}$ s⁻¹), where $f = 3.58$ in model
 units. The other keys and defaults are in {ref}`cfg-tswe-ics`.
@@ -185,6 +185,37 @@ units. The other keys and defaults are in {ref}`cfg-tswe-ics`.
 
 The existing cases `doublevortex`, `TC2`, `TC5`, `densitywave` and the 1D `gaussian` share the saturation
 setting below.
+
+(tswe-sphere)=
+### On the sphere
+
+{py:mod}`dimswe.sphere_initial_conditions` has the three spherical test cases of Wimmer, Cotter and Bauer (2020), for the CF model
+({ref}`metri-surfaces`). The unit of length is the radius, $f = 2\Omega \sin\varphi$ with the latitude $\varphi$, and
+$\mathrm{Bu} = (c/(2\Omega a))^2$, $\mathrm{Ro} = V/(2\Omega a)$ with the radius $a$. A zonal flow $u(\varphi)$ is steady if
+
+```{math}
+:label: tswe-sphere-balance
+
+s\, \partial_\varphi h + \frac{h}{2}\, \partial_\varphi s = - \left( f + u \tan\varphi \right) u .
+```
+
+The buoyancy $s = 1 + c/h^2$ turns the left-hand side into $\partial_\varphi h$ for every $c$, as in {eq}`tswe-tc2-trick`. So the depth is that of the
+classical case ($c = 0$, the default), and each balanced case has a thermal version.
+
+`sphere-tc2`
+: Test 2 of Williamson et al. (1992): $u = u_0 \cos\varphi$ and $h = 1 - (\Omega u_0 + u_0^2/2) \sin^2\varphi$, a steady state. The defaults are the
+  paper's 5960 m and one turn in 12 days. Williamson et al. have $g h_0 = 2.94 \times 10^4$ m² s⁻², which is `Bu: 0.0341`, `Ro: 0.0416`.
+
+`sphere-tc5`
+: Test 5: the same flow with 20 m/s over a conical mountain of 2000 m at 30°N, 90°W, in a layer of 5960 m.
+
+`sphere-galewsky`
+: The jet of Galewsky et al. (2004), 80 m/s at 45°N between $\pi/7$ and $5\pi/14$, with a mean depth of 10 km and a bump of 120 m. The depth is the
+  integral of {eq}`tswe-sphere-balance`, which has no closed form. It is computed to round-off and interpolated with degree 5 in each cell.
+
+`tilt` turns the axis of the flow and of the rotation, so the flow is not aligned with the mesh. The example cfgs have the paper's meshes, spaces and
+end times, but an explicit time integrator. `spikes/embedded_surfaces/run_sphere.py` runs them for several discretizations and reports the energy, mass
+and depth errors.
 
 (tswe-beta-plane)=
 ### The β-plane
@@ -344,6 +375,9 @@ on a flat bottom, have $S \neq s_0 h$, so the two diamond terms do not combine a
 steady only up to the discretization error (`spikes/well_balancing/spike_isobaric.py` measures it). The
 H1 model (`advdens-cf-h1`), with continuous densities, is not covered.
 
+On curved cells (spheres with `mesh.degree: 2`) the lake is steady up to the quadrature error of the area factor, which is not a polynomial: the
+tendency is about $10^{-7}$ for `sphere-tc5` without flow on 96 cells, and falls to round-off with a higher `quadrature_degree`.
+
 (tswe-references)=
 ## References
 
@@ -358,5 +392,9 @@ H1 model (`advdens-cf-h1`), with continuous densities, is not covered.
 - A. Kurganov, Y. Liu and V. Zeitlin (2021). Thermal versus isothermal rotating shallow water equations:
   comparison of dynamical processes by simulations with a novel well-balanced central-upwind scheme.
   *Geophysical & Astrophysical Fluid Dynamics* 115, 125–154.
+- D. L. Williamson, J. B. Drake, J. J. Hack, R. Jakob and P. N. Swarztrauber (1992). A standard test set for numerical approximations to the
+  shallow water equations in spherical geometry. *Journal of Computational Physics* 102, 211–224.
+- G. A. Wimmer, C. J. Cotter and W. Bauer (2020). Energy conserving upwinded compatible finite element schemes for the rotating shallow water
+  equations. *Journal of Computational Physics* 401, 109016.
 - K. Ricardo, K. Duru and D. Lee (2024). An entropy stable discontinuous Galerkin method for the spherical
   thermal shallow water equations. arXiv:2310.16237.

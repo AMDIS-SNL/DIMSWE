@@ -536,6 +536,32 @@ with the same conservation and enstrophy. They differ once gravity waves steepen
 
 Numbers and script: `spikes/density_advection/README.md`.
 
+(metri-surfaces)=
+### CF on immersed surfaces
+
+The CF bracket also works on surfaces in 3D, such as the cubed and the icosahedral sphere. The velocity space $H(\mathrm{div})$ is tangential to
+the cells by construction, and $k \times$, the scalar curl and the skew gradient use the cell normal $k$ ({py:mod}`dimswe.differential_forms`).
+
+Two neighbouring cells of a discrete surface have different tangent planes, so their outward normals are not opposite: $n^- \neq -n^+$. The facet
+terms take this into account:
+
+- The facet value of a velocity $w$ is $w_n\, m + \{w - (w\cdot n)\, n\}$ with the shared normal flux $w_n = (w^+\cdot n^+ - w^-\cdot n^-)/2$ and
+
+  $$m = \frac{n^+ - n^-}{1 - n^+\cdot n^-}, \qquad m\cdot n^+ = 1, \quad m\cdot n^- = -1 .$$
+
+  Both cells see the flux of $w$ itself, with opposite signs ({py:func}`~dimswe.dg_forms.facet_velocity`). The average $\{w\}$, which it is on flat
+  meshes, would give a flux too small by the factor $(1 - n^+\cdot n^-)/2$.
+- The dissipation of the local Lax–Friedrichs flux acts along $m$ instead of $n^+$ ({py:func}`~dimswe.dg_forms.facet_normal_vector`). With $n^+$ limited
+  tracers would lose mass.
+- In the vorticity term each side uses the normal of its own cell.
+
+The same facet values stand in the transport and in the diamond terms, so energy and the totals of all densities are conserved as on flat meshes. On
+flat meshes the forms are unchanged.
+
+**What is available.** The CF model with densities and 0-form tracers. LP and H1 raise an error, because their momentum and velocity have three Cartesian
+components that nothing keeps tangential; so do 1-form tracers, `thermoviscousmetric` and the planar initial conditions. The cases for the sphere are in {ref}`tswe-sphere`. Use curved cells
+(`mesh.degree: 2`) from order 2 on: flat cells limit the accuracy to second order.
+
 (metri-lp)=
 ### LP: discrete Lie–Poisson bracket
 

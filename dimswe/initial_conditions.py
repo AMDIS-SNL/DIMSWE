@@ -22,6 +22,8 @@ return the corresponding IC object.
 - ``IsolatedVortices``, ``GeostrophicTurbulence``, ``GravityWave``, ``Galewsky``,
   ``VortexOverTopography``: 2D thermal shallow-water test cases, defined in
   ``tswe_initial_conditions`` (on ``ThermalShallowWaterIC``) and re-exported here.
+- ``SphereTC2``, ``SphereTC5``, ``SphereGalewsky``: the test cases on the sphere, for the CF model, defined in
+  ``sphere_initial_conditions``.
 
 **Moisture.** Every thermal shallow-water IC (``gaussian``, ``densitywave``, ``doublevortex``,
 ``TC2``, ``TC5``) sets ``Qv = (1 - subsaturation) h qsat``, ``Qc = Qr = 0`` for the moist models.
@@ -76,6 +78,8 @@ def get_advdens_initcond(parameters):
     - ``'isolatedvortices'``, ``'galewsky'``, ``'gravitywave'``, ``'geostrophicturbulence'``,
       ``'vortexovertopography'`` (2D): thermal shallow-water test cases of
       ``tswe_initial_conditions``; see their class docstrings for their keys.
+    - ``'sphere-tc2'``, ``'sphere-tc5'``, ``'sphere-galewsky'`` (spheres of radius 1, CF model only): the thermal
+      shallow-water test cases of ``sphere_initial_conditions``.
     - ``'RP1'``, ``'RP2'``, ``'RP3'``, ``'ModifiedSod'``, ``'ToroTest3'``, ``'ToroTest4'``,
       ``'StationaryContact'``, ``'SlowShock'``, ``'PeakProblem'``, ``'LeBlanc'``,
       ``'StreamCollision'``, ``'RCVCR'``, ``'VaccumExpansionLeft'``, ``'VaccumExpansionRight'``:
@@ -118,6 +122,9 @@ class IC():
     Subclasses should set ``self.t0`` (initial time), ``self.Lx`` / ``self.Ly`` /
     ``self.xc`` / ``self.yc`` (domain size and centre), and implement ``get_value``.
     """
+    #: whether the fields are defined on immersed surfaces (spheres): tangential 3-vectors, no box
+    supports_surfaces = False
+
     def set_thermo(self, thermo):
         """Attach a thermodynamics object used by some IC subclasses.
 
@@ -1161,6 +1168,7 @@ class TC5(TC2):
 # tswe_initial_conditions asks for it.
 from .tswe_initial_conditions import (  # noqa: E402
     Galewsky, GeostrophicTurbulence, GravityWave, IsolatedVortices, VortexOverTopography)
+from .sphere_initial_conditions import SphereGalewsky, SphereTC2, SphereTC5  # noqa: E402
 
 
 # Name -> class tables of the factories above (defined here, after every class). Every class takes
@@ -1179,6 +1187,10 @@ ADVDENS_INITCONDS = {
     'geostrophicturbulence': GeostrophicTurbulence,
     'gravitywave': GravityWave,
     'vortexovertopography': VortexOverTopography,
+    # thermal shallow-water cases on the sphere (sphere_initial_conditions)
+    'sphere-tc2': SphereTC2,
+    'sphere-tc5': SphereTC5,
+    'sphere-galewsky': SphereGalewsky,
     # 1D compressible-Euler Riemann problems (need the ce Hamiltonian)
     'RP1': RiemannProblem1,
     'RP2': RiemannProblem2,

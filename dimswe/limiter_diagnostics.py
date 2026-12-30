@@ -155,10 +155,9 @@ class BernsteinCourantRate:
 
     def facet_form(self, weighted):
         """The integral of lambda B_j over the facets of every cell; weighted = sum_j (test function j) B_j."""
-        from firedrake import avg
-        from .dg_forms import llf_speed, normal_component
+        from .dg_forms import facet_velocity, llf_speed, normal_component
         n = self.spaces.n
-        speed = llf_speed(normal_component(avg(self.velocity), n('+')), self.width)
+        speed = llf_speed(normal_component(facet_velocity(self.velocity), n('+')), self.width)
         form = (weighted('+') + weighted('-')) * speed * self.spaces.dS
         if self.boundary_measure is not None:
             form = form + weighted * llf_speed(normal_component(self.velocity, n), self.width) * self.boundary_measure
@@ -199,10 +198,9 @@ class ConsistentCourantRate(BernsteinCourantRate):
 
     def facet_form(self, weighted):
         """The integral of (h~ / h_K) (u_n + lambda) / 2 B_j over the facets of every cell, u_n outward."""
-        from firedrake import avg
-        from .dg_forms import exterior_upwind_trace, llf_speed, normal_component, upwind_trace
+        from .dg_forms import exterior_upwind_trace, facet_velocity, llf_speed, normal_component, upwind_trace
         n, h = self.spaces.n, self.depth
-        un = normal_component(avg(self.velocity), n('+'))
+        un = normal_component(facet_velocity(self.velocity), n('+'))
         speed = llf_speed(un, self.width)
         trace = upwind_trace(h, self.velocity, n, self.depth_switch, un)
         form = 0.5 * trace * (weighted('+') / h('+') * (speed + un) + weighted('-') / h('-') * (speed - un)) * self.spaces.dS

@@ -28,7 +28,8 @@ On an immersed 2-manifold in 3D the proxies are tangential 3-vectors,
 grad/div are the surface operators (Firedrake computes them through the cell Jacobian for
 discrete functions), and with the outward unit cell normal n: skewgrad w = n x grad w,
 curl2D v = div(v x n) and the 2D cross product a x b = n . (a x b). On a flat mesh n = e_z and
-these reduce to the formulas above. UFL's grad of a SpatialCoordinate expression is the *ambient*
+these reduce to the formulas above. On interior facets n is the normal of the cell whose restricted
+arguments it is paired with (surface_normal). UFL's grad of a SpatialCoordinate expression is the *ambient*
 gradient, so on manifolds exact (manufactured) fields must be supplied in closed form by the
 problem data (elliptic_problems.SphericalHarmonicProblem), not derived symbolically.
 
@@ -62,6 +63,7 @@ from typing import Optional
 
 from firedrake import CellNormal, as_vector, cross, curl, div, dot, grad, inv
 from ufl import as_ufl
+from ufl.restriction import Restricted
 
 from .meshes import DIRECTIONS
 from .ufl_helpers import curl2D, skewgrad, ufl_attribute
@@ -210,12 +212,11 @@ def form_space(spaces, k, dim, complex):
     return get_diff_form_space(spaces, 'S', k, dim, complex)
 
 
-def surface_normal(*exprs):
-    """Unit cell normal of the immersed 2-manifold the expressions live on, or None if flat.
+def immersed_domain(*exprs):
+    """The mesh of the expressions if it is a surface immersed in 3D, else None.
 
-    The mesh is taken from the first expression with a domain. On an immersed surface (geometric
-    dimension 3, topological dimension 2) this is firedrake.CellNormal, which needs the mesh's cell
-    orientations (dimswe.meshes sets them, outward, when it builds a manifold mesh).
+    The mesh is taken from the first expression with a domain. A surface has geometric dimension 3 and topological
+    dimension 2. None for a flat mesh, and if no expression has a domain.
     """
     from ufl.domain import extract_unique_domain
     for expr in exprs:
@@ -227,10 +228,27 @@ def surface_normal(*exprs):
             continue
         gdim = ufl_attribute(domain, 'geometric_dimension')
         tdim = ufl_attribute(domain, 'topological_dimension')
-        if gdim == 3 and tdim == 2:
-            return CellNormal(domain)
-        return None
+        return domain if gdim == 3 and tdim == 2 else None
     return None
+
+
+def surface_normal(*exprs):
+    """Unit cell normal of the immersed 2-manifold the expressions live on, or None if flat.
+
+    On an immersed surface (immersed_domain) this is firedrake.CellNormal, which needs the mesh's cell
+    orientations (dimswe.meshes sets them, outward, for manifold meshes).
+
+    On interior facets the two cells have different normals. If one of the expressions is restricted to a side of the
+    facet (for example n('+')), the normal is that of the cell on this side.
+    """
+    domain = immersed_domain(*exprs)
+    if domain is None:
+        return None
+    normal = CellNormal(domain)
+    for expr in exprs:
+        if isinstance(expr, Restricted):
+            return normal(expr.side())
+    return normal
 
 
 def _skewgrad(w):

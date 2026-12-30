@@ -12,6 +12,7 @@ base class, and two concrete subclasses:
 ``model.forcing_terms``.
 """
 import math
+import warnings
 
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
 from .hamiltonians import ThermalShallowWaterEntropy_Hamiltonian_CF, ThermalShallowWaterEntropy_Hamiltonian_LP
@@ -28,7 +29,7 @@ from .statistics import AdvDensStatistics_CF_H1, AdvDensStatistics_CF, AdvDensSt
 from .diagnostics import AdvDensDiagnostics_CF_H1, AdvDensDiagnostics_CF, AdvDensDiagnostics_LP
 from .dynamics import AdvDensCF_H1_Dynamics, MetriplecticDynamics, complete_model_thermo_expressions
 from .initial_conditions import get_advdens_initcond
-from .meshes import get_mesh_and_spaces
+from .meshes import get_mesh_and_spaces, is_surface_mesh
 from .nondimensional import check_model_units
 from .output_units import read_physical_scales
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
@@ -91,6 +92,34 @@ def split_hamiltonian_name(name):
     if name.endswith(LEARNED_HAMILTONIAN_SUFFIX):
         return name[:-len(LEARNED_HAMILTONIAN_SUFFIX)], True
     return name, False
+
+
+def check_surface_support(parameters, mesh, initcond):
+    """Raise on an immersed surface (sphere, torus, ...) for the shallow-water models and cases that do not work there.
+
+    Only the CF bracket does: its velocity space H(div) is tangential to the surface. The momentum of LP and the velocity of
+    H1 have three Cartesian components, which nothing keeps tangential. The initial condition must be written for surfaces
+    (``IC.supports_surfaces``): the planar cases have two velocity components and a box as their domain.
+
+    Args:
+        parameters: the cfg dict.
+        mesh: the model's mesh.
+        initcond: the model's initial condition.
+
+    Raises:
+        ValueError: an unsupported model or initial condition.
+    """
+    if not is_surface_mesh(mesh):
+        return
+    where = " on immersed surfaces (mesh.type: " + str(parameters['mesh']['type']) + ")"
+    if parameters['model']['type'] != 'metriplectic' or parameters['model']['poisson_bracket'] != 'cf':
+        raise ValueError("only the CF model (model.type: metriplectic, poisson_bracket: cf) runs" + where)
+    if not getattr(initcond, 'supports_surfaces', False):
+        raise ValueError("initial-conditions.name: " + str(parameters['initial-conditions'].get('name')) + " is a planar case and "
+                         "is not defined" + where)
+    if parameters['spatial-discretization']['order'] >= 2 and int(parameters['mesh'].get('degree') or 1) < 2:
+        warnings.warn("mesh.degree: 1 gives flat cells, which limit the accuracy to second order; use mesh.degree: 2 with "
+                      "spatial-discretization.order " + str(parameters['spatial-discretization']['order']), stacklevel=2)
 
 
 def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, learned, thermodynamics=None):
@@ -797,6 +826,7 @@ class AdvDensH1Model(AdvDensModel):
                              "advdens-cf-h1 is buoyancy form, so its water species keep their own transport")
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
+        check_surface_support(parameters, self.mesh, self.initcond)
 
         analytic_name, learned = split_hamiltonian_name(parameters['model']['hamiltonian'])
         if analytic_name not in ('tswe', 'mtswe'):
@@ -874,6 +904,7 @@ class MetriplecticModel(AdvDensModel):
         """Initialize the metriplectic advected-density model from parameters."""
         self.initcond = self.create_initcond(parameters)
         self.mesh, self.spaces = get_mesh_and_spaces(parameters, self.initcond, mesh=mesh)
+        check_surface_support(parameters, self.mesh, self.initcond)
 
 #EVENTUALLY GENERALIZE THIS TO CF OR LP VARIABLES WITH ARBITRARY ADVECTED QUANTITIES
 #THEN ADVS DENS IS JUST A SPECIAL CASE

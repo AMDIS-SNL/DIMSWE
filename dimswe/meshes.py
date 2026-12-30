@@ -298,6 +298,9 @@ def annotate_mesh(mesh, parameters, domain):
     mesh.domain_bounds = get_domain_bounds(parameters['mesh'], domain, periodic)
     spec = get_mesh_spec(parameters['mesh']['type'])
     mesh.mesh_topology = 'file' if spec is None else spec.topology
+    if mesh.mesh_topology == 'manifold' and not has_cell_orientations(mesh):
+        # a mesh loaded from a checkpoint may come without them
+        orient_outward(mesh, parameters['mesh']['type'], parameters['mesh'])
     set_mesh_spacing(mesh, parameters, domain)
 
 def _diagonal_kwargs(mp):
@@ -491,6 +494,20 @@ def _build_manifold_mesh(mp):
         raise ValueError("no builder for manifold mesh " + str(mesh_type))
     orient_outward(mesh, mesh_type, mp)
     return mesh
+
+
+def is_surface_mesh(mesh):
+    """Whether the mesh is a surface immersed in 3D (a sphere, a torus, ...), from its dimensions."""
+    return ufl_attribute(mesh, 'geometric_dimension') == 3 and ufl_attribute(mesh, 'topological_dimension') == 2
+
+
+def has_cell_orientations(mesh):
+    """Whether init_cell_orientations was called on the mesh (Firedrake raises when it asks for missing ones)."""
+    try:
+        mesh.cell_orientations()
+    except RuntimeError:
+        return False
+    return True
 
 
 def orient_outward(mesh, mesh_type, mp):
