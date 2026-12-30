@@ -128,6 +128,22 @@ def test_energy_and_totals(case, split):
     assert setup.model.get_x_tangency().normal_part(tendency) < 1e-12
 
 
+@pytest.mark.parametrize('case', CASES)
+def test_default_solver_parameters(case):
+    """The package's default (iterative) stage solvers give the same step: constrained fields are always solved directly."""
+    from dimswe.parameters import overall_solver_parameters
+    from dimswe.timestepping import get_timestepper
+    setup = build_model(parameters=h1_parameters(case, method='SSPRK22'))
+    states = []
+    for solver_parameters in (SOLVER_PARAMETERS, overall_solver_parameters):
+        stepper = get_timestepper(setup.parameters, setup.model, setup.logger, solver_parameters)
+        x1, x1_sub, _ = setup.model.get_full_var('x1', split_x_and_aux=True)
+        stepper.take_forward_step(x1, x1_sub, setup.x0, setup.t0, 1e-2)
+        states.append(flat(x1[0]))
+        assert setup.model.get_x_tangency().normal_part(x1[0]) < 1e-14
+    assert np.abs(states[0] - flat(setup.x0[0])).max() > 1e-6 and np.allclose(*states, rtol=0, atol=1e-12)
+
+
 # --------------------------------------------------------------------------------------------- hyperviscosity
 @pytest.mark.parametrize('learned', [False, True], ids=['fixed', 'coefficients'])
 @pytest.mark.parametrize('case', CASES)

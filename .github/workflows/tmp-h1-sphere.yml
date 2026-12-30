@@ -28,22 +28,17 @@ jobs:
           neighbours) pytest tests/unit/test_tangential_velocities.py tests/unit/test_surface_transport.py tests/unit/test_h1_tracer_transport.py tests/unit/test_aux_spaces.py tests/unit/test_walls_lp_h1.py tests/unit/test_density_advection.py tests/unit/test_optimize_hvp.py -rfEs -n 4 --durations=10 ;;
         esac
   runs:
-    name: run ${{ matrix.run }}
+    name: run ${{ matrix.run.a }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         run:
-        - --case galewsky --smoothing all
-        - --case galewsky --smoothing v
-        - --case galewsky --smoothing v-div
-        - --case galewsky --smoothing none
-        - --case galewsky --smoothing v --split
-        - --case tc5 --smoothing all --refinement 3 --dt 0.02
-        - --case tc5 --smoothing v --refinement 3 --dt 0.02
-        - --case tc2 --smoothing all --refinement 3 --dt 0.02 --tilt 0.7 --c 0.05 --days 25
-        - --case tc2 --smoothing v --refinement 3 --dt 0.02 --tilt 0.7 --c 0.05 --days 25
+        - {a: "--case galewsky --smoothing all", b: "--case galewsky --smoothing v"}
+        - {a: "--case galewsky --smoothing none", b: "--case galewsky --smoothing v --split"}
+        - {a: "--case tc5 --smoothing all --refinement 3 --dt 0.02", b: "--case tc5 --smoothing v --refinement 3 --dt 0.02"}
+        - {a: "--case tc2 --smoothing all --refinement 3 --dt 0.02 --tilt 0.7 --c 0.05 --days 25", b: "--case tc2 --smoothing v --refinement 3 --dt 0.02 --tilt 0.7 --c 0.05 --days 25"}
     container: {image: "firedrakeproject/firedrake:latest", options: --user root}
     steps:
     - uses: actions/checkout@v5
@@ -51,5 +46,10 @@ jobs:
     - shell: bash
       run: |
         export PYTHONPATH="$GITHUB_WORKSPACE"
-        mpiexec --allow-run-as-root --use-hwthread-cpus -n 4 python3 spikes/embedded_surfaces/run_h1_sphere.py ${{ matrix.run }} --output runs > log.txt 2>&1 || { tail -60 log.txt; exit 1; }
-        grep RESULT log.txt; for f in runs/*.json; do echo "JSON $(python3 -c "import json,sys;print(json.dumps(json.load(open(sys.argv[1]))))" $f)"; done
+        for args in "${{ matrix.run.a }}" "${{ matrix.run.b }}"; do
+          log="log$RANDOM.txt"
+          (mpiexec --allow-run-as-root --use-hwthread-cpus --bind-to none -n 2 python3 spikes/embedded_surfaces/run_h1_sphere.py $args --output runs > $log 2>&1 || { tail -60 $log | cut -c1-300; touch failed; }; grep RESULT $log) &
+        done
+        wait
+        for f in runs/*.json; do echo "JSON $(python3 -c "import json,sys;print(json.dumps(json.load(open(sys.argv[1]))))" $f)"; done
+        [ ! -e failed ]
