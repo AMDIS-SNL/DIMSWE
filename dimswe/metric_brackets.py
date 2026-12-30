@@ -673,7 +673,9 @@ class ThermoViscousMetricBracket(BracketBase):
         """The strain rate on a surface, on spheres with the discrete rotations it is measured against, and the profile of the odd slopes."""
         from firedrake import Function
         from .surface_viscosity import SurfaceStrain, is_sphere, rotation_fields
-        fields = rotation_fields(self.vars.momentum.space(self.spaces), self.degree) if self.viscous and is_sphere(mesh) else None
+        # H(div) velocities only: nodally tangential ones contain the rotations exactly (dimswe.tangency)
+        corrected = self.viscous and self.formulation == 'cf' and is_sphere(mesh)
+        fields = rotation_fields(self.vars.momentum.space(self.spaces), self.degree) if corrected else None
         self.surface = SurfaceStrain(mesh, self.normal, fields)
         if self.config.couplings('o_'):
             self.odd_profile = Function(self.spaces.CG, name='odd_slope_profile')

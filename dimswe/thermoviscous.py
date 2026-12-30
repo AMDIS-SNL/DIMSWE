@@ -414,7 +414,7 @@ def resolve_velocity(config, formulation, surface):
     """What the viscous stress is made from: ``'F'`` (the derivative ``F/h`` or ``u`` of the energy) or ``'U'`` (the velocity ``v``; CF only).
 
     ``F`` is the projection of ``h v``, so where the depth varies ``F/h`` is not ``v``, and a uniform flow or a solid-body rotation has some friction.
-    On surfaces ``'U'`` is therefore the only choice, on flat meshes ``'F'`` is the default.
+    On surfaces ``'U'`` is therefore the only choice for CF, on flat meshes ``'F'`` is the default.
 
     Args:
         config: ThermoviscousConfig.
@@ -428,7 +428,7 @@ def resolve_velocity(config, formulation, surface):
         raise ValueError(THERMOVISCOUSMETRIC + '.velocity: U is for the CF model (LP reads its velocity u already)')
     if config.velocity == 'F' and surface:
         raise ValueError(THERMOVISCOUSMETRIC + '.velocity: F is not available on surfaces: solid-body rotation would have friction where the depth varies')
-    return 'U' if surface else config.velocity or 'F'
+    return 'U' if surface and formulation == 'cf' else config.velocity or 'F'
 
 
 def rule_degree(formulation, order, family):

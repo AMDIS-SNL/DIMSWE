@@ -39,7 +39,14 @@ class VariablesBase():
     Subclasses populate ``varlist`` (state variable names), ``spacelist``
     (matching Firedrake function spaces) and ``dhdx_var_list`` (names of the
     Hamiltonian-derivative auxiliary variables such as ``'F'``, ``'B_h'``).
+
+    ``cartesian_velocities`` names the velocity-like fields with one component per Cartesian direction, as (state variable, aux
+    variables), or is None (H(div) velocities). On a sphere the model keeps them tangential (``Model.constrain_to_surface``), and
+    ``tangency`` then holds their constraints by state variable name.
     """
+
+    cartesian_velocities = None
+    tangency = {}
 
     def get_varlist(self):
         """Return the list of state variable names."""
@@ -60,11 +67,15 @@ class VariablesBase():
                 projection (Firedrake's default projection solver for the others). The
                 well-balanced initialization projects h and S with a direct solve
                 (WELL_BALANCED_PROJECTION).
+
+        A tangential velocity (``tangency``) is projected among the tangential fields, with a direct solve.
         """
         solver_parameters = solver_parameters or {}
         for var in self.varlist:
             if not varexpr[var] == 0:
-                if var in solver_parameters:
+                if self.tangency.get(var) is not None:
+                    project_tangentially(varexpr[var], vars[var], self.tangency[var])
+                elif var in solver_parameters:
                     vars[var].project(varexpr[var], solver_parameters=solver_parameters[var])
                 else:
                     vars[var].project(varexpr[var])
@@ -72,6 +83,18 @@ class VariablesBase():
     def get_dhdx_var_list(self):
         """Return the list of Hamiltonian-derivative (dH/dx) auxiliary variable names."""
         return self.dhdx_var_list
+
+
+def project_tangentially(expr, target, tangency):
+    """Project an expression onto a velocity Function among the fields that are tangential at the nodes.
+
+    Args:
+        expr: a UFL vector expression.
+        target: the Function to write.
+        tangency: the TangencyConstraint of its space.
+    """
+    from .assembly import PersistentProjector
+    PersistentProjector(target, expr, {}, {'ksp_type': 'preonly', 'pc_type': 'lu'}, tangency=tangency).project()
 
 
 #: PETSc options of the projections that must be exact to round-off: those of solid-body rotations on spheres
@@ -403,6 +426,10 @@ class LPVariablesBase(FormVariableSet):
         dim: spatial dimension.
         advected: list of FormVariable for the advected quantities (see advected_densities).
     """
+
+    # the momentum and the derivatives of the energy and the entropy with respect to it
+    cartesian_velocities = ('m', ('u', 'dSdm'))
+
     def __init__(self, spaces, dim, advected):
         momentum = FormVariable('m', FormType(dim, dim, 'CV', METRIPLECTIC_COMPLEX), 'momentum', 'u', 'dSdm')
         FormVariableSet.__init__(self, spaces, dim, [momentum] + list(advected))
@@ -482,6 +509,10 @@ class AdvDensVariables_CF_H1(VariablesBase):
             by ``DG1LimiterTransport``).
         dim: spatial dimension (must be 2 for the current H1 formulation).
     """
+
+    # v, its mass fluxes and its Laplacian (as constrained by the walls, metriplectic_bcs.H1Walls)
+    cartesian_velocities = ('v', ('F', 'F_v', 'Q_v'))
+
     def __init__(self, spaces, active_density_names, cg_inactive_density_names, dg_inactive_density_names, dim):
         """Initialize H1 curl-form advected-density variables."""
         self.spaces = spaces
