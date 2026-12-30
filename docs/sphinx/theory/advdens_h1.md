@@ -110,7 +110,7 @@ $$
 
 The split form replaces $T$ in both equations, so the energy is conserved for any quadrature. The totals are conserved because $s_a F$ is
 a polynomial, for which the quadrature of $\int\div(s_a F)$ is exact (on affine cells also with `lump_mass`); with the pointwise ratio
-it is not. For $a = h$, $s_h = 1$. The ratios depend only on the state and are auxiliary variables like $F$. See also {ref}`metri-split-form`.
+it is not. For $a = h$, $s_h = 1$. The ratios are dependent auxiliary variables ({ref}`ts-dependent`), on spheres ordinary ones. See also {ref}`metri-split-form`.
 
 (h1-walls)=
 ### Walls
