@@ -185,16 +185,18 @@ class Model:
         mesh_degree: coordinate degree (default: the velocity's).
         lumped: Gauss-Lobatto quadrature (H1 on the cubed sphere).
         project: read `P(x) v` in the forms; constrained: solve in `V_T`.
+        variant: of the element, 'equispaced' or None for Firedrake's default nodes (interior ones for DG).
     """
 
-    def __init__(self, kind, sphere, refinement, degree, mesh_degree=None, lumped=False, project=True, constrained=True):
+    def __init__(self, kind, sphere, refinement, degree, mesh_degree=None, lumped=False, project=True, constrained=True, variant=None):
         """Build mesh, spaces, measures and mass solvers."""
         build = CubedSphereMesh if sphere == 'cubed' else IcosahedralSphereMesh
         mesh = build(1.0, refinement_level=refinement, degree=mesh_degree or degree)
         mesh.init_cell_orientations(SpatialCoordinate(mesh))
         self.kind, self.mesh, self.degree, self.project, self.quadrilateral = kind, mesh, degree, project, sphere == 'cubed'
         family = {('H1', True): 'Q', ('H1', False): 'CG', ('LP', True): 'DQ', ('LP', False): 'DG'}[kind, self.quadrilateral]
-        self.V, self.Q = VectorFunctionSpace(mesh, family, degree), FunctionSpace(mesh, family, degree)
+        options = {} if variant is None else {'variant': variant}
+        self.V, self.Q = VectorFunctionSpace(mesh, family, degree, **options), FunctionSpace(mesh, family, degree, **options)
         self.x, self.k, self.n = SpatialCoordinate(mesh), CellNormal(mesh), FacetNormal(mesh)
         # as DeRhamComplex: the rule of lump_mass, or one fixed degree, 3 * order
         order = degree if kind == 'H1' else degree + 1
@@ -363,7 +365,9 @@ def structure_part(report):
         report(f'structure, {kind}, {sphere}, degree {degree}' + (', lumped' if lumped else ''), result, max(result.values()) < 1e-11)
     for kind, sphere, degree, lumped in (('H1', 'cubed', 3, True), ('LP', 'icosahedral', 1, False)):
         for constrained in (True, False):
-            model = Model(kind, sphere, 1, degree, lumped=lumped, constrained=constrained)
+            # with lumping the quadrature points are the nodes, so P(x) in the forms of the H1 dynamics already is the nodal projection: the
+            # control of H1 leaves out both
+            model = Model(kind, sphere, 1, degree, lumped=lumped, constrained=constrained, project=constrained or kind == 'LP')
             y = initial_state(model)
             energy = [total_energy(model, *y)]
             dt = 0.01
@@ -430,7 +434,9 @@ def convergence_part(report):
     """Tendency errors for three refinements. LP is the gate: its order must be that of the velocity degree."""
     cases = [('H1', 'cubed', 2, {}), ('H1', 'cubed', 3, {'lumped': True}), ('H1', 'icosahedral', 2, {}), ('H1', 'icosahedral', 3, {}),
              ('LP', 'cubed', 1, {}), ('LP', 'cubed', 2, {}), ('LP', 'icosahedral', 1, {}), ('LP', 'icosahedral', 2, {}),
-             ('LP', 'icosahedral', 3, {}), ('LP', 'icosahedral', 2, {'project': False}), ('LP', 'icosahedral', 3, {'project': False})]
+             ('LP', 'icosahedral', 3, {}), ('LP', 'icosahedral', 2, {'project': False}), ('LP', 'icosahedral', 3, {'project': False}),
+             ('LP', 'icosahedral', 2, {'variant': 'equispaced'}), ('LP', 'icosahedral', 3, {'variant': 'equispaced'}),
+             ('LP', 'icosahedral', 2, {'variant': 'equispaced', 'project': False}), ('LP', 'icosahedral', 3, {'variant': 'equispaced', 'project': False})]
     for kind, sphere, degree, options in cases:
         errors = []
         for refinement in ((2, 3, 4) if sphere == 'cubed' else (1, 2, 3)):
@@ -441,10 +447,12 @@ def convergence_part(report):
             errors.append([sqrt_(assemble(inner(a - b, a - b) * dx(degree=3 * degree + 4))) for a, b in zip(tendencies, exact)])
         columns = [[row[i] for row in errors] for i in range(3)]
         result = {name: {'errors': column, 'rates': rates(column)} for name, column in zip(('v' if kind == 'H1' else 'm', 'h', 'S'), columns)}
-        control = options.get('project') is False
+        # without P(x) the order is lost for equispaced nodes; Firedrake's DG nodes integrate the normal part of the test functions almost to zero
+        unprojected, control = options.get('project') is False, options.get('project') is False and 'variant' in options
         last = [value['rates'][-1] for value in result.values()]
-        passed = last[0] < degree - 0.5 if control else min(last) > degree - 0.5
-        label = ', '.join(['lumped'] * options.get('lumped', False) + ['without P(x) (control)'] * control)
+        passed = last[0] < degree - 0.5 if control else unprojected or min(last) > degree - 0.5
+        label = ', '.join(['lumped'] * options.get('lumped', False) + ['equispaced nodes'] * ('variant' in options)
+                          + ['without P(x)' + ' (control)' * control] * unprojected)
         report(f'convergence, {kind}, {sphere}, degree {degree}' + (', ' + label if label else ''), result, passed)
 
 
@@ -521,6 +529,9 @@ def viscosity_part(report):
         for field, center, width in ((weight, 1.0, 0.5), (B_S, 0.5, 0.1), (dSdS, 1.0, 0.3)):
             field.dat.data[...] = center + width * rng.uniform(-1, 1, size=field.dat.data_ro.shape)
         z, phi = TestFunction(model.V), TestFunction(model.Q)
+        # the viscosity times depth and temperature must be positive at every quadrature point. A random polynomial of degree 2 that is
+        # positive at the nodes is not: it is negative at some cell corners
+        weight = 0.5 + 0.5 * weight ** 2
 
         def bracket(F, G, velocity, penalty=1.0):
             """`(F, G)_h` of the shear channel for energy derivatives (velocity, B_S)."""
