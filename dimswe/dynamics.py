@@ -1313,7 +1313,8 @@ class MetriplecticDynamics(Dynamics):
                 ``initialize``.
 
         With limited densities and ``positivity_limiter.initial_condition`` (the default) the limiter is
-        applied to them once after the projection (InitialStateLimiter).
+        applied to them once after the projection (InitialStateLimiter). The momentum of LP on a sphere follows from the velocity
+        and the depth that results.
         """
         # the Hamiltonian's bottom topography (in H and B_S); it used to be left at zero
         self.hamiltonian.initialize(varexpr)
@@ -1324,6 +1325,7 @@ class MetriplecticDynamics(Dynamics):
                 warn_small_densities(bracket.limiter, bracket.limited, x)
         if self.initial_state_limiter is not None:
             self.initial_state_limiter.apply(x)
+        self.vars.initialize_momentum(varexpr, x)
         for bracket in self.poisson_brackets:
             bracket.initialize(varexpr)
         for metric_bracket in self.metric_brackets:

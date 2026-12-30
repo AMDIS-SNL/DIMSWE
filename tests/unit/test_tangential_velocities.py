@@ -1,7 +1,6 @@
 """The time steppers and their adjoints with velocities that are kept tangential on spheres (dimswe.tangency), for whole H1 and LP models.
 
-The LP model is not supported on surfaces yet, so its right-hand side comes from tests/tangential_helpers.py; everything else is the package:
-the initial projection, the Runge-Kutta stages with their aux solves, and the adjoint, tangent-linear and second-order adjoint steps. The cases
+The initial projection, the Runge-Kutta stages with their aux solves, and the adjoint, tangent-linear and second-order adjoint steps. The cases
 cover the three inverses of the constrained mass matrix: division (H1 with lumping), a factorization (H1 without) and cell blocks (LP).
 """
 import numpy as np
@@ -15,7 +14,7 @@ from dimswe.optimize_common import ParametricInitialCondition, taylor_test  # no
 from tests.gradient_helpers import (assert_repeatable, assert_taylor_convergence, build_model, flat, reduced_hessian_taylor_test,  # noqa: E402
                                     setup_problem)
 from tests.surface_helpers import energy_rate, euler_tendency, mass_rate, randomize_state, sphere_parameters  # noqa: E402
-from tests.tangential_helpers import MODELS, enable_surface_models, rotated_cosine, surface_parameters  # noqa: E402
+from tests.tangential_helpers import MODELS, rotated_cosine, surface_parameters  # noqa: E402
 
 #: case -> (arguments of surface_parameters, the inverses of the x and aux mass matrices)
 CASES = {
@@ -24,12 +23,6 @@ CASES = {
     'LP quadrilaterals': (dict(model='LP'), 'fieldsplit', 'fieldsplit'),
     'LP triangles': (dict(model='LP', sphere='icosahedral'), 'fieldsplit', 'fieldsplit'),
 }
-
-
-@pytest.fixture(autouse=True)
-def surface_models(monkeypatch):
-    """LP models on surfaces for every test here (H1 needs nothing)."""
-    enable_surface_models(monkeypatch)
 
 
 def perturb(setup):
@@ -148,20 +141,12 @@ def test_initial_guess_of_the_workflows():
     assert np.allclose(flat(guess), flat(setup.x0[0]), rtol=0, atol=1e-8)
 
 
-def test_other_models_are_not_constrained(monkeypatch):
+def test_other_models_are_not_constrained():
     """Nothing changes for CF on a sphere, whose H(div) velocity is tangential by itself, nor for H1 and LP on flat meshes."""
     cf = build_model(parameters=sphere_parameters('cubed'))
     assert cf.model.get_x_tangency() is None and cf.model.get_aux_tangency() is None and cf.model.get_tangency('v') is None
-    monkeypatch.undo()
     for cfg, _ in MODELS.values():
         setup = build_model(cfg)
         assert setup.model.get_x_tangency() is None and setup.timestepper is not None
         velocity = setup.x0[0].subfunctions[0]
         assert velocity.dat.data_ro.shape[1] == 2 and assemble(dot(velocity, velocity) * setup.model.spaces.dx) > 0
-
-
-def test_lp_still_raises_on_surfaces(monkeypatch):
-    """Until its forms are ported (plans/embedded-manifolds-h1-lp-plan.md, phase 3), LP raises on spheres as before."""
-    monkeypatch.undo()
-    with pytest.raises(ValueError, match='only the CF model'):
-        build_model(parameters=surface_parameters('LP'))

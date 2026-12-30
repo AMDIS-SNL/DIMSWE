@@ -42,11 +42,13 @@ class VariablesBase():
 
     ``cartesian_velocities`` names the velocity-like fields with one component per Cartesian direction, as (state variable, aux
     variables), or is None (H(div) velocities). On a sphere the model keeps them tangential (``Model.constrain_to_surface``), and
-    ``tangency`` then holds their constraints by state variable name.
+    ``tangency`` then holds their constraints by state variable name. ``momentum_map`` (LP) is then the MomentumFromVelocity that sets the initial
+    momentum from the initial velocity.
     """
 
     cartesian_velocities = None
     tangency = {}
+    momentum_map = None
 
     def get_varlist(self):
         """Return the list of state variable names."""
@@ -68,10 +70,13 @@ class VariablesBase():
                 well-balanced initialization projects h and S with a direct solve
                 (WELL_BALANCED_PROJECTION).
 
-        A tangential velocity (``tangency``) is projected among the tangential fields, with a direct solve.
+        A tangential velocity (``tangency``) is projected among the tangential fields, with a direct solve. The momentum of LP on a sphere is left
+        out: it needs the final depth (``initialize_momentum``).
         """
         solver_parameters = solver_parameters or {}
         for var in self.varlist:
+            if var == 'm' and self.momentum_map is not None:
+                continue
             if not varexpr[var] == 0:
                 if self.tangency.get(var) is not None:
                     project_tangentially(varexpr[var], vars[var], self.tangency[var])
@@ -79,6 +84,16 @@ class VariablesBase():
                     vars[var].project(varexpr[var], solver_parameters=solver_parameters[var])
                 else:
                     vars[var].project(varexpr[var])
+
+    def initialize_momentum(self, varexpr, vars):
+        """Set the momentum of LP on a sphere from the velocity expression and the discrete depth (no-op for other models and meshes).
+
+        Args:
+            varexpr: dict of initial-condition expressions, with the velocity ``v``.
+            vars: dict of the state functions; ``h`` must have its final value.
+        """
+        if self.momentum_map is not None and not varexpr['m'] == 0:
+            self.momentum_map.solve(vars['m'], varexpr['v'], vars['h'])
 
     def get_dhdx_var_list(self):
         """Return the list of Hamiltonian-derivative (dH/dx) auxiliary variable names."""

@@ -9,7 +9,7 @@ forms are here until phase 3 of the plan moves them into `dimswe/dissipative_for
 | `spike_viscous.py` | Firedrake | the same forms in Firedrake with heat: friction of solid-body rotation, energy, positivity, convergence, and the cost of the forward, adjoint and second-order forms | `results_viscous.json` |
 | `stiffness_sphere.py` | Firedrake | the constants of the explicit time-step rule on both spheres | printed; below |
 | `spike_h1_lp.py` | Firedrake | H1 and LP on spheres (plan: `plans/embedded-manifolds-h1-lp-plan.md`): the constrained mass solve, structure, convergence, viscosity, hyperviscosity, cost | `results_h1_lp.json` |
-| `run_h1_sphere.py` | Firedrake, MPI | the same cases with the H1 model: what `hyperviscosity` should smooth on a sphere | one JSON per run; `results_h1_sphere.json` |
+| `run_h1_lp_sphere.py` | Firedrake, MPI | the same cases with the H1 model: what `hyperviscosity` should smooth on a sphere | one JSON per run; `results_h1_sphere.json` |
 | `run_sphere.py` | Firedrake, MPI | the spherical cases of Wimmer et al. (2020) with their upwinding choices: energy, mass, depth error | one JSON per run |
 
 Run from the repository root, for example `python spikes/embedded_surfaces/spike_viscous.py`.
@@ -55,7 +55,7 @@ convergence errors of main agree to 3e-11). The solver and structure parts also 
 - **Hyperviscosity** with the trace-free strain damps rotation at the rate 1e-28; today's componentwise form at 4.0 to 4.2.
 - **Cost of `P(x)`** (release): later assemblies 1.1 to 1.8 times for the forward form, 1.3 to 1.4 for the adjoint; compilation at most 1.6 times.
 
-## Results of `run_h1_sphere.py`
+## Results of `run_h1_lp_sphere.py`
 
 H1 of order 3 with lumped mass on the cubed sphere, `c0: 0.0178`, `s: 3.2`. Summary of all runs in `results_h1_sphere.json`. "Thermal" is the buoyancy `1 + 0.05/h^2`.
 The noise of a field is `|grad a|^2 Delta^2 / |a - mean a|^2`; the exact range of `S/h` cannot grow.

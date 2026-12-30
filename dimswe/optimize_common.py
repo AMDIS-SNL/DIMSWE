@@ -619,6 +619,10 @@ class ParametricInitialCondition():
     The map is then nonlinear: the tangents are Lambda'[P de/dp_j] and the second tangents
     Lambda''[P de/dp_j, P de/dp_k] + Lambda'[P d^2e/dp_j dp_k], all at the projected state P e(p).
 
+    LP on a sphere: the momentum solves (z, m / h) = (z, v) with the discrete depth (dimswe.tangency.MomentumFromVelocity), as in
+    Model.initialize. It depends on h too, so its tangents are those of this equation, with the derivatives of m / h with respect to h
+    on the right-hand side (_solve_momentum).
+
     Point cache: the initial state, the
     tangents and the second tangents depend only on the parameter values, not on the HVP
     direction or the model trajectory. With cache=True (the default) they are kept for the most
@@ -665,6 +669,11 @@ class ParametricInitialCondition():
         varexpr = model.get_initial_expressions(symbolic_parameters, model.get_t_var())
         # the same (well-balanced) expressions Model.initialize projects; b is fixed model data
         varexpr = model.initial_state_expressions(varexpr)
+
+        # LP on a sphere: the momentum is solved from the velocity after all other variables
+        self.momentum_map = getattr(model, 'get_momentum_map', lambda: None)()
+        if self.momentum_map is not None and not (isinstance(varexpr['m'], (int, float)) and varexpr['m'] == 0):
+            varexpr = dict(varexpr, m=varexpr['v'])
 
         self.x_var_list = list(model.get_x_var_list())
         self.exprs = {}
@@ -788,14 +797,30 @@ class ParametricInitialCondition():
             self._projectors[key] = projector
         return projector.project()
 
+    def _solve_momentum(self, target, expr, known=()):
+        """Set the momentum (or a tangent of it) of LP on a sphere: (z, target / h) = (z, expr) + sum of (z, e) over known, h the depth of x0.
+
+        No-op without the momentum map, or if the momentum is identically zero.
+
+        Args:
+            target: the dict of the components of x0, of a tangent or of a second tangent. Its other components are final.
+            expr: the velocity expression or its derivative, or None for zero.
+            known: the derivatives of m / h with respect to h, times -1.
+        """
+        if self.momentum_map is not None and 'm' in self.exprs:
+            self.momentum_map.solve(target['m'], expr, self.x0_sub['h'], known)
+
     def _project_x0(self):
         """Project the initial-condition expressions at the current parameter values; return a flat copy."""
         self.x0.assign(0)
         for var, expr in self.exprs.items():
+            if var == 'm' and self.momentum_map is not None:
+                continue
             self._project(('x0', var), self.x0_sub[var], expr)
         if self.limiter is not None:
             # also stores the projected (unlimited) state for the tangents
             self.limiter.apply(self.x0_sub)
+        self._solve_momentum(self.x0_sub, self.exprs.get('m'))
         self._apply_walls(self.x0)
         return create_flattened_numpy_arr_from_mixed_function(self.x0).copy()
 
@@ -825,15 +850,16 @@ class ParametricInitialCondition():
         Lambda'[t_j] at the projected state, which _project_x0 stores in the limiter.
         """
         from firedrake import Function
-        if self.limiter is not None:
-            # the limiter must hold the projected state of this point
+        if self.limiter is not None or self.momentum_map is not None:
+            # the limiter must hold the projected state of this point, and the momentum equation its depth
             self._project_x0()
+        if self.limiter is not None:
             self._unlimited_tangents = []
         tangent_arrs = []
         for j, ((tangent, tangent_sub, _), dexprs) in enumerate(zip(self.tangent_vars, self.tangent_exprs)):
             tangent.assign(0)
             for var, dexpr in dexprs.items():
-                if dexpr is not None:
+                if dexpr is not None and not (var == 'm' and self.momentum_map is not None):
                     self._project(('tangent', j, var), tangent_sub[var], dexpr)
             if self.limiter is not None:
                 unlimited = {}
@@ -842,6 +868,9 @@ class ParametricInitialCondition():
                     unlimited[var].dat.data[:] = tangent_sub[var].dat.data_ro
                 self._unlimited_tangents.append(unlimited)
                 self.limiter.tangent(tangent_sub)
+            if self.momentum_map is not None:
+                m, h = self.x0_sub['m'], self.x0_sub['h']
+                self._solve_momentum(tangent_sub, dexprs.get('m'), [m * tangent_sub['h'] / h**2])
             self._apply_walls(tangent)
             tangent_arrs.append(create_flattened_numpy_arr_from_mixed_function(tangent).copy())
         return tangent_arrs
@@ -913,8 +942,8 @@ class ParametricInitialCondition():
         if self._second_tangent_exprs is None:
             self._build_second_tangent_exprs()
         limiter = self.limiter
-        if limiter is not None:
-            # sets the limiter's projected state and the unlimited tangents of this point
+        if limiter is not None or self.momentum_map is not None:
+            # sets the limiter's projected state, the unlimited tangents and, for the momentum, x0 and the tangents of this point
             self._project_tangents()
         nparams = len(self.param_names)
         second, second_sub, _ = self._second_tangent_var
@@ -926,14 +955,19 @@ class ParametricInitialCondition():
                 limited_curvature = limiter is not None and any(
                     self.tangent_exprs[j].get(var) is not None and self.tangent_exprs[k].get(var) is not None
                     for var in limiter.bounds)
-                if all(d2expr is None for d2expr in exprs.values()) and not limited_curvature:
+                if all(d2expr is None for d2expr in exprs.values()) and not limited_curvature and self.momentum_map is None:
                     continue
                 second.assign(0)
                 for var, d2expr in exprs.items():
-                    if d2expr is not None:
+                    if d2expr is not None and not (var == 'm' and self.momentum_map is not None):
                         self._project(('second', j, k, var), second_sub[var], d2expr)
                 if limiter is not None:
                     limiter.second(self._unlimited_tangents[j], self._unlimited_tangents[k], second_sub)
+                if self.momentum_map is not None:
+                    m, h, first, other = self.x0_sub['m'], self.x0_sub['h'], self.tangent_vars[j][1], self.tangent_vars[k][1]
+                    self._solve_momentum(second_sub, exprs.get('m'), [
+                        (first['m'] * other['h'] + other['m'] * first['h']) / h**2,
+                        m * (second_sub['h'] / h**2 - 2. * first['h'] * other['h'] / h**3)])
                 self._apply_walls(second)
                 arr = create_flattened_numpy_arr_from_mixed_function(second).copy()
                 result[j][k] = arr

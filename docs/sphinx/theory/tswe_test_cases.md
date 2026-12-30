@@ -215,7 +215,7 @@ classical case ($c = 0$, the default), and each balanced case has a thermal vers
 
 `tilt` turns the axis of the flow and of the rotation, so the flow is not aligned with the mesh. The example cfgs have the paper's meshes, spaces and
 end times, but an explicit time integrator. `spikes/embedded_surfaces/run_sphere.py` runs them for several discretizations and reports the energy, mass
-and depth errors; `run_h1_sphere.py` there does so for H1.
+and depth errors; `run_h1_lp_sphere.py` there does so for H1 and LP.
 
 (tswe-beta-plane)=
 ### The β-plane

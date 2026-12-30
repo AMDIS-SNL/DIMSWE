@@ -29,7 +29,7 @@ from .statistics import AdvDensStatistics_CF_H1, AdvDensStatistics_CF, AdvDensSt
 from .diagnostics import AdvDensDiagnostics_CF_H1, AdvDensDiagnostics_CF, AdvDensDiagnostics_LP
 from .dynamics import AdvDensCF_H1_Dynamics, MetriplecticDynamics, complete_model_thermo_expressions
 from .initial_conditions import get_advdens_initcond
-from .meshes import get_mesh_and_spaces, is_surface_mesh, surface_mesh_degree
+from .meshes import cartesian_velocity_degree, get_mesh_and_spaces, is_surface_mesh, surface_mesh_degree
 from .nondimensional import check_model_units
 from .output_units import read_physical_scales
 from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_AdvectedQuantities_Bracket
@@ -97,8 +97,8 @@ def split_hamiltonian_name(name):
 def check_surface_support(parameters, mesh, initcond):
     """Raise on an immersed surface (sphere, torus, ...) for the shallow-water models and cases that do not work there.
 
-    The CF model works there, whose velocity space H(div) is tangential to the surface, and the H1 model, whose three velocity
-    components are kept tangential by the mass solves (dimswe.tangency; spheres only). The forms of LP are not ported yet. The initial condition must be written for surfaces
+    The CF model works there, whose velocity space H(div) is tangential to the surface, and the H1 and LP models, whose three velocity or
+    momentum components are kept tangential by the mass solves (dimswe.tangency; spheres only). The initial condition must be written for surfaces
     (``IC.supports_surfaces``): the planar cases have two velocity components and a box as their domain.
 
     Args:
@@ -112,20 +112,24 @@ def check_surface_support(parameters, mesh, initcond):
     if not is_surface_mesh(mesh):
         return
     where = " on immersed surfaces (mesh.type: " + str(parameters['mesh']['type']) + ")"
-    h1 = parameters['model']['type'] == 'advdens-cf-h1'
-    if not h1 and (parameters['model']['type'] != 'metriplectic' or parameters['model']['poisson_bracket'] != 'cf'):
-        raise ValueError("only the CF model (model.type: metriplectic, poisson_bracket: cf) and the H1 model (advdens-cf-h1) run" + where)
+    name = {'advdens-cf-h1': 'H1', 'metriplectic': str(parameters['model']['poisson_bracket']).upper()}.get(parameters['model']['type'])
+    if name not in ('CF', 'LP', 'H1'):
+        raise ValueError("only the CF and LP models (model.type: metriplectic) and the H1 model (advdens-cf-h1) run" + where)
     if not getattr(initcond, 'supports_surfaces', False):
         raise ValueError("initial-conditions.name: " + str(parameters['initial-conditions'].get('name')) + " is a planar case and "
                          "is not defined" + where)
-    if h1 and THERMOVISCOUSMETRIC in metric_bracket_names(parameters):
+    if name != 'CF' and THERMOVISCOUSMETRIC in metric_bracket_names(parameters):
         raise ValueError("model.metric_bracket: " + THERMOVISCOUSMETRIC + " is only available with the CF model" + where)
     order, degree = int(parameters['spatial-discretization']['order']), surface_mesh_degree(parameters)
-    if h1:
-        if degree < order:
-            warnings.warn("mesh.degree: " + str(degree) + " is below the degree " + str(order) + " of the H1 velocity, which reduces the order of "
-                          "accuracy; leave mesh.degree out to use " + str(order), stacklevel=2)
-        elif degree > order:
+    if name in ('H1', 'LP'):
+        velocity_degree = cartesian_velocity_degree(parameters)
+        if velocity_degree < 1:
+            raise ValueError("the LP model needs a momentum that varies in the cells" + where + ", as a constant vector is not tangential to them: "
+                             "use spatial-discretization.order: 2 or higher (family P+: 3 or higher)")
+        if degree < velocity_degree:
+            warnings.warn("mesh.degree: " + str(degree) + " is below the degree " + str(velocity_degree) + " of the " + name + " velocity, which reduces "
+                          "the order of accuracy; leave mesh.degree out to use " + str(velocity_degree), stacklevel=2)
+        elif name == 'H1' and degree > order:
             warnings.warn("mesh.degree: " + str(degree) + " is above the degree " + str(order) + " of the H1 velocity, so hyperviscosity slightly "
                           "damps solid-body rotation; leave mesh.degree out to use " + str(order), stacklevel=2)
     elif order >= 2 and degree < 2:
@@ -624,17 +628,20 @@ class Model():
         """Keep the velocities with Cartesian components tangential on a sphere (after the dynamics is built; no-op on flat meshes and for CF).
 
         Args:
-            variables: the variable set (``VariablesBase.cartesian_velocities``). Its ``tangency`` is set, for the initial projection.
+            variables: the variable set (``VariablesBase.cartesian_velocities``). Its ``tangency`` and, for LP, its ``momentum_map`` are set, for the
+                initial state.
         """
         if variables.cartesian_velocities is None or not is_surface_mesh(self.mesh):
             return
-        from .tangency import TangencyConstraint
+        from .tangency import MomentumFromVelocity, TangencyConstraint
         name, aux_names = variables.cartesian_velocities
         dynamics = self.dynamics
         index = dynamics.xvarlist.index(name)
         self._x_tangency = TangencyConstraint(dynamics.xspace, (index,))
         variables.tangency = {name: self._x_tangency.field(index)}
         self._tangency_by_name = variables.tangency
+        if name == 'm':
+            variables.momentum_map = self._momentum_map = MomentumFromVelocity(variables.tangency[name], self.spaces.dx)
         aux_indices = tuple(dynamics.auxvarlist.index(aux) for aux in aux_names if aux in dynamics.auxvarlist)
         if aux_indices:
             self._aux_tangency = TangencyConstraint(dynamics.auxspace, aux_indices)
@@ -650,6 +657,10 @@ class Model():
     def get_tangency(self, name):
         """The TangencyConstraint of one state variable on its own space, for projections onto it, or None."""
         return getattr(self, '_tangency_by_name', {}).get(name)
+
+    def get_momentum_map(self):
+        """The MomentumFromVelocity that sets the initial momentum of LP on a sphere, or None: the momentum is then the projection of h v."""
+        return getattr(self, '_momentum_map', None)
 
     def apply_essential_bcs(self, xn):
         """Set the constrained (wall) entries of the state xn to zero (no-op without essential walls).
