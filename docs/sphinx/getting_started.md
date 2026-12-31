@@ -72,6 +72,7 @@ The folder `cfg/` contains example cfgs:
 | `mtswe-cf-threewaymetric.cfg`, `mtswe-h1-threewaymetric.cfg` | Moist phase change at finite rates as a metric bracket (`threewaymetric`), CF and H1 ({doc}`theory/moist_thermodynamics`) |
 | `mtswe-lp-entropy-threewaymetric.cfg` | The same in entropy form (prognostic entropy density `Eta`), LP |
 | `mtswe-lp-thermoviscous.cfg`, `mtswe-cf-thermoviscous.cfg`, `mtswe-h1-thermoviscous.cfg` | The phase change with viscosity, conduction and diffusion as a second metric bracket (`thermoviscousmetric`, {ref}`cfg-thermoviscousmetric`); the H1 one uses a Smagorinsky viscosity in place of the hyperviscosity |
+| `tswe-lp-gravitywave-planewave.cfg` | A gravity wave on LP with the energy-conserving wave-speed penalties (`wavespeedmetric`, {ref}`cfg-wavespeedmetric`) |
 | `mtswe-cf-entropy-nn.cfg`, `mtswe-h1-nn.cfg` | Learned energies with `threewaymetric` (Firedrake main): a learned equation of state and learned mobilities in entropy form (CF); a learned internal energy on H1 |
 | `mtswe-cf-nnphysics.cfg`, `tswe-nn.cfg` | Learned moist physics rates; a learned internal energy (Firedrake main) |
 | `advection.cfg` | Advection of differential forms by a prescribed velocity (the deformation flow) |

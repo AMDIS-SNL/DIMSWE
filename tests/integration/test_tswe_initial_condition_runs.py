@@ -17,7 +17,7 @@ Through ``run_model``, on small meshes:
   moves (recorded; the round-off check with direct solves is ``tests/unit/test_well_balanced.py``);
 - **plane wave:** a small-amplitude run converges to the exact linear solution under mesh refinement:
   at second order on CF, and at first order on LP, whose DG-DG wave coupling has effectively centred
-  fluxes at this amplitude (``PLANE_WAVE_RATE``).
+  fluxes at this amplitude (``PLANE_WAVE_RATE``), unless ``wavespeedmetric`` is on.
 """
 import copy
 import math
@@ -40,7 +40,7 @@ EXAMPLES = {'cfg/tswe-isolatedvortices.cfg': (8, 8), 'cfg/tswe-galewsky.cfg': (8
             'cfg/tswe-gravitywave.cfg': (8, 8), 'cfg/tswe-gravitywave-planewave.cfg': (8, 8), 'cfg/tswe-gravitywave-open.cfg': (8, 8),
             'cfg/tswe-geostrophicturbulence.cfg': (8, 8), 'cfg/tswe-sphere-tc2.cfg': 1, 'cfg/tswe-sphere-tc5.cfg': 1, 'cfg/tswe-sphere-galewsky.cfg': 1,
             'cfg/tswe-h1-sphere-galewsky.cfg': 1,
-            'cfg/tswe-lp-sphere-galewsky.cfg': 1,
+            'cfg/tswe-lp-sphere-galewsky.cfg': 1, 'cfg/tswe-lp-gravitywave-planewave.cfg': (8, 8),
             'cfg/mtswe-vortexovertopography-physics.cfg': None}
 #: model kinds of the matrix: (cfg, hamiltonian or None to keep the cfg's)
 KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tswe'),
@@ -225,14 +225,16 @@ def test_lake_at_rest_over_seamount_stays_at_rest(kind, tmp_path, record_propert
 
 # ----------------------------------------------------------------- plane wave convergence
 def plane_wave_error(kind, n, tmp_path, final_time=0.0617, steps_per_cell=0.5):
-    """Relative L2 error of h against the exact linear plane wave after final_time, on an n x n mesh.
+    """Relative L2 error of h against the exact linear plane wave after final_time, on an n x n mesh ('lp-waves': LP with wavespeedmetric).
 
     The amplitude is 1e-6 H0, so the O(A²) nonlinear floor is far below the discretization error; the
     step count grows with n (fixed Courant number), and RK4 keeps the time error negligible.
     """
-    cfg, hamiltonian = KINDS[kind]
+    cfg, hamiltonian = KINDS[kind.split('-')[0]]
     parameters = with_run_sections(get_parameters(cfg), tmp_path, max(int(round(steps_per_cell * n)), 1))
     parameters['model']['hamiltonian'] = hamiltonian
+    if kind == 'lp-waves':
+        parameters['model']['metric_bracket'] = 'wavespeedmetric'
     parameters['mesh']['nx'] = parameters['mesh']['ny'] = n
     parameters['initial-conditions'] = ic_section('gravitywave', mode='plane-wave', amplitude=1e-6,
                                                   wave_numbers=[1, 1])
@@ -260,13 +262,14 @@ def plane_wave_error(kind, n, tmp_path, final_time=0.0617, steps_per_cell=0.5):
 #: fluxes. LP upwinds them by the flow velocity, which is about 1e-6 for this small-amplitude wave,
 #: far below the switch width 1e-4, so the fluxes are effectively centred. Centred-flux DG of odd
 #: degree loses an order on wave problems, which gives first order for DQ1 (the first CI run measured 0.97).
-PLANE_WAVE_RATE = {'cf': 1.5, 'lp': 0.8}
+#: The wave-speed penalties of the metric bracket wavespeedmetric give the order back.
+PLANE_WAVE_RATE = {'cf': 1.5, 'lp': 0.8, 'lp-waves': 1.7}
 
 
-@pytest.mark.parametrize('kind', ['cf', 'lp'])
+@pytest.mark.parametrize('kind', ['cf', 'lp', 'lp-waves'])
 def test_plane_wave_converges(kind, tmp_path, monkeypatch):
     """The error against the exact plane wave falls from 10 x 10 to 20 x 20 at the model's expected rate
-    (PLANE_WAVE_RATE: second order for CF, first order for LP's centred DG fluxes).
+    (PLANE_WAVE_RATE: second order for CF, first order for LP's centred DG fluxes, second order for LP with wavespeedmetric).
 
     The solves are direct: run_model's CG solves the velocity derivative, of the size of the wave (1e-6), together with
     those of h and S, of order 1, to a common tolerance of 1e-5, which would hide the convergence.

@@ -128,7 +128,7 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other mo
 | `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). `tswe-nn` and `mtswe-nn` (Firedrake main): the same with a learned potential or internal energy, configured by {ref}`cfg-neural-hamiltonian`; on `advdens-cf-h1` the learned parts of $B_h$, $B_S$ are projected into CG ({ref}`h1-learned-hamiltonians`). |
 | `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
 | `thermo_variable` | string | `buoyancy` | `tswe`, `mtswe`: the prognostic thermodynamic density, `buoyancy` ($S = h\theta$) or `entropy` ($\eta$-density `Eta` $= h\eta(\theta, q_v)$; `metriplectic` only, analytic Hamiltonians only). The other density is a diagnostic. In entropy form $Q_v$ is an active density of the Poisson bracket. Initial conditions may supply either density; the prognostic one is computed when missing. |
-| `metric_bracket` | string or list | `none` | The metric brackets, one name or a list: `threewaymetric` (`mtswe`; `metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form), the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics`, `neuralthreewayphysics` or `blackboxphysics`); `thermoviscousmetric` (`tswe` and `mtswe` on `metriplectic` CF/LP, and `advdens-cf-h1`; nondimensional runs), viscosity, conduction and diffusion ({ref}`cfg-thermoviscousmetric`). Each is selected by its name in `timestepping.termlist` (they are not part of `model`). |
+| `metric_bracket` | string or list | `none` | The metric brackets, one name or a list: `threewaymetric` (`mtswe`; `metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form), the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics`, `neuralthreewayphysics` or `blackboxphysics`); `thermoviscousmetric` (`tswe` and `mtswe` on `metriplectic` CF/LP, and `advdens-cf-h1`; nondimensional runs), viscosity, conduction and diffusion ({ref}`cfg-thermoviscousmetric`); `wavespeedmetric` (LP), energy-conserving wave-speed penalties that give gravity waves their full order ({ref}`cfg-wavespeedmetric`). Each is selected by its name in `timestepping.termlist` (they are not part of `model`). |
 | `entropy` | string | `dimswe` | `tswe`, `mtswe`: the entropy $\eta(\theta, q_v)$, `dimswe` (reproduces DIMSWE's saturation curve, {ref}`cfg-thermodynamics`) or `idealgas`. |
 | `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `blackboxphysics` (moist physics with free learned sources, `mtswe` in buoyancy form only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers, with the positivity limiter where it is on; H1 formulation), `positivitylimiter` (the positivity limiter applied to the state, {ref}`cfg-positivity-limiter`), `ratiolimiter` (entropy form of CF/LP: bounds on `Eta/h` and `Qv/h` of the state, {ref}`pl-ratio`). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
@@ -696,6 +696,23 @@ The statistic `entropy_production` is the total over all metric
 brackets; with more than one process, `entropy_production_shear`, `_bulk`, `_heat`, `_water` and `_phase_change` record
 the parts, each $\ge 0$. With viscosity in buoyancy form `dSdS_min` is the smallest value of the projected $\eta_\theta$: if it becomes negative, the
 buoyancy is so badly under-resolved that the viscous stress has the wrong sign there.
+
+(cfg-wavespeedmetric)=
+## `wavespeedmetric`
+
+The metric bracket of `model.metric_bracket: wavespeedmetric`: the penalties of an upwind flux for gravity waves on the facets of LP, with the energy they take from the
+jumps returned as heat ({ref}`metri-wavespeedmetric`). Without it the gravity waves of LP are one order less accurate than those of CF at order 2. The block is optional.
+
+It acts at the speed of the waves, so advance it with the dynamics: every method other than `LieSplit` does, and with `LieSplit` list it in the model's stage,
+`termlist: [[model, wavespeedmetric], ...]`. **The largest stable time step is about half of that without it.** With `dt_type: cfl` and `SSPKG64` use `cfl_const` up to about 0.5 at order 2. The
+model warns when the step is too large.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `alpha_depth` | float | `1` | Weight $\alpha_h \ge 0$ of the mass flux that the jump of the pressure drives; 1 is the upwind flux. |
+| `alpha_velocity` | float | `1` | Weight $\alpha_u \ge 0$ of the pressure that the jump of the normal velocity causes. |
+
+Smaller weights allow larger steps, but the full order needs both. The statistic `entropy_production` (`entropy_production_waves` next to other brackets) records the heating.
 
 (cfg-threewayphysics)=
 ## `threewayphysics`
