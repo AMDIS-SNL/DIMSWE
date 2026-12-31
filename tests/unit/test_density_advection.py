@@ -38,7 +38,10 @@ F_FORM = {'density_velocity': 'F', 'vorticity_velocity': 'F'}
 OPTIONS = {'plain': F_FORM, 'split': {**F_FORM, 'use_split_form': True},
            'U': {**F_FORM, 'density_velocity': 'U'}, 'U-split': {**F_FORM, 'density_velocity': 'U', 'use_split_form': True},
            'U-vorticity': {**F_FORM, 'vorticity_velocity': 'U'}, 'UU': {'density_velocity': 'U', 'vorticity_velocity': 'U'},
-           'UU-split': {'density_velocity': 'U', 'vorticity_velocity': 'U', 'use_split_form': True}}
+           'UU-split': {'density_velocity': 'U', 'vorticity_velocity': 'U', 'use_split_form': True},
+           # the q variant with a common mass flux and the stabilized potential vorticity (tests/unit/test_pv_stabilization.py)
+           'q-projected': {**F_FORM, 'upwind_v': False, 'alpha_density': 0.0, 'pv_stabilization': 'projected'},
+           'q-apvm': {**F_FORM, 'upwind_v': False, 'alpha_density': 0.0, 'pv_stabilization': 'apvm'}}
 LU = {'ksp_type': 'preonly', 'pc_type': 'lu'}
 
 
@@ -162,6 +165,7 @@ ENERGY_CASES = [('cf', 'split', {}, False, True), ('cf', 'UU', {}, False, False)
                 ('cf-walls', 'split', LUMPED, False, False), ('cf-walls', 'UU', LUMPED, False, False),
                 ('cf', 'split', LUMPED_3, False, False), ('cf', 'UU-split', LUMPED_3, False, False),
                 ('cf', 'U-vorticity', LUMPED, False, False),
+                ('cf', 'q-projected', {}, False, False), ('cf', 'q-apvm', LUMPED, False, False), ('cf-walls', 'q-projected', LUMPED, False, False),
                 ('h1', 'plain', LUMPED_3, False, False), ('h1', 'split', LUMPED_3, False, False),
                 ('h1', 'split', {'order': 2, 'lump_mass': False}, False, False), ('h1-walls', 'split', LUMPED, False, False)]
 
@@ -287,7 +291,7 @@ def test_balanced_lake_stays_at_rest(kind, option):
 # Walls on 6 x 6 cells: (model, option, integrator, limiter on). SSPRK22 has a stage that depends on another one through the
 # dependent aux. The limiter makes their equations nonlinear in the aux variables; one stage keeps those forms small.
 DERIVATIVE_CASES = [('cf-walls', 'UU', 'SSPRK22', False), ('cf-walls', 'split', 'SSPRK22', False), ('cf-walls', 'U', 'Euler', True),
-                    ('h1-walls', 'split', 'SSPRK22', False)]
+                    ('h1-walls', 'split', 'SSPRK22', False), ('cf-walls', 'q-projected', 'SSPRK22', False)]
 
 
 def derivative_setup(kind, option, method, limited):

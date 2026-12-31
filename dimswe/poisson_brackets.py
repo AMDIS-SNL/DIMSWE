@@ -37,6 +37,7 @@ from .meshes import is_surface_mesh
 from .operators import BracketBase
 from .positivity_limiter import (BernsteinBound, DepthRatioBound, LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
                                  make_bound, shallow_water_limiter)
+from .pv_stabilization import PROJECTED_ADVECTION, PVStabilization, pv_stabilization_kind
 from .ratio_limiter import RATIO_DENSITIES, TransportRatioLimiter, check_ratio_limiter_config
 from .split_form import (cell_mean_expressions, cell_mean_fields, defect_name, potential_mean_name, ratio_expressions, ratio_name, split_cell_terms,
                          split_form_densities)
@@ -68,10 +69,12 @@ def transport_velocity_option(parameters, key, default):
 
 
 def check_no_u_form(parameters):
-    """Raise ValueError if a U form is requested from a model other than the CF bracket, the only one that has them."""
+    """Raise ValueError if a U form or the PV stabilization is requested from a model other than the CF bracket, the only one that has them."""
     for key in ('density_velocity', 'vorticity_velocity'):
         if transport_velocity_option(parameters, key, default='F') == 'U':
             raise ValueError("spatial-discretization." + key + ": U is an option of the CF bracket only")
+    if pv_stabilization_kind(parameters) != 'none':
+        raise ValueError("spatial-discretization.pv_stabilization is an option of the CF bracket only")
 
 
 def has_exterior_facets(parameters, boundary):
@@ -650,6 +653,11 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     (no vorticity), the default is ``F``. The upwinded vorticity term in F form breaks down after bores have formed
     (spikes/density_advection/README.md).
 
+    PV stabilization (``spatial-discretization.pv_stabilization``, 2D with ``upwind_v: false``): the vorticity term uses
+    q* = q - tau (r - pi) of dimswe.pv_stabilization instead of q, which removes grid-scale potential vorticity and conserves
+    energy as well. ``projected`` adds the dependent aux variable ``q_advection`` (pi). Its enstrophy guarantee needs h to be
+    transported by the mass flux F that q sees (shares_mass_flux); otherwise the constructor warns.
+
     Boundaries: on natural and open essential faces the weak vorticity gets the boundary term of the velocity data;
     on walls (v . n = F . n = 0) it gets that of the interior velocity (free
     slip), and the advected quantities the wall terms of ``AdvectedQuantitiesBracket``.
@@ -678,6 +686,17 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         self.vorticity_degree = self.dim - 2
         if spaces is not None and self.dim >= 2:
             self.q_space = form_space(spaces, self.vorticity_degree, self.dim, self.momentum.form.complex)
+        if pv_stabilization_kind(parameters) != 'none' and (self.dim != 2 or self.upwind_v):
+            raise ValueError("spatial-discretization.pv_stabilization needs a 2D model with upwind_v: false (the potential vorticity as an auxiliary variable)")
+        self.pv_stabilization = PVStabilization.from_parameters(parameters, self.alpha_s.width, spaces)
+        if self.pv_stabilization is not None and not self.shares_mass_flux():
+            warnings.warn("spatial-discretization.pv_stabilization: the depth and the potential vorticity see different mass fluxes, so the "
+                          "potential enstrophy can grow in spite of the stabilization. Set density_velocity: F, alpha_density: 0 and "
+                          "positivity_limiter: {densities: []} for a common flux", stacklevel=2)
+
+    def shares_mass_flux(self):
+        """Whether h is transported by the mass flux F of the vorticity term, dh/dt = -div F: density_velocity F, centred and not limited."""
+        return self.density_velocity == 'F' and self.alpha_s.alpha_s == 0 and 'h' not in self.limited
 
     def get_aux_vars_list(self):
         """Return the list of auxiliary variable names required by this bracket.
@@ -716,16 +735,26 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         """Whether the momentum equation has terms in U form, and so the dependent aux variable ``momentum_U``."""
         return self.vorticity_velocity == 'U' or bool(self.weighted_diamond_quantities())
 
+    def has_projected_advection(self):
+        """Whether the PV stabilization needs its projected advection pi, the dependent aux variable ``q_advection``."""
+        return self.pv_stabilization is not None and self.pv_stabilization.kind == 'projected'
+
     def get_dependent_aux(self):
-        """The base class's fields, and with a U form the density-weighted part P of the momentum equation (class doc)."""
+        """The base class's fields, with a U form the density-weighted part P of the momentum equation, and pi of the PV stabilization (class doc)."""
         fields = AdvectedQuantitiesBracket.get_dependent_aux(self)
         if self.has_weighted_momentum():
             fields = fields + [(WEIGHTED_MOMENTUM, self.momentum.space(self.spaces))]
+        if self.has_projected_advection():
+            fields = fields + [(PROJECTED_ADVECTION, self.q_space)]
         return fields
 
     def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
-        """Add the base class's equations and (rho z, P) = G(z), z the test function of P (class doc)."""
+        """Add the base class's equations, (rho z, P) = G(z), z the test function of P, and the equation of pi (class doc)."""
         AdvectedQuantitiesBracket.compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions)
+        if self.has_projected_advection():
+            expressions[PROJECTED_ADVECTION] = self.pv_stabilization.projection_expressions(
+                xvars['q'], xvars[self.momentum.dfdx_name], self.total_density_func(xvars), xvars[PROJECTED_ADVECTION],
+                hats[PROJECTED_ADVECTION], self.dx)
         if not self.has_weighted_momentum():
             return
         z, rho = hats[WEIGHTED_MOMENTUM], self.total_density_func(xvars)
@@ -810,17 +839,18 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         """
         AdvectedQuantitiesBracket.compute_q_expressions(self, xvars, t, coeff, xhats, expressions)
         if not self.upwind_v:
-            v = xvars[self.momentum.name]
-            q = xvars['q']
-            total_dens = self.total_density_func(xvars)
-            qhat = xhats['q']
-            rhs = inner(v, codifferential(qhat, 2, self.dim, COVECTOR_COMPLEX)) * self.dx
-            boundary_terms = self.vorticity_boundary_terms(v, qhat, self.boundary_state(xvars, t))
-            if not isinstance(boundary_terms, int):
-                rhs = rhs + boundary_terms
-            if self.has_coriolis:
-                rhs = rhs + inner(qhat, self.coriolis) * self.dx
-            expressions['q'] = [inner(qhat, total_dens * q) * self.dx, rhs]
+            expressions['q'] = self.potential_vorticity_equation(xvars, t, xvars['q'], xhats['q'])
+
+    def potential_vorticity_equation(self, xvars, t, q, qhat):
+        """[lhs, rhs] of the equation of the potential vorticity q with the test function qhat (compute_q_expressions)."""
+        v = xvars[self.momentum.name]
+        rhs = inner(v, codifferential(qhat, 2, self.dim, COVECTOR_COMPLEX)) * self.dx
+        boundary_terms = self.vorticity_boundary_terms(v, qhat, self.boundary_state(xvars, t))
+        if not isinstance(boundary_terms, int):
+            rhs = rhs + boundary_terms
+        if self.has_coriolis:
+            rhs = rhs + inner(qhat, self.coriolis) * self.dx
+        return [inner(qhat, self.total_density_func(xvars) * q) * self.dx, rhs]
 
     def rhs(self, xvars, t, coeff, xhats):
         """Assemble the CF bracket's right-hand-side contribution.
@@ -858,8 +888,10 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             # (vorticity_velocity: U is part of momentum_U, below)
         elif dim >= 2:
             # q = (omega + f) / rho has the Coriolis parameter in it; (F, i_F q) = 0, so the term
-            # conserves energy for any q
+            # conserves energy for any q, also for the stabilized one
             q = xvars['q']
+            if self.pv_stabilization is not None:
+                q = self.pv_stabilization.stabilized(q, F, total_dens, xvars.get(PROJECTED_ADVECTION))
             rhs_expr = inner(vtest, interior_product(F, q, 2, dim, COVECTOR_COMPLEX)) * self.dx
 
         # Transport by F / rho (upwinded with v); the diamond terms carry the test velocity / rho.

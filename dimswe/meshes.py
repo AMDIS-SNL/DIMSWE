@@ -492,6 +492,19 @@ def surface_mesh_degree(parameters):
     return int(degree)
 
 
+def cell_sizes(mesh):
+    """The size of every cell of a 2D mesh, flat or curved, as a DG0 Function: ``sqrt(area)``, on triangles ``sqrt(2 area)``.
+
+    That is the side of a square and the leg of a right isosceles triangle, as in ``largest_cell_size``.
+    """
+    from firedrake import CellVolume
+    sizes = Function(FunctionSpace(mesh, 'DG', 0), name='cell_size')
+    sizes.interpolate(CellVolume(mesh))
+    factor = 2.0 if ufl_attribute(mesh.ufl_cell(), 'cellname') == 'triangle' else 1.0
+    sizes.dat.data[:] = (factor * sizes.dat.data_ro) ** 0.5
+    return sizes
+
+
 def largest_cell_size(mesh):
     """The largest cell size of a surface mesh, from the cell areas (all ranks): ``sqrt(area)``, on triangles ``sqrt(2 area)``.
 

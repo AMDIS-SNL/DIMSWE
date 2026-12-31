@@ -183,3 +183,23 @@ T1 = c h at the start, 64 cells, largest relative change of T1/h at t = 2.24 (af
 - An unlimited tracer has the trace of the depth, so its ratio is kept for any weight.
 - `llf` is always fully upwinded. With a fully upwinded depth the difference is of the size of `upwind_width`; with a reduced weight of the depth the ratio is lost.
 - `consistent` uses the flux of the depth and limits the ratio, so it keeps the ratio for any weight, like an unlimited tracer.
+
+## A common mass flux for the depth and the potential vorticity
+
+`shared_flux.py` tabulates the runs of the q variant (`Fq`). Density wave without limiter to t = 4.47, order 2, SSPKG64, solver tolerance 1e-10. "Common" is
+`--alpha-density 0 --no-limiter`: h is transported by the mass flux F that q sees.
+
+Variance of q left at the end (1: conserved):
+
+| cells | 32 | 48 | 64 | 96 | 128 |
+|---|---|---|---|---|---|
+| squares, common | 0.999993 | 0.999997 | 0.999998 | 0.999999 | 0.999999 |
+| squares, upwinded depth | 26 | 72 | 125 | 308 | 510 |
+| squares, default (`Uhv`) | 1.04 | 1.07 | 1.12 | 1.21 | |
+| triangles, common | 0.999999 | 0.999999 | 1.000000 | | |
+| triangles, upwinded depth | 6.4 | 13 | 26 | | |
+| triangles, default (`Uhv`) | 1.18 | 1.23 | 1.32 | | |
+
+- With half the time step the loss on 32 squares falls from 7e-6 to 1e-6: it is that of the time stepping.
+- The gravity waves are not damped: at t = 2.24 the depth has 2.6 times (squares) and 12 to 15 times (triangles) the variance of the default runs at wavelengths below two cells.
+- So the noise in q that the runs above show for the q variant comes from the different mass fluxes of h and q, not from the missing upwinding of the velocity.

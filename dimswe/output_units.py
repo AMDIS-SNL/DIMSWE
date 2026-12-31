@@ -154,6 +154,8 @@ class OutputUnits:
             if name.startswith('boundary_flux_'):
                 # a normal flux integrated over the boundary
                 return _product(state[name[len('boundary_flux_'):]], _VELOCITY, ((1, 0, 0, 0), self.dim - 1))
+            if name == 'potential_enstrophy':  # h q^2 with q = vorticity / h
+                return _product((_TIME, -2), (_DEPTH, -1), area)
             totals = {'total_density': _DEPTH, 'total_water': state['Qv'], 'total_entropy': state['Eta']}
             return _product(totals[name] if name in totals else state[name.removeprefix('total_')], area)
         rate = (_TIME, -1)
