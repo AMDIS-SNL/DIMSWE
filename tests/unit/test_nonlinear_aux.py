@@ -33,16 +33,16 @@ def change_equations(monkeypatch, ordinary=True, dependent=True, left_hand_side=
     def changed_aux(self, x, t, coeff, xhats, terms='all'):
         """The aux equations with the changed left-hand sides of B_h and F."""
         expressions = aux(self, x, t, coeff, xhats, terms=terms)
-        expressions['B_h'][0] = inner(xhats['B_h'], depth(x['B_h'])) * self.dx
+        expressions['B_h'][0] = inner(xhats['B_h'], depth(x['B_h'])) * self.spaces.dx
         if left_hand_side is None:
-            expressions['F'][0] = inner(xhats['F'], (1 + STRENGTH * inner(x['F'], x['F'])) * x['F']) * self.dx
+            expressions['F'][0] = inner(xhats['F'], (1 + STRENGTH * inner(x['F'], x['F'])) * x['F']) * self.spaces.dx
         return expressions
 
     def changed_dependent(self, x, t, coeff, hats, terms='all'):
         """The dependent aux equations with the changed left-hand side of momentum_U."""
         expressions = second(self, x, t, coeff, hats, terms=terms)
         P = x[WEIGHTED_MOMENTUM]
-        expressions[WEIGHTED_MOMENTUM][0] = inner(hats[WEIGHTED_MOMENTUM], x['h'] * (1 + STRENGTH * inner(P, P)) * P) * self.dx
+        expressions[WEIGHTED_MOMENTUM][0] = inner(hats[WEIGHTED_MOMENTUM], x['h'] * (1 + STRENGTH * inner(P, P)) * P) * self.spaces.dx
         return expressions
 
     if ordinary:
@@ -64,7 +64,7 @@ def test_newton_solves_a_pointwise_equation():
     np.testing.assert_allclose(u.dat.data_ro, exact.dat.data_ro, rtol=1e-14)
     assert 3 <= solver.iterations <= 15 and solver.mass_solver.method == 'diagonal'
     solver.solve()
-    assert solver.iterations == 1
+    assert solver.iterations <= 1   # (0 if the residual is exactly 0)
     # a changed coefficient reaches the operator and the residual
     exact.assign(0.5)
     scale.assign(3.0)
