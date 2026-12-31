@@ -597,8 +597,15 @@ along one diagonal.
 
 No-slip walls raise $c_\nu$ on H1 to 98.5 / 348 with `lump_mass` and to 290 / 825 on triangles, by up to 4 % on LP and not on CF.
 
-On spheres the constants of CF hold too, with $c_\nu$ multiplied by $1 + \Delta x^2$ on the cubed sphere ($1 + 4\Delta x^2$ with flat cells, $\Delta x$ in units of the
-radius), which matters on coarse meshes only.
+On the icosahedral sphere the constants hold too. On the cubed sphere they are multiplied by the factors below ($\Delta x$ in units of the radius), because of the curved cells
+on coarse meshes and of the skewed cells at the corners of the cube on all.
+
+| Model | $c_\nu$ | $c_\lambda$ | $c_\kappa$ | $c_D$ |
+|---|---|---|---|---|
+| CF | $1.02 + \Delta x^2$ (flat cells: $1.02 + 4\Delta x^2$) | 1.05 | $1.05 + 0.15\Delta x^2$ | $1.05 + 0.15\Delta x^2$ |
+| LP | 1.2 | 1.3 | $1.05 + 0.15\Delta x^2$ | $1.05 + 0.15\Delta x^2$ |
+| H1, `lump_mass` | $\max(1.35, 1.2 + 1.5\Delta x)$ | as $c_\nu$ | as $c_\nu$ | $1.05 + 0.15\Delta x^2$ |
+| H1 | 1.15 | 1.25 | $1.05 + 0.6\Delta x^2$ | $1.05 + 0.15\Delta x^2$ |
 
 So on H1 lumping allows a viscous step five to six times larger. The setup log reports the ratio, and a step beyond the limit warns with the substeps needed.
 
@@ -615,7 +622,7 @@ So on H1 lumping allows a viscous step five to six times larger. The setup log r
 | `a_cv`, `a_rv`, `a_cr` | float | `0` | Reactions driven by the viscous pressure (unit $q_0/(cL)$): cloud to vapour, rain to vapour, cloud to rain. The rate per unit of convergence is $a\lambda$, so a negative `a_cv` makes convergence condense. They act through `lam`. |
 | `C_s` | float | `0` | Smagorinsky constant: adds the eddy viscosity $\nu_t = (C_s\Delta)^2 S$ to $\nu$, see below. Typical values are 0.1 to 0.2. |
 | `Pr_t`, `Sc_t` | float | none | Turbulent Prandtl and Schmidt numbers: add $\nu_t/\mathrm{Pr}_t$ to $\kappa$, and $\nu_t/\mathrm{Sc}_t$ to $D_v$, $D_c$ and $D_r$ (`mtswe`). Without them $\nu_t$ acts on the velocity only. |
-| `velocity` | string | `F`, on surfaces `U` | CF only: what the stress is made from. `F`: $F/h$ with the projected mass flux $F$, so a uniform flow over varying depth has a little friction. `U`: the velocity $v$ itself, which has none, for one more solve per stage. On surfaces only `U` is available ({ref}`metri-viscosity-surfaces`). |
+| `velocity` | string | `F`, on surfaces `U` | CF (and H1 on spheres): what the stress is made from. `F`: $F/h$ with the projected mass flux $F$, so a uniform flow over varying depth has a little friction. `U`: the velocity $v$ itself, which has none, for one more solve per stage. On surfaces only `U` is available ({ref}`metri-viscosity-surfaces`). LP reads its velocity $u$ and needs no choice. |
 | `walls` | string | `free-slip` | At walls (faces with `essential` conditions): `free-slip`, no viscous stress; `no-slip`, the velocity along the wall is 0 as well, imposed weakly. The friction becomes heat. |
 | `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ that switch a cross effect off with the water it moves. |
 | `penalty` | float | `1` | Interior-penalty factor $C \ge 1$. Larger values only reduce the stable time step. |

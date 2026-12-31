@@ -118,8 +118,6 @@ def check_surface_support(parameters, mesh, initcond):
     if not getattr(initcond, 'supports_surfaces', False):
         raise ValueError("initial-conditions.name: " + str(parameters['initial-conditions'].get('name')) + " is a planar case and "
                          "is not defined" + where)
-    if name != 'CF' and THERMOVISCOUSMETRIC in metric_bracket_names(parameters):
-        raise ValueError("model.metric_bracket: " + THERMOVISCOUSMETRIC + " is only available with the CF model" + where)
     order, degree = int(parameters['spatial-discretization']['order']), surface_mesh_degree(parameters)
     if name in ('H1', 'LP'):
         velocity_degree = cartesian_velocity_degree(parameters)
@@ -653,6 +651,19 @@ class Model():
     def get_aux_tangency(self):
         """The TangencyConstraint of the velocity-like aux variables in the aux space, or None."""
         return getattr(self, '_aux_tangency', None)
+
+    def get_dependent_tangency(self, space, names):
+        """The TangencyConstraint of ``momentum_viscous``, the viscous tendency of the velocity (H1 on a sphere), in the dependent aux space, or None.
+
+        Args:
+            space: the (mixed) space of the dependent aux variables.
+            names: their names, in order.
+        """
+        from .metric_brackets import VISCOUS_MOMENTUM
+        from .tangency import TangencyConstraint
+        if self.get_x_tangency() is None or VISCOUS_MOMENTUM not in names:
+            return None
+        return TangencyConstraint(space, (names.index(VISCOUS_MOMENTUM),))
 
     def get_tangency(self, name):
         """The TangencyConstraint of one state variable on its own space, for projections onto it, or None."""

@@ -49,12 +49,17 @@ def run_parameters(args):
     parameters['spatial-discretization'] = {'order': 3, 'family': 'Q', 'alpha_s': 1.0, 'lump_mass': True, 'use_split_form': args.split}
     steps = math.ceil((args.days or PAPER_DAYS[args.case]) * day / args.dt)
     parameters['timestepping'] = {'method': 'RK4', 'dt_type': 'direct', 'dt': args.dt, 'num_steps': steps}
+    if args.C_s:
+        # viscosity and conduction with the eddy viscosity (C_s Delta)^2 S, in a stage of its own
+        parameters['model']['metric_bracket'] = 'thermoviscousmetric'
+        parameters['thermoviscousmetric'] = {'C_s': args.C_s, 'Pr_t': 1.0}
+        parameters['timestepping'].update(method='LieSplit', termlist=[['model'], ['thermoviscousmetric']], timestepper_list=['RK4', 'SSPRK33'], subcycle_list=[1, 1])
     if args.model == 'lp':
         parameters['model'].update(type='metriplectic', poisson_bracket='lp')
         parameters['spatial-discretization'] = {'order': 3, 'family': 'Q', 'alpha_s': 1.0, 'lump_mass': False, 'use_split_form': args.split,
                                                 'positivity_limiter': {'densities': []}, **UPWINDING[args.upwinding]}
         return parameters, day
-    smoothing = SMOOTHING[args.smoothing]
+    smoothing = None if args.C_s else SMOOTHING[args.smoothing]
     if smoothing is not None:
         parameters['model']['forcing_terms'] = ['hyperviscosity']
         parameters['hyperviscosity'] = dict(smoothing, c0=args.c0, s=3.2, treat_as_coeffs=False)
@@ -75,6 +80,7 @@ def main():
     parser.add_argument('--dt', type=float, default=0.01, help='time step in units of radius/c')
     parser.add_argument('--subcycles', type=int, default=3, help='Euler steps of hyperviscosity per step')
     parser.add_argument('--c0', type=float, default=0.0178)
+    parser.add_argument('--C_s', type=float, default=0.0, help='eddy viscosity of thermoviscousmetric (instead of hyperviscosity on H1)')
     parser.add_argument('--split', action='store_true', help='split form of h and S')
     parser.add_argument('--c', type=float, default=0.0, help='amplitude of the buoyancy')
     parser.add_argument('--tilt', type=float, default=0.0)
@@ -88,7 +94,7 @@ def main():
     from run_model import run_model
 
     parameters, day = run_parameters(args)
-    name = f'{args.model}_{args.case}_{args.refinement}_{args.smoothing if args.model == "h1" else args.upwinding}' + ('_split' if args.split else '') + ('_thermal' if args.c else '')
+    name = f'{args.model}_{args.case}_{args.refinement}_{args.smoothing if args.model == "h1" else args.upwinding}' + ('_split' if args.split else '') + ('_thermal' if args.c else '') + (f'_Cs{args.C_s}' if args.C_s else '')
     if COMM_WORLD.rank == 0:
         os.makedirs(args.output, exist_ok=True)
     COMM_WORLD.barrier()

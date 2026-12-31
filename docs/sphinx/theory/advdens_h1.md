@@ -138,7 +138,7 @@ components. Tangential forces alone do not keep it tangential: every cell of a p
 - **Mesh degree.** `mesh.degree` is the degree of the velocity by default. A lower one reduces the order of accuracy. With a higher one a solid-body
   rotation is not in the velocity space, and `hyperviscosity` damps it slightly.
 
-`thermoviscousmetric` is not available for H1 on spheres (it is for CF: {ref}`metri-viscosity-surfaces`). When the initial velocity itself is optimized, the state, the gradient and the Hessian-vector products are
+`thermoviscousmetric` leaves solid-body rotation without friction, with the stress of $v$ itself ({ref}`metri-viscosity-cartesian`). When the initial velocity itself is optimized, the state, the gradient and the Hessian-vector products are
 projected, so that it stays tangential.
 
 (h1-forcing)=
@@ -217,7 +217,7 @@ touch only $S$, $Q_v$, $Q_c$, $Q_r$. A learned mobility (`threewaymetric.network
 **Viscosity, conduction and diffusion** ({py:class}`~dimswe.metric_brackets.ThermoViscousMetricPhysics`,
 `model.metric_bracket: thermoviscousmetric`) is the bracket of {ref}`metri-thermoviscousmetric` in the same way, in the
 stage `[thermoviscousmetric]`. It shares `dSdS` and `dSdQv` with `threewaymetric` and adds the aux variable
-$F_v = P(hv)$ (CG vector), so that the kinetic energy lost to viscosity returns as heat to round-off. Its tendencies
+$F_v = P(hv)$ (CG vector; on spheres `momentum_viscous` instead), so that the kinetic energy lost to viscosity returns as heat to round-off. Its tendencies
 touch $v$, $S$, $Q_v$ and, with `D_c` and `D_r`, $Q_c$ and $Q_r$. Unlike `hyperviscosity`, which stabilizes the model
 and is not part of the thermodynamics, it conserves energy and never decreases the entropy.
 

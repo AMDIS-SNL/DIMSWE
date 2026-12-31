@@ -244,14 +244,6 @@ def test_mesh_degree():
             build_model(parameters=parameters)
 
 
-def test_viscous_bracket_still_raises():
-    """thermoviscousmetric is written for CF on spheres only; H1 is phase 4 of the plan."""
-    parameters = h1_parameters(model={'metric_bracket': 'thermoviscousmetric'})
-    parameters['thermoviscousmetric'] = {'nu': 1e-3}
-    with pytest.raises(ValueError, match='only available with the CF model'):
-        build_model(parameters=parameters)
-
-
 # --------------------------------------------------------------------------------------------- optimization of the initial state
 @pytest.mark.slow
 @pytest.mark.parametrize('opt_type', ['ics', 'coeffs+ics'])

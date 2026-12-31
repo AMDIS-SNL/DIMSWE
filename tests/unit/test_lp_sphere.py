@@ -222,7 +222,7 @@ def test_derivatives_of_the_initial_momentum(limiter):
 
 # --------------------------------------------------------------------------------------------- cfg
 def test_mesh_degree_and_what_is_rejected():
-    """The mesh has the momentum's degree by default; a constant momentum per cell and the viscous bracket raise; a lower degree warns."""
+    """The mesh has the momentum's degree by default; a constant momentum per cell raises; a lower degree warns."""
     lp = {'type': 'metriplectic', 'poisson_bracket': 'lp'}
     assert surface_mesh_degree(lp_parameters()) == 2
     assert surface_mesh_degree({'mesh': {}, 'model': lp, 'spatial-discretization': {'order': 3, 'family': 'P+'}}) == 1
@@ -233,10 +233,6 @@ def test_mesh_degree_and_what_is_rejected():
         build_model(parameters=lp_parameters(mesh={'degree': 1}))
     with pytest.raises(ValueError, match='order: 2 or higher'):
         build_model(parameters=lp_parameters(spatial_discretization={'order': 1}))
-    parameters = lp_parameters(model={'metric_bracket': 'thermoviscousmetric'})
-    parameters['thermoviscousmetric'] = {'nu': 1e-3}
-    with pytest.raises(ValueError, match='only available with the CF model'):
-        build_model(parameters=parameters)
 
 
 @pytest.mark.slow

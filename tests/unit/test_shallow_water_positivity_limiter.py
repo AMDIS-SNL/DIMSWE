@@ -139,7 +139,10 @@ def test_root_cfgs_run_with_the_default_limiter(path):
         assert model.initial_state_limiter is None and 'positivitylimiter' not in terms
         return
     assert model.initial_state_limiter is not None
-    assert ('positivitylimiter' in terms) == (parameters['timestepping']['method'] == 'LieSplit')
+    # it acts on the water and the tracers, which a dry model without tracers does not have (naming it there is an error)
+    passive = [var.name for bracket in getattr(model.dynamics, 'poisson_brackets', []) for var in bracket.inactive if var.name in bracket.limited]
+    has_passive = bool(passive) or parameters['model']['type'] == 'advdens-cf-h1'
+    assert ('positivitylimiter' in terms) == (parameters['timestepping']['method'] == 'LieSplit' and has_passive)
 
 
 def test_auto_resolution_and_validation():

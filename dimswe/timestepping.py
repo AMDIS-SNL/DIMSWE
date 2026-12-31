@@ -18,7 +18,7 @@ from .numpy_helpers import copy_function_values, global_array_from_flattened, se
 from .firedrake_compat import zero_function
 from ufl.algorithms import extract_coefficients, expand_derivatives
 from .profiling import region
-from .assembly import (AffineSolver, OperatorRefreshingSolver, PersistentAssembler, is_direct_solver, petsc_solver_parameters,
+from .assembly import (AffineSolver, MassSolver, OperatorRefreshingSolver, PersistentAssembler, is_direct_solver, petsc_solver_parameters,
                        replace_operators_for_solver, shared_mass_solver)
 from .rk_tableaux import EXPLICIT_TABLEAUX
 
@@ -305,6 +305,7 @@ class DependentAux():
         names: the field names.
         space: their (mixed) function space.
         bcs: homogeneous DirichletBCs on it (essential walls).
+        tangency: the TangencyConstraint of its velocity-like fields (H1 on a sphere), or None.
         placeholder: a Function that stands for the fields in the forms before the stage substitution (never assigned).
         values: {name: component of placeholder}.
     """
@@ -321,6 +322,7 @@ class DependentAux():
         self.names = [name for name, _ in fields]
         self.space = fields[0][1] if len(fields) == 1 else MixedFunctionSpace([space for _, space in fields])
         self.bcs = list(getattr(model, 'get_essential_dependent_bcs', lambda space, names: [])(self.space, self.names))
+        self.tangency = getattr(model, 'get_dependent_tangency', lambda space, names: None)(self.space, self.names)
         self.placeholder = self.new_function('dependent_aux')
         self.values = self.components(self.placeholder)
 
@@ -910,7 +912,7 @@ class GeneralRK(TimeStepper):
         trial = TrialFunction(self.dependent_aux.space)
         operator = adjoint(mass) if adjoint_solve else mass
         return self._affine_solver(name, residual, var, operator, trial, 'erkstage-muaux' if adjoint_solve else 'erkstage-aux',
-                                   options_prefix, bcs=self.dependent_aux.bcs)
+                                   options_prefix, bcs=self.dependent_aux.bcs, tangency=self.dependent_aux.tangency)
 
     def unowned_aux_identity(self, terms, xhat_subs):
         """Return mass terms setting the aux variables of other terms to zero in this integrator's solve.
@@ -1249,8 +1251,9 @@ class GeneralRK(TimeStepper):
         bcs: homogeneous DirichletBCs on var (the essential walls, see GeneralRK.__init__); the
         operator is then constrained and var vanishes on the constrained nodes.
 
-        tangency: the TangencyConstraint of var's space (see GeneralRK.__init__), or None. It needs a constant operator, and is always
-        solved directly (TANGENTIAL_SOLVE), also with iterative solver parameters, which know no constraint.
+        tangency: the TangencyConstraint of var's space (see GeneralRK.__init__), or None. The equation is then always solved
+        directly (TANGENTIAL_SOLVE), also with iterative solver parameters, which know no constraint. An operator that changes gets a mass
+        solver of its own, which is renewed for every solve.
         """
         solver_parameters = self.solver_parameters[parameters_key]
         if tangency is not None and not is_direct_solver(solver_parameters):
@@ -1266,8 +1269,10 @@ class GeneralRK(TimeStepper):
         mass_solver = None
         if constant and is_direct_solver(solver_parameters):
             mass_solver = shared_mass_solver(self._mass_solvers, mass_form, solver_parameters, bcs=bcs, tangency=tangency)
-        solver = AffineSolver(residual, var, mass_solver, make_reference, returns_rhs=returns_rhs, bcs=bcs, tangency=tangency)
-        if not constant:
+        elif tangency is not None:
+            mass_solver = MassSolver(mass_form, solver_parameters, options_prefix=options_prefix, bcs=bcs, tangency=tangency)
+        solver = AffineSolver(residual, var, mass_solver, make_reference, returns_rhs=returns_rhs, bcs=bcs, tangency=tangency, refresh=not constant and mass_solver is not None)
+        if not constant and mass_solver is None:
             solver.fallback_reason = 'state-dependent operator (reassembled on every solve)'
 
         if name is not None:

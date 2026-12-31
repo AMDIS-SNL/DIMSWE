@@ -805,6 +805,24 @@ class MassSolver():
                                    options_prefix=self.options_prefix)
         self.ksp, self.kind = None, 'linear_solver'
 
+    def refresh(self):
+        """Take in the present values of the coefficients in form: the next solve inverts the new matrix, with the same kind of inverse.
+
+        For operators that change between solves (the depth-weighted mass (h z, P) of the viscosity of H1). Collective.
+        """
+        if self.kind is None:
+            return
+        factored = self.kind == 'ksp'
+        for solver in [self] + [component for _, component in self.components or ()]:
+            if solver.ksp is not None:
+                solver.ksp.destroy()
+        self.matrix, self._reduced, self.ksp = None, None, None
+        self._reset()
+        self.inverse_notes = []
+        if factored:
+            # it had no cheap inverse before, so none is looked for again
+            self._setup_ksp()
+
     def _apply(self, rhs, solution):
         """Set the PETSc Vec solution to M^{-1} rhs with the inverse in use (not 'linear_solver').
 
@@ -909,7 +927,7 @@ class AffineSolver():
     """
 
     def __init__(self, residual, var, mass_solver, make_reference, validate_calls=2, returns_rhs=False,
-                 backend=None, make_assembler=None, make_rhs=None, bcs=None, tangency=None):
+                 backend=None, make_assembler=None, make_rhs=None, bcs=None, tangency=None, refresh=False):
         """residual: the UFL residual form (affine in var); var: the unknown Function;
         mass_solver: a MassSolver for the operator, or None to use the reference solver only;
         make_reference: returns the fallback solver (an object with solve());
@@ -923,8 +941,10 @@ class AffineSolver():
         tangency: the TangencyConstraint of the unknown (tangential velocities on a sphere), with which the mass solver must be
         built. The residual check then compares the tangential parts. The reference solver does not know the constraint, so there is no
         fallback: a failed check raises.
+        refresh: the operator changes between solves, so the mass solver (of this equation alone) is renewed before each one.
         """
         self.residual = residual
+        self.refresh = refresh
         self.bcs = list(bcs or [])
         self.tangency = tangency
         if tangency is not None and mass_solver is None:
@@ -1003,6 +1023,8 @@ class AffineSolver():
         self.calls += 1
         if self.strategy == 'reference':
             return self._solve_reference()
+        if self.refresh:
+            self.mass_solver.refresh()
         # var enters the residual only through M var: zeroing it leaves exactly r0
         zero_function(self.var)
         if self._validated >= self.validate_calls:
