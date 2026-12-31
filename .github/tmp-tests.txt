@@ -1,1 +1,1 @@
-tests/unit/test_tmp_both.py tests/unit/test_wave_speed_metric.py tests/integration/test_tswe_initial_condition_runs.py tests/unit/test_nonlinear_aux.py
+tests/unit/test_wave_speed_metric.py tests/integration/test_tswe_initial_condition_runs.py::test_example_cfg_runs tests/unit/test_characteristic_faces.py::test_vorticity_diagnostics tests/unit/test_characteristic_faces.py::test_derivatives_in_the_initial_state tests/unit/test_metriplectic_bcs.py
