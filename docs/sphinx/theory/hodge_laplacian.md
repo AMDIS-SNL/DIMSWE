@@ -259,19 +259,21 @@ The other families (`spatial-discretization.family`, element table in
 | --- | --- | --- | --- | --- |
 | `P-` ($\mathcal{P}_r^-$, simplices) | $\mathrm{CG}_r$ | $\mathrm{N1curl}_r$ | $\mathrm{RT}_r$ | $\mathrm{DG}_{r-1}$ |
 | `P+` ($\mathcal{P}_r$, simplices, $r\ge n$) | $\mathrm{CG}_r$ | $\mathrm{N2curl}_{r-1}$ | $\mathrm{BDM}_{r-n+1}$ | $\mathrm{DG}_{r-n}$ |
-| `S-` (trimmed serendipity; unusable, see below) | $\mathrm{S}_r$ | $\mathrm{SminusCurl}_r$ | $\mathrm{SminusDiv}_r$ | $\mathrm{DPC}_{r-1}$ |
+| `S-` ($\mathcal{S}_r^-$, trimmed serendipity, 2D; needs Firedrake main, see below) | $\mathrm{S}_r$ | $\mathrm{SminusCurl}_r$ | $\mathrm{SminusDiv}_r$ | $\mathrm{DPC}_{r-1}$ |
 | `S` (serendipity, 2D, $r\ge2$) | $\mathrm{S}_r$ | $\mathrm{BDMCE}_{r-1}$ | $\mathrm{BDMCF}_{r-1}$ | $\mathrm{DPC}_{r-2}$ |
 
 The table gives the 2D / 3D element names where they differ. 1D is $\mathrm{CG}_r\to\mathrm{DG}_{r-1}$ for
 every family. The serendipity families are 2D only, since Firedrake supports only Q/DQ elements on
-hexahedra, and `S-` is currently rejected altogether because FIAT's trimmed serendipity elements do not
-implement a dual basis, which FIAT needs even to assemble forms.
+hexahedra. `S-` also needs a FIAT with working trimmed serendipity elements, which FIAT main has since
+December 2026 (firedrakeproject/fiat#341 and #343) and FIAT 2026.10 does not. DIMSWE checks for them
+({py:func}`~dimswe.firedrake_compat.trimmed_serendipity_available`) and rejects `S-` in 2D without them.
 
 Each is a subcomplex ($\dd V^k\subset V^{k+1}$, checked numerically by `tests/unit/test_derham_families.py`).
-3D Q-family meshes are extruded, because NCE/NCF are only available on extruded hexahedra. RTCE/RTCF/NCE/NCF,
-the trimmed serendipity elements and BDMCE/BDMCF cannot be interpolated into, so data (harmonic forms,
-essential boundary data, diagnostics) are put into them by an explicit $L^2$ projection
-({py:func}`~dimswe.harmonic_forms.interpolate_or_project`).
+3D Q-family meshes are extruded, because NCE/NCF are only available on extruded hexahedra. Data
+(harmonic forms, essential boundary data, diagnostics) are interpolated into these spaces where the installed
+Firedrake can do that, and otherwise put into them by an explicit $L^2$ projection
+({py:func}`~dimswe.harmonic_forms.interpolate_or_project`). BDMCE/BDMCF are projected into with FIAT 2026.10 and
+interpolated into with FIAT main, so data outside the space can give slightly different results.
 
 (hodge-bc)=
 ## Boundary conditions

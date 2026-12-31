@@ -519,10 +519,10 @@ def build_essential_bcs(W, sub_index_sigma, sub_index_u, faces, g_sigma=None, g_
 
     The trace that is constrained is the one natural to each space (value for CG, tangential
     trace for Hcurl, normal trace for Hdiv); full fields may be given as data. The data are first
-    put into the space (_data_in_space): interpolated when the element supports it (CG, and the
-    simplicial families), otherwise (RTCE/RTCF/NCE/NCF, trimmed serendipity, BDMCE/BDMCF) by a
-    global L2 projection whose boundary dofs are then used. That is exact for data in the
-    discrete space but in general not a face-wise trace projection.
+    put into the space (_data_in_space): interpolated when the installed Firedrake can do that for
+    the element (CG and the simplicial families always), otherwise (BDMCE/BDMCF in the Firedrake
+    release) by a global L2 projection whose boundary dofs are then used. That is exact for data in
+    the discrete space but in general not a face-wise trace projection.
 
     Args:
         W: the (mixed) function space of the problem.
@@ -554,9 +554,9 @@ def _data_in_space(value, V):
     """Boundary data as a Function in V (interpolated, or L2-projected where V cannot interpolate).
 
     Giving DirichletBC a Function in V means Firedrake never needs its own interpolation or
-    projection fallback, which fails for elements without a usable dual basis (trimmed
-    serendipity, BDMCE/BDMCF). For interpolable elements (CG, N1curl, RT, ...) this is the same
-    interpolation DirichletBC would do itself.
+    projection fallback, which fails for elements without a usable dual basis
+    (BDMCE/BDMCF in the Firedrake release). For interpolable elements (CG, N1curl, RT, ...) this is
+    the same interpolation DirichletBC would do itself.
     """
     from .harmonic_forms import interpolate_or_project  # local import: harmonic_forms imports this module
     if isinstance(value, Function) and value.function_space() == V:

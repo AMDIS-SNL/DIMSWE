@@ -5,6 +5,7 @@ import pytest
 
 from dimswe.elliptic import EllipticConfig, elliptic_solver_parameters
 from dimswe.elliptic_problems import get_elliptic_problem
+from dimswe.firedrake_compat import trimmed_serendipity_available
 from dimswe.meshes import get_mesh_and_spaces
 
 
@@ -162,7 +163,12 @@ def test_family_cell_and_order_rules(elliptic_parameters):
     with pytest.raises(ValueError):
         EllipticConfig.from_parameters(elliptic_parameters(2, 'curl-div', 1, 'essential', n=2, order=2,
                                                            family='S', simplicial=True))
-    with pytest.raises(NotImplementedError):
-        EllipticConfig.from_parameters(elliptic_parameters(2, 'curl-div', 1, 'essential', n=2, order=2, family='S-'))
+    # S- in 2D depends on the installed FIAT (dimswe.firedrake_compat)
+    sminus = elliptic_parameters(2, 'curl-div', 1, 'essential', n=2, order=1, family='S-')
+    if trimmed_serendipity_available():
+        EllipticConfig.from_parameters(sminus)
+    else:
+        with pytest.raises(NotImplementedError):
+            EllipticConfig.from_parameters(sminus)
     with pytest.raises(NotImplementedError):
         EllipticConfig.from_parameters(elliptic_parameters(3, None, 1, 'essential', n=2, order=2, family='S'))

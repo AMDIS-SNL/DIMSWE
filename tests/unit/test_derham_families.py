@@ -11,6 +11,7 @@ import pytest
 from firedrake import Function, FunctionSpace, VectorFunctionSpace, assemble, dx, inner
 
 from dimswe.differential_forms import exterior_derivative, form_space
+from dimswe.firedrake_compat import trimmed_serendipity_available
 from dimswe.harmonic_forms import interpolate_or_project
 from dimswe.meshes import FEEC_FAMILIES, family_elements, get_mesh_and_spaces
 from tests.upstream_issues import BDM_CUBE_REASON, finat_bdm_cube_assembly_broken
@@ -21,11 +22,16 @@ MESH_FOR_DIM = {1: 'line', 2: 'rectangle', 3: 'box'}
 # The 2D serendipity cases build BDMCE/BDMCF spaces, which a FInAT bug breaks (tests/upstream_issues.py).
 # Not strict: a kernel cache from before the bug can still let them pass.
 _BDM_CUBE_XFAIL = pytest.mark.xfail(finat_bdm_cube_assembly_broken(), reason=BDM_CUBE_REASON, strict=False)
+# The 2D trimmed serendipity spaces need a recent FIAT (Firedrake main).
+_NEEDS_SMINUS = pytest.mark.skipif(not trimmed_serendipity_available(),
+                                   reason="the installed FIAT predates firedrakeproject/fiat#343 (family S- in 2D)")
 BUILD_CASES = [
     ('Q', 1, 2), ('Q', 2, 2), ('Q', 3, 1),
     ('P-', 1, 2), ('P-', 2, 2), ('P-', 3, 1),
     ('P+', 2, 2), ('P+', 2, 3), ('P+', 3, 3),
     ('S-', 1, 2),
+    pytest.param(('S-', 2, 1), marks=_NEEDS_SMINUS), pytest.param(('S-', 2, 2), marks=_NEEDS_SMINUS),
+    pytest.param(('S-', 2, 3), marks=_NEEDS_SMINUS),
     pytest.param(('S', 2, 2), marks=_BDM_CUBE_XFAIL), pytest.param(('S', 2, 3), marks=_BDM_CUBE_XFAIL),
 ]
 
@@ -62,6 +68,8 @@ def build(family, dim, order, n=2):
                   'DG': ('DG', 0, None)}),
     ('S', 2, 3, {'CG': ('S', 3, None), 'Hcurl': ('BDMCE', 2, None), 'Hdiv': ('BDMCF', 2, None),
                  'DG': ('DPC', 1, None)}),
+    pytest.param('S-', 2, 2, {'CG': ('S', 2, None), 'Hcurl': ('SminusCurl', 2, None),
+                              'Hdiv': ('SminusDiv', 2, None), 'DG': ('DPC', 1, None)}, marks=_NEEDS_SMINUS),
 ])
 def test_family_elements_table(family, dim, r, expected):
     """The documented element table."""
@@ -90,8 +98,14 @@ def test_family_elements_rejections():
         family_elements('S', 3, 3)    # Firedrake: only Q/DQ elements on hexahedra
     with pytest.raises(NotImplementedError):
         family_elements('S-', 3, 1)
-    with pytest.raises(NotImplementedError):
-        family_elements('S-', 2, 2)   # FIAT trimmed serendipity lacks dual_basis()
+
+
+def test_trimmed_serendipity_is_rejected_with_an_old_fiat(monkeypatch):
+    """S- raises NotImplementedError in 2D without usable elements; 1D does not need them."""
+    monkeypatch.setattr('dimswe.meshes.trimmed_serendipity_available', lambda: False)
+    with pytest.raises(NotImplementedError, match="fiat#343"):
+        family_elements('S-', 2, 2)
+    assert family_elements('S-', 1, 2)['CG'][0] == 'CG'
 
 
 # ---------------------------------------------------------------------------------------------

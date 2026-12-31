@@ -158,8 +158,10 @@ def harmonic_basis(k, dim, complex, index_sets):
 def interpolate_or_project(expr, V, target=None):
     """Interpolate expr into V, or L2-project it if the element of V cannot be interpolated into.
 
-    Several H(curl)/H(div) elements have no (usable) dual basis: RTCE/RTCF/NCE/NCF and the
-    trimmed serendipity elements raise NotImplementedError, BDMCE/BDMCF raise AttributeError.
+    Interpolation needs a dual basis, and which H(curl)/H(div) elements have one depends on the
+    installed FIAT; without it, interpolation raises NotImplementedError or AttributeError. BDMCE and
+    BDMCF have none in FIAT 2026.10 but do on FIAT main (firedrakeproject/fiat#343), so data outside V
+    are projected with the one and interpolated with the other, with slightly different results.
     The fallback is an explicit L2 projection (mass solve with LU), deliberately not
     Function.project, so no interpolation into V is attempted on any path. For data that lie in
     V (e.g. the constant harmonic proxies) the projection is exact up to round-off.

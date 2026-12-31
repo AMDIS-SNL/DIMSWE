@@ -1,4 +1,4 @@
-"""MMS convergence of the elliptic problem for the FEEC families P-, P+, S (TODO-elliptic §4.9, §6).
+"""MMS convergence of the elliptic problem for the FEEC families P-, P+, S-, S (TODO-elliptic §4.9, §6).
 
 Expected rates per family and form degree come from the L2 approximation order a(V) of each
 space (EXPECTED below): full-degree spaces (CG, S, DG, DPC, N2curl, BDM, BDMCE, BDMCF) of degree
@@ -11,6 +11,7 @@ import math
 import pytest
 
 from dimswe.elliptic import EllipticProblem
+from dimswe.firedrake_compat import trimmed_serendipity_available
 from dimswe.meshes import family_elements
 from tests.conftest import make_elliptic_parameters
 from tests.upstream_issues import BDM_CUBE_REASON, finat_bdm_cube_assembly_broken
@@ -21,9 +22,10 @@ FULL_DEGREE = {'CG', 'S', 'DG', 'DPC', 'N2curl', 'BDM', 'BDMCE', 'BDMCF'}
 FAMILY_SETUPS = [
     ('P-', 2, 2, (4, 8)), ('P+', 2, 2, (4, 8)), ('S', 2, 2, (4, 8)),
     ('P+', 2, 3, (3, 6)),
+    ('S-', 2, 1, (8, 16)), ('S-', 2, 2, (4, 8)),
     # 3D tetrahedra need finer pairs than hexahedra to reach the asymptotic range
     # (P1 at n = 6 still only has 4.5 cells per sine wavelength in z, where Lz = 0.75).
-    # No serendipity in 3D; S- is unusable (no FIAT dual basis).
+    # No serendipity in 3D.
     ('P-', 3, 1, (8, 16)), ('P+', 3, 3, (4, 8)),
 ]
 BC_SETS = {2: ['essential', 'natural', 'mixed', 'periodic'], 3: ['essential', 'natural']}
@@ -69,6 +71,9 @@ def cases():
             for k in range(dim + 1):
                 for bcs in BC_SETS[dim]:
                     marks = [pytest.mark.slow] if dim == 3 else []
+                    if family == 'S-':
+                        marks.append(pytest.mark.skipif(not trimmed_serendipity_available(),
+                                                        reason="the installed FIAT predates firedrakeproject/fiat#343"))
                     if family == 'S' and dim == 2 and k > 0:
                         # k = 1, 2 use BDMCE/BDMCF, which a FInAT bug breaks (tests/upstream_issues.py);
                         # not strict, as a kernel cache from before the bug can still let them pass
