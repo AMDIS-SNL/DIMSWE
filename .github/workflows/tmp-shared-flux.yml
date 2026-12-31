@@ -1,0 +1,53 @@
+name: Temporary shared flux
+on:
+  push:
+    branches: [ tmp-shared-flux ]
+concurrency:
+  group: tmp-shared-flux
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # shared = the depth centred, so h and q both see F; upwind = the q variant with the upwinded depth
+        - {name: small-shared, runs: 'for n in 32 48 64; do go densitywave $n Fq --alpha-density 0 --label shared; done; for n in 32 48; do go densitywave $n Fq --alpha-density 0 --label shared-halfstep --steps-factor 2; done'}
+        - {name: small-upwind, runs: 'for n in 32 48 64; do go densitywave $n Fq --alpha-density 1 --label upwind; done'}
+        - {name: shared-96, runs: 'go densitywave 96 Fq --alpha-density 0 --label shared'}
+        - {name: upwind-96, runs: 'go densitywave 96 Fq --alpha-density 1 --label upwind'}
+        - {name: shared-128, runs: 'go densitywave 128 Fq --alpha-density 0 --label shared'}
+        - {name: upwind-128, runs: 'go densitywave 128 Fq --alpha-density 1 --label upwind'}
+        - {name: default, runs: 'for n in 32 48 64 96; do go densitywave $n Uhv --label default; done'}
+        - {name: tri-shared, runs: 'for n in 32 48 64; do go densitywave-tri $n Fq --alpha-density 0 --label shared; done'}
+        - {name: tri-upwind, runs: 'for n in 32 48 64; do go densitywave-tri $n Fq --alpha-density 1 --label upwind; done'}
+        - {name: tri-default, runs: 'for n in 32 48 64; do go densitywave-tri $n Uhv --label default; done'}
+    container:
+      image: firedrakeproject/firedrake:latest
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pyyaml jax
+    - name: Runs
+      shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR" runs
+        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
+        go() {
+          c=$1; n=$2; v=$3; shift 3; code=0
+          timeout -k 30 16000 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --no-limiter --rtol 1e-10 --until-output 20 "$@" > log.txt 2>&1 || code=$?
+          echo "SURVIVAL $c $n $v $* exit=$code failed=$(grep -c '^FAILED' log.txt) last: $(grep 's per step' log.txt | tail -1)"
+          [ $code = 0 ] || tail -25 log.txt
+        }
+        ${{ matrix.runs }}
+        python3 spikes/density_advection/shared_flux.py runs/*.npz
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() }}
+      with: {name: "runs-${{ matrix.name }}", path: runs/*.npz, retention-days: 14}
