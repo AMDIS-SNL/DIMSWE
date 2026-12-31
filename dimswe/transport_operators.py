@@ -27,6 +27,7 @@ raise NotImplementedError there (check_immersed).
 ``DG1LimiterTransport`` wraps upwind transport of the DG tracer densities of the H1 formulation
 into a ``ForcingBase``; it is listed as ``'dg1limiter'`` in ``model.forcing_terms``.
 """
+import functools
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,6 +40,7 @@ from .dg_forms import (UpwindSwitch, cellwise_weak_d, exterior_facet_pairing, ex
                        exterior_upwind_trace, facet_normal_vector, facet_velocity, llf_facet_flux, normal_component, upwind_trace)
 from .differential_forms import (FormType, boundary_pairing, exterior_derivative, immersed_domain, interior_product,
                                  interior_product_adjoint)
+from .meshes import is_surface_mesh
 from .operators import ForcingBase
 from .tangency import surface_divergence, surface_gradient, tangential
 
@@ -597,16 +599,39 @@ class DG1LimiterTransport(ForcingBase):
         for name, bound in self.bounds.items():
             expressions.update(bound.aux_expressions(xvars[name], xhats, xvars))
 
+    def _split_terms(self, name, q, v, qhat):
+        """The split cell terms of a DG tracer (dimswe.split_form). (v . n = 0 on walls: no exterior-facet part.)"""
+        from .split_form import split_cell_terms
+        return split_cell_terms(self.form, v, q, qhat, self.spaces.n, self.dx, self.dS,
+                                divergence=None if immersed_domain(v) is None else surface_divergence)
+
+    def get_dependent_aux(self):
+        """[(name, space)] of the defects that keep the mass of the split DG tracers exact on a sphere (dimswe.split_form)."""
+        from .split_form import cell_mean_fields
+        if self.spaces is None or not is_surface_mesh(self.spaces.mesh):
+            return []
+        return [field for name in self.split_names for field in cell_mean_fields(self.spaces, name)]
+
+    def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
+        """Add the equations of get_dependent_aux."""
+        from .split_form import cell_mean_expressions
+        v = tangential(xvars['v'] if 'v' in xvars else xvars['u'])
+        for name in self.split_names:
+            q = self._transported_value(name, xvars)
+            expressions.update(cell_mean_expressions(name, functools.partial(self._split_terms, name, q, v), xvars, hats, self.dx))
+
     def _transported_value(self, name, xvars):
         """The transported value of a DG tracer: Lambda(q) if it is limited, else q."""
         return self.bounds[name].limited(xvars[name], xvars) if name in self.bounds else xvars[name]
 
-    def _cell_terms(self, name, q, v, qhat):
-        """The cell terms of a DG tracer's transport, plain or split. (v . n = 0 on walls: no exterior-facet part.)"""
+    def _cell_terms(self, name, q, v, qhat, xvars):
+        """The cell terms of a DG tracer's transport, plain or split (on a sphere without the cell mean, for exact mass)."""
         if name in self.split_names:
-            from .split_form import split_cell_terms
-            return split_cell_terms(self.form, v, q, qhat, self.spaces.n, self.dx, self.dS,
-                                    divergence=None if immersed_domain(v) is None else surface_divergence)
+            terms = self._split_terms(name, q, v, qhat)
+            if immersed_domain(v) is not None:
+                from .split_form import defect_name
+                terms = terms - inner(qhat, xvars[defect_name(name)]) * self.dx
+            return terms
         return -inner(grad(qhat), q * v) * self.dx
 
     def _limited_transport(self, name, v, n, xvars, xhats):
@@ -624,7 +649,7 @@ class DG1LimiterTransport(ForcingBase):
         else:
             weight = sign(un)
             flux = un * 0.5 * ((1. + weight) * q('+') + (1. - weight) * q('-'))
-        return (qhat('+') - qhat('-')) * flux * self.dS + self._cell_terms(name, q, v, qhat)
+        return (qhat('+') - qhat('-')) * flux * self.dS + self._cell_terms(name, q, v, qhat, xvars)
 
     def rhs(self, xvars, t, coeff, xhats):
         """Assemble upwind DG transport terms for all DG tracer densities.
@@ -667,7 +692,7 @@ class DG1LimiterTransport(ForcingBase):
                 rhs_expr = rhs_expr + (denstest('+') - denstest('-'))*un*denstilde*self.dS
             else:
                 rhs_expr = rhs_expr + (denstest('+')*inner(v('+'), n('+')) + denstest('-')*inner(v('-'), n('-')))*denstilde*self.dS
-            rhs_expr = rhs_expr + self._cell_terms(dens_name, dens, v, denstest)
+            rhs_expr = rhs_expr + self._cell_terms(dens_name, dens, v, denstest, xvars)
         return rhs_expr
 
 

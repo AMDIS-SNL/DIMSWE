@@ -20,7 +20,7 @@ from dimswe.meshes import surface_mesh_degree  # noqa: E402
 from dimswe.optimize_common import ParametricInitialCondition  # noqa: E402
 from dimswe.variables import project_tangentially  # noqa: E402
 from tests.gradient_helpers import build_model, flat  # noqa: E402
-from tests.surface_helpers import energy_rate, euler_tendency, mass_rate, randomize_state  # noqa: E402
+from tests.surface_helpers import energy_rate, euler_tendency, mass_rate, randomize_state, resting_force  # noqa: E402
 from tests.tangential_helpers import smooth_flow, surface_parameters  # noqa: E402
 
 #: momentum of degree 2 on both spheres
@@ -114,11 +114,11 @@ def test_energy_and_totals(case, upwinding, split):
         pytest.skip('the split form changes the cell terms only')
     parameters = lp_parameters(case, model={'tracer_names': ['T1']}, initial_conditions={'tracer_init_conds': ['gaussian']},
                                spatial_discretization=dict(UPWINDING[upwinding], use_split_form=split))
-    check_structure(parameters, 1e-3 if split else ROUNDOFF, ('h', 'S', 'T1'))
+    check_structure(parameters, ('h', 'S', 'T1'))
 
 
-def check_structure(parameters, tolerance, names):
-    """Assert conservation of energy (round-off) and of the totals of names (tolerance) for a rough state."""
+def check_structure(parameters, names):
+    """Assert conservation of energy and of the totals of names to round-off for a rough state."""
     setup = build_model(parameters=parameters)
     randomize_state(setup.x0[0])
     for name in {'Qc', 'Qr'} & set(names):
@@ -131,17 +131,23 @@ def check_structure(parameters, tolerance, names):
     totals = {name: mass_rate(setup, tendency, name) for name in names}
     print('energy', abs(rate) / size, 'totals', totals)
     assert size > 0 and abs(rate) < ROUNDOFF * size
-    assert max(totals.values()) < tolerance
+    assert max(totals.values()) < ROUNDOFF
     assert setup.model.get_x_tangency().normal_part(tendency) < 1e-11
 
 
-@pytest.mark.parametrize('thermo', ['buoyancy', 'entropy'])
-def test_energy_and_totals_with_limiters(thermo):
-    """The same for the moist model with every density limited, in the buoyancy and in the entropy form."""
+@pytest.mark.parametrize('case', CASES)
+def test_split_form_at_rest(case):
+    """Constant potentials exert no force in split form, although the divergence theorem is not exact in the curved cells."""
+    assert resting_force(build_model(parameters=lp_parameters(case, spatial_discretization={'use_split_form': True}))) < 1e-11
+
+
+@pytest.mark.parametrize('thermo, split', [('buoyancy', False), ('buoyancy', True), ('entropy', False)])
+def test_energy_and_totals_with_limiters(thermo, split):
+    """The same for the moist model with every density limited, in the buoyancy (plain and split) and in the entropy form."""
     parameters = lp_parameters(model={'hamiltonian': 'mtswe', 'tracer_names': ['T1'], 'thermo_variable': thermo},
                                initial_conditions={'tracer_init_conds': ['gaussian']},
-                               spatial_discretization={'positivity_limiter': {'densities': 'auto'}})
-    check_structure(parameters, ROUNDOFF, ('h', 'S' if thermo == 'buoyancy' else 'Eta', 'Qv', 'Qc', 'Qr', 'T1'))
+                               spatial_discretization={'positivity_limiter': {'densities': 'auto'}, 'use_split_form': split})
+    check_structure(parameters, ('h', 'S' if thermo == 'buoyancy' else 'Eta', 'Qv', 'Qc', 'Qr', 'T1'))
 
 
 @pytest.mark.parametrize('case', CASES)
