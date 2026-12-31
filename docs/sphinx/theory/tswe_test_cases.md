@@ -215,7 +215,8 @@ classical case ($c = 0$, the default), and each balanced case has a thermal vers
 
 `tilt` turns the axis of the flow and of the rotation, so the flow is not aligned with the mesh. The example cfgs have the paper's meshes, spaces and
 end times, but an explicit time integrator. `spikes/embedded_surfaces/run_sphere.py` runs them for several discretizations and reports the energy, mass
-and depth errors; `run_h1_lp_sphere.py` there does so for H1 and LP. `plot_model.py` and `workflows/compare_runs.py` draw runs on spheres as longitude–latitude maps ({py:mod}`dimswe.plotting.sphere`); the longitude and the latitude are
+and depth errors; `run_models_sphere.py` there runs CF, H1 and LP on the same cubed spheres. In `sphere-tc5` the three converge to the same solution; the jet of `sphere-galewsky` is
+resolved for three days, but not at day 6, on meshes of up to 6144 cells (`README.md` there). `plot_model.py` and `workflows/compare_runs.py` draw runs on spheres as longitude–latitude maps ({py:mod}`dimswe.plotting.sphere`); the longitude and the latitude are
 those of the mesh, so a `tilt` is visible in them.
 
 (tswe-beta-plane)=

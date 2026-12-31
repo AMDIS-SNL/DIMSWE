@@ -20,7 +20,7 @@ forcing terms.  Auxiliary variables from all components are merged into a single
 auxiliary space.  ``linear_rhs`` raises ``NotImplementedError``.
 """
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF
-from firedrake import Function, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
+from firedrake import Function, as_vector, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
 from .differential_forms import FormType, _rot, immersed_domain
 from .meshes import is_surface_mesh
 from .poisson_brackets import check_no_u_form
@@ -297,7 +297,14 @@ class Dynamics():
             where ``coeff_test_subs`` and ``coeff_trial_subs`` map coefficient names
             to individual ``TestFunctions`` / ``TrialFunctions`` components.
             Returns ``(None, {}, None, {})`` when ``coeffspace`` is ``None``.
+
+        A single scalar coefficient has functions of its own space, as vectors with one entry: Firedrake 2026.10 cannot compile facet integrals
+        with an argument from a mixed space whose only component is a Real one.
         """
+        if self.coeffspace is not None and len(self.coeffspacelist) == 1 and TestFunction(self.coeffspacelist[0]).ufl_shape == ():
+            space, name = self.coeffspacelist[0], self.coefflist[0]
+            test, trial = TestFunction(space), TrialFunction(space)
+            return as_vector([test]), {name: test}, as_vector([trial]), {name: trial}
         if not (self.coeffspace is None):
             coeff_trial = TrialFunction(self.coeffspace)
             coeff_trials = TrialFunctions(self.coeffspace)

@@ -9,7 +9,7 @@ forms are here until phase 3 of the plan moves them into `dimswe/dissipative_for
 | `spike_viscous.py` | Firedrake | the same forms in Firedrake with heat: friction of solid-body rotation, energy, positivity, convergence, and the cost of the forward, adjoint and second-order forms | `results_viscous.json` |
 | `stiffness_sphere.py` | Firedrake | the constants of the explicit time-step rule on both spheres | printed; below |
 | `spike_h1_lp.py` | Firedrake | H1 and LP on spheres (plan: `plans/embedded-manifolds-h1-lp-plan.md`): the constrained mass solve, structure, convergence, viscosity, hyperviscosity, cost | `results_h1_lp.json` |
-| `run_h1_lp_sphere.py` | Firedrake, MPI | the same cases with the H1 and LP models: what `hyperviscosity` should smooth on a sphere (H1), upwinding (LP) | one JSON per run; `results_h1_sphere.json`, `results_lp_sphere.json` |
+| `run_models_sphere.py` | Firedrake, MPI | the same cases with the H1 and LP models: what `hyperviscosity` should smooth on a sphere (H1), upwinding (LP) | one JSON per run; `results_h1_sphere.json`, `results_lp_sphere.json` |
 | `run_sphere.py` | Firedrake, MPI | the spherical cases of Wimmer et al. (2020) with their upwinding choices: energy, mass, depth error | one JSON per run |
 
 Run from the repository root, for example `python spikes/embedded_surfaces/spike_viscous.py`.
@@ -76,7 +76,7 @@ cell size. Viscosity 0 or 1e5 m²/s. All 16 runs are stable to the end.
 - **Depth upwinding or not** (`velocity`): 1 % in the free surface of `tc5` (1,280 cells), 2.6 % in that of `galewsky` (5,120 cells), 21 % in its vorticity. The energy change is 1.5 to 3 times larger without.
 - The time per step differs between runners (the last viscous `galewsky` run was slow), so the factor for viscosity is 1.5 to 2.3.
 
-## Results of `run_h1_lp_sphere.py` for H1
+## Results of `run_models_sphere.py` for H1
 
 H1 of order 3 with lumped mass on the cubed sphere, `c0: 0.0178`, `s: 3.2`. Summary of all runs in `results_h1_sphere.json`. "Thermal" is the buoyancy `1 + 0.05/h^2`.
 The noise of a field is `|grad a|^2 Delta^2 / |a - mean a|^2`; the exact range of `S/h` cannot grow.
@@ -105,7 +105,7 @@ The noise of a field is `|grad a|^2 Delta^2 / |a - mean a|^2`; the exact range o
 - `divergence: 1` changes little in these cases.
 - Not run: moist cases, finer meshes, long climate-like runs, a reference solution for accuracy.
 
-## Results of `run_h1_lp_sphere.py` for LP
+## Results of `run_models_sphere.py` for LP
 
 LP of order 3 (momentum and densities of degree 2) on the cubed sphere, thermal, RK4, no limiter, no viscosity. All runs in `results_lp_sphere.json`.
 
@@ -122,7 +122,7 @@ LP of order 3 (momentum and densities of degree 2) on the cubed sphere, thermal,
 - Upwinding the depth as well as the velocity keeps `S/h` in its range; `alpha_m: 1` equals the default there, as all weights are 1.
 - `tswe-lp-sphere-galewsky.cfg` with its limiter and SSPKG64, before it got the eddy viscosity: 6 days, energy -5e-9, mass to round-off, the limiter never active.
 
-## Viscosity of H1 and LP: `run_h1_lp_sphere.py --C_s`
+## Viscosity of H1 and LP: `run_models_sphere.py --C_s`
 
 `thermoviscousmetric` with the eddy viscosity `(C_s Delta)^2 S` and `Pr_t: 1`, in a stage of its own (SSPRK33), thermal; H1 in split form, without `hyperviscosity`.
 All runs and the stiffness constants in `results_h1_lp_viscosity.json`.
@@ -144,3 +144,47 @@ All runs and the stiffness constants in `results_h1_lp_viscosity.json`.
 - `tswe-lp-sphere-galewsky.cfg` (`C_s: 0.2`, limiter, SSPKG64 and SSPRK33): 6 days, energy -3e-10, mass -1e-15, the limiter never active.
 - **Time step:** `stiffness_sphere.py` gives the largest eigenvalues for all spaces. On the cubed sphere the skewed cells at the corners of the cube raise those of a lumped mass by
   about 30 % on fine meshes and by more on coarse ones; the factors are in `dimswe.thermoviscous.surface_stiffness_factors`.
+
+## CF, H1 and LP side by side: `run_models_sphere.py --maps`, `compare_models_sphere.py`
+
+The same cubed spheres (96 to 6144 cells) and order 3 for all: CF upwinded, LP upwinded, H1 in split form with `hyperviscosity` on `v`; each also with the eddy viscosity `C_s: 0.2`
+(H1: instead of `hyperviscosity`). RK4, uniform buoyancy except in tc2. All numbers in `results_models_sphere.json`. No run blew up; mass is constant to round-off, and energy to 2e-8, except
+with `hyperviscosity` (up to 1e-3, less on finer meshes).
+
+**tc2**, tilted and thermal, 5 days: relative error of the depth against the exact steady state.
+
+| cells | CF | H1 | LP |
+|---|---|---|---|
+| 96 | 2.9e-5 | 1.4e-4 | 1.2e-4 |
+| 384 | 2.1e-6 | 8.3e-6 | 6.1e-6 |
+| 1536 | 1.9e-7 | 5.1e-7 | 4.6e-7 |
+
+**tc5**, day 15: root-mean-square difference from the CF run on 6144 cells, relative to the variation of the field.
+
+| | free surface: 384, 1536, 6144 cells | vorticity: 384, 1536, 6144 cells |
+|---|---|---|
+| CF | 0.9 %, 0.2 %, - | 8 %, 2.3 %, - |
+| LP | 3.1 %, 0.3 % | 16 %, 3.9 % |
+| CF, `C_s: 0.2` | 3.7 %, 0.9 % | 15 %, 4.7 % |
+| H1, `C_s: 0.2` | 4.0 %, 0.9 % | 16 %, 4.5 % |
+| LP, `C_s: 0.2` | 5.1 %, 0.9 %, 0.2 % | 20 %, 5.6 %, 1.4 % |
+| H1, `hyperviscosity` | 10.9 %, 1.4 %, 0.2 % | 36 %, 10 %, 3.4 % |
+
+**galewsky**: the same against the H1 run on 6144 cells (which favours H1 a little).
+
+| | cells | free surface: day 3, 6 | vorticity: day 3, 6 |
+|---|---|---|---|
+| CF | 6144 | 0.5 %, 12 % | 8 %, 84 % |
+| LP, `C_s: 0.2` | 6144 | 0.6 %, 9 % | 7 %, 60 % |
+| CF, `C_s: 0.2` | 1536 | 2.5 %, 20 % | 18 %, 86 % |
+| H1, `C_s: 0.2` | 1536 | 2.6 %, 19 % | 19 %, 79 % |
+| H1, `hyperviscosity` | 1536 | 2.8 %, 25 % | 31 %, 91 % |
+| CF | 1536 | 3.4 %, 28 % | 31 %, 116 % |
+| LP, `C_s: 0.2` | 1536 | 5.5 %, 33 % | 35 %, 112 % |
+| LP | 1536 | 12 %, 33 % | 73 %, 121 % |
+
+- **The models converge to the same solution.** In tc5 the finest runs of all three agree to 0.2 % in the free surface and 1 to 3 % in the vorticity.
+- **Galewsky's jet is not converged at day 6,** in any model: where the vortices are depends on the errors of the mesh. At day 3, before it breaks up, the finest runs agree.
+- **CF is the most accurate** per cell. LP without viscosity is close to it in tc5 on 1536 cells, but needs the eddy viscosity in the jet and is the least accurate one there.
+- **For H1 the eddy viscosity is the better choice** in these cases: closer to the fine runs than `hyperviscosity` on the coarser meshes, and it conserves energy.
+- In flows that are resolved (tc5) a viscosity costs accuracy, in the jet it gains some.
