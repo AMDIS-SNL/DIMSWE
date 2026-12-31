@@ -22,6 +22,9 @@ inputs:
     required: true
 
 outputs:
+  fiat:
+    description: "Hash of the installed FIAT/FInAT sources, for the cache key of Firedrake main."
+    value: ${{ steps.fiat.outputs.fiat }}
   target:
     description: "'x86-64-v3', or 'native-<hash of the CPU flags>' when the portable target is not used."
     value: ${{ steps.choose.outputs.target }}
@@ -29,6 +32,28 @@ outputs:
 runs:
   using: composite
   steps:
+    - id: fiat
+      # TSFC names a cached kernel by its form's signature, which has the element's name and degree but
+      # not its definition. When FIAT changes a basis (as firedrakeproject/fiat#343 did for
+      # BDMCE/BDMCF), kernels cached before would be combined with new ones, and give wrong results
+      # without an error. The main image follows FIAT main, so its caches are kept per FIAT version.
+      shell: bash
+      run: |
+        fiat=$(python3 - <<'EOF'
+        import hashlib
+        import importlib.util
+        import pathlib
+        digest = hashlib.md5()
+        for package in ('FIAT', 'finat'):
+            folder = pathlib.Path(importlib.util.find_spec(package).origin).parent
+            for source in sorted(folder.rglob('*.py')):
+                digest.update(str(source.relative_to(folder)).encode() + source.read_bytes())
+        print(digest.hexdigest()[:12])
+        EOF
+        )
+        echo "FIAT/FInAT sources: $fiat"
+        echo "fiat=$fiat" >> "$GITHUB_OUTPUT"
+
     - id: choose
       shell: bash
       run: |
