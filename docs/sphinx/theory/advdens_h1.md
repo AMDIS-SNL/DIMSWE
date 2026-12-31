@@ -115,7 +115,7 @@ it is not. For $a = h$, $s_h = 1$. The ratios are dependent auxiliary variables 
 (h1-walls)=
 ### Walls and open faces
 
-A non-periodic box needs `essential` in `model.boundary_conditions` for each of its faces; there are no natural faces. They prescribe the normal velocity of the initial
+A non-periodic box needs `essential` or `characteristic` in `model.boundary_conditions` for each of its faces; there are no natural faces. Essential faces prescribe the normal velocity of the initial
 condition, $v\cdot n = g\cdot n$: a face where it vanishes at all times is a wall, any other one is open ({ref}`metri-boundaries`,
 {py:class}`~dimswe.metriplectic_bcs.H1Boundary`). On either the component of $v$ normal to the face is imposed strongly on the CG field.
 
@@ -133,6 +133,9 @@ boundary terms of CF and LP, with the data of the initial condition at the curre
   term the CG transport of the tangential velocity would have no inflow condition.
 
 The totals then change by the reported `boundary_flux_<dens>` only, for the plain and the split form.
+
+**Characteristic faces** let gravity waves out ({ref}`metri-boundaries`). No component of $v$ is constrained. The equations get the same boundary terms, with the normal velocity $u_b\cdot n$ of the two waves
+that meet at the face in the place of $g\cdot n$, and the momentum equation gets the pressure term $\oint (p_b - p)/h\;\hat v\cdot n\,\dd s$.
 
 The Laplacian $Q_v$ of `hyperviscosity` has no normal component on walls and on open faces. It is the second condition that a fourth-order term needs, and it suits data
 whose normal velocity has a small Laplacian.

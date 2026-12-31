@@ -37,7 +37,7 @@ pytestmark = pytest.mark.integration
 #: vortex over topography, whose no-cloud check needs the 50 x 50 resolution check E measured it at)
 EXAMPLES = {'tswe-isolatedvortices.cfg': (8, 8), 'tswe-galewsky.cfg': (8, 4), 'tswe-galewsky-channel.cfg': (8, 4),
             'tswe-isolatedvortices-betachannel.cfg': (8, 8),
-            'tswe-gravitywave.cfg': (8, 8), 'tswe-gravitywave-planewave.cfg': (8, 8), 'tswe-gravitywave-open.cfg': (8, 8),
+            'tswe-gravitywave.cfg': (8, 8), 'tswe-gravitywave-planewave.cfg': (8, 8), 'tswe-gravitywave-open.cfg': (8, 8), 'tswe-gravitywave-radiation.cfg': (8, 8),
             'tswe-geostrophicturbulence.cfg': (8, 8), 'tswe-sphere-tc2.cfg': 1, 'tswe-sphere-tc5.cfg': 1, 'tswe-sphere-galewsky.cfg': 1,
             'tswe-h1-sphere-galewsky.cfg': 1,
             'tswe-lp-sphere-galewsky.cfg': 1,
