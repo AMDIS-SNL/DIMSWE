@@ -16,7 +16,7 @@ This module loads a campaign, expands it into tasks and checks them. It needs ne
 
     defaults: {memory_gb: 4}
     runs:
-      t-full: {template: ../../mtswe-h1-threewaymetric.cfg, changes: [{overrides: {mesh.nx: 25}}]}
+      t-full: {template: ../../cfg/mtswe-h1-threewaymetric.cfg, changes: [{overrides: {mesh.nx: 25}}]}
       t-slow: {like: t-full, changes: [{overrides: {threewaymetric.k_cv: 24.3}}]}
       t-full-as-lp: {convert: t-full, target: t-lp}     # convert_state.py, to the model of the run t-lp
 

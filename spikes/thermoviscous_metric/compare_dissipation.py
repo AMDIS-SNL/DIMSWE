@@ -6,10 +6,10 @@ Two steps: `run` integrates one case and stores its fields on a uniform grid wit
     python3 spikes/thermoviscous_metric/compare_dissipation.py run --case smagorinsky-0.2 --cells 50
     python3 spikes/thermoviscous_metric/compare_dissipation.py compare runs/*.npz
 
-The cfg is mtswe-h1-thermoviscous.cfg (moist, with the phase change threewaymetric); a case only changes the dissipation:
+The cfg is cfg/mtswe-h1-thermoviscous.cfg (moist, with the phase change threewaymetric); a case only changes the dissipation:
 
 - none: no dissipation (the control that shows what the others have to do);
-- hyperviscosity: the shipped c0 and s, as in mtswe-h1-threewaymetric.cfg;
+- hyperviscosity: the shipped c0 and s, as in cfg/mtswe-h1-threewaymetric.cfg;
 - nu-<value>: constant viscosity, with the same value for the diffusivities of buoyancy, vapour, cloud and rain;
 - smagorinsky-<C_s>: eddy viscosity only, Pr_t = Sc_t = 1; smagorinsky-<C_s>,lam=<value> adds a constant bulk viscosity, which then has
   no eddy part.
@@ -26,7 +26,7 @@ import numpy as np
 
 #: the time of the cfg's run (1000 steps of 6.86e-3 on 50 x 50 cells), in Lx/c; about 20 turnover times l/V of a vortex
 BASE_CELLS, BASE_STEPS, BASE_DT = 50, 1000, 6.86e-3
-CFG = 'mtswe-h1-thermoviscous.cfg'
+CFG = 'cfg/mtswe-h1-thermoviscous.cfg'
 SNAPSHOTS = 20
 ORDER = 3
 #: fields on the nodes of a uniform grid of 3 x 3 points per cell, and fields given by their cell means

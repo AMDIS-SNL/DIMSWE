@@ -41,7 +41,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--cells', type=int, default=25)
     cells = parser.parse_args().cells
-    parameters = get_parameters('mtswe-lp-thermoviscous.cfg')
+    parameters = get_parameters('cfg/mtswe-lp-thermoviscous.cfg')
     parameters['mesh'].update(nx=cells, ny=cells)
     parameters['timestepping'].update(dt=1.14e-2 * 25 / cells)
     parameters['thermoviscousmetric'] = dict(TRUTH, treat_as_coeffs=True)

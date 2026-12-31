@@ -7,7 +7,7 @@ computed between consecutive resolutions, and summary.yaml / summary.csv are wri
 sweep directory, together with a log-log convergence plot (convergence.png, unless --no-plot).
 
 Example:
-    bash workflows/elliptic_convergence.sh 1 elliptic.cfg --nx 8 16 32 \\
+    bash workflows/elliptic_convergence.sh 1 cfg/elliptic.cfg --nx 8 16 32 \\
         --set elliptic.form_degree=2 --set elliptic.complex=grad-curl
 """
 

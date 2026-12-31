@@ -38,16 +38,16 @@ EXAMPLES = WORKFLOWS_DIR / "examples"
 
 
 def tswe_nn_truth():
-    """The truth cfg of the learned-Hamiltonian twin: tswe-nn.cfg with teacher weights."""
-    parameters = load_yaml(PROJECT_ROOT / "tswe-nn.cfg")
+    """The truth cfg of the learned-Hamiltonian twin: cfg/tswe-nn.cfg with teacher weights."""
+    parameters = load_yaml(PROJECT_ROOT / "cfg" / "tswe-nn.cfg")
     parameters["neural_hamiltonian"]["weights_file"] = "runs/teachers/tswe-energy.npz"
     parameters["neural_hamiltonian"]["treat_as_coeffs"] = False
     return parameters
 
 
 def physics_truth():
-    """The analytic truth cfg of the physics example (mtswe-h1-physics.cfg)."""
-    return load_yaml(PROJECT_ROOT / "mtswe-h1-physics.cfg")
+    """The analytic truth cfg of the physics example (cfg/mtswe-h1-physics.cfg)."""
+    return load_yaml(PROJECT_ROOT / "cfg" / "mtswe-h1-physics.cfg")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -345,9 +345,9 @@ def test_threewaymetric_example_specs_against_their_truth(name, learned):
 
 
 @pytest.mark.parametrize("name, truth, learned, trained", [
-    ("optimize_thermoviscous.cfg", "mtswe-lp-thermoviscous.cfg", [], {"nu", "kappa", "D_v"}),
-    ("optimize_thermoviscous_cross.cfg", "mtswe-lp-thermoviscous.cfg", [], {"s_v_theta", "a_cv"}),
-    ("optimize_nn_transport.cfg", "mtswe-h1-thermoviscous.cfg", ["thermoviscousmetric"], set())])
+    ("optimize_thermoviscous.cfg", "cfg/mtswe-lp-thermoviscous.cfg", [], {"nu", "kappa", "D_v"}),
+    ("optimize_thermoviscous_cross.cfg", "cfg/mtswe-lp-thermoviscous.cfg", [], {"s_v_theta", "a_cv"}),
+    ("optimize_nn_transport.cfg", "cfg/mtswe-h1-thermoviscous.cfg", ["thermoviscousmetric"], set())])
 def test_thermoviscous_example_specs_against_their_truth(name, truth, learned, trained):
     """The examples train coefficients of the truth's bracket, or its network."""
     from dimswe.nondimensional import FlowNumbers
@@ -364,7 +364,7 @@ def test_thermoviscous_example_specs_against_their_truth(name, truth, learned, t
 
 def test_the_h1_transport_truth_has_constant_coefficients(tmp_path, monkeypatch):
     """The truth of optimize_nn_transport.cfg: twice the coefficients the network starts from, no eddy viscosity, although its template
-    mtswe-h1-thermoviscous.cfg has one; hyperviscosity in every place that switches it on."""
+    cfg/mtswe-h1-thermoviscous.cfg has one; hyperviscosity in every place that switches it on."""
     from dimswe.nondimensional import FlowNumbers
     from dimswe.thermoviscous import parse_thermoviscous_config
     from tests.workflow_runs import run_workflow_main
@@ -395,15 +395,15 @@ def test_learned_examples_are_valid_yaml(name):
     assert load_yaml(EXAMPLES / name)
 
 
-def test_root_learned_cfgs_select_learned_components():
-    """tswe-nn.cfg and mtswe-cf-nnphysics.cfg activate their learned blocks."""
-    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "tswe-nn.cfg")) == ["neural_hamiltonian"]
-    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "mtswe-cf-nnphysics.cfg")) == ["neuralthreewayphysics"]
+def test_learned_example_cfgs_select_learned_components():
+    """cfg/tswe-nn.cfg and cfg/mtswe-cf-nnphysics.cfg activate their learned blocks."""
+    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "cfg" / "tswe-nn.cfg")) == ["neural_hamiltonian"]
+    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "cfg" / "mtswe-cf-nnphysics.cfg")) == ["neuralthreewayphysics"]
     # entropy-form learned energy with a learned mobility (CF), and a learned energy on H1
-    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "mtswe-cf-entropy-nn.cfg")) == ["neural_hamiltonian",
+    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "cfg" / "mtswe-cf-entropy-nn.cfg")) == ["neural_hamiltonian",
                                                                                       "threewaymetric"]
-    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "mtswe-h1-nn.cfg")) == ["neural_hamiltonian"]
-    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "mtswe-lp-entropy-threewaymetric.cfg")) == []
+    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "cfg" / "mtswe-h1-nn.cfg")) == ["neural_hamiltonian"]
+    assert active_learned_blocks(load_yaml(PROJECT_ROOT / "cfg" / "mtswe-lp-entropy-threewaymetric.cfg")) == []
 
 
 @pytest.mark.parametrize("name", ["pretrain_nn", "make_teacher_weights", "optimize_params", "run_pipeline"])

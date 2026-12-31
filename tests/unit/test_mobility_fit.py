@@ -29,7 +29,7 @@ DT = 0.0137
 
 def truth_run(name="run", **changes):
     """A truth run of the H1 fast limit, with changes {block: {key: value}}."""
-    parameters = load_yaml(PROJECT_ROOT / "mtswe-h1-physics.cfg")
+    parameters = load_yaml(PROJECT_ROOT / "cfg" / "mtswe-h1-physics.cfg")
     for block, values in changes.items():
         parameters[block].update(values)
     return {"run_name": name, "parameters": parameters}

@@ -32,7 +32,7 @@ def stepping(termlist, subcycles, method="LieSplit"):
     return {"timestepping": {"method": method, "termlist": termlist, "subcycle_list": subcycles}}
 
 
-@pytest.mark.parametrize("name, expected", [("mtswe-h1-threewaymetric.cfg", (6, 8)), ("mtswe-h1-physics.cfg", (6, 7))])
+@pytest.mark.parametrize("name, expected", [("cfg/mtswe-h1-threewaymetric.cfg", (6, 8)), ("cfg/mtswe-h1-physics.cfg", (6, 7))])
 def test_substeps_around_the_physics_of_shipped_cfgs(name, expected):
     """RK4 x 2, hyperviscosity, tracer transport x 2 and the limiter come first; the bracket has 2 substeps."""
     assert physics_stage_substeps(load_yaml(PROJECT_ROOT / name)) == expected
@@ -100,7 +100,7 @@ def test_spec(tmp_path):
 
     spec = load_pretrain_spec(EXAMPLE)
     assert spec["target"] == "truth"
-    truth = load_yaml(PROJECT_ROOT / "mtswe-h1-physics.cfg")
+    truth = load_yaml(PROJECT_ROOT / "cfg" / "mtswe-h1-physics.cfg")
     parameters = apply_model_changes(truth, spec["model_changes"])
     check_block(spec, parameters)  # needs no k_r and q_p, unlike the analytic target
     with pytest.raises(ValueError, match="need k_r"):
@@ -122,9 +122,9 @@ def test_spec(tmp_path):
 
 def test_target_changes(tmp_path):
     """target_changes turn the truth cfg into the model whose physics stage is fitted; the truth itself is untouched."""
-    truth = load_yaml(PROJECT_ROOT / "mtswe-h1-threewaymetric.cfg")
+    truth = load_yaml(PROJECT_ROOT / "cfg" / "mtswe-h1-threewaymetric.cfg")
     run = {"run_name": "run", "parameters": truth}
-    fast = load_yaml(PROJECT_ROOT / "mtswe-h1-physics.cfg")
+    fast = load_yaml(PROJECT_ROOT / "cfg" / "mtswe-h1-physics.cfg")
     changes = {"overrides": {"model.metric_bracket": "none", "model.forcing_terms": fast["model"]["forcing_terms"],
                              **{f"timestepping.{key}": fast["timestepping"][key]
                                 for key in ("termlist", "timestepper_list", "subcycle_list")}},

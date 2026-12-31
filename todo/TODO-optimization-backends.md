@@ -12,7 +12,7 @@ backend, §7.6) is PR #33. Phase 4 (workflows and config, §8 without §8.1-8.4)
 Phases 4b-4e are PRs #35-#38; all are merged. Phase 5 (the L2 inner product, §3.7) is PR #39, with `inner_product: diagonal` added in PR #40. Phase 6 is split in two: the MPI tests and CI (§10, PR #42) and the docs (§11, the PR after it). Each Phase 3 backend brings its own CI job with it where it needs
 one (PyROL, optax), rather than waiting for Phase 6, so its tests run from the start. Shampoo comes
 from Google Research's `scalable_shampoo/optax`, vendored with a float64 patch (§7.6). Drafted 2026-12-09. This plan replaces
-[`docs/plans/tao-backend-plan.md`](docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
+[`docs/plans/tao-backend-plan.md`](../docs/plans/tao-backend-plan.md) and [`docs/plans/pyrol-backend-plan.md`](../docs/plans/pyrol-backend-plan.md) (kept for the record). The optax backend is new here;
 there was no earlier plan for it.
 
 **Baseline.** `AMDIS-SNL/DIMSWE` main @ `406cec6`, which has the JAX NN work (`jax_physics`,

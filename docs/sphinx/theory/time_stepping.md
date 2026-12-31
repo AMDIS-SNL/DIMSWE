@@ -368,6 +368,6 @@ Both store exactly the values the solves would produce, so the results are uncha
   must not depend on $W$. State-dependent left-hand sides are reassembled on every solve, which is slower than
   the shared factorizations.
 - Essential boundary conditions are walls only (homogeneous); time-dependent data would need a lifting and an
-  end-of-step reset (see `TODO-diff-forms.md`).
+  end-of-step reset (see `todo/TODO-diff-forms.md`).
 - With iterative stage solvers, recomputed stages match the forward pass only to the solver tolerance, so the
   derivatives are exact only to that tolerance. The Taylor tests use direct solvers.

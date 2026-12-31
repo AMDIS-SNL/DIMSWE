@@ -51,17 +51,17 @@
   - They need JAX and Firedrake and UFL from their `main` branches; in that environment install DIMSWE with `pip install --no-deps -e .` (plus `pip install matplotlib pyyaml`), since resolving its `firedrake` dependency can replace them by releases ([install notes](https://amdis-snl.github.io/DIMSWE/install_firedrake_main.html)); the analytic models need neither
 
 
-- Linear advection `d a/dt + L_u a = 0` of differential forms of every implemented degree (0-forms, Hcurl/Hdiv k-forms, densities and covector-valued top forms) by a prescribed, possibly time-dependent velocity can be run with `model.type: advection` (see `advection.cfg` and the [advection notes](https://amdis-snl.github.io/DIMSWE/theory/advection.html))
+- Linear advection `d a/dt + L_u a = 0` of differential forms of every implemented degree (0-forms, Hcurl/Hdiv k-forms, densities and covector-valued top forms) by a prescribed, possibly time-dependent velocity can be run with `model.type: advection` (see `cfg/advection.cfg` and the [advection notes](https://amdis-snl.github.io/DIMSWE/theory/advection.html))
   - The same weak Lie derivatives as the CF and LP models, with exact solutions (translation; 2D/3D rotation, strain and shear, with time-dependent amplitudes and moving centres) for testing them
   - Statistics: energy norm, totals and min/max of scalars and densities, L2 errors, boundary fluxes; convergence sweeps with `workflows/advection_convergence.py`
-- Elliptic Hodge Laplacian problems `(d delta + delta d) u = f` for k-forms in 1D/2D/3D can be solved with `model.type: elliptic` (see `elliptic.cfg` and the [Hodge Laplacian notes](https://amdis-snl.github.io/DIMSWE/theory/hodge_laplacian.html))
+- Elliptic Hodge Laplacian problems `(d delta + delta d) u = f` for k-forms in 1D/2D/3D can be solved with `model.type: elliptic` (see `cfg/elliptic.cfg` and the [Hodge Laplacian notes](https://amdis-snl.github.io/DIMSWE/theory/hodge_laplacian.html))
   - Mixed FEEC formulation with essential, natural, periodic or mixed per-face boundary conditions and harmonic forms (Lagrange multipliers or a PETSc nullspace)
   - FEEC families `Q` (tensor product), `P-`/`P+` (simplicial) and `S-`/`S` (serendipity, 2D; `S-` needs Firedrake main) via `spatial-discretization.family`
-  - Run with `python run_model.py elliptic.cfg`; convergence sweeps with `workflows/elliptic_convergence.py`
+  - Run with `python run_model.py cfg/elliptic.cfg`; convergence sweeps with `workflows/elliptic_convergence.py`
   - Variable (scalar or SPD tensor) coefficients `mu`, `kappa`, `c` via `elliptic.coefficients`, optionally as model coefficients with adjoint gradients and steady-state optimization (`optimize.SteadyStateConstrainedOptimization`)
   - Box meshes (with partial periodicity), Firedrake's unit/graded box meshes, disks, annuli, balls and immersed surfaces (spheres, torus, cylinder surface), with numerical harmonic forms on non-box domains
   - Direct or scalable iterative solvers (`riesz-amg`, `riesz-gmg` on a mesh hierarchy, `riesz-pmg`, `schur-mass`; MINRES with Arnold–Falk–Winther Riesz-map preconditioners), see `dimswe/elliptic_solvers.py`
-  - Hodge Laplacian eigenproblems with `model.type: elliptic-eigen` (SLEPc shift-and-invert; see `elliptic-eigen.cfg`), compared against exact box spectra
+  - Hodge Laplacian eigenproblems with `model.type: elliptic-eigen` (SLEPc shift-and-invert; see `cfg/elliptic-eigen.cfg`), compared against exact box spectra
 <!-- docs-overview-end -->
 
 # Running the tests
