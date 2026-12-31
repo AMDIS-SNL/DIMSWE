@@ -12,6 +12,11 @@ Each converted variable is formed pointwise and projected in L2, so the total of
 variable whose element is the same in both models is copied. Energy is not conserved, nor is the total of the
 thermodynamic density that the target model does not carry; conversion.csv has every change.
 
+On spheres the velocities of H1 and LP are tangential at the nodes, so v is projected among such fields, and the momentum
+of LP is the one whose velocity P(m / h) is the projection of the source's velocity, as in the model's own initial state.
+So a solid-body rotation stays one, if the mesh degree is not above that of the momentum. The projection of h v would keep
+the total of the momentum instead; the change of the angular momentum is in conversion.csv.
+
 The result is a run directory like those of run_batch.py, with the source's mesh, output times and parameters and
 the target cfg's model, spaces and time stepping:
 
@@ -121,6 +126,10 @@ def converted_parameters(source: dict[str, Any], target: dict[str, Any]) -> dict
         parameters.pop(section, None)
         if section in given:
             parameters[section] = given[section]
+    if str(given["mesh"].get("type", "")).endswith("sphere") and given["mesh"].get("degree") is None:
+        # the default depends on the model, and the converted states are on the source's mesh
+        from dimswe.meshes import surface_mesh_degree
+        parameters["mesh"]["degree"] = surface_mesh_degree(given)
     for key in SOURCE_MODEL_KEYS:
         parameters["model"].pop(key, None)
         if key in given["model"]:
@@ -157,12 +166,17 @@ def converted_expressions(state: dict[str, Any], names: list[str], entropy: Any)
 
     h, Qv = state["h"], state.get("Qv")
     formulas = {
-        "v": lambda: state["m"] / h,
+        "v": lambda: velocity(state),
         "m": lambda: h * state["v"],
         "S": lambda: buoyancy_density(entropy, h, state["Eta"], Qv),
         "Eta": lambda: entropy_density(entropy, h, state["S"], Qv),
     }
     return {name: state[name] if name in state else formulas[name]() for name in names}
+
+
+def velocity(state: dict[str, Any]) -> Any:
+    """Return the velocity of a state {variable: Function} of any of the models: v, or m / h."""
+    return state["v"] if "v" in state else state["m"] / state["h"]
 
 
 class StateConverter:
@@ -189,7 +203,10 @@ class StateConverter:
         degree = 3 * max(self._degree(part.function_space()) for part in (*source_state.subfunctions, *self.xn.subfunctions)) + 2
         self.dx = dx(degree=degree)
         self.expressions = converted_expressions(self.source, self.names, self.entropy)
-        self.projections = {name: self._projection(name) for name in self.names if not self._is_copy(name)}
+        # LP on a sphere: the momentum follows from the velocity and the converted depth, once that is known
+        self.momentum_map = None if "m" not in self.names or self._is_copy("m") else model.get_momentum_map()
+        self.projections = {name: self._projection(name) for name in self.names
+                            if not self._is_copy(name) and not (name == "m" and self.momentum_map is not None)}
 
     @staticmethod
     def _degree(space: Any) -> int:
@@ -203,34 +220,51 @@ class StateConverter:
                                         == self.xn_sub[name].function_space().ufl_element())
 
     def _projection(self, name: str) -> Any:
-        """The L2 projection of a converted variable onto its space: (solver, result)."""
+        """The L2 projection of a converted variable onto its space: (function that solves it, result)."""
         from firedrake import (Function, LinearVariationalProblem, LinearVariationalSolver, TestFunction, TrialFunction,
-                               inner)
+                               assemble, inner)
 
         space = self.xn_sub[name].function_space().collapse()
         result, test = Function(space, name=name), TestFunction(space)
+        tangency = self.model.get_tangency(name)
+        if tangency is not None:
+            # H1 on a sphere: among the velocities that are tangential at the nodes
+            from dimswe.assembly import MassSolver
+            mass = MassSolver(inner(TrialFunction(space), test) * self.dx, {"ksp_type": "preonly", "pc_type": "lu"},
+                              options_prefix="convert-velocity", tangency=tangency)
+            right_hand_side = inner(self.expressions[name], test) * self.dx
+            return (lambda: mass.solve(result, assemble(right_hand_side))), result
         problem = LinearVariationalProblem(inner(TrialFunction(space), test) * self.dx,
                                            inner(self.expressions[name], test) * self.dx, result, constant_jacobian=True)
         solver = LinearVariationalSolver(problem, solver_parameters={"ksp_type": "preonly", "pc_type": "lu"})
-        return solver, result
+        return solver.solve, result
 
     def convert(self, source_state: Any) -> Any:
         """Convert one source state (a mixed Function on the source's spaces); returns the target's mixed Function."""
         for function, part in zip(self.source.values(), source_state.subfunctions, strict=True):
             function.dat.data[:] = part.dat.data_ro
         for name in self.names:
+            if name == "m" and self.momentum_map is not None:
+                continue
             if name in self.projections:
-                solver, result = self.projections[name]
-                solver.solve()
+                solve, result = self.projections[name]
+                solve()
             else:
                 result = self.source[name]
             self.xn_sub[name].dat.data[:] = result.dat.data_ro
+        if self.momentum_map is not None:
+            self.momentum_map.solve(self.xn_sub["m"], velocity(self.source), self.xn_sub["h"])
         self.model.apply_essential_bcs(self.xn_sub)
         return self.xn
 
     def report(self) -> dict[str, float]:
-        """What the last conversion changed: relative changes of totals, smallest values, error of q_v - q_sat."""
+        """What the last conversion changed: relative changes of totals, smallest values, error of q_v - q_sat.
+
+        On spheres also the change of the angular momentum, the largest of its three components relative to the integral of h |v|.
+        """
         from firedrake import assemble, sqrt
+
+        from dimswe.meshes import is_surface_mesh
 
         everything = [name for name in ("h", "S", "Eta", "Qv", "Qc", "Qr") if name in self.source or name in self.names]
         before = converted_expressions(self.source, everything, self.entropy)
@@ -247,7 +281,21 @@ class StateConverter:
                     row[f"min_{name}"] = float(values.min()[1])
         if "Qv" in self.names:
             row.update(self._saturation_error())
+        if is_surface_mesh(self.model.mesh):
+            row["angular_momentum__change"] = self._angular_momentum_change()
         return row
+
+    def _angular_momentum_change(self) -> float:
+        """The change of the integral of h v . (e_i x x), i = 1, 2, 3, that is largest in magnitude, relative to that of h |v|."""
+        from firedrake import SpatialCoordinate, as_vector, assemble, cross, dot, sqrt
+
+        x = SpatialCoordinate(self.model.mesh)
+        old, new = self.source["h"] * velocity(self.source), self.xn_sub["h"] * velocity(self.xn_sub)
+        size = float(assemble(sqrt(dot(old, old)) * self.dx))
+        axes = [as_vector([float(i == k) for k in range(3)]) for i in range(3)]
+        changes = [float(assemble(dot(new - old, cross(axis, x)) * self.dx)) for axis in axes]
+        largest = max(changes, key=abs)
+        return largest / size if size > 0 else largest
 
     def _saturation_error(self) -> dict[str, float]:
         """RMS and largest change of q_v - q_sat. Condensation depends on it, so an error looks like cloud."""
