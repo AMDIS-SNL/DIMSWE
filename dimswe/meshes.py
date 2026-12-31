@@ -22,6 +22,7 @@ from firedrake import Function, CellDiameter
 import finat
 import FIAT
 
+from .firedrake_compat import trimmed_serendipity_available
 from .ufl_helpers import ufl_attribute
 
 # Coordinate directions, in order, for 1D/2D/3D meshes.
@@ -805,7 +806,7 @@ FAMILY_CELLS = {
     'Q': ('interval', 'quadrilateral', 'extruded', 'extruded2d'),
     'P-': ('interval', 'triangle', 'tetrahedron'),
     'P+': ('interval', 'triangle', 'tetrahedron'),
-    'S-': ('interval',),
+    'S-': ('interval', 'quadrilateral'),
     'S': ('interval', 'quadrilateral'),
 }
 
@@ -825,16 +826,17 @@ def family_elements(family, dim, r):
         | Q      | CG r    | RTCE r / NCE r (extruded)  | RTCF r / NCF r (extruded)    | DG r-1    |
         | P-     | CG r    | N1curl r                   | RT r                         | DG r-1    |
         | P+     | CG r    | N2curl r-1                 | BDM r-(n-1)                  | DG r-n    |
-        | S-     | S r     | SminusCurl r (unusable)    | SminusDiv r (unusable)       | DPC r-1   |
+        | S-     | S r     | SminusCurl r (2D only)     | SminusDiv r (2D only)        | DPC r-1   |
         | S      | S r     | BDMCE r-1 (2D only)        | BDMCF r-1 (2D only)          | DPC r-2   |
 
     (2D / 3D where they differ.) In 1D every family reduces to CG r -> DG r-1 and, as for the
     existing models, Hdiv is the CG space and Hcurl does not exist. Q keeps variant 'spectral'
     for CG/DG (unchanged from the original implementation); the other families use the default
     variants. The serendipity families raise NotImplementedError in 3D (Firedrake supports only
-    Q/DQ elements on hexahedra), and S- also in 2D (FIAT's trimmed serendipity elements lack
-    dual_basis(), which even assembly needs); S- is only the CG/DG complex in 1D. Several of these elements (RTCE/RTCF/NCE/NCF, Sminus*, BDMCE/F)
-    cannot be interpolated into; use harmonic_forms.interpolate_or_project to put data in them.
+    Q/DQ elements on hexahedra), and S- also does in 2D if the installed FIAT is too old for the
+    trimmed serendipity elements (firedrake_compat.trimmed_serendipity_available). Not every
+    supported Firedrake can interpolate into all of these elements (BDMCE/F for one); use
+    harmonic_forms.interpolate_or_project to put data in them.
 
     Raises ValueError for unknown families, out-of-range dimensions, and orders below the
     family's minimum (P+: r >= n; S: r >= 2 in 2D; all: r >= 1).
@@ -866,12 +868,12 @@ def family_elements(family, dim, r):
         raise NotImplementedError("serendipity families (S-, S) are not available in 3D: Firedrake only supports "
                                   "Q/DQ elements on hexahedral meshes; use Q (extruded) or P-/P+ (tetrahedra)")
     if family == 'S-':
-        # The trimmed serendipity spaces would be S r -> SminusCurl r / SminusDiv r -> DPC r-1, but
-        # FIAT's TrimmedSerendipityCurl/Div do not implement dual_basis(), which FIAT also uses for
-        # space_dimension(), so no form on them can even be assembled.
-        raise NotImplementedError("family S- (trimmed serendipity) is not usable with the installed FIAT: "
-                                  "TrimmedSerendipityCurl/Div lack dual_basis() (needed even for assembly); "
-                                  "use S, Q or P-/P+")
+        # Trimmed serendipity S_r^- (2D).
+        if not trimmed_serendipity_available():
+            raise NotImplementedError("family S- (trimmed serendipity) is not usable with the installed FIAT, which "
+                                      "predates firedrakeproject/fiat#343: install Firedrake main, or use S, Q or P-/P+")
+        return {'CG': ('S', r, None), 'Hcurl': ('SminusCurl', r, None), 'Hdiv': ('SminusDiv', r, None),
+                'DG': ('DPC', r - 1, None)}
     # Full serendipity S_r (2D).
     return {'CG': ('S', r, None), 'Hcurl': ('BDMCE', r - 1, None), 'Hdiv': ('BDMCF', r - 1, None), 'DG': ('DPC', r - 2, None)}
 
@@ -977,7 +979,7 @@ class DeRhamComplex():
         self._build_from_table('P+')
 
     def _build_Sminus(self):
-        """Trimmed serendipity S_r^- family (S, SminusCurl/E, SminusDiv/F, DPC r-1)."""
+        """Trimmed serendipity S_r^- family in 2D (S r, SminusCurl r, SminusDiv r, DPC r-1)."""
         self._build_from_table('S-')
 
     def _build_S(self):

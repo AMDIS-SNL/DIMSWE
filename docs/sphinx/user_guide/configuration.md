@@ -204,7 +204,7 @@ work on spheres, with the initial conditions for spheres (`sphere-tc2`, `sphere-
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `order` | int | *required* | Polynomial order $r$ of the finite element spaces. |
-| `family` | string | *required* | FEEC family: `Q` (tensor product), `P-` / `P+` (simplicial trimmed / full polynomials), `S` (serendipity, 2D, $r\ge2$). `S-` is defined but rejected. See [the discrete spaces](../theory/hodge_laplacian.md#discrete-spaces) for the elements. |
+| `family` | string | *required* | FEEC family: `Q` (tensor product), `P-` / `P+` (simplicial trimmed / full polynomials), `S-` / `S` (serendipity trimmed / full, 2D quadrilaterals; `S` needs $r\ge2$, `S-` needs Firedrake main). See [the discrete spaces](../theory/hodge_laplacian.md#discrete-spaces) for the elements. |
 | `lump_mass` | bool | `false` | Lumped (Gauss–Lobatto–Legendre) mass matrices; `Q` family only, and not for elliptic models. |
 | `quadrature_degree` | int | $3r$ | Without `lump_mass`: the one quadrature degree of every cell and facet integral of the model (brackets, functional-derivative projections, mass matrices, energy). A single rule for all forms keeps the brackets' energy conservation exact; the default is exact for the cubic polynomial terms. Ignored with `lump_mass: true` (the GLL rule is used). |
 | `alpha_s` | float | *required* (CF, LP, `dg1limiter`) | Upwinding weight of the facet terms in the transport operators, and for CF with `upwind_v: true` also of the velocity in the vorticity term: `1` is full upwinding, `0` central fluxes. |

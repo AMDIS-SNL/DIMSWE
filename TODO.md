@@ -20,11 +20,15 @@ a BDMCE element), and those cases are non-strict expected failures while it find
 can still let them pass). `tests/unit/test_upstream_issues.py` holds the minimal failing example as a
 strict expected failure.
 
-**Revisit** when the upstream issue is fixed (for example by raising `NotImplementedError` from the
-dual basis of elements with `None` nodes, or by catching `AttributeError` in
-`has_pointwise_dual_basis`): the marks lift themselves once the check stops finding the bug. Then
-remove the check, the marks, `tests/unit/test_upstream_issues.py`'s test and this entry once the
-Firedrake release has the fix too.
+**Fixed upstream**, but not yet in the CI image. FIAT main has the fix since 2026-12-21
+(firedrakeproject/fiat#341; #343 then gave BDMCE/BDMCF moment degrees of freedom). FIAT 2026.10.1, the
+latest release, never had the bug. On 2026-12-31 the Firedrake main image
+(`firedrake-vanilla-default:dev-main`) was still the build of Firedrake `83476b5` (2026-12-21 11:17 UTC),
+from two hours before the fix.
+
+**Revisit** when the main jobs report a newer Firedrake: the marks lift themselves once the check stops
+finding the bug. Then remove the check, the marks, `tests/unit/test_upstream_issues.py`'s test and this
+entry.
 
 ## LP model: wave-speed (characteristic) penalties on the facet fluxes
 

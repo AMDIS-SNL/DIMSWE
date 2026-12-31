@@ -140,9 +140,10 @@ jobs:
         path: .cache
         # A new entry per run that compiled new kernels; restore the newest one for this group and
         # target. Release and main compile different kernels, so they keep separate caches.
-        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-${{ github.run_id }}
+        # Those of main are also kept per FIAT version (see the kernel-target action).
+        key: ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-${{ github.run_id }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-
+          ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-
 
     - name: Restore another group's kernel cache (this group has none)
       # Most kernels are shared between groups, so any cache with this target beats an empty one.
@@ -157,7 +158,7 @@ jobs:
         # same key as above, which had no match; the save step below uses the one above
         key: ${{ steps.cache.outputs.cache-primary-key }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-
+          ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-
 
     - name: Count cached kernel files
       id: cached
@@ -294,9 +295,9 @@ jobs:
       uses: actions/cache@v5
       with:
         path: .cache
-        key: ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-${{ github.run_id }}
+        key: ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-${{ github.run_id }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && 'firedrake-main-kernels' || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-
+          ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-
 
     - name: Install test dependencies
       run: |

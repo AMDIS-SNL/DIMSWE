@@ -11,11 +11,38 @@ paths live in one place:
   unexecuted Assignment), so ``func.dat.zero()`` silently does nothing there. Function.zero()
   and Cofunction.zero() are eager on both;
 - cell-to-node arrays: ``space.cell_node_map().values`` (PyOP2) or ``space.cell_node_list``
-  (pyop3, where ``cell_node_map`` is a property holding an op3.Map).
+  (pyop3, where ``cell_node_map`` is a property holding an op3.Map);
+- the trimmed serendipity elements (family S-): usable since FIAT defines them by moments
+  (trimmed_serendipity_available).
 
 Boundary facet markers are read from the DMPlex label directly (dimswe.boundary_conditions),
 which both versions share.
 """
+import functools
+
+
+@functools.lru_cache(maxsize=None)
+def trimmed_serendipity_available():
+    """True if the installed FIAT can build the trimmed serendipity spaces SminusCurl/SminusDiv in 2D.
+
+    firedrakeproject/fiat#341 and #343 (2026-12-22, on FIAT main) repaired these elements and gave
+    them moment degrees of freedom. Before, they had no dual basis, and at order 1 they had 5 basis
+    functions instead of 4 and could not be tabulated.
+
+    The check asks FInAT for the dual basis at order 1, so it goes by feature and not by version
+    number. It needs no mesh and compiles nothing. FIAT and FInAT are imported here because
+    importing this module must not need them.
+    """
+    import finat
+    from FIAT.reference_element import UFCQuadrilateral
+    try:
+        for element in (finat.TrimmedSerendipityCurl, finat.TrimmedSerendipityDiv):
+            element(UFCQuadrilateral(), 1).dual_basis
+    except Exception:
+        # Which exception an old FIAT raises depends on its version (NotImplementedError,
+        # AttributeError or ValueError); each of them means the elements cannot be used.
+        return False
+    return True
 
 
 def field_index_sets(space):

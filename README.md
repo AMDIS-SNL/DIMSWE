@@ -53,7 +53,7 @@
   - Statistics: energy norm, totals and min/max of scalars and densities, L2 errors, boundary fluxes; convergence sweeps with `workflows/advection_convergence.py`
 - Elliptic Hodge Laplacian problems `(d delta + delta d) u = f` for k-forms in 1D/2D/3D can be solved with `model.type: elliptic` (see `elliptic.cfg` and the [Hodge Laplacian notes](https://amdis-snl.github.io/DIMSWE/theory/hodge_laplacian.html))
   - Mixed FEEC formulation with essential, natural, periodic or mixed per-face boundary conditions and harmonic forms (Lagrange multipliers or a PETSc nullspace)
-  - FEEC families `Q` (tensor product), `P-`/`P+` (simplicial) and `S` (serendipity, 2D) via `spatial-discretization.family` (`S-` is defined but rejected: the installed FIAT cannot assemble trimmed serendipity elements)
+  - FEEC families `Q` (tensor product), `P-`/`P+` (simplicial) and `S-`/`S` (serendipity, 2D; `S-` needs Firedrake main) via `spatial-discretization.family`
   - Run with `python run_model.py elliptic.cfg`; convergence sweeps with `workflows/elliptic_convergence.py`
   - Variable (scalar or SPD tensor) coefficients `mu`, `kappa`, `c` via `elliptic.coefficients`, optionally as model coefficients with adjoint gradients and steady-state optimization (`optimize.SteadyStateConstrainedOptimization`)
   - Box meshes (with partial periodicity), Firedrake's unit/graded box meshes, disks, annuli, balls and immersed surfaces (spheres, torus, cylinder surface), with numerical harmonic forms on non-box domains
