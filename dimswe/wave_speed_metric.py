@@ -223,8 +223,10 @@ class WaveSpeedMetricBracket(BracketBase):
 
     # --- the bracket ----------------------------------------------------------------------
 
-    def _ratio(self, var, xvars):
-        """``a/h`` of the transported (limited) values of a density."""
+    def _ratio(self, var, xvars, limited=True):
+        """``a/h`` of a density, of the transported (limited) values or of the state itself."""
+        if not limited:
+            return xvars[var.name] / xvars['h']
         return self.bracket.transported_value(var, xvars) / self.bracket.transported_value(self.depth, xvars)
 
     def _heating(self, slot, energy):
@@ -261,9 +263,9 @@ class WaveSpeedMetricBracket(BracketBase):
         h = xvars['h']
         return h * self.thermodynamics.entropy_for(coeff).vartheta(xvars['Eta'] / h, xvars['Qv'] / h if self.thermodynamics.moist else None)
 
-    def _facet_ratios(self, xvars, speed, energy, velocity):
+    def _facet_ratios(self, xvars, speed, energy, velocity, limited):
         """``{density: r̄}`` of the carried and the inactive densities: averages, in entropy form upwinded for the active ones (the class docstring)."""
-        ratios = {var.name: self._ratio(var, xvars) for var in self.carried + self.tracers}
+        ratios = {var.name: self._ratio(var, xvars, limited) for var in self.carried + self.tracers}
         means = {name: _average(ratio) for name, ratio in ratios.items()}
         if self.thermo_variable == 'S':
             return means
@@ -273,8 +275,11 @@ class WaveSpeedMetricBracket(BracketBase):
             means[var.name] = means[var.name] + 0.5 * upwind_alpha(self.bracket.limited_flux(var), flow) * _restricted_jump(ratios[var.name])
         return means
 
-    def channels(self, xvars, coeff):
-        """The interior-facet squares at a state: a list of ``(weight, force)``, with force a function of a slot that gives ``X[F]`` or ``Y[F]``."""
+    def channels(self, xvars, coeff, limited=True):
+        """The interior-facet squares at a state: a list of ``(weight, force)``, with force a function of a slot that gives ``X[F]`` or ``Y[F]``.
+
+        limited: take the ratios from the limited values, which need the aux variables of the limiter (a time stage), or from the state.
+        """
         from firedrake import sqrt
         energy, entropy = self._energy_slot(xvars), self._entropy_slot(xvars)
         velocity = tangential(energy[self.momentum.name])
@@ -282,7 +287,7 @@ class WaveSpeedMetricBracket(BracketBase):
         temperature, depth = 1.0 / self._heating(entropy, energy), _average(xvars['h'])
         channels = []
         if self.config.alpha_depth > 0:
-            ratios = self._facet_ratios(xvars, speed, energy, velocity)
+            ratios = self._facet_ratios(xvars, speed, energy, velocity, limited)
             work = self._mass_jump(energy, velocity, ratios)
             channels.append((self.config.alpha_depth * depth * temperature / (2.0 * speed),
                              lambda F: self._mass_jump(F, velocity, ratios) - self._heating(F, energy) * work))
@@ -310,9 +315,9 @@ class WaveSpeedMetricBracket(BracketBase):
 
         return self.config.alpha_velocity * xvars['h'] * sqrt(self._squared_speed(xvars, coeff)) * temperature, force
 
-    def _bracket(self, F, G, xvars, coeff):
-        """``(F, G)`` for two slots, as a UFL form."""
-        terms = [weight * force(F) * force(G) * self.spaces.dS for weight, force in self.channels(xvars, coeff)]
+    def _bracket(self, F, G, xvars, coeff, limited=True):
+        """``(F, G)`` for two slots, as a UFL form (limited: see channels)."""
+        terms = [weight * force(F) * force(G) * self.spaces.dS for weight, force in self.channels(xvars, coeff, limited)]
         wall = self._wall_channel(xvars, coeff)
         if wall is not None:
             weight, force = wall
@@ -345,6 +350,6 @@ class WaveSpeedMetricBracket(BracketBase):
         return ('waves',)
 
     def entropy_production_forms(self, xvars, coeff):
-        """``{'waves': (S, S)}``, each term of which is non-negative."""
+        """``{'waves': (S, S)}``, each term of which is non-negative, for the ratios of the state itself: the statistics have no limited values."""
         entropy = self._entropy_slot(xvars)
-        return {'waves': self._bracket(entropy, entropy, xvars, coeff)}
+        return {'waves': self._bracket(entropy, entropy, xvars, coeff, limited=False)}
