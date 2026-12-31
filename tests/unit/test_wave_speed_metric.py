@@ -167,9 +167,9 @@ def test_lake_at_rest(kind):
 
 
 def test_structure_on_a_sphere():
-    """The whole LP right-hand side with the penalties conserves the energy and the totals on a sphere, to round-off."""
+    """The whole LP right-hand side with the penalties conserves the energy and the mass on a sphere, to round-off (the heat raises the total of S)."""
     from tests.unit.test_lp_sphere import check_structure, lp_parameters
-    check_structure(lp_parameters(model={'metric_bracket': WAVESPEEDMETRIC}), ('h', 'S'))
+    check_structure(lp_parameters(model={'metric_bracket': WAVESPEEDMETRIC}), ('h',))
 
 
 @pytest.mark.parametrize('form', ['S', 'Eta'])
@@ -196,38 +196,39 @@ def test_a_run_with_the_limiters(form):
 # ------------------------------------------------------------------------------------------ time step
 @pytest.mark.parametrize('family', ['Q', 'P-'])
 def test_time_step_constant_is_the_largest_eigenvalue(family):
-    """Around rest the bracket alone, linearized in h and S = h and in m, has the largest eigenvalue that the rule uses (triangles: not more)."""
-    def fill(model, sub, thermo_variable):
-        """Rest."""
-        for field in sub.values():
-            field.assign(0.0)
-        sub['h'].assign(1.0)
-        sub['S'].assign(1.0)
-
+    """At rest with S = h the bracket is ``∂t h = −(c/2) [h][ĥ]`` and ``∂t m = −(c/2) [m · n][m̂ · n]``, whose largest eigenvalue is that of the
+    rule (triangles: not more, and not much less)."""
+    from firedrake import TestFunction, TrialFunction, dot, inner
     setup = build_model(parameters=wave_speed_parameters(moist=False, family=family, n=4))
-    metric = setup.model.dynamics.metric_brackets[0]
-    from firedrake import TestFunction, TrialFunction, inner
-    space = setup.model.dynamics.vars.get_variable('m').space(setup.model.spaces)
-    u, w, n, spaces = TrialFunction(space), TestFunction(space), setup.model.spaces.n, setup.model.spaces
-    # the momentum equation at rest: ∂t m = −(c/2) [u · n][m̂ · n] with m = u
-    from firedrake import dot
-    jump = lambda v: dot(v('+'), n('+')) + dot(v('-'), n('-'))
-    stiffness, mass = (assemble(form).M.values for form in (0.5 * jump(u) * jump(w) * spaces.dS, inner(u, w) * spaces.dx))
-    largest = np.linalg.eigvals(np.linalg.solve(mass, stiffness)).real.max()
-    rule = metric.time_step.product / setup.dt
+    model, spaces = setup.model, setup.model.spaces
+    n = spaces.n
+    jumps = {'h': lambda a: a('+') - a('-'), 'm': lambda v: dot(v('+'), n('+')) + dot(v('-'), n('-'))}
+    stiffness, largest = {}, {}
+    for name, jump in jumps.items():
+        space = model.dynamics.vars.get_variable(name).space(spaces)
+        trial, test = TrialFunction(space), TestFunction(space)
+        stiffness[name] = assemble(0.5 * jump(trial) * jump(test) * spaces.dS).M.values
+        largest[name] = np.linalg.eigvals(np.linalg.solve(assemble(inner(trial, test) * spaces.dx).M.values, stiffness[name])).real.max()
+    rule = model.dynamics.metric_brackets[0].time_step.product / setup.dt
     print(family, largest, rule)
-    assert 0.75 * rule < largest <= 1.0001 * rule
-    # and the bracket is that operator at rest: the tendency of a small velocity from rest
-    amplitude, velocity = 1e-6, np.random.default_rng(0).uniform(-1, 1, space.dim())
+    assert max(largest.values()) <= 1.0001 * rule and max(largest.values()) > (0.9999 if family == 'Q' else 0.75) * rule
+
+    # the bracket is that operator: the tendencies of small rough disturbances of h (with S = h) and of m
+    amplitude, rng = 1e-6, np.random.default_rng(0)
+    disturbance = {name: rng.uniform(-1, 1, matrix.shape[0]) for name, matrix in stiffness.items()}
 
     def disturb(model, sub, thermo_variable):
-        """Rest with a small rough velocity."""
-        fill(model, sub, thermo_variable)
-        sub['m'].dat.data[:] = amplitude * velocity.reshape(-1, 2)
+        """Rest with small disturbances."""
+        model.dynamics.hamiltonian.bottom_topography.assign(0.0)
+        for name in ('h', 'S'):
+            sub[name].dat.data[:] = 1.0 + amplitude * disturbance['h']
+        sub['m'].dat.data[:] = amplitude * disturbance['m'].reshape(-1, 2)
 
     rhs, _, _ = bracket_rates(setup, fill=disturb)
-    momentum = rhs[:space.dim()] / amplitude
-    np.testing.assert_allclose(momentum, stiffness @ velocity, atol=1e-5 * np.abs(momentum).max())
+    size = disturbance['m'].size
+    for name, rates in (('m', rhs[:size]), ('h', rhs[size:size + disturbance['h'].size])):
+        expected = stiffness[name] @ disturbance[name]
+        np.testing.assert_allclose(rates / amplitude, expected, atol=1e-4 * np.abs(expected).max(), err_msg=name)
 
 
 def test_large_steps_warn():
