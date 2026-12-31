@@ -145,7 +145,7 @@ def test_walls_keep_energy_exact(kind):
 def test_viscosity_leaves_a_lake_at_rest(kind):
     """Without velocity there is no tendency, whatever the depth and the topography are; conduction moves the lake (its temperature contains the depth)."""
     for block, moves in (({'c_nu4': 0.02}, False), ({'c_kappa4': 0.02}, True)):
-        rhs, *_ = assembled(build_model(parameters=parameters_for(kind, **block)), fill=fill_lake)
+        rhs, *_ = assembled(build_model(parameters=parameters_for(kind, moist=False, **block)), fill=fill_lake)
         assert (np.abs(rhs).max() > 1e-12) == moves, (block, np.abs(rhs).max())
 
 
@@ -327,7 +327,7 @@ def test_gradient_in_the_coefficients(bracket, form):
     np.testing.assert_array_equal(upper, [np.inf, np.inf, np.inf, 4])
     x, scale = 1.1 * flat(setup.coeff), model.get_coeff_scaling_factors()
     np.testing.assert_allclose(x / scale, 1.1)
-    vector = np.array([0.7, -0.9, 0.8, 0.3])
+    vector = np.array([0.7, 0.9, 0.8, -0.3])
 
     def run_test():
         """Remainders and rates of the first-order Taylor expansion."""
