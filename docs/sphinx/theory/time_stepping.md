@@ -338,7 +338,7 @@ derivatives of these residuals, and the tangent-linear and second-order forms ar
 derivatives (`directional_derivative`). The second-order forms are built lazily, on the first tangent or
 second-order call, so a plain simulation pays nothing for them.
 
-**Solves.** Every equation of an explicit step is affine in its unknown, with an operator that is the mass
+**Solves.** Every equation of an explicit step, except the forward ones of {ref}`ts-nonlinear`, is affine in its unknown, with an operator that is the mass
 matrix of the unknown's space, or the auxiliary operator $L_W$ (or its transpose for $\nu_i$, $\dot\nu_i$).
 An auxiliary operator that depends on the state, the stage values, the coefficients or the time
 (`_operator_is_constant`, for example the $(\hat q, h\,q)$ of the CF q variant) cannot be factored once: its
@@ -382,9 +382,8 @@ Both store exactly the values the solves would produce, so the results are uncha
 ## Limitations
 
 - Only explicit tableaux are implemented.
-- The auxiliary left-hand side must be linear in $W$ (a nonlinear one raises `NotImplementedError`), and $g$
-  must not depend on $W$. State-dependent left-hand sides are reassembled on every solve, which is slower than
-  the shared factorizations.
+- $g$ must not depend on $W$: all of that dependence belongs to the left-hand side. State-dependent and nonlinear left-hand sides are
+  reassembled on every solve (the nonlinear ones in every Newton iteration), which is slower than the shared factorizations.
 - Essential boundary conditions are walls only (homogeneous); time-dependent data would need a lifting and an
   end-of-step reset (see `TODO-diff-forms.md`).
 - With iterative stage solvers, recomputed stages match the forward pass only to the solver tolerance, so the
