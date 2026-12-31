@@ -7,7 +7,8 @@ satisfies a degeneracy condition with respect to the entropy functional.
 - ``ThreeWayMetricBracket`` (CF, LP) and ``ThreeWayMetricPhysics`` (H1): the moist phase change ``threewaymetric``;
 - ``ThermoViscousMetricBracket`` (CF, LP) and ``ThermoViscousMetricPhysics`` (H1): viscosity, conduction and diffusion,
   ``thermoviscousmetric``;
-- ``DissipativeMaxwell``: a stub for future use.
+- ``DissipativeMaxwell``: a stub for future use;
+- the wave-speed penalties of LP, ``wavespeedmetric``, are in ``dimswe.wave_speed_metric``.
 
 These classes are passed as ``metric_brackets`` to ``MetriplecticDynamics`` (on H1 as forcing terms). Each one also
 gives its entropy production by process (``production_processes``, ``entropy_production_forms``) and the projected
@@ -347,8 +348,8 @@ class ThreeWayMetricBracket(BracketBase):
         return ['B_S'] if self.thermo_variable == 'S' else ['B_Eta', 'B_Qv']
 
     def entropy_aux_names(self):
-        """The entropy derivatives read (the MoistEntropy aux: ``dSdS``, ``dSdQv`` in buoyancy form)."""
-        return list(self.entropy_functional.get_aux_vars_list())
+        """The entropy derivatives read (the MoistEntropy aux ``dSdS``, ``dSdQv`` in buoyancy form)."""
+        return [name for name in self.entropy_functional.get_aux_vars_list() if name != 'dSdh']
 
     # --- coefficients ---------------------------------------------------------------------
 
