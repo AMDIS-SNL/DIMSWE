@@ -29,8 +29,8 @@ def test_one_network_for_two_flows(tmp_path, monkeypatch):
     from workflows.common import dump_yaml, load_yaml
 
     truths = []
-    for name, flow in (("vortices", "mtswe-h1-physics.cfg"), ("seamount", "mtswe-vortexovertopography-physics.cfg")):
-        base = load_yaml("mtswe-h1-physics.cfg")
+    for name, flow in (("vortices", "cfg/mtswe-h1-physics.cfg"), ("seamount", "cfg/mtswe-vortexovertopography-physics.cfg")):
+        base = load_yaml("cfg/mtswe-h1-physics.cfg")
         base["initial-conditions"] = load_yaml(flow)["initial-conditions"]
         base["mesh"].update({"nx": 8, "ny": 8})
         base["timestepping"].update({"dt_type": "direct", "dt": 1.37e-2})

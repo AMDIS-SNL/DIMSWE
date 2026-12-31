@@ -30,7 +30,7 @@ from dimswe.ratio_limiter import (heat_increment, lower_positive_part, lower_roo
                                   smooth_positive_part, upper_root)
 from dimswe.timestepping import Euler, StepFields  # noqa: E402
 
-CFG = 'mtswe-lp-entropy-threewaymetric.cfg'
+CFG = 'cfg/mtswe-lp-entropy-threewaymetric.cfg'
 WIDTH = 1e-6
 
 
@@ -113,7 +113,7 @@ def test_heat_stays_finite_for_any_learned_energy():
 
 # ------------------------------------------------------------------------------------ setup
 def entropy_parameters(bracket='lp', limiter=None, terms=('ratiolimiter', 'positivitylimiter'), n=6, dry=False):
-    """The entropy-form root cfg on n x n cells, without phase change; dry: tswe with the ideal-gas entropy."""
+    """The entropy-form example cfg on n x n cells, without phase change; dry: tswe with the ideal-gas entropy."""
     parameters = get_parameters(CFG)
     parameters['mesh'].update({'nx': n, 'ny': n})
     model, stepping = parameters['model'], parameters['timestepping']

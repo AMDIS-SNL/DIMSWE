@@ -40,16 +40,16 @@ DRY_CASES = {
     'h1-hyperviscosity': ('tests/tswe_small.cfg', 'h1', {}, None, None),
     'cf-walls': ('tests/tswe-cf-walls.cfg', 'cf', {}, None, None),
     'cf-q-walls': ('tests/tswe-cf-q-walls.cfg', 'cf', {}, None, None),
-    'cf-galewsky-channel': ('tswe-galewsky-channel.cfg', 'cf', {}, None, None),
-    'cf-beta-channel': ('tswe-isolatedvortices-betachannel.cfg', 'cf', {}, None, None),
+    'cf-galewsky-channel': ('cfg/tswe-galewsky-channel.cfg', 'cf', {}, None, None),
+    'cf-beta-channel': ('cfg/tswe-isolatedvortices-betachannel.cfg', 'cf', {}, None, None),
     # the plane wave gives time-dependent data on the open faces, so it also checks the stage times
-    'cf-natural': ('tswe-gravitywave-planewave.cfg', 'cf', {'amplitude': 0.05}, [], 'natural'),
-    'lp-natural': ('tswe-gravitywave-planewave.cfg', 'lp', {'amplitude': 0.05}, [], 'natural'),
-    'lp-beta-channel-natural': ('tswe-isolatedvortices-betachannel.cfg', 'lp', {}, ['x'], 'natural'),
+    'cf-natural': ('cfg/tswe-gravitywave-planewave.cfg', 'cf', {'amplitude': 0.05}, [], 'natural'),
+    'lp-natural': ('cfg/tswe-gravitywave-planewave.cfg', 'lp', {'amplitude': 0.05}, [], 'natural'),
+    'lp-beta-channel-natural': ('cfg/tswe-isolatedvortices-betachannel.cfg', 'lp', {}, ['x'], 'natural'),
     'h1-topography': ('tests/tswe_small.cfg', 'h1',
                       {'name': 'vortexovertopography', 'Bu': 31.1, 'Ro': 0.3, 'lambda': 0.9}, None, None),
-    'cf-lake-at-rest': ('tswe-isolatedvortices.cfg', 'cf', {'name': 'vortexovertopography', 'Ro': 0.0}, None, None),
-    'cf-1d': ('tswe-gravitywave.cfg', 'cf', None, None, None),
+    'cf-lake-at-rest': ('cfg/tswe-isolatedvortices.cfg', 'cf', {'name': 'vortexovertopography', 'Ro': 0.0}, None, None),
+    'cf-1d': ('cfg/tswe-gravitywave.cfg', 'cf', None, None, None),
 }
 
 RESIDUAL_ENERGY = {'architecture': 'residual', 'hidden': [6], 'residual_scale': 0.05}
@@ -83,9 +83,9 @@ MOIST_CASES = {
 }
 # Runs with the default positivity limiter, whose forms take minutes to compile. As MOIST_CASES.
 LIMITED_CASES = {
-    'cf-limited': ('mtswe-cf-physics.cfg', {'mesh.nx': 6, 'mesh.ny': 6}),
+    'cf-limited': ('cfg/mtswe-cf-physics.cfg', {'mesh.nx': 6, 'mesh.ny': 6}),
     'lp-limited-thermoviscous': ('tests/mtswe-lp-thermoviscous.cfg', {}),
-    'h1-limited': ('mtswe-h1-physics.cfg', {'mesh.nx': 6, 'mesh.ny': 6}),
+    'h1-limited': ('cfg/mtswe-h1-physics.cfg', {'mesh.nx': 6, 'mesh.ny': 6}),
 }
 # Learned components with random weights (Firedrake main). As MOIST_CASES.
 LEARNED_CASES = {

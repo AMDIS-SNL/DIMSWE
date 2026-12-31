@@ -46,7 +46,7 @@ OUTPUTS = 40
 def run_parameters(args):
     """The cfg of a run, and the length of a day in model units."""
     from dimswe.parameters import get_parameters
-    parameters = get_parameters(f'tswe-sphere-{args.case}.cfg')
+    parameters = get_parameters(f'cfg/tswe-sphere-{args.case}.cfg')
     stepping = parameters['timestepping']
     day = stepping['dt'] * stepping['num_steps'] / PAPER_DAYS[args.case]
     parameters['initial-conditions'].update(c=args.c, tilt=args.tilt)

@@ -26,7 +26,7 @@ from run_model import run_model
 pytestmark = pytest.mark.integration
 
 TEST_CFGS = ['tests/advection.cfg', 'tests/advection-td.cfg', 'tests/advection-rotation.cfg']
-ROOT_CFGS = ['advection.cfg', 'advection-rotation-3d.cfg', 'advection-reversing.cfg']
+EXAMPLE_CFGS = ['cfg/advection.cfg', 'cfg/advection-rotation-3d.cfg', 'cfg/advection-reversing.cfg']
 
 
 def parameters_for(cfg, tmp_path, name=None):
@@ -90,9 +90,9 @@ def test_3d_rotation_runs(tmp_path):
     assert 'l2error_a2' in statistics and 'boundary_flux_a3' in statistics
 
 
-@pytest.mark.parametrize("cfg", ROOT_CFGS)
-def test_root_cfgs_build(cfg):
-    """The annotated root example cfgs are valid: the model builds (its spaces, velocity mode and statistics)."""
+@pytest.mark.parametrize("cfg", EXAMPLE_CFGS)
+def test_example_cfgs_build(cfg):
+    """The annotated example cfgs are valid: the model builds (its spaces, velocity mode and statistics)."""
     model = get_model(get_parameters(cfg), EmptyLogger())
     assert model.get_x_var_list() and model.get_statistics_list()
 

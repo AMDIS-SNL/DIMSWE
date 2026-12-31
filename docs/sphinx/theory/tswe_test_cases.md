@@ -9,7 +9,7 @@ DIMSWE's thermal shallow-water initial conditions ({py:mod}`dimswe.initial_condi
 {py:mod}`dimswe.tswe_initial_conditions`) are analytic UFL expressions. This page derives the balance
 they are built on, describes each case, and explains the saturation setting of the moist models. The
 configuration keys of every case are listed in {ref}`cfg-tswe-ics`; the implementation plan is
-`TODO-thermal-sw-initial-conditions.md`.
+`todo/TODO-thermal-sw-initial-conditions.md`.
 
 (tswe-force)=
 ## The pressure force and thermo-geostrophic balance
@@ -255,7 +255,7 @@ its normal component is multiplied by $1 - e^{-d/\ell}$ ($d$ the distance to the
 $\ell = 0.02\,L$), which is zero on the wall and within $2\times10^{-10}$ of 1 at mid-channel.
 
 The existing cases (`doublevortex`, `TC2`, `TC5`, `densitywave`) do not read `beta`. The example
-`tswe-isolatedvortices-betachannel.cfg` runs one cyclone in a CF channel with $\beta = 5.83$ in units of
+`cfg/tswe-isolatedvortices-betachannel.cfg` runs one cyclone in a CF channel with $\beta = 5.83$ in units of
 $c/L^2$, that is $2\times10^{-11}$ m⁻¹ s⁻¹ on the 5000 km box (the latitude of the double vortex's $f_0$, about 25°N).
 
 (tswe-saturation)=

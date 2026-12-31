@@ -1,8 +1,8 @@
-"""The moist examples of the metriplectic moist TSWE plan (phase 7): root cfgs and optimization specs.
+"""The moist examples of the metriplectic moist TSWE plan (phase 7): example cfgs and optimization specs.
 
-- Each new moist root cfg (LP in entropy form; and the learned ones on Firedrake main) builds on a small mesh and
-  runs one step: the state stays finite and total water is conserved. (``mtswe-cf-threewaymetric.cfg`` and
-  ``mtswe-h1-threewaymetric.cfg`` have test copies, ``tests/mtswe-{cf,h1}-threewaymetric.cfg``, run by the unit tests.)
+- Each new moist example cfg (LP in entropy form; and the learned ones on Firedrake main) builds on a small mesh and
+  runs one step: the state stays finite and total water is conserved. (``cfg/mtswe-cf-threewaymetric.cfg`` and
+  ``cfg/mtswe-h1-threewaymetric.cfg`` have test copies, ``tests/mtswe-{cf,h1}-threewaymetric.cfg``, run by the unit tests.)
   The test meshes are 4 x 4 and the windows short: form compilation dominates these tests.
 - ``workflows/examples/optimize_threewaymetric.cfg`` (and, on Firedrake main, ``optimize_nn_mobility.cfg``) run end
   to end on a small H1 ``threewayphysics`` truth run: the fast-limit truth is fitted by the finite-rate bracket (and
@@ -31,16 +31,16 @@ needs_learned_components = pytest.mark.skipif(
     + (incompatibility_message(_PROBLEMS) if _PROBLEMS else ""))
 learned = [needs_learned_components, pytest.mark.jax]
 
-ROOT_CFGS = [
-    pytest.param('mtswe-lp-entropy-threewaymetric.cfg', id='lp-entropy'),
-    pytest.param('mtswe-cf-entropy-nn.cfg', id='cf-entropy-nn', marks=learned),
-    pytest.param('mtswe-h1-nn.cfg', id='h1-nn', marks=learned),
+EXAMPLE_CFGS = [
+    pytest.param('cfg/mtswe-lp-entropy-threewaymetric.cfg', id='lp-entropy'),
+    pytest.param('cfg/mtswe-cf-entropy-nn.cfg', id='cf-entropy-nn', marks=learned),
+    pytest.param('cfg/mtswe-h1-nn.cfg', id='h1-nn', marks=learned),
 ]
 
 
-@pytest.mark.parametrize('cfg', ROOT_CFGS)
-def test_root_cfg_runs(cfg):
-    """The root cfg on a 4 x 4 mesh: one step, finite state, total water conserved."""
+@pytest.mark.parametrize('cfg', EXAMPLE_CFGS)
+def test_example_cfg_runs(cfg):
+    """The example cfg on a 4 x 4 mesh: one step, finite state, total water conserved."""
     parameters = get_parameters(cfg)
     parameters['mesh'].update({'nx': 4, 'ny': 4})
     parameters['timestepping']['num_steps'] = 1
@@ -63,12 +63,12 @@ NUM_STEPS = 2
 
 @pytest.fixture(scope="module")
 def physics_truth(tmp_path_factory):
-    """A 2-step H1 truth run with threewayphysics (mtswe-h1-physics.cfg, the template of the truth sweep, on 4 x 4)."""
+    """A 2-step H1 truth run with threewayphysics (cfg/mtswe-h1-physics.cfg, the template of the truth sweep, on 4 x 4)."""
     from tests.workflow_runs import make_tswe_truth_run
     from workflows.common import dump_yaml
 
     root = tmp_path_factory.mktemp("moist-examples")
-    parameters = get_parameters('mtswe-h1-physics.cfg')
+    parameters = get_parameters('cfg/mtswe-h1-physics.cfg')
     parameters['mesh'].update({'nx': 4, 'ny': 4})
     base = root / 'base.cfg'
     dump_yaml(parameters, base)

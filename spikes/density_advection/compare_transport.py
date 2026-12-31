@@ -88,7 +88,7 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0,
     tracer: whether to add the tracer T1; fluxes: positivity_limiter entries.
     """
     from dimswe.parameters import get_parameters
-    setup, parameters = CASES[case], get_parameters('tswe-galewsky.cfg')
+    setup, parameters = CASES[case], get_parameters('cfg/tswe-galewsky.cfg')
     parameters['initial-conditions'] = {'name': setup['ic'], 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
     del parameters['hyperviscosity']
     assert parameters['model']['forcing_terms'] == [] and parameters['model']['metric_bracket'] == 'none'

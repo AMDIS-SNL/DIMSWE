@@ -17,7 +17,7 @@ for a list of advected quantities $a$ with a velocity $u$ given by the initial c
 weak Lie derivatives as the CF and LP models ({ref}`metri-transport`), so it is a test bed for them: the
 initial conditions have exact solutions for every implemented quantity type, including the vector proxies
 of $k$-forms, and the statistics report the conservation and accuracy properties of the scheme. The model
-is configured in {ref}`cfg-model`; the implementation plan is `TODO-advection-model.md`.
+is configured in {ref}`cfg-model`; the implementation plan is `todo/TODO-advection-model.md`.
 
 (adv-quantities)=
 ## Quantities

@@ -12,7 +12,7 @@ is not implemented. No option is currently known to give silently wrong results.
 
 | Option or call | Where | Error |
 | --- | --- | --- |
-| `model.type: maxwell` (`maxwell.cfg`) | not accepted by {py:func}`~dimswe.models.get_model` | `ValueError` |
+| `model.type: maxwell` (`cfg/maxwell.cfg`) | not accepted by {py:func}`~dimswe.models.get_model` | `ValueError` |
 | `model.hamiltonian: ce` | accepted by `MetriplecticModel.create_initcond`, but not by the CF and LP branches. The 1D compressible-Euler Riemann problems (`RP1`–`RP3`, `ModifiedSod`, `ToroTest3`, …) are constructed, but set `rho` rather than `h`, so they need this Hamiltonian. | `ValueError` |
 | `plot_maxwell` | {py:func}`~dimswe.plotting.plot_maxwell.plot_maxwell` calls `get_initial_condition` and `get_dynamics`, which are not imported | `NameError` |
 
@@ -38,8 +38,6 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
   `VV` bundle of {py:func}`~dimswe.transport_operators.lie_derivative`) raise `NotImplementedError` for every degree.
 - **Boundaries:** natural and open essential faces reflect gravity waves from inside; characteristic faces let them out, but only those near right angles without reflection, and they need a
   subcritical flow ({ref}`metri-boundaries`). H1 has no natural faces, walls cannot move, and there are no absorbing layers.
-- **Auxiliary variables with a left-hand side that is nonlinear in them** raise `NotImplementedError` in
-  {py:class}`~dimswe.timestepping.GeneralRK` (state-dependent linear ones, like the CF potential vorticity, work).
 - **`mesh.scale_center_meshfile_coords`** has no effect.
 - **Ignored cfg keys:** some example cfgs set `model.thermo`, `model.class`,
   `timestepping.avf_solver`, `timestepping.num_avf_quad` and `timestepping.kgrk2_name`, which no code reads.

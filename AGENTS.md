@@ -5,6 +5,8 @@
   - `dimswe/plotting` contains the plotting routines.
 - `hamiltonian_neural_odes/` contains some old code for testing structure-preserving time integrators for Hamiltonian ODEs
 - `ode_adjoint/` contains some old code for testing ODE-constrainted optimization using adjoints
+- `cfg/` contains the example cfgs for `run_model.py` and `plot_model.py`; small test cfgs are in `tests/`, workflow specs in `workflows/`
+- `todo/` contains the planning notes of the features (`TODO-*.md`), the list of smaller items (`TODO.md`) and handoff notes (`HANDOFF-*.md`)
 - `tests/` is split into `tests/unit/` and `tests/integration/`.
 - `runs/` contains data from various simulations, and is not part of the GitHub repository
 - `workflows/` contains scripts and helpers for running, plotting and evaluating sets of simulations

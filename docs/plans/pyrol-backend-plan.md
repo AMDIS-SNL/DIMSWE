@@ -2,7 +2,7 @@
 
 Status: plan only, no code written yet. Drafted 2026-12-09 against `AMDIS-SNL/DIMSWE` main @ `dfbe6e3`.
 
-> **Superseded** by [`TODO-optimization-backends.md`](../../TODO-optimization-backends.md), which merges this plan with the TAO plan and adds an optax backend. Kept as a record of the original PyROL design; the review decisions and Phase 0 findings are only in the merged plan.
+> **Superseded** by [`TODO-optimization-backends.md`](../../todo/TODO-optimization-backends.md), which merges this plan with the TAO plan and adds an optax backend. Kept as a record of the original PyROL design; the review decisions and Phase 0 findings are only in the merged plan.
 
 **Decisions so far**
 - Use Sandia's official `rol-python` package (module `pyrol`). Not the legacy `pyroltrilinos` / `ROL` wrapper.

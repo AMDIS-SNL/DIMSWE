@@ -1,7 +1,7 @@
 """Checks for known bugs in Firedrake's dependencies, used to mark the affected tests as expected failures.
 
 Each check tests for the bug itself (by feature, not by version number), so the marks lift
-themselves once a fixed version is installed. Every check has an entry in TODO.md saying what to
+themselves once a fixed version is installed. Every check has an entry in todo/TODO.md saying what to
 revisit.
 """
 import functools
@@ -34,4 +34,4 @@ def finat_bdm_cube_assembly_broken():
 
 
 BDM_CUBE_REASON = ("FInAT has_pointwise_dual_basis raises AttributeError for BDMCE/BDMCF "
-                   "(firedrakeproject/fiat#336), so kernels on these spaces fail to compile; see TODO.md")
+                   "(firedrakeproject/fiat#336), so kernels on these spaces fail to compile; see todo/TODO.md")

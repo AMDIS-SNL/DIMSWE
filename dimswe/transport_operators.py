@@ -45,7 +45,7 @@ from .operators import ForcingBase
 from .tangency import surface_divergence, surface_gradient, tangential
 
 # Where the missing cases are planned.
-PLAN_REFERENCE = "see TODO-diff-forms.md"
+PLAN_REFERENCE = "see todo/TODO-diff-forms.md"
 
 
 @dataclass(frozen=True)

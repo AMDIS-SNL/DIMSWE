@@ -7,8 +7,8 @@ runs/<name>/summary.csv and runs/<name>/iterations.png (iterations vs dofs, one 
 solver/order/contrast). For MPI-rank scaling, run the whole sweep once per rank count (the rank
 count is recorded in every row) with --name suffixes, e.g.:
 
-    bash workflows/elliptic_solver_scaling.sh 1 elliptic.cfg --nx 8 16 32 --solver riesz-amg riesz-gmg
-    bash workflows/elliptic_solver_scaling.sh 4 elliptic.cfg --nx 16 32 64 --solver riesz-amg --name scaling-np4
+    bash workflows/elliptic_solver_scaling.sh 1 cfg/elliptic.cfg --nx 8 16 32 --solver riesz-amg riesz-gmg
+    bash workflows/elliptic_solver_scaling.sh 4 cfg/elliptic.cfg --nx 16 32 64 --solver riesz-amg --name scaling-np4
 
 --contrast c sets a kappa field that jumps by the factor c between the left and right halves of
 the domain (needs a problem providing that coefficient; the default `piecewise` problem flag uses
