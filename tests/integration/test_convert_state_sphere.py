@@ -82,9 +82,12 @@ def test_solid_body_rotation_stays_one(source, target):
     space = converter.xn_sub[converter.names[0]].function_space().collapse()
     u = Function(space)
     if target == "LP":
-        # u = dH/dm, as the model computes it
-        from dimswe.variables import project_tangentially
-        project_tangentially(velocity(converter.xn_sub), u, converter.model.get_tangency("m"))
+        # u = dH/dm as the model computes it, with the model's own measure (m / h is not a polynomial)
+        from firedrake import TestFunction, TrialFunction, inner
+        from dimswe.assembly import MassSolver
+        z, dx = TestFunction(space), converter.model.spaces.dx
+        mass = MassSolver(inner(TrialFunction(space), z) * dx, {"ksp_type": "preonly", "pc_type": "lu"}, tangency=converter.model.get_tangency("m"))
+        mass.solve(u, assemble(inner(velocity(converter.xn_sub), z) * dx))
     else:
         u.assign(converter.xn_sub["v"])
     x = SpatialCoordinate(converter.model.mesh)

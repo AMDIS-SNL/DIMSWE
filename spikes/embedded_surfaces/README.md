@@ -9,7 +9,7 @@ forms are here until phase 3 of the plan moves them into `dimswe/dissipative_for
 | `spike_viscous.py` | Firedrake | the same forms in Firedrake with heat: friction of solid-body rotation, energy, positivity, convergence, and the cost of the forward, adjoint and second-order forms | `results_viscous.json` |
 | `stiffness_sphere.py` | Firedrake | the constants of the explicit time-step rule on both spheres | printed; below |
 | `spike_h1_lp.py` | Firedrake | H1 and LP on spheres (plan: `plans/embedded-manifolds-h1-lp-plan.md`): the constrained mass solve, structure, convergence, viscosity, hyperviscosity, cost | `results_h1_lp.json` |
-| `run_h1_lp_sphere.py` | Firedrake, MPI | the same cases with the H1 and LP models: what `hyperviscosity` should smooth on a sphere (H1), upwinding (LP) | one JSON per run; `results_h1_sphere.json`, `results_lp_sphere.json` |
+| `run_models_sphere.py` | Firedrake, MPI | the same cases with the H1 and LP models: what `hyperviscosity` should smooth on a sphere (H1), upwinding (LP) | one JSON per run; `results_h1_sphere.json`, `results_lp_sphere.json` |
 | `run_sphere.py` | Firedrake, MPI | the spherical cases of Wimmer et al. (2020) with their upwinding choices: energy, mass, depth error | one JSON per run |
 
 Run from the repository root, for example `python spikes/embedded_surfaces/spike_viscous.py`.
@@ -76,7 +76,7 @@ cell size. Viscosity 0 or 1e5 m²/s. All 16 runs are stable to the end.
 - **Depth upwinding or not** (`velocity`): 1 % in the free surface of `tc5` (1,280 cells), 2.6 % in that of `galewsky` (5,120 cells), 21 % in its vorticity. The energy change is 1.5 to 3 times larger without.
 - The time per step differs between runners (the last viscous `galewsky` run was slow), so the factor for viscosity is 1.5 to 2.3.
 
-## Results of `run_h1_lp_sphere.py` for H1
+## Results of `run_models_sphere.py` for H1
 
 H1 of order 3 with lumped mass on the cubed sphere, `c0: 0.0178`, `s: 3.2`. Summary of all runs in `results_h1_sphere.json`. "Thermal" is the buoyancy `1 + 0.05/h^2`.
 The noise of a field is `|grad a|^2 Delta^2 / |a - mean a|^2`; the exact range of `S/h` cannot grow.
@@ -105,7 +105,7 @@ The noise of a field is `|grad a|^2 Delta^2 / |a - mean a|^2`; the exact range o
 - `divergence: 1` changes little in these cases.
 - Not run: moist cases, finer meshes, long climate-like runs, a reference solution for accuracy.
 
-## Results of `run_h1_lp_sphere.py` for LP
+## Results of `run_models_sphere.py` for LP
 
 LP of order 3 (momentum and densities of degree 2) on the cubed sphere, thermal, RK4, no limiter, no viscosity. All runs in `results_lp_sphere.json`.
 
@@ -122,7 +122,7 @@ LP of order 3 (momentum and densities of degree 2) on the cubed sphere, thermal,
 - Upwinding the depth as well as the velocity keeps `S/h` in its range; `alpha_m: 1` equals the default there, as all weights are 1.
 - `tswe-lp-sphere-galewsky.cfg` with its limiter and SSPKG64, before it got the eddy viscosity: 6 days, energy -5e-9, mass to round-off, the limiter never active.
 
-## Viscosity of H1 and LP: `run_h1_lp_sphere.py --C_s`
+## Viscosity of H1 and LP: `run_models_sphere.py --C_s`
 
 `thermoviscousmetric` with the eddy viscosity `(C_s Delta)^2 S` and `Pr_t: 1`, in a stage of its own (SSPRK33), thermal; H1 in split form, without `hyperviscosity`.
 All runs and the stiffness constants in `results_h1_lp_viscosity.json`.
