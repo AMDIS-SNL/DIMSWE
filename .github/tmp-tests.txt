@@ -1,0 +1,1 @@
+tests/unit/test_wave_speed_metric.py tests/integration/test_tswe_initial_condition_runs.py::test_plane_wave_converges tests/unit/test_threewaymetric.py tests/unit/test_entropies.py
