@@ -37,6 +37,7 @@ from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_Ad
 from .entropies import EmptyEntropy, MoistEntropy
 from .metric_brackets import (THERMOVISCOUSMETRIC, THREEWAYMETRIC, ThermoViscousMetricBracket, ThreeWayMetricBracket,
                               ThermoViscousMetricPhysics, ThreeWayMetricPhysics)
+from .hyperthermoviscous import HYPERTHERMOVISCOUSMETRIC, HyperThermoViscousMetricBracket, HyperThermoViscousMetricPhysics
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
@@ -51,7 +52,7 @@ from firedrake import Constant, inner, assemble
 
 LEARNED_HAMILTONIAN_SUFFIX = '-nn'
 #: model.metric_bracket values (one name or a list of them)
-METRIC_BRACKETS = (THREEWAYMETRIC, THERMOVISCOUSMETRIC, WAVESPEEDMETRIC)
+METRIC_BRACKETS = (THREEWAYMETRIC, THERMOVISCOUSMETRIC, WAVESPEEDMETRIC, HYPERTHERMOVISCOUSMETRIC)
 #: forcing terms that carry their own phase change (the fast limit, learned physics): not with threewaymetric
 FAST_LIMIT_PHYSICS = ('threewayphysics', 'neuralthreewayphysics', 'blackboxphysics')
 
@@ -958,17 +959,18 @@ class AdvDensH1Model(AdvDensModel):
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='raw',
                                           positivity_densities=positivity_densities, boundary=self.boundary)
-        # the metric brackets on H1 are forcing terms, in cfg order after the listed ones: threewaymetric and
-        # thermoviscousmetric, with the pointwise B_S. They share one entropy, so its derivatives (aux dSdS, dSdQv)
+        # the metric brackets on H1 are forcing terms, in cfg order after the listed ones: threewaymetric,
+        # thermoviscousmetric and hyperthermoviscousmetric, with the pointwise B_S. They share one entropy, so its derivatives (aux dSdS, dSdQv)
         # exist once
         metric_names = metric_bracket_names(parameters)
         check_wave_speed_formulation(metric_names, 'h1')
         if THREEWAYMETRIC in metric_names and not moist:
             raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
-        term_classes = {THREEWAYMETRIC: ThreeWayMetricPhysics, THERMOVISCOUSMETRIC: ThermoViscousMetricPhysics}
+        term_classes = {THREEWAYMETRIC: ThreeWayMetricPhysics, THERMOVISCOUSMETRIC: ThermoViscousMetricPhysics,
+                        HYPERTHERMOVISCOUSMETRIC: HyperThermoViscousMetricPhysics}
         entropy = MoistEntropy(self.spaces, vars, thermodynamics) if metric_names else None
         self.dissipative_terms = [term_classes[name](parameters, self.spaces, vars, hamiltonian, thermodynamics, entropy,
-                                                     self.initcond, **({'boundary': self.boundary} if name == THERMOVISCOUSMETRIC else {}))
+                                                     self.initcond, **({} if name == THREEWAYMETRIC else {'boundary': self.boundary}))
                                   for name in metric_names]
         forcing_terms = list(forcing_terms) + self.dissipative_terms
         if has_dynamics_statistics:
@@ -1053,17 +1055,17 @@ class MetriplecticModel(AdvDensModel):
         poisson_brackets = [bracket_cls(self.spaces, vars, parameters, boundary=self.boundary), ]
 
         # the metric brackets in cfg order: the phase change (threewaymetric), and viscosity, conduction and
-        # diffusion (thermoviscousmetric), and the wave-speed penalties of LP (wavespeedmetric); they share one entropy, so its
+        # diffusion (thermoviscousmetric), their fourth-order counterparts (hyperthermoviscousmetric) and the wave-speed penalties of LP (wavespeedmetric); they share one entropy, so its
         # projected derivatives exist once
         metric_names = metric_bracket_names(parameters)
         check_wave_speed_formulation(metric_names, parameters['model']['poisson_bracket'])
         if THREEWAYMETRIC in metric_names and not moist:
             raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
         bracket_classes = {THREEWAYMETRIC: ThreeWayMetricBracket, THERMOVISCOUSMETRIC: ThermoViscousMetricBracket,
-                           WAVESPEEDMETRIC: WaveSpeedMetricBracket}
+                           WAVESPEEDMETRIC: WaveSpeedMetricBracket, HYPERTHERMOVISCOUSMETRIC: HyperThermoViscousMetricBracket}
         entropy = (MoistEntropy(self.spaces, vars, thermodynamics, depth_derivative=WAVESPEEDMETRIC in metric_names) if metric_names
                    else EmptyEntropy())
-        extra = {THERMOVISCOUSMETRIC: {'boundary': self.boundary}, WAVESPEEDMETRIC: {'bracket': poisson_brackets[0]}}
+        extra = {THERMOVISCOUSMETRIC: {'boundary': self.boundary}, HYPERTHERMOVISCOUSMETRIC: {'boundary': self.boundary}, WAVESPEEDMETRIC: {'bracket': poisson_brackets[0]}}
         metric_brackets = [bracket_classes[name](parameters, self.spaces, vars, hamiltonian, thermodynamics, entropy, self.initcond,
                                                  **extra.get(name, {}))
                            for name in metric_names]

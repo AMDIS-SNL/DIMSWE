@@ -224,8 +224,9 @@ def convert_parameters(parameters: dict[str, Any]) -> tuple[dict[str, Any], Unit
     present = [key for key in FLOW_NUMBER_KEYS if key != "Ro" and parameters["initial-conditions"].get(key) is not None]
     if present:
         raise ValueError(f"a dimensional cfg does not take initial-conditions.{', '.join(present)}")
-    if "thermoviscousmetric" in metric_bracket_names(parameters):
-        raise ValueError("the dimensional models had no thermoviscousmetric, so the cfg is not in SI units")
+    for name in ("thermoviscousmetric", "hyperthermoviscousmetric"):
+        if name in metric_bracket_names(parameters):
+            raise ValueError(f"the dimensional models had no {name}, so the cfg is not in SI units")
     case, units = physical_case(parameters), case_units(parameters)
     new = deep_copy_parameters(parameters)
     new.pop("nondimensional", None)

@@ -8,7 +8,8 @@ satisfies a degeneracy condition with respect to the entropy functional.
 - ``ThermoViscousMetricBracket`` (CF, LP) and ``ThermoViscousMetricPhysics`` (H1): viscosity, conduction and diffusion,
   ``thermoviscousmetric``;
 - ``DissipativeMaxwell``: a stub for future use;
-- the wave-speed penalties of LP, ``wavespeedmetric``, are in ``dimswe.wave_speed_metric``.
+- the wave-speed penalties of LP, ``wavespeedmetric``, are in ``dimswe.wave_speed_metric``;
+- fourth-order viscosity and conduction, ``hyperthermoviscousmetric``, are in ``dimswe.hyperthermoviscous``.
 
 These classes are passed as ``metric_brackets`` to ``MetriplecticDynamics`` (on H1 as forcing terms). Each one also
 gives its entropy production by process (``production_processes``, ``entropy_production_forms``) and the projected
@@ -936,18 +937,12 @@ class ThermoViscousMetricBracket(BracketBase):
     def network_features(self, xvars, coeff):
         """The inputs of the network (dimswe.ml.transport_coefficients), as pointwise expressions of the state.
 
-        They use the pointwise ``ϖ = h/2 + b``, so the same state has the same coefficients in both thermodynamic forms.
+        They are those of pointwise_state_features and, with ``strain_features``, the invariants of the strain rate.
         """
         from firedrake import inner, ln
         from .dissipative_forms import trace
-        entropy = self.thermodynamics.entropy_for(coeff)
-        h, b = xvars['h'], self.hamiltonian.bottom_topography
-        qv = xvars['Qv'] / h if self.moist else None
-        theta = xvars['S'] / h if self.thermo_variable == 'S' else entropy.vartheta(xvars['Eta'] / h, qv)
-        features = [h - 1.0, theta - 1.0]
-        if self.moist:
-            features += [qv, xvars['Qc'] / h, xvars['Qr'] / h, entropy.qsat(theta, h / 2.0 + b) - qv]
-        features.append(b)
+        features = pointwise_state_features(xvars, self.thermodynamics.entropy_for(coeff), self.hamiltonian.bottom_topography, self.thermo_variable,
+                                            self.moist)
         if self.config.network.strain_features:
             strain = self._strain_rate(xvars)
             features += [ln(1.0 + inner(strain, strain)), ln(1.0 + trace(strain) ** 2)]
@@ -1210,8 +1205,8 @@ class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
         return ([self.mass_flux.name] if self._reads_mass_flux else []) + self.entropy_aux_names()
 
     def shared_aux_names(self):
-        """The aux variables other metric terms of the H1 model may own as well (one entropy, one equation each)."""
-        return self.entropy_aux_names()
+        """The aux variables other metric terms of the H1 model may own as well (one entropy, one mass flux, one equation each)."""
+        return self.get_aux_vars_list()
 
     def get_spacelist(self):
         """The spaces of ``get_aux_vars_list``: CG vector, then those of ``S`` and ``Qv``."""
@@ -1223,6 +1218,27 @@ class ThermoViscousMetricPhysics(ThermoViscousMetricBracket, ForcingBase):
         if self._reads_mass_flux:
             self.mass_flux.compute_dfdx_expressions(x, t, coeff, xhats, expressions)
         self.entropy_functional.compute_dfdx_expressions(x, t, coeff, xhats, expressions, names=self.entropy_aux_names())
+
+
+def pointwise_state_features(xvars, entropy, topography, thermo_variable, moist):
+    """The features ``(h − 1, θ − 1, q_v, q_c, q_r, q_sat − q_v, b)`` of learned coefficients (without water when dry), as expressions of the state.
+
+    They use the pointwise ``ϖ = h/2 + b``, so the same state has the same coefficients in both thermodynamic forms.
+
+    Args:
+        xvars: dict of the state.
+        entropy: the model's MoistEntropy.
+        topography: ``b``.
+        thermo_variable: ``'S'`` or ``'Eta'``.
+        moist: whether the model has water.
+    """
+    h, b = xvars['h'], topography
+    qv = xvars['Qv'] / h if moist else None
+    theta = xvars['S'] / h if thermo_variable == 'S' else entropy.vartheta(xvars['Eta'] / h, qv)
+    features = [h - 1.0, theta - 1.0]
+    if moist:
+        features += [qv, xvars['Qc'] / h, xvars['Qr'] / h, entropy.qsat(theta, h / 2.0 + b) - qv]
+    return features + [b]
 
 
 def _zero_form(depth, test, dx):

@@ -9,6 +9,8 @@ A learned component is a cfg block whose model part has network weights:
   ``threewaymetric`` and the block has a ``networks.mobility`` entry (its weights file is
   ``threewaymetric.networks.mobility.weights_file``);
 - ``thermoviscousmetric``: the learned viscosities, diffusivities and couplings, in the same way with its
+  ``networks.transport`` entry;
+- ``hyperthermoviscousmetric``: the learned strengths of the fourth-order viscosity and conduction, also with a
   ``networks.transport`` entry.
 
 The optimization spec describes the model being trained relative to the truth cfg, and the
@@ -45,9 +47,10 @@ PHYSICS_BLOCK = "neuralthreewayphysics"
 BLACK_BOX_BLOCK = "blackboxphysics"
 METRIC_BLOCK = "threewaymetric"
 TRANSPORT_BLOCK = "thermoviscousmetric"
+HYPER_TRANSPORT_BLOCK = "hyperthermoviscousmetric"
 # The network of each metric bracket: the key below its networks entry
-METRIC_NETWORKS = {METRIC_BLOCK: "mobility", TRANSPORT_BLOCK: "transport"}
-LEARNED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, BLACK_BOX_BLOCK, METRIC_BLOCK, TRANSPORT_BLOCK)
+METRIC_NETWORKS = {METRIC_BLOCK: "mobility", TRANSPORT_BLOCK: "transport", HYPER_TRANSPORT_BLOCK: "transport"}
+LEARNED_BLOCKS = (HAMILTONIAN_BLOCK, PHYSICS_BLOCK, BLACK_BOX_BLOCK, METRIC_BLOCK, TRANSPORT_BLOCK, HYPER_TRANSPORT_BLOCK)
 LEARNED_HAMILTONIAN_SUFFIX = "-nn"
 
 
@@ -295,6 +298,15 @@ def block_network(parameters: dict[str, Any], block: str) -> tuple[Any, Any]:
         config = parse_thermoviscous_config(parameters, FlowNumbers(Bu=1.0, Ro=1.0, Fr=1.0, flow_length=1.0)).network
         if config is None:
             raise ValueError("thermoviscousmetric has no learned coefficients (thermoviscousmetric.networks.transport)")
+        moist = str(parameters.get("model", {}).get("hamiltonian", "")).startswith("mtswe")
+        return transport_network(config, moist), config
+    if block == HYPER_TRANSPORT_BLOCK:
+        from dimswe.hyperthermoviscous import parse_hyperthermoviscous_config
+        from dimswe.ml.transport_coefficients import transport_network
+
+        config = parse_hyperthermoviscous_config(parameters).network
+        if config is None:
+            raise ValueError("hyperthermoviscousmetric has no learned coefficients (hyperthermoviscousmetric.networks.transport)")
         moist = str(parameters.get("model", {}).get("hamiltonian", "")).startswith("mtswe")
         return transport_network(config, moist), config
     raise ValueError(f"{block!r} is not a learned component; use one of {list(LEARNED_BLOCKS)}")

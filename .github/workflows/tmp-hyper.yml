@@ -1,0 +1,32 @@
+name: tmp hyper
+on:
+  push:
+    branches: [ hyper-thermoviscous-metric ]
+concurrency: {group: tmp-hyper, cancel-in-progress: true}
+env:
+  OMP_NUM_THREADS: "1"
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        firedrake: [release, main]
+        markers: ["not slow", "slow"]
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - id: target
+      uses: ./.github/actions/kernel-target
+      with: {firedrake: "${{ matrix.firedrake }}"}
+    - run: pip install pytest pytest-xdist pyyaml jax
+    - env: {PYTHONPATH: "${{ github.workspace }}"}
+      run: |
+        mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        if [ "${{ matrix.firedrake }}" = main ]; then export PYOP3_CACHE_DIR="$PYOP2_CACHE_DIR"; unset PYOP2_CACHE_DIR; fi
+        pytest tests/unit/test_hyperthermoviscous_metric.py -m "${{ matrix.markers }}" -n 4 --dist worksteal -rA --durations=15 --tb=short

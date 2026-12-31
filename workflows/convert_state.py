@@ -63,7 +63,8 @@ CONVERSION_TABLE = "conversion.csv"
 SOURCE_SECTIONS = ("mesh", "initial-conditions", "thermodynamics", "physical_scales")
 # Blocks of physical terms: the source's values are used where it has the term too, so that the converted run's cfg
 # holds the true coefficients
-TERM_BLOCKS = ("threewayphysics", "neuralthreewayphysics", "blackboxphysics", "threewaymetric", "thermoviscousmetric")
+TERM_BLOCKS = ("threewayphysics", "neuralthreewayphysics", "blackboxphysics", "threewaymetric", "thermoviscousmetric",
+               "hyperthermoviscousmetric")
 # Model settings that belong to the flow or to the thermodynamics, not to the formulation
 SOURCE_MODEL_KEYS = ("entropy", "boundary_conditions")
 
