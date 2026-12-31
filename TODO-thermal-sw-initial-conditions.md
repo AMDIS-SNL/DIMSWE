@@ -649,8 +649,8 @@ are both DG, so gravity waves couple through facet fluxes. These are upwinded by
 (`tanh(v·n/1e-2)`), which is about 1e-4 m/s in a small-amplitude wave, so they are effectively centred,
 and centred-flux DG of odd degree loses an order. Most likely a property of the LP discretization rather
 than a bug. A characteristic (wave-speed) penalty on the LP facet fluxes would be the usual way to
-recover the order, at the cost of energy dissipation. It is not part of any phase; recorded for the model
-owners in `TODO.md`, with the Phase 6 spike's evidence.
+recover the order, at the cost of energy dissipation. **Resolved** by the metric bracket
+`wavespeedmetric` (`TODO.md`), which returns that energy as heat.
 
 ## 11. Phase 6: well-balanced CF and LP models (lake at rest; added 2026-12-10)
 
