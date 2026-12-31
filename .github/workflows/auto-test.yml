@@ -1,20 +1,8 @@
-name: Auto test
+name: Temporary cold run
 
 on:
   push:
-    branches: [ main ]
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
-      - 'scripts/**'
-      - 'reports/**'        # built and tested by report.yml
-  pull_request:
-    branches: [ main ]
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
-      - 'scripts/**'
-      - 'reports/**'        # built and tested by report.yml
+    branches: [ tmp-memory2 ]
 
 # Cancel superseded runs of the same branch/PR.
 concurrency:
@@ -62,8 +50,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        firedrake: [release, main]
-        group: [unit-1, unit-2, unit-3, unit-4, integration-1, integration-2, slow-1, slow-2, slow-3]
+        firedrake: [main]
+        group: [unit-3, integration-2, slow-1, slow-2]
         include:
           - group: unit-1
             paths: tests/unit
@@ -109,16 +97,11 @@ jobs:
             file_group: 9/12 10/12 11/12 12/12
           # optax backend (TODO-optimization-backends.md section 7): optax is installed only in this
           # dedicated job, which runs the optax-marked tests; every other job skips them.
-          - group: optax
-            firedrake: main
+          - group: slow-2
+            firedrake: release
             paths: tests
-            markers: "optax and not mpi"
-          # PyROL backend (section 5): rol-python only in this job, which also runs its MPI tests
-          # (as the optax job runs optax's: redundant optax on replicated parameters, section 10)
-          - group: pyrol
-            firedrake: main
-            paths: tests
-            markers: "pyrol and not mpi"
+            markers: "slow and not mpi"
+            file_group: 5/12 6/12 7/12 8/12
 
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
@@ -143,9 +126,9 @@ jobs:
         # A new entry per run that compiled new kernels; restore the newest one for this group and
         # target. Release and main compile different kernels, so they keep separate caches.
         # Those of main are also kept per FIAT version (see the kernel-target action).
-        key: ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-${{ github.run_id }}
+        key: ${{ matrix.firedrake == 'main' && format('cold-none-fiat-{0}', steps.target.outputs.fiat) || 'cold-none' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-${{ github.run_id }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-
+          ${{ matrix.firedrake == 'main' && format('cold-none-fiat-{0}', steps.target.outputs.fiat) || 'cold-none' }}-${{ steps.target.outputs.target }}-${{ matrix.group }}-
 
     - name: Restore another group's kernel cache (this group has none)
       # Most kernels are shared between groups, so any cache with this target beats an empty one.
@@ -160,7 +143,7 @@ jobs:
         # same key as above, which had no match; the save step below uses the one above
         key: ${{ steps.cache.outputs.cache-primary-key }}
         restore-keys: |
-          ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-
+          ${{ matrix.firedrake == 'main' && format('cold-none-fiat-{0}', steps.target.outputs.fiat) || 'cold-none' }}-${{ steps.target.outputs.target }}-
 
     - name: Mark the cached kernels as not used yet
       id: cached
@@ -215,6 +198,8 @@ jobs:
         # the artifact below (the input for refreshing tests/test_durations.json).
         # With several file groups there is one run per group, and the step fails if any of them does.
         # A runner that is out of memory is shut down without a message, so the log says when it gets close.
+        ( while sleep 20; do awk '/^MemAvailable/{a=$2}/^SwapFree/{b=$2}END{print "SYS " int(a/1024) " " int(b/1024)}' /proc/meminfo; done ) &
+        sys=$!
         ( while sleep 20; do awk '/^MemAvailable/ && $2 < 2e6 {print "LOW MEMORY: " int($2 / 1024) " MB available"}' /proc/meminfo; done ) &
         watcher=$!
         status=0
@@ -224,7 +209,8 @@ jobs:
             -n ${{ startsWith(matrix.group, 'slow') && '3' || 'logical' }} --dist loadgroup --spread-files-over=450 -rfEs --durations=20 \
             --file-durations="file-durations-${{ matrix.firedrake }}-${{ matrix.group }}-${file_group%%/*}.json" || status=$?
         done
-        kill $watcher
+        kill $watcher $sys
+        du -sm .cache
         echo "complete=--complete" >> "$GITHUB_OUTPUT"
         exit $status
 
@@ -256,7 +242,7 @@ jobs:
       run: python3 .github/scripts/kernel_cache.py prune .cache --restored "${{ steps.cached.outputs.files }}" ${{ steps.tests.outputs.complete }}
 
     - name: Save compiled-kernel cache
-      if: ${{ !cancelled() && steps.grew.outputs.save == 'yes' }}
+      if: ${{ !cancelled() && false }}
       uses: actions/cache/save@v5
       with:
         path: .cache
@@ -271,95 +257,3 @@ jobs:
         if-no-files-found: ignore
         retention-days: 30
 
-  mpi:
-    # The parallel smoke tests (marked mpi) need several MPI ranks, which pytest-xdist cannot
-    # provide, so they run in their own job under mpiexec, against the release and main.
-    name: ${{ matrix.firedrake == 'main' && 'tests main (mpi)' || 'tests (mpi)' }}
-    runs-on: ubuntu-latest
-    # The MPI tests take about 10-20 minutes (the optimizer backends' workflow runs on 2 ranks,
-    # tests/integration/test_optimizer_backends_mpi.py); a hung rank should not hold the runner for hours.
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        firedrake: [release, main]
-    container:
-      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
-      options: --user root
-
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v5
-
-    - name: Choose the kernel compile target (kernel cache key)
-      id: target
-      uses: ./.github/actions/kernel-target
-      with:
-        firedrake: ${{ matrix.firedrake }}
-
-    - name: Restore compiled-kernel cache
-      id: cache
-      uses: actions/cache/restore@v5
-      with:
-        path: .cache
-        key: ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-${{ github.run_id }}
-        restore-keys: |
-          ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-
-
-    - name: Mark the cached kernels as not used yet
-      id: cached
-      run: python3 .github/scripts/kernel_cache.py mark .cache
-
-    - name: Install test dependencies
-      run: |
-        pip install pytest pyyaml jax
-
-    - name: Report Firedrake versions (main)
-      if: matrix.firedrake == 'main'
-      env:
-        PYTHONPATH: ${{ github.workspace }}
-      run: |
-        # The developer image follows Firedrake main, so record what this run tested against.
-        git -C /opt/firedrake log -1 --format='Firedrake main %H (%cd)' || true
-        pip list 2>/dev/null | grep -iE '^(firedrake|fenics-ufl|firedrake-fiat|pyadjoint-ad|petsc4py|slepc4py|jax|vtk) ' || true
-        # The learned components must be supported here, or their tests would only skip.
-        python3 -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
-
-    - name: Run MPI tests
-      id: tests
-      env:
-        PYTHONPATH: ${{ github.workspace }}
-        # one BLAS thread per rank: the ranks share the runner's cores (TODO-optimization-backends.md, risks)
-        OPENBLAS_NUM_THREADS: 1
-      run: |
-        mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
-        if [ "${{ matrix.firedrake }}" = main ]; then
-          export PYOP3_CACHE_DIR="$PYOP2_CACHE_DIR"
-          unset PYOP2_CACHE_DIR
-        fi
-        # OpenMPI refuses to run as root (the container user) without override flags; MPICH, which
-        # the Firedrake images usually ship, neither needs nor accepts them.
-        if mpiexec --version 2>&1 | grep -qi "open mpi"; then
-          MPI_FLAGS="--allow-run-as-root --oversubscribe"
-        else
-          MPI_FLAGS=""
-        fi
-        # -s (no output capture): a PETSc abort (caught signal, error 59) reports the signal on
-        # stderr, which pytest would capture and lose when MPI_ABORT kills the ranks.
-        # The pyrol- and optax-marked MPI tests skip here (importorskip: neither package is
-        # installed), which checks the skips; they run in the pyrol and optax jobs.
-        mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs -s --durations=20 || status=$?
-        echo "complete=--complete" >> "$GITHUB_OUTPUT"
-        exit ${status:-0}
-
-    - name: Delete the kernels that no test used
-      id: grew
-      if: ${{ !cancelled() }}
-      run: python3 .github/scripts/kernel_cache.py prune .cache --restored "${{ steps.cached.outputs.files }}" ${{ steps.tests.outputs.complete }}
-
-    - name: Save compiled-kernel cache
-      if: ${{ !cancelled() && steps.grew.outputs.save == 'yes' }}
-      uses: actions/cache/save@v5
-      with:
-        path: .cache
-        key: ${{ steps.cache.outputs.cache-primary-key }}
