@@ -4,11 +4,14 @@ Functions work directly with Firedrake Functions and matplotlib. They are called
 higher-level drivers ``plot_adv_dens`` and ``plot_maxwell``. The key public helpers are
 ``plot_variable`` (dispatch by dimension and type), ``animate_scalar2D`` (animation over
 all saved time steps) and ``plot_statistic`` / ``plot_positivity_statistics`` for diagnostics.
+Fields on spheres are drawn as longitude-latitude maps (dimswe.plotting.sphere).
 """
 import matplotlib.pyplot as plt
 from firedrake.pyplot import tricontourf, tricontour, tripcolor, quiver, triplot, plot
 import matplotlib.animation as animation
 import numpy as np
+
+from .sphere import draw_map, draw_vector_map, is_sphere_mesh, lonlat_sampler
 
 # colormap for fields drawn centred on zero (negative values of positivity diagnostics stand out)
 DIVERGING_CMAP = "RdBu_r"
@@ -66,6 +69,50 @@ def finish_axes(axes, colorbar, dim, quantity, units):
     else:
         axes.set_ylabel(units.quantity_label(quantity))
 
+def finish_map(axes, colorbar, quantity, units):
+    """Label the colorbar of a longitude-latitude map; its axes have their labels already. Arguments as finish_axes."""
+    if units is not None and units.labelled:
+        colorbar.set_label(units.quantity_label(quantity))
+
+def plot_map(func, name, is_vector=False, center_negative=False, units=None, quantity=None):
+    """Save a longitude-latitude map of a field on a sphere to name.png: a scalar, or the magnitude and the directions of a vector."""
+    values = lonlat_sampler(func.function_space().mesh()).sample(func)
+    fig, axes = plt.subplots(figsize=(9, 4.5), layout='constrained')
+    if is_vector:
+        image, _ = draw_vector_map(values, axes, cmap="inferno", vmin=0.0)
+    else:
+        image = draw_map(values, axes, **(centred_color_kwargs(values) if center_negative else {"cmap": "inferno"}))
+    finish_map(axes, fig.colorbar(image), quantity or name, units)
+    fig.savefig(name + '.png')
+    plt.close(fig)
+
+def animate_map(load, noutput, name, varname, is_vector, center_negative=False, units=None, output_freq=1):
+    """Animate a field on a sphere as longitude-latitude maps with one colour scale. load(i): the field at output i; the rest as animate_scalar2D."""
+    frames = []
+    for i in range(noutput):
+        func = load(i)
+        frames.append(lonlat_sampler(func.function_space().mesh()).sample(func))
+    shown = [np.linalg.norm(values, axis=-1) for values in frames] if is_vector else frames
+    low, high = min(values.min() for values in shown), max(values.max() for values in shown)
+    color_kwargs = {"cmap": "inferno", "vmin": 0.0 if is_vector else low, "vmax": high}
+    if center_negative and not is_vector and low < 0:
+        color_kwargs = centred_color_kwargs(np.array([low, high]))
+    fig, axes = plt.subplots(figsize=(9, 4.5), layout='constrained')
+    artists = []
+    for i, values in enumerate(frames):
+        drawn = draw_vector_map(values, axes, **color_kwargs) if is_vector else (draw_map(values, axes, **color_kwargs),)
+        artists.append([*drawn, frame_label(axes, i, units, output_freq)])
+    finish_map(axes, fig.colorbar(artists[0][0]), varname, units)
+    animation.ArtistAnimation(fig, artists, interval=100, blit=True, repeat=False).save(filename=name + '.webp', writer="pillow")
+    plt.close(fig)
+
+def frame_label(axes, i, units, output_freq):
+    """The time of output i in the corner of a frame."""
+    text = 't=' + str(i) if units is None else units.frame_text(i * output_freq, i)
+    return axes.text(0.02, 0.98, text, transform=axes.transAxes,
+                     va="top", ha="left", color="w",
+                     bbox=dict(facecolor="black", alpha=0.3, edgecolor="none", pad=2))
+
 def plot_scalar2D(func, name, center_negative=False, units=None, quantity=None):
     """Plot a scalar field; with center_negative, fields with negative values use a zero-centred scale."""
     fig, axes = plt.subplots()
@@ -92,6 +139,9 @@ def animate_scalar2D(chkpoint_file, mesh, varname, noutput, name, is_vector, cen
         func = chkpoint_file.load_function(mesh, varname, idx=i)
         return func if units is None else units.scale_function(func, varname)
 
+    if is_sphere_mesh(mesh):
+        animate_map(load, noutput, name, varname, is_vector, center_negative, units, output_freq)
+        return
     fig, axes = plt.subplots()
     axes.set_aspect("equal")
     color_kwargs = {"cmap": "inferno"}
@@ -105,11 +155,7 @@ def animate_scalar2D(chkpoint_file, mesh, varname, noutput, name, is_vector, cen
             artist = quiver(func, axes=axes)
         else:
             artist = tripcolor(func, axes=axes, **color_kwargs)
-        text = 't=' + str(i) if units is None else units.frame_text(i * output_freq, i)
-        txt = axes.text(0.02, 0.98, text, transform=axes.transAxes,
-                      va="top", ha="left", color="w",
-                      bbox=dict(facecolor="black", alpha=0.3, edgecolor="none", pad=2))
-        artists.append([artist,txt])
+        artists.append([artist, frame_label(axes, i, units, output_freq)])
     finish_axes(axes, fig.colorbar(artists[0][0]), 2, varname, units)
     ani = animation.ArtistAnimation(fig, artists, interval=50, blit=True, repeat=False) #repeat_delay=1000
     ani.save(filename=name +'.webp', writer="pillow")
@@ -145,7 +191,7 @@ def plot_variable(data, name, dim, is_vector, center_negative=False, units=None,
     """Dispatch to the appropriate plot function for a field's dimension and type.
 
     For 1D fields, calls plot_scalar1D. For 2D vector fields, calls plot_vector2D_quiver;
-    for 2D scalar fields, calls plot_scalar2D. center_negative is passed through to
+    for 2D scalar fields, calls plot_scalar2D; for fields on spheres, plot_map. center_negative is passed through to
     plot_scalar2D for positivity diagnostics. units (dimswe.output_units.PlotUnits) scales data in
     place and labels the plot, with quantity the field's name in the checkpoint (name is the file's).
     """
@@ -153,7 +199,9 @@ def plot_variable(data, name, dim, is_vector, center_negative=False, units=None,
         units.scale_function(data, quantity)
     if dim == 1:
         plot_scalar1D(data, name, units, quantity)
-    if dim == 2:
+    elif is_sphere_mesh(data.function_space().mesh()):
+        plot_map(data, name, is_vector, center_negative, units, quantity)
+    elif dim == 2:
         if is_vector:
             plot_vector2D_quiver(data, name, units, quantity)
         else:
