@@ -12,7 +12,9 @@ The cfg is cfg/mtswe-h1-thermoviscous.cfg (moist, with the phase change threeway
 - hyperviscosity: the shipped c0 and s, as in cfg/mtswe-h1-threewaymetric.cfg;
 - nu-<value>: constant viscosity, with the same value for the diffusivities of buoyancy, vapour, cloud and rain;
 - smagorinsky-<C_s>: eddy viscosity only, Pr_t = Sc_t = 1; smagorinsky-<C_s>,lam=<value> adds a constant bulk viscosity, which then has
-  no eddy part.
+  no eddy part;
+- hyperthermoviscous-<c>: the fourth-order bracket hyperthermoviscousmetric with c_nu4 = c_kappa4 = c and the exponent of hyperviscosity;
+  hyperthermoviscous-<c>,heat=<value> gives the conduction another strength.
 """
 import argparse
 import itertools
@@ -48,6 +50,9 @@ def parameters_for(case, cells, steps=None):
         block.update(C_s=float(constant), Pr_t=1.0, Sc_t=1.0)
         if bulk:
             block['lam'] = float(bulk)
+    elif kind == 'hyperthermoviscous':
+        strength, _, heat = value.partition(',heat=')
+        parameters['hyperthermoviscousmetric'] = {'c_nu4': float(strength), 'c_kappa4': float(heat or strength)}
     elif case not in ('none', 'hyperviscosity'):
         raise ValueError('unknown case ' + case)
     stages = [('model', 'RK4', 2), ('dg1limiter', 'SSPRK43', 2), ('positivitylimiter', 'Euler', 1), ('threewaymetric', 'SSPRK33', 2)]
@@ -60,6 +65,11 @@ def parameters_for(case, cells, steps=None):
         # finer meshes, and an eddy viscosity, which scales with Δx², does not
         stages.insert(2, ('thermoviscousmetric', 'SSPRK33', max(1, math.ceil(refinement)) if kind == 'nu' else 1))
         brackets.append('thermoviscousmetric')
+    if kind == 'hyperthermoviscous':
+        # dt lambda_max = 1.84 (limit 2.51) for one step with c = 0.0178 on 50 x 50 cells
+        strongest = max(parameters['hyperthermoviscousmetric'].values())
+        stages.insert(2, ('hyperthermoviscousmetric', 'SSPRK33', max(1, math.ceil(0.75 * strongest / 0.0178))))
+        brackets.append('hyperthermoviscousmetric')
     parameters['thermoviscousmetric'] = block
     parameters['model'].update(forcing_terms=forcing, metric_bracket=brackets)
     names, methods, subcycles = zip(*stages)

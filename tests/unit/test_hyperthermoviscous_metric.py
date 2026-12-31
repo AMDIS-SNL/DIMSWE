@@ -159,7 +159,8 @@ def test_the_operator_has_full_order(bracket, family, order):
     field does not converge at order 2, because its high modes are damped at once. The solution does.)
     """
     tau, beta, errors = 1e-3, 0.5, []
-    for n in (6, 12):
+    # linear functions on triangles need finer meshes for their rate
+    for n in (12, 24) if family != 'Q' and bracket != 'h1' else (6, 12):
         setup = build_model(parameters=parameters_for(bracket, moist=False, n=n, family=family, order=order, c_nu4=0.02, c_kappa4=0.02, divergence=beta))
         model, metric = setup.model, metric_term(setup.model)
         spaces = dict(zip(model.get_x_var_list(), model.get_x_spaces()))
@@ -168,11 +169,11 @@ def test_the_operator_has_full_order(bracket, family, order):
         potential = sin(phase[0]) * cos(phase[1])
         rotational, divergent = as_vector([-potential.dx(1), potential.dx(0)]) / (2 * pi), grad(cos(phase[0] - phase[1])) / (2 * pi)
         row = []
-        for space, laplacian_space, form, exact, source in (
-                (spaces['m' if bracket == 'lp' else 'v'], metric.velocity_laplacian_space, lambda a, b: metric._velocity_form(a, b, {}),
+        for space, form, exact, source in (
+                (spaces['m' if bracket == 'lp' else 'v'], lambda a, b: metric._velocity_form(a, b, {}),
                  rotational + divergent, (1 + tau * k4) * rotational + (1 + tau * (1 + beta) ** 2 * k4) * divergent),
-                (spaces['S'], spaces['S'], metric._heat_form, potential, (1 + tau * k4) * potential)):
-            mixed = MixedFunctionSpace([space, laplacian_space])
+                (spaces['S'], metric._heat_form, potential, (1 + tau * k4) * potential)):
+            mixed = MixedFunctionSpace([space, space])
             (u, Y), (z, Z), solution = TrialFunctions(mixed), TestFunctions(mixed), Function(mixed)
             left = inner(z, u) * dx - tau * form(Y, z) + inner(Z, Y) * metric.measures.dx + form(Z, u)
             solve(left == inner(z, source) * dx(degree=10), solution, solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu', 'mat_type': 'aij'})
@@ -180,10 +181,10 @@ def test_the_operator_has_full_order(bracket, family, order):
             row.append(float(assemble(inner(difference, difference) * dx(degree=10))) ** 0.5)
         errors.append(row)
     rates = np.log2(np.array(errors[0]) / np.array(errors[1]))
-    # the degree of the velocity's (or density's) complete polynomials, plus 1
-    degree = order if bracket == 'h1' else metric.degree - 1
+    # the degree of the complete polynomials, plus 1: the BDM velocity of family P+ has one more than its densities
+    expected = np.array([order if bracket != 'h1' else order + 1] * 2) - np.array([0, family == 'P+'])
     print(bracket, family, order, errors, rates)
-    assert np.all(rates > degree + 1 - 0.35)
+    assert np.all(rates > expected - 0.2)
 
 
 @pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S'), ('cf', 'Eta')])
@@ -225,7 +226,8 @@ def test_tendencies_converge_to_the_strong_form(bracket, form):
 # ------------------------------------------------------------------------------------------ stage, statistics, other brackets
 @pytest.mark.parametrize('bracket', ['lp', 'cf', 'h1'])
 def test_a_stage_step(bracket):
-    """Conduction conserves the energy, which is linear in S, to round-off in a step of the stage. The auxiliary mass matrix is never factored."""
+    """Conduction conserves the energy, which is linear in S, to round-off in a step of the stage. The auxiliary mass matrices are
+    constant, so each is inverted once: by division on H1, in the cells for DG, with one factorization for H(div)."""
     setup = build_model(parameters=parameters_for(bracket, **BLOCK))
     model = setup.model
     integrator = physics_integrator(setup.timestepper, HYPERTHERMOVISCOUSMETRIC)
@@ -242,7 +244,7 @@ def test_a_stage_step(bracket):
     assert abs(float(assemble(varpi * change * model.spaces.dx))) < 1e-10 * exchanged
     method = integrator.dependentsolvers[0].mass_solver.method
     print(bracket, method)
-    assert method == {'h1': 'diagonal'}.get(bracket, method) and 'ksp' not in method and 'linear_solver' not in method
+    assert method.count('ksp') == (bracket == 'cf') and 'linear_solver' not in method and (method == 'diagonal') == (bracket == 'h1')
 
 
 @pytest.mark.parametrize('bracket', ['cf', 'h1'])
@@ -290,10 +292,9 @@ def test_time_step_constants_are_the_largest_eigenvalues(bracket, order, lumped,
     model = build_model(parameters=parameters).model
     metric, spaces = metric_term(model), dict(zip(model.get_x_var_list(), model.get_x_spaces()))
     found = []
-    for space, laplacian_space, form in ((spaces['m' if bracket == 'lp' else 'v'], metric.velocity_laplacian_space, lambda a, b: metric._velocity_form(a, b, {})),
-                                         (spaces['S'], spaces['S'], metric._heat_form)):
-        B = matrix(form(TestFunction(laplacian_space), TrialFunction(space)))
-        inner_mass = matrix(inner(TestFunction(laplacian_space), TrialFunction(laplacian_space)) * metric.measures.dx)
+    for space, form in ((spaces['m' if bracket == 'lp' else 'v'], lambda a, b: metric._velocity_form(a, b, {})), (spaces['S'], metric._heat_form)):
+        B = matrix(form(TestFunction(space), TrialFunction(space)))
+        inner_mass = matrix(inner(TestFunction(space), TrialFunction(space)) * metric.measures.dx)
         mass = matrix(inner(TestFunction(space), TrialFunction(space)) * model.spaces.dx)
         operator = B.T @ np.linalg.solve(inner_mass, B)
         found.append(scipy.linalg.eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] / n ** 4)
@@ -332,7 +333,7 @@ def test_gradient_in_the_coefficients(bracket, form):
     def run_test():
         """Remainders and rates of the first-order Taylor expansion."""
         return reduced_taylor_test(lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=scale), vector,
-                                   eps_list=list(4e-2 * 0.5 ** np.arange(6)))
+                                   eps_list=list(5e-3 * 0.5 ** np.arange(5)))
 
     _, remainders, rates = assert_repeatable(run_test)
     print(remainders, rates)

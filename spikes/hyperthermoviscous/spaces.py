@@ -1,6 +1,7 @@
 """Which space, and which mass matrix, for the auxiliary Laplacian of ``hyperthermoviscousmetric``? (Firedrake, serial)
 
-    python3 spikes/hyperthermoviscous/spaces.py
+    python3 spikes/hyperthermoviscous/spaces.py               # everything below
+    python3 spikes/hyperthermoviscous/spaces.py --constants   # only the largest eigenvalues on triangles, for the time-step rule
 
 For each velocity (or scalar) space V, each space Y of the auxiliary variable and each mass matrix of Y, on uniform squares or triangles:
 
@@ -55,8 +56,24 @@ def spaces(kind, mesh, order):
     return V, {'same': V, 'broken': FunctionSpace(mesh, BrokenElement(V.ufl_element())), 'dg-low': VectorFunctionSpace(mesh, 'DG', order - 1)}, order
 
 
+def constants():
+    """The largest eigenvalues times Δx⁴ on triangles, with Y = V, the rule's mass matrix in Y and penalty 1: the entries of the time-step rule."""
+    for kind, order in (('RT', 2), ('RT', 3), ('BDM', 2), ('BDM', 3), ('lp', 2), ('lp', 3), ('scalar-dg', 2), ('scalar-dg', 3), ('h1', 2), ('h1', 3), ('scalar-cg', 2), ('scalar-cg', 3)):
+        for diagonal in ('left', 'crossed'):
+            mesh = PeriodicRectangleMesh(4 if diagonal == 'left' else 3, 4 if diagonal == 'left' else 3, 1.0, 1.0, diagonal=diagonal)
+            (V, _, degree), scalar, found = spaces(kind, mesh, order), kind.startswith('scalar'), []
+            for divergence in (0.0,) if scalar else (0.0, 1.0, 2.0):
+                a, rule_dx = forms(mesh, degree, scalar, kind in ('h1', 'scalar-cg'), divergence, 1.0)
+                B = dense(a(TestFunction(V), TrialFunction(V)))
+                A = B.T @ np.linalg.solve(dense(inner(TestFunction(V), TrialFunction(V)) * rule_dx), B)
+                found.append(scipy.linalg.eigh((A + A.T) / 2, dense(inner(TestFunction(V), TrialFunction(V)) * dx), eigvals_only=True)[-1])
+            print('CONSTANTS', diagonal, kind, order, 'square roots', ' '.join('%.1f' % (value ** 0.5 * smallest_cell_size(mesh) ** 2) for value in found), flush=True)
+
+
 def main():
     """All combinations."""
+    if '--constants' in sys.argv:
+        return constants()
     for cell, diagonal, kind, order in (('q', None, 'RTCF', 2), ('t', 'left', 'RT', 2), ('t', 'crossed', 'RT', 2), ('t', 'left', 'BDM', 2), ('t', 'left', 'RT', 3), ('t', 'left', 'lp', 2),
                                         ('t', 'crossed', 'lp', 2), ('t', 'left', 'scalar-dg', 2), ('t', 'left', 'lp', 3), ('t', 'left', 'h1', 2), ('t', 'left', 'h1', 3), ('t', 'crossed', 'h1', 2)):
         make = lambda n: PeriodicRectangleMesh(n, n, 1.0, 1.0, quadrilateral=True) if cell == 'q' else PeriodicRectangleMesh(n, n, 1.0, 1.0, diagonal=diagonal)

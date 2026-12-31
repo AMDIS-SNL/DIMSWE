@@ -24,10 +24,12 @@ Three things follow, before time discretization and for any weights:
 - total energy, mass and (LP) momentum are exact, because the same ``a`` with the same weighted function is in both equations;
 - the bracket is a sum of squares, ``(S, S) = ν₄ ∫ R |lap_v|² + κ₄ ∫ lap_T²``. No inverse inequality or penalty is needed for its sign (the penalty
   makes ``a`` coercive, so that nothing but uniform fields escapes the filter);
-- the mass matrix of the auxiliary variables does not depend on the state. It is inverted once, cell by cell or by division.
+- the mass matrix of the auxiliary variables does not depend on the state. It is inverted once: by division on H1 with squares, cell by cell on LP, and with
+  one factorization for the velocity of CF.
 
-**Spaces.** ``lap_v`` and ``lap_T`` are in the space of the velocity (or momentum) and of the thermodynamic density, on CF in the broken H(div) space, so
-that no global solve is needed. Richer spaces do not work: with the nodes of the quadrature rule as degrees of freedom the scheme does not converge.
+**Spaces.** ``lap_v`` and ``lap_T`` are in the spaces of the velocity (or momentum) and of the thermodynamic density themselves. Then the operator is the square of
+a weak Laplacian and has the full order of the space. Other choices that look natural do not converge: the broken H(div) space for the RT velocities on triangles,
+although it would avoid the global solve, and the space whose nodes are the points of the quadrature rule (spikes/hyperthermoviscous/README.md).
 """
 import dataclasses
 import math
@@ -169,8 +171,8 @@ def parse_hyperthermoviscous_config(parameters):
 
 
 # ------------------------------------------------------------------------------------------ explicit time stepping
-#: The largest eigenvalue of ``M⁻¹ B`` for the Laplacian of the CF velocity, times Δx², such that its square is that of the fourth-order operator
-#: (``lap_v`` is in the broken space, so it is not the constant of the second-order operator). The same for ``divergence`` 0 and 1.
+#: The square root of the largest eigenvalue of the fourth-order operator for the CF velocity, times Δx². It is not the constant of the second-order
+#: operator, because the rule of the auxiliary mass matrix is not exact for the degree of H(div). The same for ``divergence`` 0 and 1.
 CF_VELOCITY_CONSTANTS = {2: 175.6, 3: 594.0}
 
 
@@ -338,7 +340,6 @@ class HyperThermoViscousMetricBracket(BracketBase):
             # only the strain rates and their jumps are used, which need no energy derivatives
             self.kinematics = ThermoviscousForces(FunctionalDerivatives(), self.normal)
             self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
-            self.velocity_laplacian_space = self._velocity_laplacian_space(mesh)
             self.cell_size, self.spacing = smallest_cell_size(mesh), node_spacing(mesh, self.degree)
             if config.network is not None:
                 self._build_network(mesh)
@@ -351,18 +352,9 @@ class HyperThermoViscousMetricBracket(BracketBase):
         momentum = vars.momentum
         return 'cf' if momentum.name == 'v' else 'lp', momentum.name, momentum.dfdx_name
 
-    def _velocity_laplacian_space(self, mesh):
-        """The space of ``lap_v``: that of the momentum on LP, the broken H(div) space on CF."""
-        space = self.vars.momentum.space(self.spaces)
-        if self.formulation == 'lp':
-            return space
-        from finat.ufl import BrokenElement
-        from firedrake import FunctionSpace
-        return FunctionSpace(mesh, BrokenElement(space.ufl_element()))
-
-    def _heat_space(self):
-        """The space of ``lap_T``: that of the thermodynamic density."""
-        return dict(zip(self.vars.get_varlist(), self.vars.get_spacelist()))[self.thermo_variable]
+    def _space(self, name):
+        """The space of a prognostic variable, which is also that of its Laplacian."""
+        return dict(zip(self.vars.get_varlist(), self.vars.get_spacelist()))[name]
 
     def _build_network(self, mesh):
         """The network of the learned strengths (Firedrake main), its weights and its operator.
@@ -499,8 +491,8 @@ class HyperThermoViscousMetricBracket(BracketBase):
 
     def get_dependent_aux(self):
         """``lap_v`` with viscosity and ``lap_T`` with conduction. They depend on the derivatives above, so they are a level of their own."""
-        fields = [(VELOCITY_LAPLACIAN, self.velocity_laplacian_space)] if self.viscous else []
-        return fields + ([(HEAT_LAPLACIAN, self._heat_space())] if self.conducting else [])
+        fields = [(VELOCITY_LAPLACIAN, self._space(self.velocity_name))] if self.viscous else []
+        return fields + ([(HEAT_LAPLACIAN, self._space(self.thermo_variable))] if self.conducting else [])
 
     def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
         """``(Ŷ, lap_v) = −a_v(√h Ŷ, u)`` and ``(Ŷ, lap_T) = −a_θ(√W Ŷ, R)``, with the bracket's rule in the mass matrix."""
@@ -622,10 +614,6 @@ class HyperThermoViscousMetricPhysics(HyperThermoViscousMetricBracket, ForcingBa
     def _layout(vars):
         """H1 has the velocity ``v`` and the projected mass flux ``F_v``."""
         return 'h1', 'v', MassFluxProjection.name
-
-    def _velocity_laplacian_space(self, mesh):
-        """The CG velocity space."""
-        return self.spaces.CGV
 
     @property
     def stiffness_key(self):
