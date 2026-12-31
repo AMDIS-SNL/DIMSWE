@@ -355,6 +355,11 @@ class BoundaryData:
                              + str(missing) + " (" + type(self.initcond).__name__ + " does not)")
 
     @property
+    def has_natural(self):
+        """True if the model has natural faces."""
+        return bool(self.config.natural_faces)
+
+    @property
     def has_data_faces(self):
         """True if there are faces with exterior-facet transport terms: natural or open essential ones."""
         return self.measure is not None
@@ -383,6 +388,13 @@ class BoundaryData:
         if self.constrained_variable is None or name not in self.CONSTRAINED_AUX:
             return []
         return self.wall_faces if self.CONSTRAINED_AUX[name] == 'walls' else self.essential_faces
+
+    def report(self):
+        """One line for the setup log: which essential faces are walls and which are open (None without essential faces)."""
+        if not self.has_essential:
+            return None
+        parts = [label + ' ' + ', '.join(face.name for face in faces) for label, faces in (('walls', self.wall_faces), ('open', self.open_faces)) if faces]
+        return 'essential faces: ' + '; '.join(parts)
 
     def _data_velocity(self, t):
         """The velocity of the initial condition at time t."""

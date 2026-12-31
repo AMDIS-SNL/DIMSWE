@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from run_model import run_model
-from tests.open_face_helpers import KINDS, open_parameters, use_flow  # noqa: F401
+from tests.open_face_helpers import KINDS, open_parameters, turning_flow, use_flow  # noqa: F401
 
 pytestmark = pytest.mark.integration
 
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.integration
 @pytest.mark.parametrize('kind', KINDS)
 def test_mass_budget(use_flow, kind, limited, tmp_path):  # noqa: F811
     """Totals of h, S and the tracers against the boundary fluxes, with the flow entering through two faces and leaving through the others."""
-    use_flow()
+    use_flow(lambda mesh, t: turning_flow(mesh, t, wavelength=3.0))
     parameters = open_parameters(kind, tracers=True, dt=0.002, num_steps=4)
     parameters['output']['outfile_name'] = str(tmp_path / 'open')
     timestepping = parameters['timestepping']

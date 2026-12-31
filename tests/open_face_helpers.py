@@ -49,8 +49,11 @@ def open_parameters(kind, n=6, tracers=False, faces=None, **timestepping):
     return parameters
 
 
-def turning_flow(mesh, t, f=2.0, speed=0.3, amplitude=0.1):
-    """The exact solution at time t as a dict of expressions (f = 0: a steady wind along (1, 1/2))."""
+def turning_flow(mesh, t, f=2.0, speed=0.3, amplitude=0.1, wavelength=1.0):
+    """The exact solution at time t as a dict of expressions (f = 0: a steady wind along (1, 1/2)).
+
+    With the wavelength 1 the boundary fluxes of opposite faces of the unit box cancel.
+    """
     from firedrake import Constant, SpatialCoordinate, as_vector, cos, pi, sin
     x, y = SpatialCoordinate(mesh)
     if f == 0.0:
@@ -59,9 +62,10 @@ def turning_flow(mesh, t, f=2.0, speed=0.3, amplitude=0.1):
     else:
         v = speed * as_vector([cos(f * t), -sin(f * t)])
         X, Y = speed / f * sin(f * t), speed / f * (cos(f * t) - 1.0)
-    wave = sin(2 * pi * (x - X)) * cos(2 * pi * (y - Y))
+    k = 2 * pi / wavelength
+    wave = sin(k * (x - X)) * cos(k * (y - Y))
     h = 1.0 + amplitude * wave
-    q = 1.0 + 0.5 * cos(2 * pi * (x - X))
+    q = 1.0 + 0.5 * cos(k * (x - X))
     return {'h': h, 'v': v, 'm': h * v, 'S': 1.0 / h, 'T1': h * q, 'DGT1': h * q, 'coriolis': Constant(f), 'bottom_topography': Constant(0.0)}
 
 

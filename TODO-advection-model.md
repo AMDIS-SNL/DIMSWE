@@ -944,8 +944,7 @@ New files, following `AGENTS.md` naming; the shared fixture `make_advection_para
   rotation rate, or a velocity field a coefficient. The aux formulation makes the coefficient
   gradient automatic. Plan it together with the `opt_helpers.coefficient_paths` assumption that
   coefficients live in forcing terms.
-- **Essential inflow BCs** for traced k-forms, after the open essential faces of
-  TODO-diff-forms §9.
+- **Essential inflow BCs** for traced k-forms (the open essential faces of TODO-diff-forms §9, done for the velocity, are the model).
 - **Stabilization for 0-forms** (SUPG), shared with the CF/LP 0-form tracers.
 - **More exact-solution cases:** affine flows whose `A(t)` do not commute at different times (no
   closed form; a numerically integrated `F(t)` would make the exact solution non-UFL), and

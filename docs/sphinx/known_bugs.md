@@ -36,8 +36,8 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
   run (1D runs use the `gaussian` initial condition).
 - **Lie derivatives of vector-valued forms:** {py:func}`~dimswe.transport_operators.VVLieDerivative` (and the
   `VV` bundle of {py:func}`~dimswe.transport_operators.lie_derivative`) raise `NotImplementedError` for every degree.
-- **Open essential faces** (CF, LP and H1): essential faces are walls only; an initial condition with normal velocity on an
-  essential face (now or later) raises `NotImplementedError` (see {ref}`metri-boundaries`).
+- **Open boundaries** are not characteristic: waves from inside are partly reflected at natural and open essential faces ({ref}`metri-boundaries`). H1 has
+  essential faces only, and walls cannot move.
 - **Auxiliary variables with a left-hand side that is nonlinear in them** raise `NotImplementedError` in
   {py:class}`~dimswe.timestepping.GeneralRK` (state-dependent linear ones, like the CF potential vorticity, work).
 - **`mesh.scale_center_meshfile_coords`** has no effect.

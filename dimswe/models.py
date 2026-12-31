@@ -946,6 +946,8 @@ class AdvDensH1Model(AdvDensModel):
         # the positivity limiter acts on the DG tracers (dg1limiter, and positivitylimiter on the state)
         limiter, limited = shallow_water_limiter(parameters, vars.dg_inactive_density_names)
         logger.output(limiter_report(limiter, limited), 1)
+        if self.boundary is not None:
+            logger.output(self.boundary.report(), 1)
         positivity_densities = [(name, vars.get_spacelist()[vars.get_varlist().index(name)]) for name in limited]
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='raw',
@@ -1070,6 +1072,8 @@ class MetriplecticModel(AdvDensModel):
         positivity_densities = [(var.name, var.space(self.spaces)) for var in bracket.inactive
                                 if var.name in bracket.limited]
         logger.output(limiter_report(bracket.limiter, bracket.limited, [name for name, _ in positivity_densities]), 1)
+        if self.boundary is not None and self.boundary.has_essential:
+            logger.output(self.boundary.report(), 1)
         ratio_variables = None
         if bracket.ratio_limited:
             ratio_variables = {var.name: var for var in bracket.active if var.name in ['h'] + bracket.ratio_limited}

@@ -16,7 +16,7 @@ import yaml
 
 pytest.importorskip('firedrake')
 
-from firedrake import Constant, FacetNormal, SpatialCoordinate, as_vector, assemble, inner, sqrt  # noqa: E402
+from firedrake import Constant, FacetNormal, Function, FunctionSpace, SpatialCoordinate, as_vector, assemble, inner, sqrt  # noqa: E402
 
 from dimswe.boundary_conditions import measure_for  # noqa: E402
 from dimswe.logger import EmptyLogger  # noqa: E402
@@ -25,6 +25,7 @@ from dimswe.optimize_common import compute_states, create_states  # noqa: E402
 from tests.gradient_helpers import build_model, flat  # noqa: E402
 from tests.open_face_helpers import FACES, KINDS, open_parameters, turning_flow, use_flow  # noqa: E402, F401
 from tests.unit import test_essential_walls as walls  # noqa: E402
+from tests.unit.test_thermoviscous_metric import metric_term  # noqa: E402
 
 STRONG = tuple(kind for kind in KINDS if kind != 'lp')
 
@@ -157,6 +158,42 @@ def test_convergence_in_space(use_flow, kind):  # noqa: F811
     rates = np.log2(found[0] / found[1])
     print(kind, found, rates)
     assert found[1].max() < 0.02 and rates.min() > 1.4
+
+
+# ------------------------------------------------------------------------------------------------ with other terms
+def test_the_data_follow_a_split_step(use_flow):  # noqa: F811
+    """H1 with two substeps of the model and a hyperviscosity stage: only the model carries the data, and v · n is theirs at the end of the steps."""
+    use_flow()
+    parameters = open_parameters('h1', method='LieSplit', termlist=[['model'], ['hyperviscosity']], timestepper_list=['RK4', 'Euler'],
+                                 subcycle_list=[2, 1])
+    parameters['model']['forcing_terms'] = ['hyperviscosity']
+    parameters['hyperviscosity'] = {'c0': 0.0178, 's': 3.2, 'treat_as_coeffs': False}
+    setup = build_model(parameters=parameters)
+    model_stage, other_stage = setup.timestepper.time_integrators
+    assert model_stage.boundary_data is not None and other_stage.boundary_data is None
+    state = run(setup, 2)
+    exact = turning_flow(setup.model.mesh, Constant(2 * setup.dt))
+    difference = inner(state['v'] - exact['v'], FacetNormal(setup.model.mesh))
+    assert assemble(difference ** 2 * setup.model.boundary.essential_measure) ** 0.5 < 1e-13
+
+
+@pytest.mark.parametrize('kind', ['cf', 'lp', 'h1'])
+def test_viscosity_acts_at_the_walls_only(use_flow, kind):  # noqa: F811
+    """A channel with no-slip walls below and above and open ends: the wall terms of the viscous bracket leave the open faces alone."""
+    use_flow(uniform_flow(lambda x, t: as_vector([0.4 * x[1] * (1.0 - x[1]), 0.0])))
+    parameters = open_parameters(kind, method='LieSplit', termlist=[['model'], ['thermoviscousmetric']], timestepper_list=['RK4', 'SSPRK33'],
+                                 subcycle_list=[1, 1])
+    parameters['model']['metric_bracket'] = 'thermoviscousmetric'
+    parameters['thermoviscousmetric'] = {'nu': 1e-3, 'walls': 'no-slip'}
+    setup = build_model(parameters=parameters)
+    model = setup.model
+    metric = metric_term(model)
+    assert metric.wall_part == ('full' if kind == 'lp' else 'tangential')
+    one = Function(FunctionSpace(model.mesh, 'DG', 0)).assign(1.0)
+    assert assemble(one * metric.measures.walls) == pytest.approx(2.0)
+    state = run(setup, 3)
+    velocity = state['v'] if 'v' in state else state['m'] / state['h']
+    assert np.isfinite(flat(setup.x0[0])).all() and assemble(inner(velocity, velocity) * model.spaces.dx) == pytest.approx(0.16 / 30, rel=0.05)
 
 
 # ------------------------------------------------------------------------------------------------ derivatives

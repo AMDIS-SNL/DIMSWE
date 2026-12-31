@@ -497,7 +497,7 @@ in the F form (the default U form is {ref}`below <metri-u-form>`), with the disc
   This is the `upwind_v: true` path. With `upwind_v: false` the potential vorticity
   $q = (\zeta + f)/h$ is instead an auxiliary variable in the $(n-2)$-forms (CG in 2D, $H(\mathrm{curl})$ in 3D;
   1D has none), from $\ip{\hat q}{h\,q} = \ip{v}{\delta\hat q} + \ip{\hat q}{f}$ plus the boundary terms of the
-  weak curl (natural and essential faces, see {ref}`metri-boundaries`), and the vorticity term is
+  weak curl (natural faces, open essential faces and walls, see {ref}`metri-boundaries`), and the vorticity term is
   $\ip{\hat v}{i_F q}$ (in 2D $\ip{\hat v}{q F^\perp}$). Since $F\cdot i_F q = 0$ pointwise, this conserves energy
   for any $q$. Its auxiliary left-hand side depends on the state through $h$, which the time steppers support by
   reassembling the operator and differentiating it in the adjoint steps ({doc}`time_stepping`).
@@ -678,28 +678,48 @@ boundary machinery is in {py:mod}`dimswe.metriplectic_bcs`.
   mass rate to round-off), and the energy budget is $\mathrm{d}H/\mathrm{d}t = -\oint (\ldots)\, u_b\cdot n$.
   Faces where the data have no normal velocity are therefore **walls**: no mass, tracer or energy flux, and the
   semi-discrete energy is conserved exactly.
-- **Essential faces** are **walls only** for now. For CF, $v\cdot n = 0$ and $F\cdot n = 0$ are imposed strongly with homogeneous
-  `DirichletBC`s on the normal traces of $v$ (in the stage solves) and of the mass flux $F$ (in its auxiliary solve), see
-  {doc}`time_stepping`. The LP variables are $n$-forms (DG) without a trace, so their walls are weak: the transport of the densities and of the
-  momentum has no boundary term, and neither have the diamond terms, its transposes. Nothing crosses the wall, mass and energy are conserved
-  exactly, and $u\cdot n = 0$ is the natural condition of this form, met up to the discretization error. The H1 model has walls too, see
-  {doc}`advdens_h1`. The initial condition must have no normal velocity on the essential faces at any time
-  (checked when the model is built, with the time derivative from `ufl.diff`); open or time-dependent essential
-  faces raise `NotImplementedError` (future work). On walls:
-  - the weak curl of the vorticity term (both `upwind_v` variants) and of the vorticity diagnostics uses the
-    interior velocity as the tangential boundary value (free slip);
-  - the transport of a $k$-form tracer with $0 < k < n$ gets the boundary part of its weak $d(i_u a)$ with the
-    interior values; the density fluxes $a\, u\cdot n$ vanish exactly, since $F\cdot n = 0$ (CF) or because they are left out (LP);
-  - the diamond terms have no boundary terms, as on natural faces.
+- **Essential faces** prescribe the normal velocity of the initial condition, $u\cdot n = g\cdot n$ with $g = v_{\mathrm{ic}}(t)$. A face where it vanishes at all
+  times is a **wall**, any other one is **open**. (Data that depend on time are differentiated with `ufl.diff` and evaluated at a few times to tell them apart.)
+  With `model.boundary_data: homogeneous` there are no data, so every essential face must be a wall.
 
-  So walls conserve mass and, for densities and 0-forms, energy exactly. The planned open essential condition is
-  $v\cdot n = g\cdot n$ with $g = v_{\mathrm{ic}}(t)$, together with $F\cdot n = h_b\, g\cdot n$ for the mass flux,
-  while the densities keep their natural (upwinded) transport terms with $u_b = g$.
+**Walls.** For CF, $v\cdot n = 0$ and $F\cdot n = 0$ are imposed strongly with homogeneous
+`DirichletBC`s on the normal traces of $v$ (in the stage solves) and of the mass flux $F$ (in its auxiliary solve), see
+{doc}`time_stepping`. The LP variables are $n$-forms (DG) without a trace, so their walls are weak: the transport of the densities and of the
+momentum has no boundary term, and neither have the diamond terms, its transposes. Nothing crosses the wall, mass and energy are conserved
+exactly, and $u\cdot n = 0$ is the natural condition of this form, met up to the discretization error. The H1 model has walls too, see
+{doc}`advdens_h1`. On walls:
+
+- the weak curl of the vorticity term (both `upwind_v` variants) and of the vorticity diagnostics uses the
+  interior velocity as the tangential boundary value (free slip);
+- the transport of a $k$-form tracer with $0 < k < n$ gets the boundary part of its weak $d(i_u a)$ with the
+  interior values; the density fluxes $a\, u\cdot n$ vanish exactly, since $F\cdot n = 0$ (CF) or because they are left out (LP);
+- the diamond terms have no boundary terms, as on natural faces.
+
+So walls conserve mass and, for densities and 0-forms, energy exactly.
+
+**Open essential faces.** They have the terms of a natural face with data: densities, tracers and the tangential velocity enter with the upwinded flux
+of $g\cdot n$, and the mass budget and the `boundary_flux_<dens>` statistics are those above. The difference is the normal velocity.
+
+- **CF** (and H1): it is imposed strongly. The degrees of freedom of $v$ on these faces are the $L^2$ projection of $g\cdot n$ onto the normal traces of the
+  velocity space ({py:class}`~dimswe.metriplectic_bcs.NormalVelocityData`),
+
+  $$
+  \int_{\Gamma} (v\cdot n)\,(w\cdot n)\,\dd s = \int_{\Gamma} (g\cdot n)\,(w\cdot n)\,\dd s \qquad\text{for all } w .
+  $$
+
+  So $v$ has the flux of the data through every facet. Since $v\cdot n - g\cdot n$ is orthogonal to the traces of the densities' test functions, the cell terms of the
+  transport, which hold $v$, match the boundary fluxes, which hold $g$: a uniform state in a uniform flow stays uniform to round-off. Time-dependent data are carried by the
+  stages, see {ref}`time stepping <ts-open-faces>`.
+- **CF, mass flux.** $F$ has no condition on open faces. It is the projection of $h v$, as on natural faces. In the U forms (the default) the transport does not read $F$ at all. In the F forms the
+  boundary fluxes hold the data and not $F$, so the mass budget is exact as well.
+- **LP:** there is no trace to constrain, so an open essential face *is* a natural face. $u\cdot n = g\cdot n$ holds up to the discretization error, driven by the mass flux.
+
+Which face type to use: a natural face prescribes the mass flux only and lets the normal velocity at the boundary adjust, an essential one fixes the normal velocity too.
 
 **Boundary data and boundary values.** Two depths appear on the boundary, and they are different:
 
 - $h_{\mathrm{ic}}$ is the **data**: the depth of the initial condition on the boundary at the current time. It is
-  the exterior state of the natural (and planned essential) conditions and does not depend on the solution.
+  the exterior state of the natural and the open essential conditions and does not depend on the solution.
 - $h_b$ is the **boundary value used in the fluxes**: the upwinded trace between the interior depth $h$ and the
   data ({py:func}`~dimswe.dg_forms.exterior_upwind_trace`),
 
@@ -715,16 +735,12 @@ boundary machinery is in {py:mod}`dimswe.metriplectic_bcs`.
   $\tilde a_b$ above.)
 
 The mass flux through the boundary is $h_b\, u_b\cdot n$: outflow is set by the interior and only inflow by the
-data, so the data never over-determine the depth on outflow facets. For the planned open CF essential faces the mass
-flux $F$ gets the same value, $F\cdot n = h_b\, g\cdot n$, so that $F\cdot n$ equals the density's mass flux on every
-facet, walls and open faces alike. The alternative $F\cdot n = h_{\mathrm{ic}}\, g\cdot n$ would be simpler (data only),
-but it disagrees with the mass flux on outflow facets wherever the interior depth differs from the data. The price
-of the consistent choice is that $F$'s boundary data depend on the solution (the interior $h$ on outflow facets),
-which the adjoint and tangent-linear solves have to account for.
+data, so the data never over-determine the depth on outflow facets.
 
-These natural conditions are upwind, characteristic-free data: well suited to walls and to inflow/outflow of
+These conditions are upwind, characteristic-free data: well suited to walls and to inflow/outflow of
 advected quantities, but not guaranteed to be well-posed for subcritical open boundaries of the full shallow-water
-system. The data are frozen at the model's own initial condition (they are not rebuilt when initial-condition
+system. A subcritical inflow takes one wave from outside but is given both the normal velocity and the depth, so it is over-determined. Data that are a solution
+of the equations are carried through, and waves that reach the boundary from inside are reflected. The data are frozen at the model's own initial condition (they are not rebuilt when initial-condition
 parameters are optimized).
 
 (metri-threewaymetric)=

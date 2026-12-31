@@ -205,7 +205,7 @@ inflow/outflow, so document this and test only walls and supercritical/advective
 Boundary data provider (§4.7): `BoundaryData.evaluate(xvars, t)` evaluates `initcond.get_value(mesh, t)`
 for the state variables (implemented in step 7). The IC needs no extra keys.
 
-Essential CF faces (decided after step 7). **Step 8 implemented walls only** (`v·n = F·n = 0`, both
+Essential CF faces (decided after step 7; **implemented differently on 2026-12-31**, see §9). **Step 8 implemented walls only** (`v·n = F·n = 0`, both
 homogeneous DirichletBCs; see the step 8 notes). The open and time-dependent case below is future
 work (§9), and may be superseded by a U-based CF formulation (Wimmer), where `U` is data-only:
 
@@ -1079,10 +1079,12 @@ Integration (`tests/integration/`):
   momentum-first rule would need relaxing for them.
 - Compressible Euler (`ce`) Hamiltonian, MHD (`B` an Hdiv 2-form, transported by the 3D 2-form operator of §5 step 5; still needs its Hamiltonian and coupling), Maxwell and
   Euler–Maxwell (the commented-out sketches), expressed as `FormVariable` specs.
-- **Open and time-dependent essential CF faces** (split from step 8): `v·n = g·n` with
-  `g = v_ic(t)`, `F·n = h_b g·n` (§1.6, decision 8), density transport with `u_b = g`. Needs
-  non-homogeneous DirichletBCs with a lifting in `MassSolver`, `ġ` from `ufl.diff` in the stage
-  increments, an end-of-step reset with `P` in the adjoint and tangent steps, and solution-dependent
-  `F` data. The planned U-based CF formulation (Wimmer), with `U` data-only, may replace this.
+- ~~Open and time-dependent essential CF faces~~ (split from step 8): **done** (2026-12-31) on CF, LP and H1, see `docs/sphinx/theory/metriplectic.md`
+  (open essential faces) and `time_stepping.md`. It differs from decision 8 in two points:
+  - `F` has no essential data. With the U forms as the default the transport does not read `F`, and in F form the boundary fluxes hold the data, as on natural
+    faces. So no state-dependent conditions are needed.
+  - There is no reset at the end of a step. The stage increments of the data get a correction that makes them add up to the exact change, so the
+    adjoint is that of walls.
+- Characteristic conditions, moving walls, and natural faces for H1.
 - Faster solves for state-dependent aux operators (the q variant): for example a cellwise or
   factored-per-stage operator instead of the reassembling `LinearVariationalSolver`.
