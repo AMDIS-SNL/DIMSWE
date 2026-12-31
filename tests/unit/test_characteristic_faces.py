@@ -201,7 +201,7 @@ def test_vorticity_diagnostics(use_flow, kind, face):  # noqa: F811
 
 
 # ------------------------------------------------------------------------------------------------ derivatives
-@pytest.mark.parametrize('kind', KINDS)
+@pytest.mark.parametrize('kind', ['cf', 'h1'] + [pytest.param(kind, marks=pytest.mark.slow) for kind in ('cf-F', 'lp', 'h1-plain')])
 def test_derivatives_in_the_initial_state(use_flow, kind):  # noqa: F811
     """The boundary velocity and pressure depend on the state: the adjoint gradient and the Hessian-vector product are exact (2 steps)."""
     use_flow()
