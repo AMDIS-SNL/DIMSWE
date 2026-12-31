@@ -17,6 +17,7 @@ import warnings
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
 from .hamiltonians import ThermalShallowWaterEntropy_Hamiltonian_CF, ThermalShallowWaterEntropy_Hamiltonian_LP
 from .moist_thermodynamics import ModelThermodynamics, thermo_variable_name
+from .wave_speed_metric import WAVESPEEDMETRIC, WaveSpeedMetricBracket, check_wave_speed_formulation
 from .neural_hamiltonians import (NeuralThermalShallowWater_Hamiltonian_CF, NeuralThermalShallowWater_Hamiltonian_LP,
                                   NeuralThermalShallowWaterEntropy_Hamiltonian_CF,
                                   NeuralThermalShallowWaterEntropy_Hamiltonian_LP)
@@ -42,7 +43,6 @@ from .transport_operators import DG1LimiterTransport
 from .ratio_limiter import RatioLimiter, check_ratio_limiter_entry
 from .positivity_limiter import (LimiterConfig, PositivityLimiter, check_positivity_limiter_entry,
                                  limiter_report, shallow_water_limiter)
-from .wave_speed_metric import WAVESPEEDMETRIC, WaveSpeedMetricBracket, check_wave_speed_formulation
 from .metriplectic_bcs import build_boundary_data, build_h1_walls
 from .assembly import zero_bc_rows
 from .dg_forms import shallow_water_upwind_switch
