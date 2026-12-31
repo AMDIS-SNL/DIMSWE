@@ -19,9 +19,9 @@ densities, the case the code implements ({ref}`metri-densities`), and describes 
 ({ref}`metri-discrete`).
 
 ```{note}
-Two metric brackets are implemented, selected by `model.metric_bracket` (a name or a list): the moist phase change
+Three metric brackets are implemented, selected by `model.metric_bracket` (a name or a list): the moist phase change
 `threewaymetric` ({ref}`metri-threewaymetric`), and viscosity, conduction and diffusion, `thermoviscousmetric`
-({ref}`metri-thermoviscousmetric`). Both use the entropy {py:class}`~dimswe.entropies.MoistEntropy`, whose
+({ref}`metri-thermoviscousmetric`); and the wave-speed penalties of LP, `wavespeedmetric` ({ref}`metri-wavespeedmetric`). All use the entropy {py:class}`~dimswe.entropies.MoistEntropy`, whose
 thermodynamics is derived in {doc}`moist_thermodynamics`. Without them the models use {py:class}`~dimswe.entropies.EmptyEntropy` and are Hamiltonian dynamics plus forcing terms.
 ```
 
@@ -594,6 +594,10 @@ $$
 with weight $\phi = 1$ and the facet values upwinded with $u$. Inactive densities are transported by $u$ and
 have no diamond term.
 
+**Gravity waves.** All variables of LP are discontinuous, so these waves couple the cells only through the facet values, and upwinding with $u$ does
+nothing for a wave with $|u| \ll c$. With averaged facet values DG loses an order for odd polynomial degrees: at order 2 a plane wave converges at first order,
+where CF has second order. The metric bracket `wavespeedmetric` gives the order back ({ref}`metri-wavespeedmetric`).
+
 (metri-lp-sphere)=
 ### LP on spheres
 
@@ -1016,6 +1020,49 @@ a range, for the explicit time step) for the viscosities and diffusivities, $s \
 their values there to be those in the cells. So the network is evaluated at the nodes of a discontinuous space, Gauss–Lobatto on quadrilaterals
 and KMV on triangles, which are the quadrature points of both integrals ({py:class}`~dimswe.ml.point_spaces.NodalPointSpace`). Features that change
 sign under a reflection, such as the vorticity, are left out: the coefficients must not.
+
+(metri-wavespeedmetric)=
+## The metric bracket `wavespeedmetric`
+
+{py:class}`~dimswe.wave_speed_metric.WaveSpeedMetricBracket` (`model.metric_bracket: wavespeedmetric`, LP) adds the penalties of an upwind flux for gravity waves to the facets, in a
+form that conserves the total energy. A Riemann solver dissipates the energy of the jumps. Here that energy becomes heat.
+
+With $[a] = a^+ - a^-$, the average $\{a\}$, $R[\mathcal F] = \{\mathcal F_S\}/\{\mathcal H_S\}$, $T = 1/R[\mathcal S]$, $c = \sqrt{\{S\}}$ and the ratios $r_a = a/h$ of the densities other than $h$, the
+bracket is
+
+$$
+(\mathcal F, \mathcal G) = \sum_F \int_F \Big( \alpha_h \frac{\{h\}}{2c}\, T\, X[\mathcal F]\, X[\mathcal G] + \alpha_u \frac{\{h\} c}{2}\, T\, Y[\mathcal F]\, Y[\mathcal G] \Big)\,\dd S,
+\qquad X[\mathcal F] = x[\mathcal F] - R[\mathcal F]\, x[\mathcal H],\quad Y[\mathcal F] = y[\mathcal F] - R[\mathcal F]\, y[\mathcal H],
+$$
+
+$$
+x[\mathcal F] = [\mathcal F_h] + \{u\}\cdot[\mathcal F_m] + \sum_a \bar r_a\,[\mathcal F_a], \qquad y[\mathcal F] = [\mathcal F_m\cdot n].
+$$
+
+- $x[\mathcal F]$ is the change of $\mathcal F$ when a unit of mass crosses the facet and takes its momentum, buoyancy and tracers along. For the energy the kinetic parts cancel, and
+  $x[\mathcal H]$ is the jump of the pressure $p = hS/2$ over the depth. So the first term is a mass flux $\alpha_h\{h\}/(2c)\,x[\mathcal H]$ towards the lower pressure.
+- The second term is the extra pressure $\alpha_u \{h\} c/2\, [u\cdot n]$ where two cells collide.
+- $X[\mathcal H] = Y[\mathcal H] = 0$ pointwise, so the work of both fluxes returns as buoyancy (or entropy), half to each side.
+
+Before time discretization, to round-off: energy, mass, water and tracers are conserved, and on flat meshes the momentum; the entropy production is non-negative; uniform velocities, buoyancies
+and tracers stay uniform. **A lake at rest over topography stays at rest**, because $x[\mathcal H]$ is the jump of $s_0 P(h + b)$, not of the depth. For a small wave the heat is of
+second order in the amplitude: the wave itself is damped like in an upwind scheme.
+
+At order 2 the plane wave of `gravitywave` converges at second order instead of first, on quadrilaterals and triangles, and at order 3 at the third order of the scheme.
+Both terms are needed: with only one of them the order stays at one on quadrilaterals. Facet values taken from alternating sides would need no dissipation at all,
+but they give the order back on quadrilaterals only: on triangles the velocity stays at first order.
+
+**Entropy.** In buoyancy form $x[\mathcal S]$ is of third order in the jumps. It is kept, with the projected derivative $\delta\mathcal S/\delta h = \eta - \theta\eta_\theta - q_v\eta_{q_v}$
+(aux `dSdh`), so that the sign of the entropy production does not depend on the resolution. In entropy form it is zero for any ratios $\bar r_a$, which are upwinded there, as the
+bounds of the ratio limiter need. In buoyancy form they are averages.
+
+**Inactive densities** (tracers, and the water of the buoyancy form) follow the mass flux $j$ with an upwinded ratio, $j\{r\} + \lambda[r]/2$ with $\lambda \ge |j|$. So a constant ratio
+stays constant, and limited densities keep non-negative cell means. The part with $\lambda$ mixes at constant energy and is outside the bracket.
+
+**Walls** (LP has $u\cdot n = 0$ there only weakly) get the penalty of the mirrored state, the pressure $\alpha_u h c\,(u\cdot n)$. Open faces have no penalty.
+
+**Time step.** The largest eigenvalue is $d\,(k+1)(k+2)\,c/\Delta x$ with $k = r - 1$ on squares and cubes, about twice that of the waves, and it is real. So the largest stable step is
+about half of that without the bracket: $c\,\Delta t/\Delta x \le 0.23$ for `RK4` at order 2 in 2D, against $0.5$. The model checks it at rest and warns ({py:func}`~dimswe.wave_speed_metric.penalty_time_step`).
 
 (metri-forcing)=
 ## Forcing terms

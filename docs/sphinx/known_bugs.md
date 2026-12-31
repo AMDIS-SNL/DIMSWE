@@ -30,6 +30,8 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
   implemented on CF, LP and H1 ({ref}`metri-threewaymetric`, {ref}`metri-thermoviscousmetric`). What `thermoviscousmetric` does not cover:
   - the entropies do not depend on cloud and rain, so these diffuse by separate coefficients (`D_c`, `D_r`) that produce no entropy;
   - it needs the families `Q`, `P-` or `P+`, not the serendipity ones, and `order` 2 or more on CF and LP (3 with `P+`).
+
+  The wave-speed penalties `wavespeedmetric` ({ref}`metri-wavespeedmetric`) are for LP and off by default.
 - **3D:** the H1 dynamics are 2D only, and the 3D branch of the H1 diagnostics
   (`AdvDensDiagnostics_CF_H1.create_diagnostics`) is empty, so 3D H1 diagnostics fail. The CF and LP brackets
   and diagnostics work in 1D, 2D and 3D, but there is no 3D initial condition yet, so 3D CF/LP models cannot be

@@ -52,6 +52,8 @@ class MoistEntropy(FunctionalBase):
     - then ``dS/dt = (dSdS, Ṡ) + (dSdQv, Q̇_v)`` at fixed depth, and with these same projections in the bracket
       ``dS/dt = Σ ∫ Λ A² ≥ 0``.
 
+    With ``depth_derivative`` there is also ``dSdh = P(η − θ η_θ − q_v η_{q_v})`` in the ``h`` space, for a bracket that moves mass (``wavespeedmetric``).
+
     In entropy form ``δS/δEta = 1`` and ``δS/δQ = 0``: there are no aux variables.
 
     It owns no coefficients: ``L`` and ``alpha`` belong to the model's thermodynamics.
@@ -60,9 +62,10 @@ class MoistEntropy(FunctionalBase):
         spaces: the model's spaces (None during symbolic tracing).
         vars: the variable set (``entropy_name`` 'S' or 'Eta'; ``Qv`` for moist models).
         thermodynamics: the model's ModelThermodynamics.
+        depth_derivative: also provide ``dSdh`` (buoyancy form).
     """
 
-    def __init__(self, spaces, vars, thermodynamics):
+    def __init__(self, spaces, vars, thermodynamics, depth_derivative=False):
         """Record the form and, in buoyancy form, the aux variables and their spaces."""
         self.spaces = spaces
         self.vars = vars
@@ -73,9 +76,11 @@ class MoistEntropy(FunctionalBase):
             self.aux.append(('dSdS', 'S'))
             if thermodynamics.moist:
                 self.aux.append(('dSdQv', 'Qv'))
+            if depth_derivative:
+                self.aux.append(('dSdh', 'h'))
 
     def get_aux_vars_list(self):
-        """``['dSdS', 'dSdQv']`` in buoyancy form (``['dSdS']`` without moisture), none in entropy form."""
+        """``['dSdS', 'dSdQv']`` in buoyancy form (``['dSdS']`` without moisture), and ``'dSdh'`` with depth_derivative; none in entropy form."""
         return [name for name, _ in self.aux]
 
     def get_spacelist(self):
@@ -86,12 +91,15 @@ class MoistEntropy(FunctionalBase):
         return [self.vars.get_spacelist()[varlist.index(variable)] for _, variable in self.aux]
 
     def raw_derivatives(self, xvars, coeff=None):
-        """Pointwise ``{'dSdS': η_θ, 'dSdQv': η_{q_v}}`` (buoyancy form)."""
+        """Pointwise ``{'dSdS': η_θ, 'dSdQv': η_{q_v}, 'dSdh': η − θ η_θ − q_v η_{q_v}}`` (buoyancy form)."""
         entropy = self.thermodynamics.entropy_for(coeff)
         h = xvars['h']
-        derivatives = {'dSdS': entropy.eta_theta(xvars['S'] / h)}
+        theta, qv = xvars['S'] / h, xvars['Qv'] / h if entropy.moist else None
+        derivatives = {'dSdS': entropy.eta_theta(theta)}
+        derivatives['dSdh'] = entropy.eta(theta, qv) - theta * derivatives['dSdS']
         if entropy.moist:
-            derivatives['dSdQv'] = entropy.eta_q('Qv', xvars['Qv'] / h)
+            derivatives['dSdQv'] = entropy.eta_q('Qv', qv)
+            derivatives['dSdh'] = derivatives['dSdh'] - qv * derivatives['dSdQv']
         return derivatives
 
     def compute_dfdx_expressions(self, xvars, t, coeff, xhats, expressions, names=None):
