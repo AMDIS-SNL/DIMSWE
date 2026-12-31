@@ -935,7 +935,8 @@ class AdvDensH1Model(AdvDensModel):
 
         # walls and open faces on non-periodic meshes (None when there is no boundary)
         self.boundary = build_h1_boundary(parameters, self.mesh, self.initcond, vars,
-                                          complete_values=lambda values: complete_model_thermo_expressions(values, thermodynamics, vars))
+                                          complete_values=lambda values: complete_model_thermo_expressions(values, thermodynamics, vars),
+                                          buoyancy=thermodynamics.buoyancy)
         self.has_dynamics_statistics=has_dynamics_statistics
         if has_dynamics_statistics:
             self.statistics = AdvDensStatistics_CF_H1(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
@@ -1041,7 +1042,8 @@ class MetriplecticModel(AdvDensModel):
         # (boundary data from the initial condition get both thermodynamic densities, S and Eta)
         self.boundary = build_boundary_data(
             parameters, self.mesh, self.initcond, vars, hamiltonian,
-            complete_values=lambda values: complete_model_thermo_expressions(values, thermodynamics, vars))
+            complete_values=lambda values: complete_model_thermo_expressions(values, thermodynamics, vars),
+            buoyancy=thermodynamics.buoyancy)
         poisson_brackets = [bracket_cls(self.spaces, vars, parameters, boundary=self.boundary), ]
 
         # the metric brackets in cfg order: the phase change (threewaymetric), and viscosity, conduction and
@@ -1072,7 +1074,7 @@ class MetriplecticModel(AdvDensModel):
         positivity_densities = [(var.name, var.space(self.spaces)) for var in bracket.inactive
                                 if var.name in bracket.limited]
         logger.output(limiter_report(bracket.limiter, bracket.limited, [name for name, _ in positivity_densities]), 1)
-        if self.boundary is not None and self.boundary.has_essential:
+        if self.boundary is not None and self.boundary.report() is not None:
             logger.output(self.boundary.report(), 1)
         ratio_variables = None
         if bracket.ratio_limited:

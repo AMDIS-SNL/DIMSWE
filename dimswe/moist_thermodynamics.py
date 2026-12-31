@@ -123,6 +123,12 @@ class ModelThermodynamics(OperatorBase):
             return 0.0
         return self.entropy_for(coeff).L
 
+    def buoyancy(self, state, coeff=None):
+        """The buoyancy density ``S`` of a state in either form: its ``S``, or ``h ϑ(Eta/h, Q_v/h)``."""
+        if 'S' in state:
+            return state['S']
+        return buoyancy_density(self.entropy_for(coeff), state['h'], state['Eta'], state['Qv'] if self.moist else None)
+
     # --- the parameter-owner protocol -----------------------------------------------------
 
     def has_coeff(self):

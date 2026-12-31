@@ -609,6 +609,9 @@ class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
                                   facet_normal_velocity=normal_component(velocity.facet, self.n('+')) if self.on_surface else None,
                                   traces=self.momentum_traces(xvars, velocity, boundary_state))
         rhs_expr = rhs_expr + self.transport_terms(xvars, xhats, velocity, test_velocity, boundary_state)
+        pressure = None if boundary_state is None else boundary_state.pressure_term(total_dens * mtest, self.n)
+        if pressure is not None:
+            rhs_expr = rhs_expr + pressure
         if self.has_coriolis:
             coriolis_force = interior_product(u, self.coriolis, 2, 2, COVECTOR_COMPLEX)
             rhs_expr = rhs_expr + inner(mtest, total_dens * coriolis_force) * self.dx
@@ -863,6 +866,9 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         velocity = TransportVelocity.from_field(F, scale=total_dens, upwind=v)
         test_velocity = TransportVelocity.from_field(vtest, scale=total_dens, upwind=v)
         transport = self.transport_terms(xvars, xhats, velocity, test_velocity, boundary_state)
+        pressure = None if boundary_state is None else boundary_state.pressure_term(vtest, self.n)
+        if pressure is not None:
+            transport = transport + pressure
         if self.has_weighted_momentum():
             # the terms in U form: G(U(vtest)) = (P, vtest)
             transport = transport + inner(vtest, xvars[WEIGHTED_MOMENTUM]) * self.dx
