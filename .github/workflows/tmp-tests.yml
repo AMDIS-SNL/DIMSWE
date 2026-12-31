@@ -1,0 +1,42 @@
+name: Temporary tests
+on:
+  push:
+    branches: [ 'tmp-*' ]
+concurrency:
+  group: tmp-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OMP_NUM_THREADS: "1"
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        firedrake: [release, main]
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - id: target
+      uses: ./.github/actions/kernel-target
+      with:
+        firedrake: ${{ matrix.firedrake }}
+    - uses: actions/cache@v5
+      with:
+        path: .cache
+        key: tmp-${{ matrix.firedrake }}-${{ steps.target.outputs.target }}-${{ github.run_id }}
+        restore-keys: |
+          tmp-${{ matrix.firedrake }}-${{ steps.target.outputs.target }}-
+          ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-
+    - run: pip install pytest pytest-xdist pyyaml jax
+    - env:
+        PYTHONPATH: ${{ github.workspace }}
+      run: |
+        mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        if [ "${{ matrix.firedrake }}" = main ]; then export PYOP3_CACHE_DIR="$PYOP2_CACHE_DIR"; unset PYOP2_CACHE_DIR; fi
+        pytest $(cat .github/tmp-tests.txt) -n logical --dist load -rfEs --durations=15 --tb=short
