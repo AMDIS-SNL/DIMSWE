@@ -16,14 +16,16 @@ import numpy as np
 from firedrake import Constant, inner, grad, TestFunction, derivative, norm, assemble, Function, TestFunctions, split, TrialFunction, adjoint, action, replace, VectorFunctionSpace, MixedFunctionSpace
 from .numpy_helpers import copy_function_values, global_array_from_flattened, set_mixed_function_from_global_array
 from .firedrake_compat import zero_function
+from ufl import as_ufl
 from ufl.algorithms import extract_coefficients, expand_derivatives
 from .profiling import region
-from .assembly import (AffineSolver, MassSolver, OperatorRefreshingSolver, PersistentAssembler, is_direct_solver, petsc_solver_parameters,
+from .assembly import (AffineSolver, MassSolver, NewtonSolver, OperatorRefreshingSolver, PersistentAssembler, is_direct_solver, petsc_solver_parameters,
                        replace_operators_for_solver, shared_mass_solver)
 from .rk_tableaux import EXPLICIT_TABLEAUX
 
-#: the solver of stage equations whose velocity is kept tangential on a sphere (dimswe.tangency): the direct solve of MassSolver
-TANGENTIAL_SOLVE = {'ksp_type': 'preonly', 'pc_type': 'lu'}
+#: the direct solve of MassSolver, for the equations that need it whatever the solver parameters: those whose velocity is kept tangential on a
+#: sphere (dimswe.tangency) and those that are nonlinear in their unknown (NewtonSolver)
+DIRECT_SOLVE = {'ksp_type': 'preonly', 'pc_type': 'lu'}
 
 def add_stage_substitution(mapping, key, value):
     """Add key -> value to a UFL replace() mapping, together with every fixed component of key.
@@ -294,7 +296,7 @@ class DependentAux():
 
         L_i(Z_i, zhat) = R_i(x_i, W_i, t_i, coeff; zhat),
 
-    with L_i linear in Z_i (it may depend on the state, as the density-weighted mass matrix does). The stage right-hand
+    where L_i may depend on the state, as the density-weighted mass matrix does, and be nonlinear in Z_i (NewtonSolver). The stage right-hand
     side reads them by name in the state dict. GeneralRK differentiates the equations in its adjoint (zeta_i, solved
     between mu_i and nu_i), tangent-linear and second-order adjoint steps.
 
@@ -325,6 +327,10 @@ class DependentAux():
         self.tangency = getattr(model, 'get_dependent_tangency', lambda space, names: None)(self.space, self.names)
         self.placeholder = self.new_function('dependent_aux')
         self.values = self.components(self.placeholder)
+
+    def subfunctions(self, function):
+        """{name: Function} of the fields of a Function in the fields' space, which share its values."""
+        return dict(zip(self.names, function.subfunctions, strict=True))
 
     def new_function(self, name):
         """A zero Function in the fields' space."""
@@ -799,6 +805,10 @@ class GeneralRK(TimeStepper):
             # the solvers of the dependent aux and of their adjoints (empty without them)
             self.dependentsolvers = [self._dependent_solver('dependent'+str(i), self.residuals_dependent[i], self.Zi[i],
                                                             self.mass_dependent[i], False, 'erk-dependent')
+                                     if id(self.Zi[i]) not in _coefficient_ids(self.mass_dependent[i]) else
+                                     self._newton_solver('dependent'+str(i), self.residuals_dependent[i], self.Zi[i], self.mass_dependent[i],
+                                                         self.dependent_aux.subfunctions(self.Zi[i]), xi_splits[i], self.dependent_aux.bcs,
+                                                         self.dependent_aux.tangency)
                                      for i in range(len(self.Zi))]
             self.zetasolvers = [self._dependent_solver('zeta'+str(i), self.residuals_zeta[i], self.zetai[i],
                                                        self.mass_dependent[i], True, 'erk-zeta')
@@ -814,13 +824,16 @@ class GeneralRK(TimeStepper):
                     # a small form: only the left-hand side is differentiated (rhs_W must not
                     # depend on W_i). With a state-dependent left-hand side (the CF q variant) the
                     # operator changes with the stage values and is reassembled on every solve
-                    # (_affine_solver, operator_is_constant); a left-hand side that is nonlinear
-                    # in W_i would need a Newton solve and is not supported.
+                    # (_affine_solver, operator_is_constant). A left-hand side that is nonlinear in W_i is solved by
+                    # Newton's method (_newton_solver); all the adjoint and tangent equations stay affine, with the
+                    # operator at the solution W_i.
                     self.mass_aux.append(expand_derivatives(derivative(aux_lhss[i], self.Fi[i][0][1], xtrial[1])))
                     self.mass_muaux.append(adjoint(self.mass_aux[i]))
-                    if depends_on(self.mass_aux[i], self.Fi[i][0][1]):
-                        raise NotImplementedError('auxiliary variables with a left-hand side that is nonlinear in them are not supported')
-                    self.auxsolvers.append(self._affine_solver('aux'+str(i), residuals_aux[i], self.Fi[i][0][1], self.mass_aux[i], xtrial[1], 'erkstage-aux', 'erk-aux', bcs=self.aux_bcs, tangency=self.aux_tangency))
+                    if id(self.Fi[i][0][1]) in _coefficient_ids(self.mass_aux[i]):
+                        self.auxsolvers.append(self._newton_solver('aux'+str(i), residuals_aux[i], self.Fi[i][0][1], self.mass_aux[i], self.Fi[i][1],
+                                                                   xi_splits[i], self.aux_bcs, self.aux_tangency))
+                    else:
+                        self.auxsolvers.append(self._affine_solver('aux'+str(i), residuals_aux[i], self.Fi[i][0][1], self.mass_aux[i], xtrial[1], 'erkstage-aux', 'erk-aux', bcs=self.aux_bcs, tangency=self.aux_tangency))
                     self.muauxsolvers.append(self._affine_solver('muaux'+str(i), residuals_muaux[i], self.mui[i][0][1], self.mass_muaux[i], xtrial[1], 'erkstage-muaux', 'erk-muaux', bcs=self.aux_bcs, tangency=self.aux_tangency))
 
                 self.Fsolvers.append(self._affine_solver('F'+str(i), residuals_F[i], self.Fi[i][0][0], self.mass_x, xtrial[0], 'erkstage-f', 'erk-f', bcs=self.x_bcs, tangency=self.x_tangency))
@@ -913,6 +926,35 @@ class GeneralRK(TimeStepper):
         operator = adjoint(mass) if adjoint_solve else mass
         return self._affine_solver(name, residual, var, operator, trial, 'erkstage-muaux' if adjoint_solve else 'erkstage-aux',
                                    options_prefix, bcs=self.dependent_aux.bcs, tangency=self.dependent_aux.tangency)
+
+    def _newton_solver(self, name, residual, var, operator, fields, stage_values, bcs, tangency):
+        """The solver of an aux equation of a stage whose left-hand side is nonlinear in its unknown, registered in _stage_solvers under name.
+
+        Newton starts from the model's initial guess (Model.get_aux_initial_guess), a function of the stage's state. A field without
+        one starts from its present value: that of the same stage of the previous step, or zero at the first one (and at every
+        substep of a LieSplit).
+
+        Args:
+            residual, var: the residual form and its unknown.
+            operator: the derivative of the residual with respect to var, a form that depends on var.
+            fields: {name: Function} of the fields of var.
+            stage_values: the replace() mapping of the stage (build_stage_substitutions).
+            bcs, tangency: the constraints on var.
+        """
+        guesses = getattr(self.model, 'get_aux_initial_guess', lambda state, t, coeff, terms: {})(self.xk_split, self.t, self.coeff_split, self.terms)
+        guesses = {field: replace(as_ufl(value), stage_values) for field, value in guesses.items() if field in fields}
+
+        def set_guess():
+            """Interpolate the initial guesses at the present stage values."""
+            for field, value in guesses.items():
+                fields[field].interpolate(value)
+
+        parameters = self.solver_parameters['erkstage-aux']
+        if not is_direct_solver(parameters):
+            parameters = DIRECT_SOLVE
+        solver = NewtonSolver(residual, var, operator, parameters, bcs=bcs, tangency=tangency, guess=set_guess if guesses else None, name=name)
+        self._stage_solvers[name] = solver
+        return solver
 
     def unowned_aux_identity(self, terms, xhat_subs):
         """Return mass terms setting the aux variables of other terms to zero in this integrator's solve.
@@ -1227,6 +1269,7 @@ class GeneralRK(TimeStepper):
             dynamic.extend(self.step_fields.functions)
         for i in range(self.nstages):
             dynamic.extend(self.Fi[i][0])
+        dynamic.extend(self.Zi)
         present = {id(coefficient) for coefficient in extract_coefficients(form)}
         if any(func is not None and id(func) in present for func in dynamic):
             return False
@@ -1252,12 +1295,12 @@ class GeneralRK(TimeStepper):
         operator is then constrained and var vanishes on the constrained nodes.
 
         tangency: the TangencyConstraint of var's space (see GeneralRK.__init__), or None. The equation is then always solved
-        directly (TANGENTIAL_SOLVE), also with iterative solver parameters, which know no constraint. An operator that changes gets a mass
+        directly (DIRECT_SOLVE), also with iterative solver parameters, which know no constraint. An operator that changes gets a mass
         solver of its own, which is renewed for every solve.
         """
         solver_parameters = self.solver_parameters[parameters_key]
         if tangency is not None and not is_direct_solver(solver_parameters):
-            solver_parameters = TANGENTIAL_SOLVE
+            solver_parameters = DIRECT_SOLVE
         constant = self._operator_is_constant(mass_form)
 
         def make_reference():

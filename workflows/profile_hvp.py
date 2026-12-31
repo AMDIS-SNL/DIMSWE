@@ -582,15 +582,16 @@ def stage_solver_summary(solvers: dict[str, Any]) -> str | None:
     """Summarize the AffineSolver strategies of one sub-integrator's stage solves in one string.
 
     Returns, for example, "16 mass" or "14 mass, 2 reference (F0, mu1)", naming the solves on the
-    old path; None if there are no stage solvers (yet).
+    old path (and those by Newton's method); None if there are no stage solvers (yet).
     """
     if not solvers:
         return None
     mass = sum(1 for solver in solvers.values() if solver.strategy == "mass")
-    slow = sorted(name for name, solver in solvers.items() if solver.strategy != "mass")
     text = f"{mass} mass"
-    if slow:
-        text += f", {len(slow)} reference ({', '.join(slow)})"
+    for strategy in ("reference", "newton"):
+        names = sorted(name for name, solver in solvers.items() if solver.strategy == strategy)
+        if names:
+            text += f", {len(names)} {strategy} ({', '.join(names)})"
     return text
 
 
