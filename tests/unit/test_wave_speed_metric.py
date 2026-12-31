@@ -172,7 +172,7 @@ def test_structure_on_a_sphere():
     check_structure(lp_parameters(model={'metric_bracket': WAVESPEEDMETRIC}), ('h',))
 
 
-@pytest.mark.parametrize('form', ['S', 'Eta'])
+@pytest.mark.parametrize('form', ['S', pytest.param('Eta', marks=pytest.mark.slow)])
 def test_a_run_with_the_limiters(form):
     """With the limiters on, a step from a rough state conserves energy, mass and water, and leaves cloud and rain non-negative in the mean."""
     parameters = wave_speed_parameters(form, limiter={'densities': 'auto'})
@@ -240,7 +240,8 @@ def test_large_steps_warn():
 
 
 # ---------------------------------------------------------------------------------------- derivatives
-@pytest.mark.parametrize('options', [{}, pytest.param({'form': 'Eta', 'walls': True, 'moist': False}, marks=pytest.mark.slow)], ids=['moist', 'entropy-walls'])
+@pytest.mark.parametrize('options', [{'moist': False}, pytest.param({}, marks=pytest.mark.slow),
+                                     pytest.param({'form': 'Eta', 'walls': True, 'moist': False}, marks=pytest.mark.slow)], ids=['dry', 'moist', 'entropy-walls'])
 def test_derivatives_in_the_initial_state(options):
     """The adjoint gradient and the Hessian-vector product in the initial state are exact (2 steps)."""
     parameters = wave_speed_parameters(**options)
