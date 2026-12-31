@@ -355,6 +355,11 @@ class BoundaryData:
                              + str(missing) + " (" + type(self.initcond).__name__ + " does not)")
 
     @property
+    def has_natural(self):
+        """True if the model has natural faces."""
+        return bool(self.config.natural_faces)
+
+    @property
     def has_data_faces(self):
         """True if there are faces with exterior-facet transport terms: natural or open essential ones."""
         return self.measure is not None
