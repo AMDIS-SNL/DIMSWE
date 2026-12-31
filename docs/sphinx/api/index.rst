@@ -35,6 +35,7 @@ act on, and the models and dynamics assembled from them.
    dimswe.operators
    dimswe.poisson_brackets
    dimswe.metric_brackets
+   dimswe.wave_speed_metric
    dimswe.hamiltonians
    dimswe.neural_hamiltonians
    dimswe.entropies
