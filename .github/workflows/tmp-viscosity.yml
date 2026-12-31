@@ -1,0 +1,63 @@
+name: Temporary comparison
+on: {push: {branches: [tmp-viscosity-check]}}
+concurrency: {group: tmp-viscosity, cancel-in-progress: true}
+permissions: {contents: read}
+env: {OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1"}
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy: {fail-fast: false, matrix: {firedrake: [release, main]}}
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pytest-xdist pyyaml
+    - run: PYTHONPATH="$GITHUB_WORKSPACE" pytest tests/integration/test_convert_state_sphere.py tests/integration/test_convert_state_runs.py -rfEsP -n 4 --durations=20
+  runs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        model: ["h1 --smoothing v --split", "h1 --C_s 0.2 --split", "lp --C_s 0.2", "lp", "cf", "cf --C_s 0.2"]
+        case: ["tc5 --days 15", "galewsky --days 6"]
+        refinements: ["3 4", "5"]
+        exclude:
+        - {model: "h1 --C_s 0.2 --split", refinements: "5"}
+        - {model: "lp", refinements: "5"}
+        - {model: "cf --C_s 0.2", refinements: "5"}
+        include:
+        - {model: "h1 --smoothing v --split", case: "tc2 --days 5 --tilt 0.7 --c 0.05", refinements: "2 3 4"}
+        - {model: "lp", case: "tc2 --days 5 --tilt 0.7 --c 0.05", refinements: "2 3 4"}
+        - {model: "cf", case: "tc2 --days 5 --tilt 0.7 --c 0.05", refinements: "2 3 4"}
+    container: {image: "firedrakeproject/firedrake:latest", options: --user root}
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pyyaml scipy
+    - shell: bash
+      run: |
+        export PYTHONPATH="$GITHUB_WORKSPACE"
+        for r in ${{ matrix.refinements }}; do
+          dt=0.01; case "${{ matrix.model }}" in cf*) dt=0.008;; esac
+          [ $r = 5 ] && dt=$(python3 -c "print($dt/2)")
+          mpiexec --allow-run-as-root --use-hwthread-cpus -n 4 python3 spikes/embedded_surfaces/run_models_sphere.py --model ${{ matrix.model }} --case ${{ matrix.case }} --refinement $r --dt $dt --maps --output runs > log.txt 2>&1 || { tail -40 log.txt | cut -c1-300; exit 1; }
+          grep RESULT log.txt; rm -f runs/*.h5; rm -rf runs/*.pvd runs/*vtu runs/*_0*
+        done
+        mkdir -p keep; cp runs/*.npz runs/*.json keep/; echo "name=$(ls keep/*.json | head -1 | xargs basename | sed 's/.json//;s/\./_/g')" >> $GITHUB_ENV
+    - uses: actions/upload-artifact@v4
+      with: {name: "${{ env.name }}", path: keep}
+  compare:
+    needs: runs
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/download-artifact@v4
+      with: {path: runs}
+    - run: pip install numpy matplotlib
+    - run: for c in tc2 tc5 galewsky; do python3 spikes/embedded_surfaces/compare_models_sphere.py runs --case $c --figure --output comparison_$c || true; done
+    - uses: actions/upload-artifact@v4
+      with: {name: comparison, path: "comparison_*"}
