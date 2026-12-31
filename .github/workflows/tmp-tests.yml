@@ -39,4 +39,4 @@ jobs:
       run: |
         mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
         if [ "${{ matrix.firedrake }}" = main ]; then export PYOP3_CACHE_DIR="$PYOP2_CACHE_DIR"; unset PYOP2_CACHE_DIR; fi
-        pytest $(cat .github/tmp-tests.txt) -n logical --dist load -rfEs --durations=15 --tb=short
+        pytest $(cat .github/tmp-tests.txt) -n logical --dist load -rPfEs --durations=15 --tb=short
