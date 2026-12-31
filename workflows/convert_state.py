@@ -14,6 +14,7 @@ thermodynamic density that the target model does not carry; conversion.csv has e
 
 On spheres the velocities of H1 and LP are tangential at the nodes, so v is projected among such fields, and the momentum
 of LP is the one whose velocity P(m / h) is the projection of the source's velocity, as in the model's own initial state.
+The velocity of an LP source is that P(m / h), with which the model transports, and not m / h itself.
 So a solid-body rotation stays one, if the mesh degree is not above that of the momentum. The projection of h v would keep
 the total of the momentum instead; the change of the angular momentum is in conversion.csv.
 
@@ -151,13 +152,14 @@ def converted_parameters(source: dict[str, Any], target: dict[str, Any]) -> dict
 # states (Firedrake)
 # ---------------------------------------------------------------------------------------------
 
-def converted_expressions(state: dict[str, Any], names: list[str], entropy: Any) -> dict[str, Any]:
+def converted_expressions(state: dict[str, Any], names: list[str], entropy: Any, transport_velocity: Any = None) -> dict[str, Any]:
     """Return the variables names as expressions of a state of another model.
 
     Args:
         state: {variable: Function} of the source model.
         names: the variables wanted: momentum (v or m), h, S or Eta, moisture, tracers.
         entropy: the MoistEntropy that relates S and Eta.
+        transport_velocity: the velocity of the state, if it is not v or m / h.
 
     Returns:
         {name: expression}; the state's own Function for a variable it has.
@@ -166,7 +168,7 @@ def converted_expressions(state: dict[str, Any], names: list[str], entropy: Any)
 
     h, Qv = state["h"], state.get("Qv")
     formulas = {
-        "v": lambda: velocity(state),
+        "v": lambda: velocity(state) if transport_velocity is None else transport_velocity,
         "m": lambda: h * state["v"],
         "S": lambda: buoyancy_density(entropy, h, state["Eta"], Qv),
         "Eta": lambda: entropy_density(entropy, h, state["S"], Qv),
@@ -188,10 +190,13 @@ class StateConverter:
         model: the target model, initialized (its topography is used for the saturation error).
         source_names: the source model's variables, in state-vector order.
         source_state: a mixed Function of the source model, for its spaces.
+        source_parameters: the source model's cfg. Its quadrature degree is that of the velocity of an LP run on a sphere.
     """
 
-    def __init__(self, model: Any, source_names: list[str], source_state: Any):
+    def __init__(self, model: Any, source_names: list[str], source_state: Any, source_parameters: dict[str, Any] | None = None):
         from firedrake import Function, dx
+
+        from dimswe.meshes import is_surface_mesh
 
         self.model = model
         self.source = {name: Function(part.function_space().collapse(), name=name)
@@ -202,7 +207,11 @@ class StateConverter:
         # one rule for every integral: exact for the products of the polynomial fields; the entropy is not polynomial
         degree = 3 * max(self._degree(part.function_space()) for part in (*source_state.subfunctions, *self.xn.subfunctions)) + 2
         self.dx = dx(degree=degree)
-        self.expressions = converted_expressions(self.source, self.names, self.entropy)
+        # an LP source on a sphere: the function that computes its transport velocity, which is then source_velocity
+        self.compute_velocity, self.source_velocity = None, velocity(self.source)
+        if "m" in self.source and is_surface_mesh(model.mesh) and not ("m" in self.names and self._is_copy("m")):
+            self.compute_velocity, self.source_velocity = self._transport_velocity(source_parameters)
+        self.expressions = converted_expressions(self.source, self.names, self.entropy, self.source_velocity)
         # LP on a sphere: the momentum follows from the velocity and the converted depth, once that is known
         self.momentum_map = None if "m" not in self.names or self._is_copy("m") else model.get_momentum_map()
         self.projections = {name: self._projection(name) for name in self.names
@@ -222,27 +231,51 @@ class StateConverter:
     def _projection(self, name: str) -> Any:
         """The L2 projection of a converted variable onto its space: (function that solves it, result)."""
         from firedrake import (Function, LinearVariationalProblem, LinearVariationalSolver, TestFunction, TrialFunction,
-                               assemble, inner)
+                               inner)
 
         space = self.xn_sub[name].function_space().collapse()
         result, test = Function(space, name=name), TestFunction(space)
         tangency = self.model.get_tangency(name)
         if tangency is not None:
             # H1 on a sphere: among the velocities that are tangential at the nodes
-            from dimswe.assembly import MassSolver
-            mass = MassSolver(inner(TrialFunction(space), test) * self.dx, {"ksp_type": "preonly", "pc_type": "lu"},
-                              options_prefix="convert-velocity", tangency=tangency)
-            right_hand_side = inner(self.expressions[name], test) * self.dx
-            return (lambda: mass.solve(result, assemble(right_hand_side))), result
+            return self._tangential_projection(self.expressions[name], result, tangency, self.dx), result
         problem = LinearVariationalProblem(inner(TrialFunction(space), test) * self.dx,
                                            inner(self.expressions[name], test) * self.dx, result, constant_jacobian=True)
         solver = LinearVariationalSolver(problem, solver_parameters={"ksp_type": "preonly", "pc_type": "lu"})
         return solver.solve, result
 
+    @staticmethod
+    def _tangential_projection(expression: Any, result: Any, tangency: Any, measure: Any) -> Any:
+        """The function that projects expression onto result among the fields that are tangential at the nodes, with a cell measure."""
+        from firedrake import TestFunction, TrialFunction, assemble, inner
+
+        from dimswe.assembly import MassSolver
+
+        space = result.function_space()
+        test = TestFunction(space)
+        mass = MassSolver(inner(TrialFunction(space), test) * measure, {"ksp_type": "preonly", "pc_type": "lu"},
+                          options_prefix="convert-velocity", tangency=tangency)
+        right_hand_side = inner(expression, test) * measure
+        return lambda: mass.solve(result, assemble(right_hand_side))
+
+    def _transport_velocity(self, source_parameters: dict[str, Any] | None) -> tuple[Any, Any]:
+        """The velocity u = P(m / h) of an LP state on a sphere, as that model computes it: (function that solves for it, u)."""
+        from firedrake import Function, dx
+
+        from dimswe.meshes import quadrature_degree
+        from dimswe.tangency import TangencyConstraint
+
+        space = self.source["m"].function_space()
+        u = Function(space, name="u")
+        measure = self.dx if source_parameters is None else dx(degree=quadrature_degree(source_parameters))
+        return self._tangential_projection(velocity(self.source), u, TangencyConstraint(space), measure), u
+
     def convert(self, source_state: Any) -> Any:
         """Convert one source state (a mixed Function on the source's spaces); returns the target's mixed Function."""
         for function, part in zip(self.source.values(), source_state.subfunctions, strict=True):
             function.dat.data[:] = part.dat.data_ro
+        if self.compute_velocity is not None:
+            self.compute_velocity()
         for name in self.names:
             if name == "m" and self.momentum_map is not None:
                 continue
@@ -253,7 +286,7 @@ class StateConverter:
                 result = self.source[name]
             self.xn_sub[name].dat.data[:] = result.dat.data_ro
         if self.momentum_map is not None:
-            self.momentum_map.solve(self.xn_sub["m"], velocity(self.source), self.xn_sub["h"])
+            self.momentum_map.solve(self.xn_sub["m"], self.source_velocity, self.xn_sub["h"])
         self.model.apply_essential_bcs(self.xn_sub)
         return self.xn
 
@@ -371,7 +404,7 @@ def convert_run(run: dict[str, Any], parameters: dict[str, Any], out_dir: Path) 
                 # initialize sets the topography and the Coriolis parameter; the state itself is overwritten
                 model.initialize(model.get_x_var("initial")[1], t)
                 model.set_coeffs(parameters, coeff_sub)
-                converter = StateConverter(model, source_names, state)
+                converter = StateConverter(model, source_names, state, run["parameters"])
                 model.create_diagnostics(converter.xn_sub, t, coeff_sub)
                 model.create_statistics(converter.xn_sub, t, coeff_sub)
                 output = Output([converter.xn, None], converter.xn_sub, coeff_sub, parameters, model, EmptyLogger())

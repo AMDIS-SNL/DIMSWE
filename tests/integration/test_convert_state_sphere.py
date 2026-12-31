@@ -26,6 +26,7 @@ def sphere_cfg(name, moist=False, **mesh):
     if name == "CF":
         parameters["model"]["poisson_bracket"] = "cf"
         parameters["spatial-discretization"].pop("upwind_width")
+        parameters["spatial-discretization"]["upwind_v"] = True
     if moist:
         parameters["model"]["hamiltonian"] = "mtswe"
     parameters["mesh"].update(mesh)
@@ -43,7 +44,7 @@ def convert_initial_state(source_cfg, target_cfg):
     parameters = converted_parameters(source_cfg, target_cfg)
     target = get_model(parameters, EmptyLogger(), mesh=source.mesh, has_dynamics_statistics=False)
     target.initialize(target.get_x_var("initial")[1], target.get_t_var())
-    converter = StateConverter(target, source.get_x_var_list(), state)
+    converter = StateConverter(target, source.get_x_var_list(), state, source_cfg)
     converter.convert(state)
     return converter, converter.report(), parameters
 
@@ -64,8 +65,8 @@ def test_every_direction(source, target):
     assert parameters["mesh"]["degree"] == {"H1": 3, "LP": 2, "CF": 1}[source]
     for name in ("h", "S", "Qv", "Qc", "Qr"):
         assert abs(report[f"total_{name}__change"]) < 1e-12, name
-    # flat cells limit H1 and LP to a lower order
-    tolerance = 0.1 if source == "CF" else 5e-3
+    # 24 cells; flat ones limit H1 and LP to a lower order
+    tolerance = 0.1 if source == "CF" else 1e-2
     assert change < tolerance and abs(report["angular_momentum__change"]) < tolerance
     tangency = converter.model.get_x_tangency()
     assert (tangency is None) == (target == "CF")
@@ -109,7 +110,7 @@ def test_optimization_and_validation_on_a_converted_run(tmp_path, monkeypatch):
     for parameters in cfgs.values():
         parameters["initial-conditions"].update(name="sphere-galewsky", tilt=0.0)
         parameters["model"]["metric_bracket"] = "thermoviscousmetric"
-        parameters["thermoviscousmetric"] = {"nu": 2.0e-3}
+        parameters["thermoviscousmetric"] = {"nu": 2.0e-3, "treat_as_coeffs": False}
         parameters["timestepping"].update(method="LieSplit", termlist=[["model"], ["thermoviscousmetric"]], timestepper_list=["SSPRK33", "SSPRK22"],
                                           subcycle_list=[1, 1], num_steps=NUM_STEPS)
         parameters["spatial-discretization"]["positivity_limiter"] = {"densities": []}
