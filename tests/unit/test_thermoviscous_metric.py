@@ -722,6 +722,19 @@ def test_gradient_in_the_coefficients(bracket, form):
     assert_taylor_convergence(rates)
 
 
+def test_gradient_in_a_single_coefficient():
+    """The viscosity alone, whose jump terms are facet integrals (Firedrake 2026.10 cannot assemble them over a mixed space of one Real component)."""
+    parameters = parameters_for('lp', nu=2e-3, treat_as_coeffs=True)
+    parameters['timestepping'].update(termlist=[TERMS], timestepper_list=['SSPRK22'], subcycle_list=[1])
+    setup = setup_problem(2, parameters=parameters, prepare=lambda setup: fill_smooth(setup.model, setup.x0_sub, 'S'))
+    assert setup.model.get_coeff_list() == ['nu']
+    x = 1.2 * flat(setup.coeff)
+    problem = lambda: setup.optimizer.reduced_problem(x, opt_type='coeffs', scaling_factors=setup.model.get_coeff_scaling_factors())
+    _, remainders, rates = reduced_taylor_test(problem, np.array([1.0]), eps_list=list(5e-2 * 0.5 ** np.arange(5)))
+    print(remainders, rates)
+    assert_taylor_convergence(rates)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize('bracket, form', [('lp', 'S'), ('h1', 'S'), ('cf', 'Eta')])
 def test_gradient_in_the_couplings(bracket, form):

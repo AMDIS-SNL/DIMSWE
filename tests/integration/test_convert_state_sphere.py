@@ -27,6 +27,7 @@ def sphere_cfg(name, moist=False, **mesh):
         parameters["model"]["poisson_bracket"] = "cf"
         parameters["spatial-discretization"].pop("upwind_width")
         parameters["spatial-discretization"]["upwind_v"] = True
+        parameters["mesh"]["degree"] = 2
     if moist:
         parameters["model"]["hamiltonian"] = "mtswe"
     parameters["mesh"].update(mesh)
@@ -61,13 +62,12 @@ def test_every_direction(source, target):
     converter, report, parameters = convert_initial_state(sphere_cfg(source, moist=True), sphere_cfg(target, moist=True))
     change = velocity_change(converter)
     print(source, target, "velocity", change, report)
-    # the mesh of the source: its degree is that of the source's velocity, or 1 for CF
-    assert parameters["mesh"]["degree"] == {"H1": 3, "LP": 2, "CF": 1}[source]
+    # the mesh of the source: its degree is that of the source's velocity, or the one in its cfg
+    assert parameters["mesh"]["degree"] == {"H1": 3, "LP": 2, "CF": 2}[source]
     for name in ("h", "S", "Qv", "Qc", "Qr"):
         assert abs(report[f"total_{name}__change"]) < 1e-12, name
-    # 24 cells; flat ones limit H1 and LP to a lower order
-    tolerance = 0.1 if source == "CF" else 1e-2
-    assert change < tolerance and abs(report["angular_momentum__change"]) < tolerance
+    # on 24 cells
+    assert change < 0.03 and abs(report["angular_momentum__change"]) < 1e-3
     tangency = converter.model.get_x_tangency()
     assert (tangency is None) == (target == "CF")
     if tangency is not None:
