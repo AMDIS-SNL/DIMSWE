@@ -411,16 +411,17 @@ def detect_face_ids(mesh, registry, bounds, rel_tol=1e-8):
     return detected
 
 
-def parse_boundary_conditions(cfg, registry):
+def parse_boundary_conditions(cfg, registry, types=BC_TYPES):
     """Parse the per-face BC types from the 'elliptic: boundary_conditions' cfg section.
 
     Args:
         cfg: dict face name -> 'essential' | 'natural' (case-insensitive), or None when every
             direction is periodic.
         registry: the face registry of the mesh (get_boundary_registry).
+        types: the allowed BC types (the shallow-water models have one more).
 
     Returns:
-        dict face name -> 'essential' | 'natural', ordered like the registry.
+        dict face name -> BC type, ordered like the registry.
 
     Raises ValueError for unknown face names, BCs on faces of periodic directions, invalid BC
     types, and bounded faces without a BC.
@@ -438,8 +439,8 @@ def parse_boundary_conditions(cfg, registry):
         if name in parsed:
             raise ValueError("boundary face '" + name + "' is given more than once")
         bc_type = str(value).strip().lower()
-        if bc_type not in BC_TYPES:
-            raise ValueError("boundary condition '" + str(value) + "' on face '" + name + "' must be one of " + str(list(BC_TYPES)))
+        if bc_type not in types:
+            raise ValueError("boundary condition '" + str(value) + "' on face '" + name + "' must be one of " + str(list(types)))
         parsed[name] = bc_type
     missing = [name for name in registry if name not in parsed]
     if missing:

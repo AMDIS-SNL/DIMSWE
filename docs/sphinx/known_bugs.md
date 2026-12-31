@@ -38,8 +38,8 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
   run (1D runs use the `gaussian` initial condition).
 - **Lie derivatives of vector-valued forms:** {py:func}`~dimswe.transport_operators.VVLieDerivative` (and the
   `VV` bundle of {py:func}`~dimswe.transport_operators.lie_derivative`) raise `NotImplementedError` for every degree.
-- **Open boundaries** are not characteristic: waves from inside are partly reflected at natural and open essential faces ({ref}`metri-boundaries`). H1 has
-  essential faces only, and walls cannot move.
+- **Boundaries:** natural and open essential faces reflect gravity waves from inside; characteristic faces let them out, but only those near right angles without reflection, and they need a
+  subcritical flow ({ref}`metri-boundaries`). H1 has no natural faces, walls cannot move, and there are no absorbing layers.
 - **`mesh.scale_center_meshfile_coords`** has no effect.
 - **Ignored cfg keys:** some example cfgs set `model.thermo`, `model.class`,
   `timestepping.avf_solver`, `timestepping.num_avf_quad` and `timestepping.kgrk2_name`, which no code reads.

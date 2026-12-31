@@ -1154,11 +1154,12 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         return rhs_expr if self.boundary is None else rhs_expr + self._boundary_terms(xvars, t, xhats)
 
     def _boundary_terms(self, xvars, t, xhats):
-        """The terms of the open faces, with the data of the initial condition at time t.
+        """The terms of the open and the characteristic faces, with the data of the initial condition at time t.
 
         - Densities and CG tracers: the flux a_b g . n, with a_b upwinded between the interior value and the data
-          (dimswe.transport_operators.boundary_transport_terms, as for the DG densities of CF and LP). The momentum equation has no
-          such term: its test functions have no normal component there.
+          (dimswe.transport_operators.boundary_transport_terms, as for the DG densities of CF and LP). On characteristic faces it is the
+          velocity of the two waves that meet there. The momentum equation has no such term: on open faces its test functions have no normal component, and on
+          characteristic faces the pressure term takes its place.
         - Velocity: the vorticity is that of the cells plus the jump from the upwinded boundary value v_b to v on the faces, so that
           the tangential velocity of the data enters where the flow does.
         """
@@ -1170,7 +1171,8 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         terms = exterior_facet_pairing(jump, phi, 1, self.dim, COVECTOR_COMPLEX, n) * state.measure
         for name in self.density_names + self.cg_tracer_names:
             terms = terms + boundary_transport_terms(form, state.trace(name), xvars[name], xhats[name], self.density_switch, n)
-        return terms
+        pressure = state.pressure_term(xhats['v'], n)
+        return terms if pressure is None else terms + pressure
 
     def _density_form(self, name, flux, b, xvars):
         """The weak form T(flux, a, b) of (b, div((a/h) flux)) for one CG density (docs/sphinx/theory/advdens_h1.md).

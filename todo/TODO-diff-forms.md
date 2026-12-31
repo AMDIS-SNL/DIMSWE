@@ -1058,7 +1058,7 @@ Integration (`tests/integration/`):
   compressible Euler): the 3D CF/LP brackets and diagnostics work (step 6), but no 3D IC exists.
 - LP on manifolds: `DGV` on an immersed surface is an ambient 3-vector, not tangential. It needs a
   tangential constraint or a different momentum space.
-- Characteristic (Riemann-invariant) natural BCs for subcritical open boundaries.
+- ~~Characteristic (Riemann-invariant) natural BCs for subcritical open boundaries.~~ Done: face type `characteristic` (docs: `metri-boundaries`).
 - Stabilization (for example SUPG) for the centred CG 0-form transport (§1.3).
 - Hyperviscosity for forms: a biharmonic operator built from the elliptic weak Hodge Laplacian,
   replacing the `grad`-only `Hyperviscosity`. That class reads `vars.active_density_names`, which
@@ -1085,6 +1085,6 @@ Integration (`tests/integration/`):
     faces. So no state-dependent conditions are needed.
   - There is no reset at the end of a step. The stage increments of the data get a correction that makes them add up to the exact change, so the
     adjoint is that of walls.
-- Characteristic conditions, moving walls, and natural faces for H1.
+- Moving walls, natural faces for H1, and conditions for oblique waves (characteristic faces reflect them weakly).
 - Faster solves for state-dependent aux operators (the q variant): for example a cellwise or
   factored-per-stage operator instead of the reassembling `LinearVariationalSolver`.

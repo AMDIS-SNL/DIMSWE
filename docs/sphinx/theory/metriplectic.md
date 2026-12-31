@@ -718,12 +718,30 @@ of $g\cdot n$, and the mass budget and the `boundary_flux_<dens>` statistics are
   boundary fluxes hold the data and not $F$, so the mass budget is exact as well.
 - **LP:** there is no trace to constrain, so an open essential face *is* a natural face. $u\cdot n = g\cdot n$ holds up to the discretization error, driven by the mass flux.
 
-Which face type to use: a natural face prescribes the mass flux only and lets the normal velocity at the boundary adjust, an essential one fixes the normal velocity too.
+**Characteristic faces** let gravity waves out. Natural and essential faces give the boundary the normal velocity of the data, so a wave that arrives from inside is reflected as at a wall, and
+the depth of an inflow and its normal velocity are prescribed together, although only one wave comes in. On characteristic faces (CF, LP and H1) the boundary values are those of the two gravity
+waves that meet there: the outgoing one from the interior state, the incoming one from the data. With $c^2 = (S + S_{\mathrm{ic}})/2$ and the difference of the pressure $p = hS/2$ over the
+depth, $D = \tfrac12\big[(S - S_{\mathrm{ic}}) + \tfrac12(\theta + \theta_{\mathrm{ic}})(h - h_{\mathrm{ic}})\big]$,
+
+$$
+u_b\cdot n = \tfrac12\,(u + g)\cdot n + \frac{D}{2c}, \qquad \frac{p_b - p}{h} = -\tfrac12 D + \tfrac{c}{2}\,(u - g)\cdot n .
+$$
+
+- Transport: everything enters or leaves with $u_b\cdot n$, upwinded between the interior value and the data as on natural faces. The mass budget and the statistics hold with this $u_b$.
+- Momentum: the diamond terms contain the interior pressure on the face, so the equation gets the boundary term $\oint (p_b - p)/h\;\hat v\cdot n\,\dd s$ (LP: times $h$, with $\hat m$).
+- Nothing is imposed strongly, also not on H1. Where the interior state is that of the data, $u_b = g$ and $p_b = p$, so exact data are still carried through.
+
+For linear waves about rest the boundary takes the energy $\oint \tfrac{h}{2}\big(\tfrac{p'^2}{h^2 c} + c\,(u\cdot n)^2\big)\,\dd s \ge 0$ out of the box when no wave comes in. A wave at right angles to the face leaves without reflection. One at the angle $\vartheta$ to the normal is reflected with the relative amplitude
+$(1 - \cos\vartheta)/(1 + \cos\vartheta)$: 7 % at 30°, 17 % at 45°, and more at grazing angles. The flow must be subcritical at the face, $|u\cdot n| < c$. Slow, balanced motion is not a gravity wave: a vortex that leaves
+the box still meets the data there.
+
+Which face type to use: a natural face prescribes the mass flux only and lets the normal velocity at the boundary adjust, an essential one fixes the normal velocity too, and a characteristic one
+prescribes the incoming wave. Use characteristic faces where waves from inside must leave, and the others where the flow through the face is known. The types can be mixed.
 
 **Boundary data and boundary values.** Two depths appear on the boundary, and they are different:
 
 - $h_{\mathrm{ic}}$ is the **data**: the depth of the initial condition on the boundary at the current time. It is
-  the exterior state of the natural and the open essential conditions and does not depend on the solution.
+  the exterior state of the natural, the open essential and the characteristic conditions and does not depend on the solution.
 - $h_b$ is the **boundary value used in the fluxes**: the upwinded trace between the interior depth $h$ and the
   data ({py:func}`~dimswe.dg_forms.exterior_upwind_trace`),
 
@@ -741,10 +759,10 @@ Which face type to use: a natural face prescribes the mass flux only and lets th
 The mass flux through the boundary is $h_b\, u_b\cdot n$: outflow is set by the interior and only inflow by the
 data, so the data never over-determine the depth on outflow facets.
 
-These conditions are upwind, characteristic-free data: well suited to walls and to inflow/outflow of
+Natural and essential faces have upwind, characteristic-free data: well suited to walls and to inflow/outflow of
 advected quantities, but not guaranteed to be well-posed for subcritical open boundaries of the full shallow-water
 system. A subcritical inflow takes one wave from outside but is given both the normal velocity and the depth, so it is over-determined. Data that are a solution
-of the equations are carried through, and waves that reach the boundary from inside are reflected. The data are frozen at the model's own initial condition (they are not rebuilt when initial-condition
+of the equations are carried through, and waves that reach the boundary from inside are reflected. Characteristic faces avoid both. The data are frozen at the model's own initial condition (they are not rebuilt when initial-condition
 parameters are optimized).
 
 (metri-threewaymetric)=
