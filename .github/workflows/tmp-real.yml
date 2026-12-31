@@ -1,0 +1,15 @@
+name: Temporary tests
+on: {push: {branches: [tmp-real-space]}}
+concurrency: {group: tmp-real, cancel-in-progress: true}
+permissions: {contents: read}
+env: {OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1"}
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy: {fail-fast: false, matrix: {firedrake: ["firedrakeproject/firedrake:latest", "firedrakeproject/firedrake-vanilla-default:dev-main"]}}
+    container: {image: "${{ matrix.firedrake }}", options: --user root}
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pytest-xdist pyyaml scipy
+    - run: PYTHONPATH="$GITHUB_WORKSPACE" pytest tests/integration/test_convert_state_sphere.py tests/integration/test_run_models_sphere_script.py tests/unit/test_thermoviscous_metric.py -k "sphere or single" -rfEsP -n 4 --durations=20
