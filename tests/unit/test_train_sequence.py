@@ -20,8 +20,8 @@ NETWORK = {"mode": "rates", "hidden": [4], "features": "scaled", "rate_scale": 0
 
 
 def make_truth(directory, **blocks):
-    """A truth run of mtswe-h1-physics.cfg as far as the checks need it (no states)."""
-    parameters = {**load_yaml(PROJECT_ROOT / "mtswe-h1-physics.cfg"), **blocks}
+    """A truth run of cfg/mtswe-h1-physics.cfg as far as the checks need it (no states)."""
+    parameters = {**load_yaml(PROJECT_ROOT / "cfg" / "mtswe-h1-physics.cfg"), **blocks}
     parameters["timestepping"].update(num_steps=20)
     parameters["output"]["output_freq"] = 1
     dump_yaml(parameters, directory / "run.cfg")

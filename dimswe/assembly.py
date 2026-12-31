@@ -30,7 +30,7 @@ assembled as it is. The same goes for the forms of a Firedrake solver: see Opera
 The second half of the module removes the per-solver setup of the explicit RK stage solves
 (first-call setup): AffineSolver
 solves an affine residual with one assembly and a MassSolver whose factorization is shared by
-every solve of the same space (shared_mass_solver). PersistentProjector uses the same pieces for
+every solve of the same space (shared_mass_solver), and NewtonSolver a residual that is nonlinear in its unknown. PersistentProjector uses the same pieces for
 repeated projections of fixed expressions, as in the initial-condition map.
 """
 
@@ -433,7 +433,7 @@ class MassSolver():
     fields (computed from the matrix, since Slate does not see T), a factorization otherwise.
     """
 
-    def __init__(self, form, solver_parameters, options_prefix='erk-mass', petscmat=None, bcs=None, tangency=None):
+    def __init__(self, form, solver_parameters, options_prefix='erk-mass', petscmat=None, bcs=None, tangency=None, slate=True):
         """form: the operator form (for one field of a mixed operator possibly None);
         solver_parameters: direct solver parameters, optionally with mass_inverse;
         petscmat: an already assembled PETSc matrix to invert instead of assembling form (the
@@ -442,9 +442,12 @@ class MassSolver():
         rows and columns eliminated (identity on the constrained nodes), and solve zeroes the
         constrained rows of the right-hand side, so the solution vanishes there and the other
         rows are those of the unconstrained operator;
-        tangency: a TangencyConstraint of the space of the form (see the class doc), or None.
+        tangency: a TangencyConstraint of the space of the form (see the class doc), or None;
+        slate: whether the cellwise inverse may come from Slate, whose kernels abort the process if a cell block is singular.
+        False inverts the blocks of the assembled matrix instead, for operators that may be singular (NewtonSolver).
         """
         self.form = form
+        self.slate = slate
         self.bcs = list(bcs or [])
         self.tangency = tangency
         if self.bcs and tangency is not None:
@@ -575,8 +578,8 @@ class MassSolver():
         return True
 
     def _try_cellwise(self):
-        """Use the cellwise inverse, assembled from the Slate tensor inverse of the form (with tangency: _try_blockwise)."""
-        if self.tangency is not None:
+        """Use the cellwise inverse, assembled from the Slate tensor inverse of the form (with tangency or slate=False: _try_blockwise)."""
+        if self.tangency is not None or not self.slate:
             return self._try_blockwise()
         from firedrake import Tensor, assemble
 
@@ -587,7 +590,7 @@ class MassSolver():
         return True
 
     def _try_blockwise(self):
-        """Use T (T^T M T)^{-1} T^T as one matrix if T^T M T consists of dense blocks of consecutive rows, one per cell; return whether it does.
+        """Use T (T^T M T)^{-1} T^T as one matrix (without tangency: M^{-1}) if T^T M T (or M) consists of dense blocks of consecutive rows, one per cell; return whether it does.
 
         This is the reduced matrix of a discontinuous field, whose nodes are numbered cell by cell. The blocks are read off
         its sparsity pattern, so nothing is assumed about the numbering.
@@ -605,10 +608,13 @@ class MassSolver():
             block_starts = start + size * (np.arange(nrows) // size)
             blocks = np.array_equal(columns.reshape(nrows, size), block_starts[:, None] + np.arange(size))
         if not self._all_ranks(blocks):
-            self.inverse_notes.append('the tangential operator has no dense blocks of consecutive rows')
+            self.inverse_notes.append('the operator has no dense blocks of consecutive rows')
             return False
         inverse = np.linalg.inv(values.reshape(-1, size, size)) if nrows else values
         inverse = PETSc.Mat().createAIJ(reduced.getSizes(), csr=(pointers, columns, np.ravel(inverse)), comm=reduced.getComm())
+        if self.tangency is None:
+            self.inverse_matrix, self.kind = inverse, 'cellwise'
+            return True
         basis, transpose = self.tangency.basis(), PETSc.Mat()
         basis.transpose(transpose)
         self.inverse_matrix, self.kind = basis.matMult(inverse).matMult(transpose), 'cellwise'
@@ -671,7 +677,7 @@ class MassSolver():
             block = petscmat.createSubMatrix(field_ises[index], field_ises[index])
             component = MassSolver(forms.get(index), self.solver_parameters,
                                    options_prefix=self.options_prefix + '_f' + str(index), petscmat=block,
-                                   tangency=None if self.tangency is None else self.tangency.field(index))
+                                   tangency=None if self.tangency is None else self.tangency.field(index), slate=self.slate)
             component._setup_cheap(allow_split=False)
             components.append(component)
         if all(component.kind is None for component in components):
@@ -1074,6 +1080,137 @@ class AffineSolver():
         if scale > 0.0:
             self._validated += 1
         return rhs_flat
+
+
+class NewtonSolver():
+    """Solve residual(var) = 0 for a residual that is nonlinear in var, by Newton's method with a MassSolver.
+
+    For auxiliary equations L(W; x) = g(x) whose left-hand side is nonlinear in W (dimswe.timestepping.GeneralRK). Every other
+    equation of a step is affine in its unknown: the adjoint, tangent-linear and second-order adjoint auxiliary equations have
+    the operator dL/dW at the solution W, so they need no iteration.
+
+    Each iteration assembles the operator dL/dW at the present var, solves for the step and applies it. The step is halved until
+    the largest residual entry decreases. The iteration ends with a step below ``tolerance`` relative to var, in every field of
+    a mixed space. That step is still applied, so with quadratic convergence the error left is about the square of the
+    tolerance, which is round-off. The discrete adjoints assume an exact solution, so this must not be loosened.
+
+    The operator is inverted like a mass matrix (MassSolver): cell by cell or by division where its structure allows it, so a
+    pointwise nonlinearity of a DG field is cheap.
+
+    Attributes:
+        iterations: the number of iterations of the last solve.
+        strategy, fallback_reason: as for AffineSolver, for the reports of workflows/profile_hvp.py.
+    """
+
+    strategy = 'newton'
+    fallback_reason = 'nonlinear in its unknown (Newton iteration)'
+
+    def __init__(self, residual, var, operator, solver_parameters, options_prefix='erk-newton', bcs=None, tangency=None, guess=None,
+                 name='auxiliary', tolerance=1e-8, max_iterations=30, max_halvings=12):
+        """residual: the UFL residual form; var: the unknown Function, whose value is the initial guess;
+        operator: the derivative of residual with respect to var, as a bilinear form at var;
+        solver_parameters: direct solver parameters of the linear solves (MassSolver);
+        bcs, tangency: homogeneous DirichletBCs and the TangencyConstraint of var, as for MassSolver;
+        guess: a function that sets var to an initial guess before every solve, or None: the present value of var;
+        name: what the equation is called in error messages.
+        """
+        self.var = var
+        self.bcs = list(bcs or [])
+        self.tangency = tangency
+        self.guess = guess
+        self.name = name
+        self.tolerance, self.max_iterations, self.max_halvings = tolerance, max_iterations, max_halvings
+        self.backend = FiredrakeAssemblyBackend()
+        # both forms may hold learned operators of var: their values are brought up to date before every assembly
+        self.assembler = PersistentAssembler(residual)
+        operator, self._operator_values = replace_learned_operators(operator)
+        self.mass_solver = MassSolver(operator, solver_parameters, options_prefix=options_prefix, bcs=self.bcs, tangency=tangency, slate=False)
+        self.step = type(var)(var.function_space())
+        self._rhs = None
+        self._mask = None
+        self.iterations = 0
+
+    def _unconstrained(self, flat):
+        """The part of a flattened residual or value that the solve controls (as in AffineSolver)."""
+        if self.tangency is not None:
+            return self.tangency.project_flat(flat)
+        if not self.bcs:
+            return flat
+        if self._mask is None:
+            self._mask = bc_row_mask(self.var, self.bcs)
+        return np.where(self._mask, 0.0, flat)
+
+    def _residual(self):
+        """(flattened residual at var, its largest entry over all ranks: infinite if any is not finite)."""
+        flat = self._unconstrained(self.assembler.assemble_flat())
+        finite = not self.backend.any_rank(self.var, not np.all(np.isfinite(flat)))
+        return flat, self.backend.global_max(self.var, np.max(np.abs(flat), initial=0.0)) if finite else np.inf
+
+    def _newton_step(self, residual):
+        """Set step to minus the inverse of the operator at var times the flattened residual; return its flattened values."""
+        if self._operator_values is not None:
+            self._operator_values.refresh()
+        self.mass_solver.refresh()
+        if self._rhs is None:
+            self._rhs = self.assembler.tensor.copy(deepcopy=True)
+        _set_flat_values(self._rhs, residual)
+        error = None
+        try:
+            self.mass_solver.solve(self.step, self._rhs, scale=-1.0)
+        except Exception as caught:
+            error = caught
+        flat = create_flattened_numpy_arr_from_mixed_function(self.step)
+        if self.backend.any_rank(self.var, error is not None or not np.all(np.isfinite(flat))):
+            raise RuntimeError("the operator of the nonlinear " + self.name + " equation cannot be inverted at Newton iteration "
+                               + str(self.iterations) + ". If it is singular at the initial guess (zero at the first step), give a "
+                               "better one with get_aux_initial_guess") from error
+        return flat
+
+    def _relative_step(self):
+        """The largest step over the fields of var, relative to the largest value of each field."""
+        largest = 0.0
+        for step, value in zip(self.step.subfunctions, self.var.subfunctions):
+            size, scale = (self.backend.global_max(self.var, np.max(np.abs(part.dat.data_ro), initial=0.0)) for part in (step, value))
+            if size > 0.0:
+                largest = max(largest, size / scale if scale > 0.0 else np.inf)
+        return largest
+
+    def solve(self):
+        """Solve for var at the current coefficient values (collective).
+
+        Raises:
+            RuntimeError: the operator is singular, no step decreases the residual, or the iteration does not converge.
+        """
+        if self.guess is not None:
+            self.guess()
+        self.iterations = 0
+        value = self._unconstrained(create_flattened_numpy_arr_from_mixed_function(self.var))
+        _set_flat_values(self.var, value)
+        residual, size = self._residual()
+        if not np.isfinite(size):
+            raise RuntimeError("the nonlinear " + self.name + " equation is not finite at its initial guess; give a better one "
+                               "with get_aux_initial_guess")
+        while size > 0.0:
+            if self.iterations == self.max_iterations:
+                raise RuntimeError("the nonlinear " + self.name + " equation did not converge in " + str(self.max_iterations)
+                                   + " Newton iterations (largest residual entry " + repr(size) + ")")
+            self.iterations += 1
+            step = self._newton_step(residual)
+            converged = self._relative_step() <= self.tolerance
+            fraction = 1.0
+            for _ in range(self.max_halvings + 1):
+                _set_flat_values(self.var, value + fraction * step)
+                residual, new_size = self._residual()
+                # the last step changes var by round-off only, where the residual need not decrease
+                if new_size < size or converged:
+                    break
+                fraction *= 0.5
+            else:
+                raise RuntimeError("no Newton step decreases the residual of the nonlinear " + self.name + " equation (largest entry "
+                                   + repr(size) + " at iteration " + str(self.iterations) + ")")
+            value, size = value + fraction * step, new_size
+            if converged:
+                return
 
 
 class PersistentProjector():

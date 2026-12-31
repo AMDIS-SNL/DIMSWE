@@ -58,7 +58,7 @@ def test_coefficient_in_two_steps(tmp_path, monkeypatch):
                     + (incompatibility_message(_PROBLEMS) if _PROBLEMS else ""))
 def test_offline_fit_then_training(tmp_path, monkeypatch):
     """The weights of the offline fit are the start of the training, bit for bit, and those of the training its result."""
-    base = load_yaml("mtswe-h1-physics.cfg")
+    base = load_yaml("cfg/mtswe-h1-physics.cfg")
     base["mesh"].update({"nx": 6, "ny": 6})
     base["timestepping"].update({"dt": 1.37e-2})
     dump_yaml(base, tmp_path / "base.cfg")

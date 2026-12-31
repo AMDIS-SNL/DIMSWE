@@ -17,7 +17,7 @@ EXAMPLES = WORKFLOWS_DIR / "examples"
 
 
 def cfg(name, **sections):
-    """Load a cfg from the repository root, with changes given as section={key: value}."""
+    """Load a cfg by its path from the repository root, with changes given as section={key: value}."""
     parameters = load_yaml(PROJECT_ROOT / name)
     for section, changes in sections.items():
         parameters.setdefault(section.replace("initial_conditions", "initial-conditions"), {}).update(changes)
@@ -40,7 +40,7 @@ def write_spec(tmp_path, mode="joint", parameters=None, model_changes=None, over
     return load_spec(path)
 
 
-def moist_truth(name="mtswe-h1-physics.cfg", **sections):
+def moist_truth(name="cfg/mtswe-h1-physics.cfg", **sections):
     """A moist truth cfg whose steps are all saved, so any short window is available."""
     parameters = cfg(name, **sections)
     parameters["output"]["output_freq"] = 1
@@ -66,7 +66,7 @@ def test_overrides_are_part_of_the_checked_model(tmp_path):
     """The spec's overrides can change the state variables just as model_changes can."""
     spec = write_spec(tmp_path, mode="per-run", overrides={"model.poisson_bracket": "lp"})
     with pytest.raises(ValueError, match="component by component"):
-        plan_jobs(spec, truth_runs(moist_truth("mtswe-cf-physics.cfg")), tmp_path)
+        plan_jobs(spec, truth_runs(moist_truth("cfg/mtswe-cf-physics.cfg")), tmp_path)
 
 
 def test_h1_truth_fits_a_curl_form_model():
@@ -79,7 +79,7 @@ def test_h1_truth_fits_a_curl_form_model():
 
 def test_models_without_known_names_must_have_the_truths_type():
     """Other models have no name list here, so only their type is compared."""
-    advection = load_yaml(PROJECT_ROOT / "advection.cfg")
+    advection = load_yaml(PROJECT_ROOT / "cfg" / "advection.cfg")
     assert state_variables(advection) is None
     check_state_variables(advection, deepcopy(advection), "test")
     with pytest.raises(ValueError, match="model.type is 'advection'"):
@@ -92,7 +92,7 @@ def test_pretraining_checks_the_state_variables():
     from workflows.pretrain_nn import gather_points
 
     # pretraining needs an architecture that does not start at the analytic energy
-    truth = cfg("tswe-nn.cfg", neural_hamiltonian={"architecture": "mlp"})
+    truth = cfg("cfg/tswe-nn.cfg", neural_hamiltonian={"architecture": "mlp"})
     bracket = "lp" if truth["model"]["poisson_bracket"] == "cf" else "cf"
     spec = {"model_changes": normalize_model_changes({"overrides": {"model.poisson_bracket": bracket}}),
             "block": "neural_hamiltonian", "outputs": None}
@@ -139,7 +139,7 @@ def test_joint_runs_may_have_different_initial_conditions():
     fixed = load_yaml(EXAMPLES / "truth_nn_hamiltonian.cfg")["fixed"]
     runs = []
     for ox in (0.1, 0.12):
-        parameters = cfg("tswe-nn.cfg", initial_conditions={"ox": ox})
+        parameters = cfg("cfg/tswe-nn.cfg", initial_conditions={"ox": ox})
         for path, value in fixed.items():
             section, key = path.split(".")
             parameters[section][key] = value
@@ -225,7 +225,7 @@ def test_joint_models_must_share_the_time_step_and_the_networks():
     # networks that come from the truth cfgs themselves
     def learned_truths(**block):
         """Two runs with a learned energy whose settings differ in the given ones."""
-        runs = [cfg("tswe-nn.cfg"), cfg("tswe-nn.cfg", neural_hamiltonian=block)]
+        runs = [cfg("cfg/tswe-nn.cfg"), cfg("cfg/tswe-nn.cfg", neural_hamiltonian=block)]
         for parameters in runs:
             parameters["output"]["output_freq"] = 1
         return truth_runs(*runs)

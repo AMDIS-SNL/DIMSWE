@@ -9,7 +9,7 @@ Runs each example cfg of TODO-thermal-sw-initial-conditions.md §5 for a few ste
   ``entropy``) between the first and last statistics output;
 - for the moist runs, the cloud (``Qc``) statistics after the run.
 
-It then runs one step of the moist double vortex (``mtswe-cf-physics.cfg``) at ``subsaturation`` 0
+It then runs one step of the moist double vortex (``cfg/mtswe-cf-physics.cfg``) at ``subsaturation`` 0
 and 0.01, to show the spurious first-step condensation that slight subsaturation avoids (plan §2.4).
 
 Usage, from the repository root:
@@ -83,7 +83,7 @@ def main():
     for cfg in CASES:
         print('== %s' % cfg, flush=True)
         try:
-            _, dt, wall, stats = run(get_parameters(cfg), steps)
+            _, dt, wall, stats = run(get_parameters('cfg/' + cfg), steps)
             finite, drift, clouds = summarize(stats)
             results['cases'][cfg] = dict(dt=dt, wall_s=wall, finite=finite, drift=drift, clouds=clouds)
             print('   dt %.1f s, %.1f s wall, finite: %s' % (dt, wall, finite))
@@ -94,9 +94,9 @@ def main():
         except Exception as exc:  # noqa: BLE001 (report every failure, keep going)
             results['cases'][cfg] = dict(error=repr(exc))
             print('   FAILED: %r' % exc)
-    print('== spurious condensation: mtswe-cf-physics.cfg, one step', flush=True)
+    print('== spurious condensation: cfg/mtswe-cf-physics.cfg, one step', flush=True)
     for zeta in (0.0, 0.01):
-        parameters = get_parameters('mtswe-cf-physics.cfg')
+        parameters = get_parameters('cfg/mtswe-cf-physics.cfg')
         parameters['initial-conditions']['subsaturation'] = zeta
         try:
             _, dt, wall, stats = run(parameters, 1)

@@ -11,12 +11,12 @@ from workflows.common import PROJECT_ROOT, load_yaml
 from workflows.convert_state import check_convertible, converted_parameters, summarize
 from workflows.truth_checks import check_state_variables
 
-H1, CF, LP = "mtswe-h1-physics.cfg", "mtswe-cf-physics.cfg", "mtswe-lp-physics.cfg"
-LP_ENTROPY = "mtswe-lp-entropy-threewaymetric.cfg"
+H1, CF, LP = "cfg/mtswe-h1-physics.cfg", "cfg/mtswe-cf-physics.cfg", "cfg/mtswe-lp-physics.cfg"
+LP_ENTROPY = "cfg/mtswe-lp-entropy-threewaymetric.cfg"
 
 
 def cfg(name):
-    """A cfg of the repository root."""
+    """A cfg, by its path from the repository root."""
     return load_yaml(PROJECT_ROOT / name)
 
 
@@ -57,7 +57,7 @@ def test_what_the_source_run_determines():
 
 def test_unused_blocks_of_the_source_are_not_taken_over():
     """A leftover block of a term the source run did not use says nothing about the truth."""
-    source, target = cfg("mtswe-h1-threewaymetric.cfg"), cfg(LP)
+    source, target = cfg("cfg/mtswe-h1-threewaymetric.cfg"), cfg(LP)
     source["threewayphysics"] = {"k_r": 99.0, "q_p": 0.5}
     assert converted_parameters(source, target)["threewayphysics"] == target["threewayphysics"]
 
@@ -65,13 +65,13 @@ def test_unused_blocks_of_the_source_are_not_taken_over():
 def test_models_with_other_water_species_or_tracers_are_rejected():
     """Only the momentum and the thermodynamic density can be formed from another state."""
     with pytest.raises(ValueError, match="Only the momentum"):
-        check_convertible(cfg(H1), cfg("tswe-gravitywave.cfg"))
+        check_convertible(cfg(H1), cfg("cfg/tswe-gravitywave.cfg"))
     tracer = cfg(LP)
     tracer["model"]["tracer_names"] = ["T1"]
     with pytest.raises(ValueError, match="T1"):
         check_convertible(cfg(H1), tracer)
     with pytest.raises(ValueError, match="source run is not a shallow-water model"):
-        check_convertible(cfg("advection.cfg"), cfg(LP))
+        check_convertible(cfg("cfg/advection.cfg"), cfg(LP))
 
 
 def test_the_summary_keeps_the_worst_values():

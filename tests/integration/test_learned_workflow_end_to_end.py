@@ -174,7 +174,7 @@ def test_pretraining_fits_the_truths_physics_stage(tmp_path, monkeypatch):
     from workflows import pretrain_nn
     from workflows.common import dump_yaml, load_yaml
 
-    base = load_yaml("mtswe-h1-threewaymetric.cfg")
+    base = load_yaml("cfg/mtswe-h1-threewaymetric.cfg")
     base["mesh"].update({"nx": 10, "ny": 10})
     # the bracket's time-step rule allows this step with 3 substeps
     base["timestepping"].update({"dt": 1.37e-2, "subcycle_list": [2, 1, 2, 1, 3]})
@@ -230,7 +230,7 @@ def test_pretraining_fits_a_learned_mobility(tmp_path, monkeypatch):
     from workflows import pretrain_nn
     from workflows.common import dump_yaml, load_yaml
 
-    base = load_yaml("mtswe-h1-threewaymetric.cfg")
+    base = load_yaml("cfg/mtswe-h1-threewaymetric.cfg")
     base["mesh"].update({"nx": 8, "ny": 8})
     base["timestepping"].update({"dt": 1.37e-2, "subcycle_list": [2, 1, 2, 1, 3]})
     base["threewaymetric"].update({"k_cv": 58.3, "k_r": 5.0, "q_p": 0.001})

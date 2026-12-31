@@ -54,7 +54,7 @@ def main():
     from dimswe.sphere_initial_conditions import EARTH
     from run_model import run_model
 
-    parameters = get_parameters(f'tswe-sphere-{args.case}.cfg')
+    parameters = get_parameters(f'cfg/tswe-sphere-{args.case}.cfg')
     parameters['initial-conditions'].update(c=args.c, tilt=args.tilt)
     if args.refinement is not None:
         parameters['mesh']['refinement'] = args.refinement
