@@ -280,8 +280,8 @@ class ThermalShallowWaterIC(IC2D):
     def taper_at_walls(self, u, xs, frame):
         """Make the normal velocity vanish exactly on the essential walls of the cfg.
 
-        CF essential faces are walls only (``metriplectic_bcs.BoundaryData.check_walls``), so the
-        initial ``u·n`` must be zero there. A vortex's Gaussian tail is exponentially small at a wall
+        An essential face is a wall if the initial condition has no normal velocity on it, and open otherwise
+        (``metriplectic_bcs.BoundaryData.split_essential_faces``), so ``u·n`` must be zero there. A vortex's Gaussian tail is exponentially small at a wall
         but not zero (``V0 · 5 e^{-12}`` ≈ 3e-5 ``V0`` at five radii). The normal component is multiplied
         by ``1 - exp(-d/ℓ)`` per wall, with ``d`` the distance to it and ``ℓ = WALL_TAPER_WIDTH × L``,
         which is exactly 0 on the wall and differs from 1 by less than ``e^{-5}`` beyond ``5ℓ`` (a tenth of

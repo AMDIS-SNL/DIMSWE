@@ -14,6 +14,7 @@ import numpy as np
 from firedrake import assemble, Function, TrialFunction, TestFunction, grad, inner
 from firedrake import LinearVariationalProblem, LinearVariationalSolver
 from .assembly import OperatorRefreshingSolver, replace_operators_for_solver
+from .differential_forms import FormType
 from .parameters import overall_solver_parameters
 from .positivity import CellPositivity
 from .transport_operators import boundary_transport_terms
@@ -122,11 +123,11 @@ class AdvDensStatistics():
             vars: the ``VariableSet`` instance.
             initcond: the initial-condition object.
             nstat: total number of statistics output steps.
-            boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` of the natural boundary
-                faces; adds ``boundary_flux_<dens>``, the outward flux of every density through
+            boundary: optional ``dimswe.metriplectic_bcs.BoundaryData``; with natural or open essential
+                faces it adds ``boundary_flux_<dens>``, the outward flux of every density through
                 them (the rate at which ``total_<dens>`` decreases), with the bracket's upwinding
                 ``alpha_s``. It is computed by the brackets' own boundary terms and equals the
-                bracket's mass rate to round-off. Only form-based variable sets (CF, LP) support it.
+                bracket's mass rate to round-off.
             alpha_s: upwind weight of the boundary fluxes: a ``dimswe.dg_forms.UpwindSwitch``
                 (the brackets' switch, as built by the model) or a number (sign switch).
         """
@@ -160,7 +161,7 @@ class AdvDensStatistics():
             self.statistics['l2norm_' + name] = np.zeros(nstat)
         self.boundary = boundary
         self.alpha_s = alpha_s
-        if boundary is not None and boundary.has_natural:
+        if boundary is not None and boundary.has_data_faces:
             for dens in self.density_names:
                 self.statistic_names.append('boundary_flux_' + dens)
                 self.statistics['boundary_flux_' + dens] = np.zeros(nstat)
@@ -316,24 +317,24 @@ class AdvDensStatistics():
         if self.ratio_limiter is not None:
             self.ratio_limiter.create(xn, t)
         self.boundary_flux_expressions = {}
-        if self.boundary is not None and self.boundary.has_natural:
+        if self.boundary is not None and self.boundary.has_data_faces:
             # The outward flux of a density is the boundary term of its weak Lie derivative tested
             # with 1, built by the same code as in the brackets (boundary_transport_terms) and with
             # 1 as a Function of the density's own space, so that the integrand, and hence the
             # quadrature, are those of the bracket's mass rate (they agree to round-off).
             state = self.boundary.evaluate(xn, t)
             for dens in self.density_names:
-                variable = self.vars.get_variable(dens)
-                one = Function(variable.space(self.spaces)).assign(1.0)
-                value, switch, flux = xn[dens], self.alpha_s, None
+                form, space = self._density_form_and_space(dens)
+                one = Function(space).assign(1.0)
+                value, switch, flux = xn[dens], self._boundary_switch(dens), None
                 if self.limiter is not None and dens in self.limiter.densities:
                     # the bracket transports Lambda(a), with the flux of the limited densities
                     value, switch = self.limiter.limited(dens), self.limiter.switches[dens]
-                    flux = self.limiter.boundary_flux(dens, state, variable.form, self.spaces.n)
+                    flux = self.limiter.boundary_flux(dens, state, form, self.spaces.n)
                 elif self.ratio_limiter is not None and dens in self.ratio_limiter.densities:
                     # Eta and Qv in entropy form: limited by the local bounds of their ratio to h
                     value, switch = self.ratio_limiter.limited(dens), self.ratio_limiter.switches[dens]
-                terms = boundary_transport_terms(variable.form, state.trace(dens), value, one, switch, self.spaces.n, flux=flux)
+                terms = boundary_transport_terms(form, state.trace(dens), value, one, switch, self.spaces.n, flux=flux)
                 # zero data (a wall velocity given as 0) give no boundary term: no flux
                 self.boundary_flux_expressions[dens] = None if isinstance(terms, int) else terms
         if 'Qv' in self.vars.varlist:
@@ -353,11 +354,18 @@ class AdvDensStatistics():
                 self.monitored_maxima[name] = (expression, Function(space, name=name))
         self.positivity.create(xn)
 
+    def _density_form_and_space(self, name):
+        """(FormType, function space) of a density."""
+        variable = self.vars.get_variable(name)
+        return variable.form, variable.space(self.spaces)
+
+    def _boundary_switch(self, name):
+        """The upwind weight of the boundary flux of a density that is not limited."""
+        return self.alpha_s
+
     def _wall_conditions(self, name, space):
-        """The essential conditions of a projected derivative on the walls, as in the dynamics (``F`` on CF, ``F_v`` on H1)."""
-        if self.boundary is None or name not in self.boundary.constrained_names[1]:
-            return []
-        return self.boundary.essential_bcs(space, 0)
+        """The conditions of a projected derivative on the walls, as in the dynamics (``F`` on CF, ``F_v`` on H1)."""
+        return [] if self.boundary is None else self.boundary.essential_bcs(space, 0, faces=self.boundary.constrained_aux_faces(name))
 
     def compute_statistics(self, step, stat_step):
         """Evaluate all statistics integrals and store results at ``stat_step``.
@@ -427,12 +435,17 @@ class AdvDensStatistics_CF(AdvDensStatistics):
     pass
 
 class AdvDensStatistics_CF_H1(AdvDensStatistics):
-    """Statistics for the H1 curl-form formulation.
+    """Statistics for the H1 curl-form formulation: those of ``AdvDensStatistics``, with the H1 variable set."""
 
-    Currently identical to ``AdvDensStatistics``; reserved for future H1-specific
-    statistics.
-    """
-    pass
+    def _density_form_and_space(self, name):
+        """(FormType, function space) of a density, which the H1 variable set has no FormVariable for."""
+        dim = self.spaces.mesh.topological_dimension
+        dim = dim() if callable(dim) else dim   # a method in older Firedrake versions
+        return FormType(dim, dim, 'S', 'curl-div'), self.vars.get_spacelist()[self.vars.varlist.index(name)]
+
+    def _boundary_switch(self, name):
+        """The DG tracers that are not limited keep the sign switch of dg1limiter."""
+        return self.alpha_s.alpha_s if name in self.vars.dg_inactive_density_names else self.alpha_s
 
 # #add maxwell energy
 # class MaxwellStatistics():

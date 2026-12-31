@@ -165,44 +165,16 @@ def test_hyperviscosity_at_h1_walls():
     assert normal_flux(setup.model, laplacian) < 1e-24 and normal_flux(setup.model, x1_sub['v']) < 1e-28
 
 
-@pytest.mark.parametrize('kind, change, error, message', [
-    ('h1', {'right': 'natural'}, ValueError, 'walls only'), ('h1', {'right': None}, ValueError, 'missing boundary conditions'),
-    ('h1', {'initial': 'gravitywave'}, NotImplementedError, 'normal velocity'), ('lp', {'initial': 'gravitywave'}, NotImplementedError, 'normal velocity')])
-def test_unsupported_boundaries_are_rejected(kind, change, error, message):
-    """H1 has no natural faces, every face needs a type, and a flow through a wall is an error."""
-    from dimswe import models
-    parameters = walled(kind)
+@pytest.mark.parametrize('right, message', [('natural', 'essential faces only'), (None, 'missing boundary conditions')])
+def test_unsupported_boundaries_of_h1_are_rejected(right, message):
+    """H1 has no natural faces, and every face needs a type. (Flow through essential faces: test_open_faces.py.)"""
+    parameters = walled('h1')
     faces = parameters['model']['boundary_conditions']
-    if 'right' in change:
-        faces['right'] = change['right']
-        if change['right'] is None:
-            del faces['right']
-        with pytest.raises(error, match=message):
-            get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
-        return
-    build = models.AdvDensH1Model.create_initcond if kind == 'h1' else models.MetriplecticModel.create_initcond
-    owner = models.AdvDensH1Model if kind == 'h1' else models.MetriplecticModel
-
-    def through_the_wall(self, parameters):
-        """The density wave with a uniform velocity across the walls added."""
-        initcond = build(self, parameters)
-        original = initcond.get_value
-
-        def get_value(mesh, t):
-            """The values with the changed velocity and momentum."""
-            from firedrake import as_vector
-            values = dict(original(mesh, t))
-            values['v'] = values['v'] + as_vector([0.1, 0.0])
-            values['m'] = values['h'] * values['v']
-            return values
-
-        initcond.get_value = get_value
-        return initcond
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(owner, 'create_initcond', through_the_wall)
-        with pytest.raises(error, match=message):
-            get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
+    faces['right'] = right
+    if right is None:
+        del faces['right']
+    with pytest.raises(ValueError, match=message):
+        get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
 
 
 # ------------------------------------------------------------------------------------------------ viscosity

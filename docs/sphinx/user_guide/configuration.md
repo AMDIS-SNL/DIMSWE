@@ -135,8 +135,8 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other mo
 | `dg_tracer_names` | list of strings | *required* (time-dependent) | Names of additional DG tracers (H1 formulation; use `[]` otherwise), with entries in `initial-conditions.dg_tracer_init_conds`. |
 | `tracer_degrees` | mapping | `{}` | CF/LP only. Form degree `k` (0 to the dimension) of tracers in `tracer_names`; tracers not listed are densities (degree = dimension, DG). Other degrees live in the conforming space of `k`-forms: CG for 0-forms, H(div) or H(curl) for 2D 1-forms, H(curl)/H(div) for 3D 1-/2-forms. 0-forms are transported by centred Galerkin advection (no upwinding). Non-density tracers get an `l2norm_<name>` statistic instead of `total_<name>` and positivity. Rejected by `advdens-cf-h1`. |
 | `tracer_complexes` | mapping | `{}` | CF/LP only, 2D 1-form tracers only: `curl-div` (default, H(div)) or `grad-curl` (H(curl)). |
-| `boundary_conditions` | mapping | `{}` | Non-periodic meshes: one entry per mesh face (`left`, `right`, `bottom`, `top`, `back`, `front`; `inner`/`outer` on radial meshes) with `natural` or `essential`. Every face needs one; fully periodic meshes take none. `natural` faces get weak inflow/outflow terms with data from the initial condition (no normal velocity in the data = wall). `essential` is a wall: $v\cdot n = 0$, exactly on CF and H1, weakly on LP. The initial condition must have no normal velocity there (open essential faces raise `NotImplementedError`). `advdens-cf-h1` takes `essential` only, on the faces of a box. See {ref}`metri-boundaries`. |
-| `boundary_data` | string | `initial-condition` | Data of the natural faces: `initial-condition` (the initial condition at the current time) or `homogeneous` (the interior state: extrapolation). |
+| `boundary_conditions` | mapping | `{}` | Non-periodic meshes: one entry per mesh face (`left`, `right`, `bottom`, `top`, `back`, `front`; `inner`/`outer` on radial meshes) with `natural` or `essential`. Every face needs one; fully periodic meshes take none. `natural` faces get weak inflow/outflow terms with data from the initial condition (no normal velocity in the data = wall). `essential` faces prescribe the normal velocity of the initial condition, which may depend on time: a wall where there is none, an open face otherwise. It is exact on CF and H1, and weak on LP, where an open essential face equals a natural one. Densities, tracers and the tangential velocity enter with the flow. The setup log lists both kinds. `advdens-cf-h1` takes `essential` only, on the faces of a box. See {ref}`metri-boundaries`. |
+| `boundary_data` | string | `initial-condition` | Data of the natural and the open essential faces: `initial-condition` (the initial condition at the current time) or `homogeneous` (natural faces: the interior state, extrapolation; essential faces must then be walls). |
 
 (cfg-advection)=
 ### `model` keys of the advection model
@@ -308,7 +308,7 @@ timestepping:
 
 With `dt_type: cfl`, `run_model.py` sets `dt = cfl_const * spacing / max wave speed` once, before the
 time loop, from the initial condition at $t_0$ (the step is fixed for the whole run, so leave room for
-faster flow later). The cell spacing is the uniform spacing of a periodic box mesh, or the smallest cell
+faster flow later). The cell spacing is the uniform spacing of a rectangle or a periodic box mesh, or the smallest cell
 diameter otherwise. The models choose the spacing and the speed:
 
 | Model | Spacing | Maximum wave speed |
@@ -455,7 +455,7 @@ channel.
 
 Example cfgs in `cfg/`: `tswe-isolatedvortices.cfg`, `tswe-galewsky.cfg`,
 `tswe-galewsky-channel.cfg`, `tswe-gravitywave.cfg`, `tswe-gravitywave-planewave.cfg`,
-`tswe-geostrophicturbulence.cfg`, `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`),
+`tswe-gravitywave-open.cfg` (the same wave through open essential faces), `tswe-geostrophicturbulence.cfg`, `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`),
 `tswe-isolatedvortices-betachannel.cfg` (one cyclone in a CF channel on a β-plane), and `tswe-sphere-tc2.cfg`, `tswe-sphere-tc5.cfg` and
 `tswe-sphere-galewsky.cfg` (large runs: 20 480 and 81 920 cells). `tswe-h1-sphere-galewsky.cfg` and `tswe-lp-sphere-galewsky.cfg` are the jet with the H1 and the LP model on 1536 cells.
 
@@ -623,7 +623,7 @@ So on H1 lumping allows a viscous step five to six times larger. The setup log r
 | `C_s` | float | `0` | Smagorinsky constant: adds the eddy viscosity $\nu_t = (C_s\Delta)^2 S$ to $\nu$, see below. Typical values are 0.1 to 0.2. |
 | `Pr_t`, `Sc_t` | float | none | Turbulent Prandtl and Schmidt numbers: add $\nu_t/\mathrm{Pr}_t$ to $\kappa$, and $\nu_t/\mathrm{Sc}_t$ to $D_v$, $D_c$ and $D_r$ (`mtswe`). Without them $\nu_t$ acts on the velocity only. |
 | `velocity` | string | `F`, on surfaces `U` | CF (and H1 on spheres): what the stress is made from. `F`: $F/h$ with the projected mass flux $F$, so a uniform flow over varying depth has a little friction. `U`: the velocity $v$ itself, which has none, for one more solve per stage. On surfaces only `U` is available ({ref}`metri-viscosity-surfaces`). LP reads its velocity $u$ and needs no choice. |
-| `walls` | string | `free-slip` | At walls (faces with `essential` conditions): `free-slip`, no viscous stress; `no-slip`, the velocity along the wall is 0 as well, imposed weakly. The friction becomes heat. |
+| `walls` | string | `free-slip` | At walls (`essential` faces without normal flow): `free-slip`, no viscous stress; `no-slip`, the velocity along the wall is 0 as well, imposed weakly. The friction becomes heat. |
 | `coupling_scale` | float | `0.01` | $q_s$ ($q_0$) of the factors $q/(q + q_s)$ that switch a cross effect off with the water it moves. |
 | `penalty` | float | `1` | Interior-penalty factor $C \ge 1$. Larger values only reduce the stable time step. |
 | `treat_as_coeffs` | bool | `false` | The nonzero coefficients (or the list `coeffs`) are model coefficients. Viscosities, diffusivities and `C_s` have the bounds $[0, \infty)$, `Pr_t` and `Sc_t` $[0.05, \infty)$, slopes and couplings none. |

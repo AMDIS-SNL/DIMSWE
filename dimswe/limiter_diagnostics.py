@@ -380,9 +380,9 @@ class LimiterDiagnostics:
             velocity = self.velocity(xn, t)
             # densities of one degree share the condition, and so do the consistent ones of one degree
             for name in {str(self.degrees[name]): name for name in self.consistent}.values():
-                natural = self.boundary is not None and self.boundary.has_natural
+                has_data = self.boundary is not None and self.boundary.has_data_faces
                 self.rates.append(ConsistentCourantRate(self.spaces, self.degrees[name], velocity, self.velocity_width, self.limited('h'),
-                                                        self.switches['h'], self.boundary.evaluate(xn, t) if natural else None))
+                                                        self.switches['h'], self.boundary.evaluate(xn, t) if has_data else None))
             for name in {str(degree): name for name, degree in self.degrees.items() if name not in self.consistent}.values():
                 if self.config.bound == 'bernstein':
                     self.rates.append(BernsteinCourantRate(self.spaces, self.degrees[name], velocity, self.velocity_width,

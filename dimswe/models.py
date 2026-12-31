@@ -42,7 +42,7 @@ from .transport_operators import DG1LimiterTransport
 from .ratio_limiter import RatioLimiter, check_ratio_limiter_entry
 from .positivity_limiter import (LimiterConfig, PositivityLimiter, check_positivity_limiter_entry,
                                  limiter_report, shallow_water_limiter)
-from .metriplectic_bcs import build_boundary_data, build_h1_walls
+from .metriplectic_bcs import build_boundary_data, build_h1_boundary
 from .assembly import zero_bc_rows
 from .dg_forms import shallow_water_upwind_switch
 
@@ -173,7 +173,7 @@ def thermal_shallow_water_hamiltonian(form, vars, spaces, parameters, initcond, 
 
 
 def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, thermodynamics=None, derivatives='projected',
-                      positivity_densities=None, ratio_variables=None, depth_space=None, limiter=None):
+                      positivity_densities=None, ratio_variables=None, depth_space=None, limiter=None, boundary=None):
     """Instantiate and return the list of forcing-term objects requested in ``model.forcing_terms``.
 
     Supported names are ``'hyperviscosity'``, ``'threewayphysics'``, ``'neuralthreewayphysics'``
@@ -197,6 +197,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
         depth_space: the space of h (CF/LP), which ``positivity_limiter.flux: consistent`` needs.
         limiter: the LimiterConfig of the bracket (CF/LP), so that ``positivitylimiter`` and the transport use one flux
             setting. None (H1): that of the cfg.
+        boundary: the H1Boundary of the H1 model (``dg1limiter``), or None.
 
     Returns:
         List of ``ForcingBase`` instances in the order given by ``model.forcing_terms``.
@@ -215,7 +216,7 @@ def get_forcing_terms(parameters, vars, spaces, initcond, hamiltonian=None, ther
             forcing_terms.append(BlackBoxPhysics(parameters, vars, spaces, initcond, hamiltonian=hamiltonian,
                                                  thermodynamics=thermodynamics, derivatives=derivatives))
         elif forcing_term == 'dg1limiter':
-            forcing_terms.append(DG1LimiterTransport(parameters, vars, spaces))
+            forcing_terms.append(DG1LimiterTransport(parameters, vars, spaces, boundary=boundary))
         elif forcing_term == 'positivitylimiter':
             if not positivity_densities:
                 raise ValueError("model.forcing_terms lists positivitylimiter, but no density it may limit is limited: "
@@ -579,26 +580,36 @@ class Model():
             self.statistics.initialize(varexpr)
 
     def get_essential_bcs(self):
-        """Homogeneous DirichletBCs of the essential walls on the x space (empty list without them).
+        """Homogeneous DirichletBCs of the essential faces on the x space (empty list without them).
 
-        The time steppers impose them on the stage solves (TODO-diff-forms step 8): v . n = 0 for CF and H1.
-        Models without walls, and LP, whose walls are weak, return an empty list.
+        The time steppers impose them on the stage solves (TODO-diff-forms step 8): v . n = 0 for CF and H1. On open faces they hold
+        for what the stages solve for, to which the time steppers add the data (get_normal_velocity_data).
+        Models without essential faces, and LP, whose faces are weak, return an empty list.
         """
         return list(getattr(self, '_essential_bcs', []))
 
-    def get_essential_aux_bcs(self):
-        """Homogeneous DirichletBCs of the essential walls on the aux space (empty list without them).
+    def get_normal_velocity_data(self):
+        """(name of the velocity, NormalVelocityData) if the normal velocity on open essential faces depends on time, else (None, None).
 
-        For CF walls these constrain the mass flux F = dH/dv (F . n = 0), on H1 F_v and Q_v; the time steppers impose
-        them on the aux solves.
+        A steady one needs nothing in the time steps: the initial state has it (apply_essential_bcs) and the stages do not change it.
+        """
+        data = getattr(self, '_normal_velocity_data', None)
+        return (None, None) if data is None or data.steady else (self._essential_variable, data)
+
+    def get_essential_aux_bcs(self):
+        """Homogeneous DirichletBCs of the essential faces on the aux space (empty list without them).
+
+        For CF walls these constrain the mass flux F = dH/dv (F . n = 0), on H1 F, F_v and Q_v (the last one on open faces
+        too); the time steppers impose them on the aux solves.
         """
         return list(getattr(self, '_essential_aux_bcs', []))
 
     def get_essential_dependent_bcs(self, space, names):
-        """Homogeneous DirichletBCs of the essential walls on the dependent aux space (empty list without them).
+        """Homogeneous DirichletBCs of the essential faces on the dependent aux space (empty list without them).
 
         ``momentum_U``, the density-weighted part of the momentum equation of the CF U forms, and ``momentum_viscous``, the viscous one, are
-        H(div) fields tested with momentum test functions, so for CF walls their normal traces are constrained like those of v and F.
+        velocity-like fields tested with momentum test functions, so their normal traces are 0 on all essential faces, like those of the
+        velocity's increments.
 
         Args:
             space: the (mixed) space of the dependent aux variables.
@@ -611,20 +622,21 @@ class Model():
         return [bc for k, name in enumerate(names) if name in (WEIGHTED_MOMENTUM, VISCOUS_MOMENTUM) for bc in self._walls.essential_bcs(space, k)]
 
     def _constrain_walls(self, boundary):
-        """Build the homogeneous conditions of the walls on the x and aux spaces (after the dynamics).
+        """Build the conditions of the essential faces on the x and aux spaces (after the dynamics).
 
         Args:
-            boundary: BoundaryData or H1Walls, or None (a mesh without boundary).
+            boundary: BoundaryData or H1Boundary, or None (a mesh without boundary).
         """
-        name, aux_names = (None, ()) if boundary is None else boundary.constrained_names
+        name = None if boundary is None else boundary.constrained_variable
         if name is None:
             return
         self._walls = boundary
         self._essential_variable = name
         self._essential_components = boundary.essential_components()
         self._essential_bcs = boundary.essential_bcs(self.dynamics.xspace, self.dynamics.xvarlist.index(name))
-        self._essential_aux_bcs = [bc for aux in aux_names if aux in self.dynamics.auxvarlist
-                                   for bc in boundary.essential_bcs(self.dynamics.auxspace, self.dynamics.auxvarlist.index(aux))]
+        self._essential_aux_bcs = [bc for index, aux in enumerate(self.dynamics.auxvarlist)
+                                   for bc in boundary.essential_bcs(self.dynamics.auxspace, index, faces=boundary.constrained_aux_faces(aux))]
+        self._normal_velocity_data = boundary.normal_velocity_data(self.dynamics.xspacelist[self.dynamics.xvarlist.index(name)])
 
     def constrain_to_surface(self, variables):
         """Keep the velocities with Cartesian components tangential on a sphere (after the dynamics is built; no-op on flat meshes and for CF).
@@ -677,16 +689,27 @@ class Model():
         """The MomentumFromVelocity that sets the initial momentum of LP on a sphere, or None: the momentum is then the projection of h v."""
         return getattr(self, '_momentum_map', None)
 
-    def apply_essential_bcs(self, xn):
-        """Set the constrained (wall) entries of the state xn to zero (no-op without essential walls).
+    def apply_essential_bcs(self, xn, data=True):
+        """Set the constrained entries of the state xn: to zero on walls, to the data at the start time on open faces (no-op without either).
 
         xn is a dict of state sub-functions (as passed to initialize) or a list whose first entry
-        is the x-space Function. The initial state then satisfies v . n = 0 on the walls exactly,
-        which the constrained stage increments preserve.
+        is the x-space Function. The initial state then satisfies v . n = g . n on the essential faces exactly,
+        which the stage increments preserve.
+
+        Args:
+            data: False sets the entries to zero on open faces as well, for tangents of the state (the data are frozen).
         """
         bcs = self.get_essential_bcs()
         if not bcs:
             return
+        self._zero_essential_entries(xn, bcs)
+        normal_data = getattr(self, '_normal_velocity_data', None)
+        if data and normal_data is not None:
+            target = xn[self._essential_variable] if isinstance(xn, dict) else xn[0].subfunctions[self.dynamics.xvarlist.index(self._essential_variable)]
+            target.dat.data[:] += normal_data.value(self.initcond.get_t0()).dat.data_ro
+
+    def _zero_essential_entries(self, xn, bcs):
+        """Zero the entries of the state xn (as in apply_essential_bcs) at the nodes of the conditions bcs."""
         if isinstance(xn, dict):
             # the sub-function of the constrained variable shares its values with the mixed
             # Function, and the BC nodes index into it (the BCs are homogeneous, so zeroing the
@@ -914,22 +937,25 @@ class AdvDensH1Model(AdvDensModel):
             hamiltonian = ThermalShallowWater_Hamiltonian_CF(vars, self.spaces)
         hamiltonian.thermodynamics = thermodynamics
 
-        # walls on non-periodic meshes (None when there is no boundary)
-        self.boundary = build_h1_walls(parameters, self.mesh, self.initcond, vars)
+        # walls and open faces on non-periodic meshes (None when there is no boundary)
+        self.boundary = build_h1_boundary(parameters, self.mesh, self.initcond, vars,
+                                          complete_values=lambda values: complete_model_thermo_expressions(values, thermodynamics, vars))
         self.has_dynamics_statistics=has_dynamics_statistics
         if has_dynamics_statistics:
             self.statistics = AdvDensStatistics_CF_H1(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
-                                                      boundary=self.boundary)
+                                                      boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters, 'alpha_density'))
             self.diagnostics = AdvDensDiagnostics_CF_H1(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'])
         # H1 projects F and B_h only (aux of 'model'): its physics uses the raw B_S = h/2 + b, which
         # lies in the S space (h and the Hamiltonian's b are CG of one degree), so it is exactly the discrete one
         # the positivity limiter acts on the DG tracers (dg1limiter, and positivitylimiter on the state)
         limiter, limited = shallow_water_limiter(parameters, vars.dg_inactive_density_names)
         logger.output(limiter_report(limiter, limited), 1)
+        if self.boundary is not None:
+            logger.output(self.boundary.report(), 1)
         positivity_densities = [(name, vars.get_spacelist()[vars.get_varlist().index(name)]) for name in limited]
         forcing_terms = get_forcing_terms(parameters, vars, self.spaces, self.initcond, hamiltonian=hamiltonian,
                                           thermodynamics=thermodynamics, derivatives='raw',
-                                          positivity_densities=positivity_densities)
+                                          positivity_densities=positivity_densities, boundary=self.boundary)
         # the metric brackets on H1 are forcing terms, in cfg order after the listed ones: threewaymetric and
         # thermoviscousmetric, with the pointwise B_S. They share one entropy, so its derivatives (aux dSdS, dSdQv)
         # exist once
@@ -944,9 +970,12 @@ class AdvDensH1Model(AdvDensModel):
         forcing_terms = list(forcing_terms) + self.dissipative_terms
         if has_dynamics_statistics:
             self.statistics.set_dissipative_terms(self.dissipative_terms)
-        self._attach_limiter_diagnostics(parameters, limiter, positivity_densities, ['dg1limiter'])
+        transport = next((term for term in forcing_terms if term.name == 'dg1limiter'), None)
+        self._attach_limiter_diagnostics(parameters, limiter, positivity_densities, ['dg1limiter'],
+                                         switches={} if transport is None else {name: transport.limited_switch for name in limited},
+                                         boundary_measure=None if self.boundary is None else self.boundary.measure)
         self.dynamics = AdvDensCF_H1_Dynamics(parameters, self.mesh, self.spaces, vars, hamiltonian, forcing_terms, logger,
-                                              thermodynamics=thermodynamics)
+                                              thermodynamics=thermodynamics, boundary=self.boundary)
         self._constrain_walls(self.boundary)
         self.constrain_to_surface(vars)
 
@@ -1011,7 +1040,7 @@ class MetriplecticModel(AdvDensModel):
             bracket_cls = LiePoisson_AdvectedQuantities_Bracket
         else:
             raise ValueError("poisson bracket " + parameters['model']['poisson_bracket'] + " is unknown")
-        # Natural boundary conditions on non-periodic meshes (None when fully periodic), with data
+        # Boundary conditions on non-periodic meshes (None when fully periodic), with data
         # from the model's initial condition (TODO-diff-forms §1.6).
         # (boundary data from the initial condition get both thermodynamic densities, S and Eta)
         self.boundary = build_boundary_data(
@@ -1047,6 +1076,8 @@ class MetriplecticModel(AdvDensModel):
         positivity_densities = [(var.name, var.space(self.spaces)) for var in bracket.inactive
                                 if var.name in bracket.limited]
         logger.output(limiter_report(bracket.limiter, bracket.limited, [name for name, _ in positivity_densities]), 1)
+        if self.boundary is not None and self.boundary.has_essential:
+            logger.output(self.boundary.report(), 1)
         ratio_variables = None
         if bracket.ratio_limited:
             ratio_variables = {var.name: var for var in bracket.active if var.name in ['h'] + bracket.ratio_limited}
@@ -1073,7 +1104,7 @@ class MetriplecticModel(AdvDensModel):
                                           depth_space=vars.get_variable('h').space(self.spaces), limiter=bracket.limiter)
         self.dynamics = MetriplecticDynamics(parameters, self.mesh, self.spaces, vars, poisson_brackets, metric_brackets,
                                              hamiltonian, entropy, forcing_terms, logger, thermodynamics=thermodynamics)
-        # CF walls: v . n = 0 on the x space and F . n = 0 on the aux space (F = dH/dv), imposed by the time steppers
+        # CF: v . n on the essential faces (x space) and F . n = 0 on the walls (aux space, F = dH/dv), imposed by the time steppers
         self._constrain_walls(self.boundary)
         self.constrain_to_surface(vars)
 

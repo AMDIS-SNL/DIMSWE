@@ -9,7 +9,8 @@ Each test checks something that only goes wrong in parallel:
   together with network weights: Taylor convergence, and the same values on every rank;
 - Output leaves no checkpoint file open on any rank, since closing an HDF5 file is collective;
 - truth runs written by one batch (dimswe.meshes.reuse_meshes) can be loaded together, as a joint
-  optimization and workflows/profile_hvp.py do.
+  optimization and workflows/profile_hvp.py do;
+- the normal velocity on open faces, whose small linear system is spread over the ranks (some may have no such face).
 
 Every test is skipped in serial. The learned-component test also needs Firedrake main and JAX.
 """
@@ -33,6 +34,7 @@ from tests.gradient_helpers import (  # noqa: E402
     setup_problem,
 )
 from tests.mpi_helpers import assert_same_on_every_rank, shared_tmp, write_cfg  # noqa: E402
+from tests.open_face_helpers import open_parameters, turning_flow, use_flow  # noqa: E402, F401
 
 pytestmark = pytest.mark.mpi
 
@@ -313,3 +315,21 @@ def test_maps_of_a_distributed_sphere():
         assert np.abs(vector[..., 0] - np.hypot(d[..., 0], d[..., 1])).max() < 2e-3
     else:
         assert scalar is None and vector is None
+
+
+@pytest.mark.parametrize('kind', ['cf', 'h1'])
+def test_open_faces_in_parallel(use_flow, kind):  # noqa: F811
+    """Two steps with a time-dependent normal velocity through all faces: v . n is that of the data at the end."""
+    from firedrake import Constant, FacetNormal, assemble, inner
+    from tests.gradient_helpers import build_model
+    use_flow()
+    setup = build_model(parameters=open_parameters(kind))
+    model, state = setup.model, setup.x0
+    for step in range(2):
+        new, new_sub, _ = model.get_full_var('new' + str(step), split_x_and_aux=True)
+        setup.timestepper.take_forward_step(new, new_sub, state, step * setup.dt, setup.dt)
+        state = new
+    exact = turning_flow(model.mesh, Constant(2 * setup.dt))
+    normal = inner(new_sub['v'] - exact['v'], FacetNormal(model.mesh))
+    assert assemble(inner(exact['v'], FacetNormal(model.mesh)) ** 2 * model.boundary.essential_measure) > 0.1
+    assert assemble(normal ** 2 * model.boundary.essential_measure) ** 0.5 < 1e-13
