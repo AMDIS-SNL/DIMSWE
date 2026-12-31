@@ -293,7 +293,7 @@ class StateConverter:
     def report(self) -> dict[str, float]:
         """What the last conversion changed: relative changes of totals, smallest values, error of q_v - q_sat.
 
-        On spheres also the change of the angular momentum, the largest of its three components relative to the integral of h |v|.
+        On spheres also the change of the angular momentum, the largest of its three components relative to the integral of the size of h v.
         """
         from firedrake import assemble, sqrt
 
@@ -319,7 +319,7 @@ class StateConverter:
         return row
 
     def _angular_momentum_change(self) -> float:
-        """The change of the integral of h v . (e_i x x), i = 1, 2, 3, that is largest in magnitude, relative to that of h |v|."""
+        """The change of the integral of h v . (e_i x x), i = 1, 2, 3, that is largest in magnitude, relative to that of the size of h v."""
         from firedrake import SpatialCoordinate, as_vector, assemble, cross, dot, sqrt
 
         x = SpatialCoordinate(self.model.mesh)
