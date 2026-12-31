@@ -697,7 +697,6 @@ exactly, and $u\cdot n = 0$ is the natural condition of this form, met up to the
 
 So walls conserve mass and, for densities and 0-forms, energy exactly.
 
-(metri-open-faces)=
 **Open essential faces.** They have the terms of a natural face with data: densities, tracers and the tangential velocity enter with the upwinded flux
 of $g\cdot n$, and the mass budget and the `boundary_flux_<dens>` statistics are those above. The difference is the normal velocity.
 
@@ -710,7 +709,7 @@ of $g\cdot n$, and the mass budget and the `boundary_flux_<dens>` statistics are
 
   So $v$ has the flux of the data through every facet. Since $v\cdot n - g\cdot n$ is orthogonal to the traces of the densities' test functions, the cell terms of the
   transport, which hold $v$, match the boundary fluxes, which hold $g$: a uniform state in a uniform flow stays uniform to round-off. Time-dependent data are carried by the
-  stages, see {ref}`ts-open-faces`.
+  stages, see {ref}`time stepping <ts-open-faces>`.
 - **CF, mass flux.** $F$ has no condition on open faces. It is the projection of $h v$, as on natural faces. In the U forms (the default) the transport does not read $F$ at all. In the F forms the
   boundary fluxes hold the data and not $F$, so the mass budget is exact as well.
 - **LP:** there is no trace to constrain, so an open essential face *is* a natural face. $u\cdot n = g\cdot n$ holds up to the discretization error, driven by the mass flux.

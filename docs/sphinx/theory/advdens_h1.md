@@ -124,7 +124,7 @@ energy and mass are conserved as on periodic meshes. $F_v$ of
 `thermoviscousmetric` gets the same condition. The velocity along the wall slips freely, unless
 `thermoviscousmetric.walls` is `no-slip`. The DG1 water is transported by $v$, so none crosses a wall.
 
-**Open faces.** $v\cdot n$ is the projection of $g\cdot n$ onto the CG traces, also when it depends on time ({ref}`ts-open-faces`). $F$ and $F_v$ are not constrained. The equations get the
+**Open faces.** $v\cdot n$ is the projection of $g\cdot n$ onto the CG traces, also when it depends on time ({ref}`time stepping <ts-open-faces>`). $F$ and $F_v$ are not constrained. The equations get the
 boundary terms of CF and LP, with the data of the initial condition at the current time and the switches of `upwind_switch`:
 
 - each density, CG or DG tracer: the flux $\oint \hat a\,\tilde a_b\, g\cdot n\,\dd s$ in the place of $\oint \hat a\,\tfrac{a}{h} F\cdot n\,\dd s$, with $\tilde a_b$ the interior value

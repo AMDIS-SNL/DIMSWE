@@ -345,7 +345,7 @@ increments and the step update are unconstrained: the constrained entries of $x_
 `Model.initialize` (and the initial-condition parameter map of the optimization) zero them initially.
 
 (ts-open-faces)=
-**Open essential faces.** On open faces ({ref}`metri-open-faces`) the normal velocity is data, $v\cdot n = g\cdot n$. Let $G(t)$ be the velocity with the projected data in the degrees of
+**Open essential faces.** On open faces ({ref}`metri-boundaries`) the normal velocity is data, $v\cdot n = g\cdot n$. Let $G(t)$ be the velocity with the projected data in the degrees of
 freedom of these faces and zero elsewhere.
 
 - **Steady data** need nothing in the steps: the initial state holds $G$, and the stage increments vanish in these degrees of freedom, as on walls.
