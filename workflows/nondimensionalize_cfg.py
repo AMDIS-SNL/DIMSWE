@@ -1,6 +1,6 @@
 """Convert a shallow-water cfg in SI units, from before the models were nondimensional, to model units.
 
-    python workflows/nondimensionalize_cfg.py mtswe-cf-physics.cfg mtswe-cf-physics-nd.cfg
+    python workflows/nondimensionalize_cfg.py cfg/mtswe-cf-physics.cfg mtswe-cf-physics-nd.cfg
 
 The converted cfg describes the same run in the gravity-wave units of ``dimswe.nondimensional``: the
 flow numbers ``Bu`` and ``Ro`` replace the physical constants of the initial condition, and the time

@@ -228,7 +228,7 @@ the moist energy for any weights too.
 (h1-time)=
 ## Time integration
 
-`mtswe-h1.cfg` advances the dynamics, the hyperviscosity, the DG1 transport and the positivity limiter in four LieSplit
+`cfg/mtswe-h1.cfg` advances the dynamics, the hyperviscosity, the DG1 transport and the positivity limiter in four LieSplit
 stages, with two RK4 substeps for the dynamics, one Euler step for the hyperviscosity, two SSPRK43 substeps for the
 tracers and one Euler step for the limiter ({ref}`pl-units`):
 

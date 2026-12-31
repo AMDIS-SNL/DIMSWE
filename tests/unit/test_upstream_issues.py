@@ -4,7 +4,7 @@ Each test is the minimal failing example reported upstream, run through Firedrak
 expected failure while the check in tests/upstream_issues.py finds the bug, so when an upstream fix
 is installed the check turns off the marks elsewhere and this test runs (and must pass) normally;
 if the check and Firedrake ever disagree, the strict mark makes this test fail. Remove a test, its
-check and its TODO.md entry once no supported Firedrake has the bug.
+check and its todo/TODO.md entry once no supported Firedrake has the bug.
 """
 import numpy as np
 import pytest

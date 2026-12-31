@@ -18,7 +18,7 @@ def test_physics_losses_and_maps(tmp_path, monkeypatch):
     """
     import numpy as np
 
-    base = load_yaml("mtswe-h1-physics.cfg")
+    base = load_yaml("cfg/mtswe-h1-physics.cfg")
     base["mesh"].update({"nx": 8, "ny": 8})
     base["timestepping"].update({"dt": 1.37e-2})
     base["threewayphysics"].update({"newton_iterations": 3, "k_r": 5.0, "q_p": 0.0005, "treat_as_coeffs": False})

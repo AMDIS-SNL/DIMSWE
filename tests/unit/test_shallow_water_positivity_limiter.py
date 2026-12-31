@@ -121,13 +121,13 @@ def test_no_limited_density():
         assert model.initial_state_limiter is None
 
 
-ROOT_CFGS = [path for path in sorted(Path(__file__).resolve().parents[2].glob('*tswe*.cfg'))
+EXAMPLE_CFGS = [path for path in sorted(Path(__file__).resolve().parents[2].joinpath('cfg').glob('*tswe*.cfg'))
              if not str(load_yaml(path)['model']['hamiltonian']).endswith('-nn')
              and 'neuralthreewayphysics' not in load_yaml(path)['model']['forcing_terms']]
 
 
-@pytest.mark.parametrize('path', ROOT_CFGS, ids=lambda path: path.stem)
-def test_root_cfgs_run_with_the_default_limiter(path):
+@pytest.mark.parametrize('path', EXAMPLE_CFGS, ids=lambda path: path.stem)
+def test_example_cfgs_run_with_the_default_limiter(path):
     """Every cfg (without learned components) builds, limits its densities (if it has any to limit), and limits the moist ones on the state too."""
     parameters = get_parameters(str(path))
     parameters['mesh'].update(nx=4, ny=4, refinement=0)

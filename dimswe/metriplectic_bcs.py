@@ -265,7 +265,7 @@ class BoundaryData:
                 raise NotImplementedError("essential faces are walls only (v . n = 0 at all times); the "
                                           + label + " of the initial condition " + name + " is not zero on them "
                                           "(integral of its square: " + repr(size) + "). Open or time-dependent "
-                                          "essential faces are future work (TODO-diff-forms.md)")
+                                          "essential faces are future work (todo/TODO-diff-forms.md)")
 
     def essential_bcs(self, space, index):
         """Homogeneous DirichletBCs (zero normal trace) on the essential faces, on block index of space.

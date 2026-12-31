@@ -23,8 +23,8 @@ NUM_STEPS = 3
 @pytest.mark.filterwarnings("ignore:initial-conditions.subsaturation")
 def test_fitted_factor_is_the_predicted_one(tmp_path, monkeypatch):
     """r_c from 0.6 to its theoretical value, 0.845 for dt k_cv = 1.33."""
-    truth_cfg = load_yaml("mtswe-h1-threewaymetric.cfg")
-    fast = load_yaml("mtswe-h1-physics.cfg")
+    truth_cfg = load_yaml("cfg/mtswe-h1-threewaymetric.cfg")
+    fast = load_yaml("cfg/mtswe-h1-physics.cfg")
     truth_cfg["mesh"].update({"nx": 8, "ny": 8})
     truth_cfg["initial-conditions"]["subsaturation"] = -0.03
     dt, k_cv = 1.37e-2, truth_cfg["threewaymetric"]["k_cv"]

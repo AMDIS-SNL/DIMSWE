@@ -357,7 +357,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         """Raise NotImplementedError outside the enabled dimensions (1D, 2D and 3D)."""
         if self.dim not in SUPPORTED_DIMENSIONS:
             raise NotImplementedError(str(self.dim) + "D " + type(self).__name__ + " is not enabled yet "
-                                      "(step 6, see TODO-diff-forms.md)")
+                                      "(step 6, see todo/TODO-diff-forms.md)")
 
     def initialize(self, varexpr):
         """Interpolate the Coriolis field (2D), or warn that a nonzero one is ignored (1D, 3D).

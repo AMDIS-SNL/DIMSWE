@@ -27,7 +27,7 @@ Built-in cases (--case), each with every implemented quantity type of the dimens
   its axis (a steady helix).
 
 Example:
-    bash workflows/advection_convergence.sh 1 advection.cfg --case rotation-2d --nx 8 16 32
+    bash workflows/advection_convergence.sh 1 cfg/advection.cfg --case rotation-2d --nx 8 16 32
 """
 
 from __future__ import annotations
