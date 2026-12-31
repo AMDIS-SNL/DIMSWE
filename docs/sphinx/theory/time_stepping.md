@@ -334,7 +334,7 @@ the plain Firedrake solve on its first uses and falls back to it if they disagre
 solve are looked up by name in {py:data}`~dimswe.parameters.overall_solver_parameters` (`erkstage-f` for
 the stage derivatives, `erkstage-aux` for the auxiliary stages, and so on).
 
-**Essential walls.** With walls on CF ($v\cdot n = F\cdot n = 0$; on H1 the same for its $v$, $F_v$ and $Q_v$; see {ref}`metri-boundaries`)
+**Essential walls.** With walls on CF ($v\cdot n = F\cdot n = 0$; on H1 the same for its $v$, $F$, $F_v$ and $Q_v$; see {ref}`metri-boundaries`)
 the model provides homogeneous `DirichletBC`s for $v$ (`Model.get_essential_bcs`, on the state space) and for
 $F$ (`get_essential_aux_bcs`, on the auxiliary space). The stage solves are then constrained: $M F_i = f_i$
 becomes $M_{bc} F_i = P f_i$, with the constrained rows of the operator replaced by the identity and those of
@@ -343,6 +343,22 @@ The discrete adjoint of a constrained solve is the same constrained solve with h
 $\mu_i$, $\nu_i$ and the tangent and second-order stage solves use the same conditions. The $\lambda$
 increments and the step update are unconstrained: the constrained entries of $x_n$ are carried unchanged, and
 `Model.initialize` (and the initial-condition parameter map of the optimization) zero them initially.
+
+(ts-open-faces)=
+**Open essential faces.** On open faces ({ref}`metri-open-faces`) the normal velocity is data, $v\cdot n = g\cdot n$. Let $G(t)$ be the velocity with the projected data in the degrees of
+freedom of these faces and zero elsewhere.
+
+- **Steady data** need nothing in the steps: the initial state holds $G$, and the stage increments vanish in these degrees of freedom, as on walls.
+- **Time-dependent data:** the increments are $F_i + D_i$. $F_i$ is solved for with the homogeneous conditions, and
+
+  $$
+  D_i = \dot G(t_i) + c, \qquad c = \frac{G(t_{n+1}) - G(t_n)}{\Delta t} - \sum_j b_j\,\dot G(t_j) .
+  $$
+
+  $D_i$ enters every form through the stage values $\xi_i$, and $M (F_i + D_i) = f_i$ is the lifting. The semi-discrete system is then an ODE whose boundary part is
+  $\dot G$, so the method keeps its order. The correction $c$ is of the order of the method and makes the step end at $G(t_{n+1})$ exactly, with no value to reset afterwards.
+- $D_i$ depends on the time only. The adjoint, tangent-linear and second-order equations are therefore those of walls, evaluated with these stage values.
+- In a `LieSplit` only the integrator that advances `model` carries the data. The others leave $v\cdot n$ unchanged.
 
 **Stage storage.** The integrators keep their stage values in internal Functions; `reset_internal_vars`
 zeroes them, and the optimization calls it before every step so that every evaluation is repeatable.
@@ -367,7 +383,5 @@ Both store exactly the values the solves would produce, so the results are uncha
 - The auxiliary left-hand side must be linear in $W$ (a nonlinear one raises `NotImplementedError`), and $g$
   must not depend on $W$. State-dependent left-hand sides are reassembled on every solve, which is slower than
   the shared factorizations.
-- Essential boundary conditions are walls only (homogeneous); time-dependent data would need a lifting and an
-  end-of-step reset (see `TODO-diff-forms.md`).
 - With iterative stage solvers, recomputed stages match the forward pass only to the solver tolerance, so the
   derivatives are exact only to that tolerance. The Taylor tests use direct solvers.

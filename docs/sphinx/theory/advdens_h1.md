@@ -113,13 +113,29 @@ a polynomial, for which the quadrature of $\int\div(s_a F)$ is exact (on affine 
 it is not. For $a = h$, $s_h = 1$. The ratios are dependent auxiliary variables ({ref}`ts-dependent`), on spheres ordinary ones. See also {ref}`metri-split-form`.
 
 (h1-walls)=
-### Walls
+### Walls and open faces
 
-A non-periodic box needs `essential` in `model.boundary_conditions` for each of its faces, which makes them walls. The component of $v$ normal to the wall is 0,
-imposed strongly on the CG field ({py:class}`~dimswe.metriplectic_bcs.H1Walls`). The same condition is imposed on $F$, so no equation needs a boundary term:
-energy and mass are conserved as on periodic meshes. The auxiliary fields that stand for a velocity, $F_v$ of
-`thermoviscousmetric` and the Laplacian $Q_v$ of `hyperviscosity`, get the same condition. The velocity along the wall slips freely, unless
+A non-periodic box needs `essential` in `model.boundary_conditions` for each of its faces; there are no natural faces. They prescribe the normal velocity of the initial
+condition, $v\cdot n = g\cdot n$: a face where it vanishes at all times is a wall, any other one is open ({ref}`metri-boundaries`,
+{py:class}`~dimswe.metriplectic_bcs.H1Boundary`). On either the component of $v$ normal to the face is imposed strongly on the CG field.
+
+**Walls.** $v\cdot n = 0$. The same condition is imposed on $F$, so no equation needs a boundary term:
+energy and mass are conserved as on periodic meshes. $F_v$ of
+`thermoviscousmetric` gets the same condition. The velocity along the wall slips freely, unless
 `thermoviscousmetric.walls` is `no-slip`. The DG1 water is transported by $v$, so none crosses a wall.
+
+**Open faces.** $v\cdot n$ is the projection of $g\cdot n$ onto the CG traces, also when it depends on time ({ref}`ts-open-faces`). $F$ and $F_v$ are not constrained. The equations get the
+boundary terms of CF and LP, with the data of the initial condition at the current time and the switches of `upwind_switch`:
+
+- each density, CG or DG tracer: the flux $\oint \hat a\,\tilde a_b\, g\cdot n\,\dd s$ in the place of $\oint \hat a\,\tfrac{a}{h} F\cdot n\,\dd s$, with $\tilde a_b$ the interior value
+  where the flow leaves and the data where it enters. The momentum equation has no such term, as its test functions have no normal component there;
+- the velocity: $\zeta$ becomes $\zeta$ plus the jump from the upwinded boundary value to $v$ on the face, so that the tangential velocity of the data enters with the flow. Without this
+  term the CG transport of the tangential velocity would have no inflow condition.
+
+The totals then change by the reported `boundary_flux_<dens>` only, for the plain and the split form.
+
+The Laplacian $Q_v$ of `hyperviscosity` has no normal component on walls and on open faces. It is the second condition that a fourth-order term needs, and it suits data
+whose normal velocity has a small Laplacian.
 
 (h1-sphere)=
 ### Spheres

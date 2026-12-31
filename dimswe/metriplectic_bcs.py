@@ -384,6 +384,13 @@ class BoundaryData:
             return []
         return self.wall_faces if self.CONSTRAINED_AUX[name] == 'walls' else self.essential_faces
 
+    def report(self):
+        """One line for the setup log: which essential faces are walls and which are open (None without essential faces)."""
+        if not self.has_essential:
+            return None
+        parts = [label + ' ' + ', '.join(face.name for face in faces) for label, faces in (('walls', self.wall_faces), ('open', self.open_faces)) if faces]
+        return 'essential faces: ' + '; '.join(parts)
+
     def _data_velocity(self, t):
         """The velocity of the initial condition at time t."""
         values = self.initial_values(t)
