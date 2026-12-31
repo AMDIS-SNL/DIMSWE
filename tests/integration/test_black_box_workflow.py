@@ -30,7 +30,7 @@ def test_fit_then_training_with_penalties(tmp_path, monkeypatch):
     from workflows import pretrain_nn
     from workflows.common import dump_yaml, load_yaml
 
-    base = load_yaml("mtswe-h1-physics.cfg")
+    base = load_yaml("cfg/mtswe-h1-physics.cfg")
     base["mesh"].update({"nx": 8, "ny": 8})
     base["timestepping"].update({"dt": 1.37e-2})
     base["threewayphysics"].update({"k_r": 5.0, "q_p": 0.001})

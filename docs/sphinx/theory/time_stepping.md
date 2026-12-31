@@ -33,9 +33,9 @@ M\,\dot x = f(x, W; \theta), \qquad L_W(x; \theta)\, W = g(x; \theta),
 where $f(x, W;\theta)[\hat x] = -\mathrm{rhs}(x;\hat x)$ is the model's weak right-hand side (with the
 sign convention of {eq}`metri-weak`), and $L_W W = g$ collects the auxiliary equations, each given by the
 model as a pair of forms (`compute_aux_expressions`: left-hand side and right-hand side). For the
-projections, $L_W$ is a mass matrix. The left-hand side must be linear in $W$, but it may depend on the
+projections, $L_W$ is a mass matrix. The left-hand side may depend on the
 state and the coefficients: the potential vorticity of the CF `upwind_v: false` variant has
-$L_W(x)\,q = (\hat q, h\, q)$. We write $R_W(x, W;\theta) = L_W(x;\theta)\,W - g(x;\theta)$ for the
+$L_W(x)\,q = (\hat q, h\, q)$. It may also be nonlinear in $W$ ({ref}`ts-nonlinear`). We write $R_W(x, W;\theta) = L_W(x;\theta)\,W - g(x;\theta)$ for the
 auxiliary residual.
 
 (ts-dependent)=
@@ -51,11 +51,29 @@ $$
 L_Z(x;\theta)\,Z = g_Z(x, W;\theta), \qquad M\dot x = f(x, W, Z;\theta).
 $$
 
-$g_Z$ may be nonlinear in $W$. In the adjoint step the stage adjoint $\zeta_i$ of $Z_i$ is solved between $\mu_i$ and $\nu_i$,
+$g_Z$ may be nonlinear in $W$ (and $L_Z$ in $Z$, see below). In the adjoint step the stage adjoint $\zeta_i$ of $Z_i$ is solved between $\mu_i$ and $\nu_i$,
 $L_Z^T\zeta_i = (\partial f_i/\partial Z_i)^T\mu_i$, and the equations below for $\mu_i$, $\nu_i$, $r^\lambda_n$ and $r^\theta_n$ gain
 $-(\partial R_{Z}/\partial\,\cdot\,)^T\zeta$ like the terms with $\nu$. The tangent-linear and second-order adjoint steps differentiate these
 equations. Models without such fields are stepped as before. The fields are internal to the stages and are not
 written to the output.
+
+(ts-nonlinear)=
+### Nonlinear auxiliary equations
+
+The left-hand side of an auxiliary equation, ordinary or dependent, may be nonlinear in its unknown: $R_W(x, W;\theta) = L(W, x;\theta) - g(x;\theta)$. No
+model of the package has such an equation; a new one only has to return the left-hand side from `compute_aux_expressions` or
+`compute_dependent_aux_expressions`. All of the dependence on $W$ belongs to the left-hand side.
+
+- **Forward stages.** Newton's method ({py:class}`~dimswe.assembly.NewtonSolver`): $A\,\delta = -R_W$ with $A = \partial L/\partial W$ at the present $W$, and
+  the step is halved while the residual does not decrease. It ends once a step is below $10^{-8}$ of $W$, and that step is still applied. The error left is about
+  the square of it, so the equation holds to round-off, which the derivatives below assume. $A$ is always inverted directly: cell by cell for
+  DG fields, by a factorization otherwise.
+- **Linearized steps.** The adjoint, tangent-linear and second-order adjoint equations stay linear. They are those of {ref}`ts-linearized` with $A$ at
+  the solution $W_i$ in the place of $L_W$, and the second-order ones contain $\partial A/\partial W$. They follow from the forms like all the others.
+- **Initial guess.** The value of the same stage in the previous step; zero at the first step, and at every substep of a `LieSplit`. Where $A$ is
+  singular at zero the model must give a guess, a function of the state ({py:meth}`~dimswe.dynamics.Dynamics.get_aux_initial_guess`).
+
+An equation that cannot be solved (singular $A$, no decrease of the residual, 30 iterations) raises `RuntimeError`.
 
 (ts-rk)=
 ## Explicit Runge–Kutta methods
@@ -320,7 +338,7 @@ derivatives of these residuals, and the tangent-linear and second-order forms ar
 derivatives (`directional_derivative`). The second-order forms are built lazily, on the first tangent or
 second-order call, so a plain simulation pays nothing for them.
 
-**Solves.** Every equation of an explicit step is affine in its unknown, with an operator that is the mass
+**Solves.** Every equation of an explicit step, except the forward ones of {ref}`ts-nonlinear`, is affine in its unknown, with an operator that is the mass
 matrix of the unknown's space, or the auxiliary operator $L_W$ (or its transpose for $\nu_i$, $\dot\nu_i$).
 An auxiliary operator that depends on the state, the stage values, the coefficients or the time
 (`_operator_is_constant`, for example the $(\hat q, h\,q)$ of the CF q variant) cannot be factored once: its
@@ -364,10 +382,9 @@ Both store exactly the values the solves would produce, so the results are uncha
 ## Limitations
 
 - Only explicit tableaux are implemented.
-- The auxiliary left-hand side must be linear in $W$ (a nonlinear one raises `NotImplementedError`), and $g$
-  must not depend on $W$. State-dependent left-hand sides are reassembled on every solve, which is slower than
-  the shared factorizations.
+- $g$ must not depend on $W$: all of that dependence belongs to the left-hand side. State-dependent and nonlinear left-hand sides are
+  reassembled on every solve (the nonlinear ones in every Newton iteration), which is slower than the shared factorizations.
 - Essential boundary conditions are walls only (homogeneous); time-dependent data would need a lifting and an
-  end-of-step reset (see `TODO-diff-forms.md`).
+  end-of-step reset (see `todo/TODO-diff-forms.md`).
 - With iterative stage solvers, recomputed stages match the forward pass only to the solver tolerance, so the
   derivatives are exact only to that tolerance. The Taylor tests use direct solvers.

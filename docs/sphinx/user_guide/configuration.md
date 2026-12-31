@@ -1,7 +1,7 @@
 # Configuration reference
 
 % Written from the code that reads each key (dimswe/, run_model.py, plot_model.py) and the commented
-% example cfgs in the repository root. When adding or changing a cfg key, update this page too.
+% example cfgs in cfg/. When adding or changing a cfg key, update this page too.
 
 Every simulation is described by one YAML file (a *cfg*), passed to `run_model.py` and `plot_model.py`.
 The file is a set of top-level **blocks**, each a mapping of keys:
@@ -21,7 +21,7 @@ mesh:
  ny: 32
 ```
 
-The example cfgs in the repository root (see {doc}`../getting_started`) are good starting points; their
+The example cfgs in `cfg/` (see {doc}`../getting_started`) are good starting points; their
 comments list the common alternatives.
 
 In the tables below:
@@ -289,7 +289,7 @@ energy).
 | `subcycle_list` | list of ints | *required* (`LieSplit`) | Substeps per stage within one step. |
 | `reuse_stages` | bool | `true` | `LieSplit`: keep stage values for the adjoint and second-order sweeps instead of solving them again. |
 
-Example (from `mtswe-h1.cfg`): dynamics with two RK4 substeps, then hyperviscosity, then DG1 transport with
+Example (from `cfg/mtswe-h1.cfg`): dynamics with two RK4 substeps, then hyperviscosity, then DG1 transport with
 two SSPRK43 substeps.
 
 ```yaml
@@ -320,7 +320,7 @@ For the shallow-water models, $S = hs$ is the depth-weighted buoyancy, so $\sqrt
 gravity-wave speed (see {py:mod}`dimswe.wavespeeds`). The speeds are sampled at the equispaced nodes (including the vertices) of
 a DG space of the model's order and reduced over all MPI ranks. The computed `dt` also replaces `dt` in
 `threewayphysics`. The checkpoint stores it (attribute `dt` of the HDF5 group `timestepping`, for every time-dependent run), and
-the optimization workflow takes it from there. For example, the double vortex of `mtswe-h1.cfg` (50 × 50 cells, order 3,
+the optimization workflow takes it from there. For example, the double vortex of `cfg/mtswe-h1.cfg` (50 × 50 cells, order 3,
 $\max\lvert v\rvert \approx 0.22$, $\max\sqrt{S} \approx 1.01$, together
 $\approx 1.2$) with `cfl_const: 0.5` gets `dt` ≈ 0.0028. (Its `dt: 6.86e-3` with two RK4 substeps for the
 dynamics is a node CFL number of about 0.62 per substep.) Note that `dt` is the step of the whole
@@ -453,7 +453,7 @@ channel.
 | `mountain_height` | `0.336` | `sphere-tc5`: height of the mountain relative to $H_0$ (2000 m). |
 | `perturbation_height`, `perturbation_buoyancy` | `0.012`, `0.0` | `sphere-galewsky`: depth bump relative to $H_0$ (120 m) and relative buoyancy bump. |
 
-Example cfgs at the repository root: `tswe-isolatedvortices.cfg`, `tswe-galewsky.cfg`,
+Example cfgs in `cfg/`: `tswe-isolatedvortices.cfg`, `tswe-galewsky.cfg`,
 `tswe-galewsky-channel.cfg`, `tswe-gravitywave.cfg`, `tswe-gravitywave-planewave.cfg`,
 `tswe-geostrophicturbulence.cfg`, `mtswe-vortexovertopography-physics.cfg` (moist, `subsaturation: 0.01`),
 `tswe-isolatedvortices-betachannel.cfg` (one cyclone in a CF channel on a β-plane), and `tswe-sphere-tc2.cfg`, `tswe-sphere-tc5.cfg` and
@@ -530,7 +530,7 @@ the moist energy and water to round-off and never decreases the entropy. List it
 $k_{cv}\,\Delta t_\mathrm{sub} \max(16/(9\gamma), 1/\kappa) \le z$, with $\gamma$ the moist-adiabatic factor
 (0.71 for $q_0 = 0.002$, 0.42 for $q_0 = 0.007$) and $z$ = 1.6 (`SSPRK33`), 2.8 (`RK4`), 7.2 (`SSPRK63`); the model
 warns when the cfg exceeds it. With $k_{cv} = 1/(600\,\mathrm{s})$ and `dt: 400`, two `SSPRK33` substeps suffice for the
-double vortex (`mtswe-cf-threewaymetric.cfg`, `mtswe-h1-threewaymetric.cfg`). The statistic `entropy_production`
+double vortex (`cfg/mtswe-cf-threewaymetric.cfg`, `cfg/mtswe-h1-threewaymetric.cfg`). The statistic `entropy_production`
 records the bracket's entropy production $\sum_\rho \int \Lambda_\rho A_\rho^2 \ge 0$, computed with the same
 projected derivatives as the dynamics, next to `total_entropy`. Unknown keys are rejected.
 
@@ -670,7 +670,7 @@ $\Delta$ is the spacing of the nodes, $\sqrt{\text{cell area}}$ over the order, 
 - **Instead of `hyperviscosity` on H1:** `C_s: 0.2` with `Pr_t: 1`, `Sc_t: 1` kept the full-length double vortex stable at the accuracy of `hyperviscosity`
   (50² and 100² cells, order 3), with the lost energy returned as heat. It leaves small ripples in the divergence, which a small constant `lam`
   (4e-5 on 50² cells) reduces. `C_s: 0.1` was too weak and `0.4` less accurate.
-  `mtswe-h1-thermoviscous.cfg` is set up this way. Numbers: `spikes/thermoviscous_metric/README.md`.
+  `cfg/mtswe-h1-thermoviscous.cfg` is set up this way. Numbers: `spikes/thermoviscous_metric/README.md`.
 
 **Cross effects.** The viscosities and diffusivities are what remains without coupling: a slope also adds to the coefficient of the
 species it moves, so with `s_v_theta` vapour diffuses faster than `D_v`. The setup log prints the full matrices and the reaction rates
@@ -904,7 +904,7 @@ block is optional.
 These values are recognized by the code but do not currently work, or are ignored. The full list of known
 problems, including ones not tied to a cfg key, is in {doc}`../known_bugs`.
 
-- **Model types.** `model.type: maxwell` is not available: `maxwell.cfg` is not accepted by `get_model`.
+- **Model types.** `model.type: maxwell` is not available: `cfg/maxwell.cfg` is not accepted by `get_model`.
   The `ce` Hamiltonian is not implemented by the CF and LP brackets. `model.type: advection` supports
   natural faces only, and no vector-valued forms (see {ref}`adv-output` and its limitations).
 - **Initial conditions.** The 1D Riemann problems (`RP1`–`RP3`, `ModifiedSod`, `ToroTest3`, `ToroTest4`,

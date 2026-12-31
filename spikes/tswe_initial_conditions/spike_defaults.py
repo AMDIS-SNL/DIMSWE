@@ -4,7 +4,7 @@ Pure numpy. For each case it evaluates the closed forms of the plan at candidate
 prints the quantities that decide them: Rossby and Burger numbers, depth and buoyancy anomalies,
 the saturation-humidity contrast they imply (qsat ∝ exp(20 (1 - s/g))), overlap between features,
 periodic mismatch, mode counts and a CFL estimate against the double vortex setup
-(mtswe-cf-physics.cfg: 50 x 50 cells, order 2, dt = 400 s).
+(cfg/mtswe-cf-physics.cfg: 50 x 50 cells, order 2, dt = 400 s).
 
 Run:  python -I spike_defaults.py
 """

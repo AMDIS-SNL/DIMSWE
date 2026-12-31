@@ -2,7 +2,7 @@
 
 Status: plan only, no code written yet. Drafted 2026-12-09 against `AMDIS-SNL/DIMSWE` main @ `dfbe6e3`, the same commit as `docs/plans/pyrol-backend-plan.md`.
 
-> **Superseded** by [`TODO-optimization-backends.md`](../../TODO-optimization-backends.md), which merges this plan with the PyROL plan and adds an optax backend. Kept as a record of the original TAO design; the review decisions and Phase 0 findings are only in the merged plan.
+> **Superseded** by [`TODO-optimization-backends.md`](../../todo/TODO-optimization-backends.md), which merges this plan with the PyROL plan and adds an optax backend. Kept as a record of the original TAO design; the review decisions and Phase 0 findings are only in the merged plan.
 
 **What was asked**
 - Add a TAO backend that follows the structure of the SciPy backend.

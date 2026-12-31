@@ -53,16 +53,16 @@ Every run is described by a YAML configuration file (cfg); every block and key i
 {doc}`user_guide/configuration`. Run one from the repository root with:
 
 ```bash
-python run_model.py mtswe-cf.cfg
+python run_model.py cfg/mtswe-cf.cfg
 ```
 
 or in parallel with MPI:
 
 ```bash
-mpiexec -n 4 python run_model.py mtswe-cf.cfg
+mpiexec -n 4 python run_model.py cfg/mtswe-cf.cfg
 ```
 
-The repository root contains example cfgs:
+The folder `cfg/` contains example cfgs:
 
 | cfg | Model |
 | --- | --- |
@@ -93,7 +93,7 @@ result into `flamegraph.svg`.
 After a run, plot it with the same cfg:
 
 ```bash
-python plot_model.py mtswe-cf.cfg
+python plot_model.py cfg/mtswe-cf.cfg
 ```
 
 The plots (PNG images and WEBP movies) are written to the current directory. `plot_model.py` also accepts

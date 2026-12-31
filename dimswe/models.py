@@ -444,6 +444,10 @@ class Model():
         """{name: [lhs_form, rhs_form]} of the dependent aux variables."""
         return self.dynamics.compute_dependent_aux_expressions(x, t, coeff, hats, terms=terms)
 
+    def get_aux_initial_guess(self, state, t, coeff, terms='all'):
+        """{name: expression} of the initial guesses of Newton's method for auxiliary variables whose left-hand side is nonlinear in them; see Dynamics."""
+        return self.dynamics.get_aux_initial_guess(state, t, coeff, terms=terms)
+
     def set_coeffs(self, parameters, coeff_sub):
         """Set coefficient values from parameters into the coefficient Functions."""
         self.dynamics.set_coeffs(parameters, coeff_sub)

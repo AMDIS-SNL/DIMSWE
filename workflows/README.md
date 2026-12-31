@@ -55,19 +55,19 @@ Each executed run also stores provenance files in its run directory:
 Run a set of concrete cfg files directly with an explicit MPI rank count:
 
 ```bash
-bash workflows/run_batch.sh 4 mtswe-h1-physics.cfg mtswe-cf.cfg mtswe-lp.cfg
+bash workflows/run_batch.sh 4 cfg/mtswe-h1-physics.cfg cfg/mtswe-cf.cfg cfg/mtswe-lp.cfg
 ```
 
 Preview planned runs without executing:
 
 ```bash
-bash workflows/run_batch.sh 4 --dry-run mtswe-h1-physics.cfg mtswe-cf.cfg
+bash workflows/run_batch.sh 4 --dry-run cfg/mtswe-h1-physics.cfg cfg/mtswe-cf.cfg
 ```
 
 Skip runs whose `sim.h5` already exists:
 
 ```bash
-bash workflows/run_batch.sh 4 --skip-existing mtswe-h1-physics.cfg mtswe-cf.cfg
+bash workflows/run_batch.sh 4 --skip-existing cfg/mtswe-h1-physics.cfg cfg/mtswe-cf.cfg
 ```
 
 `run_batch.py` is MPI-aware: rank 0 performs workflow-level directory creation, provenance-file writes, and skip checks, then all ranks synchronize before entering `run_model(parameters)` together for the actual Firedrake simulation.
@@ -302,7 +302,7 @@ truth:
 The truth must have the trained model's state variables. To train a model on a run of another one, for example a Lie-Poisson model in entropy form (`m, h, Eta, ...`) on an H1 run (`v, h, S, ...`), convert the run first:
 
 ```bash
-bash workflows/convert_state.sh <mpi-ranks> <run-directory> --target mtswe-lp-entropy-threewaymetric.cfg --out <directory> [--dry-run]
+bash workflows/convert_state.sh <mpi-ranks> <run-directory> --target cfg/mtswe-lp-entropy-threewaymetric.cfg --out <directory> [--dry-run]
 ```
 
 The output is a run directory with the states in the target model's variables and spaces, to be listed under `truth.runs`. It works between H1, curl-form and Lie-Poisson models in buoyancy and entropy form, in every direction. Dry and moist models, or models with different tracers, cannot be converted into each other.
@@ -903,11 +903,11 @@ penalties:
 
 **Twin experiments.**
 
-*Learned Hamiltonian.* The truth is the learned model itself with "teacher" weights: the residual network of `tswe-nn.cfg` with a random last layer, written by `make_teacher_weights.py`. The trained model starts from the analytic energy and can represent the truth exactly:
+*Learned Hamiltonian.* The truth is the learned model itself with "teacher" weights: the residual network of `cfg/tswe-nn.cfg` with a random last layer, written by `make_teacher_weights.py`. The trained model starts from the analytic energy and can represent the truth exactly:
 
 ```bash
 export DIMSWE_VENV=~/venv-firedrake-main
-bash workflows/make_teacher_weights.sh tswe-nn.cfg --block neural_hamiltonian --seed 11 --scale 1.0 \
+bash workflows/make_teacher_weights.sh cfg/tswe-nn.cfg --block neural_hamiltonian --seed 11 --scale 1.0 \
     --output runs/teachers/tswe-energy.npz
 bash workflows/run_pipeline.sh 4 workflows/examples/truth_nn_hamiltonian.cfg workflows/examples/optimize_nn_hamiltonian.cfg
 ```
@@ -988,7 +988,7 @@ This writes `runs/pretrain/<pretrain_name>/weights.npz`, to use as the block's `
 
 ## Elliptic convergence sweeps
 
-Elliptic Hodge Laplacian problems (`model.type: elliptic`, see `elliptic.cfg` and the
+Elliptic Hodge Laplacian problems (`model.type: elliptic`, see `cfg/elliptic.cfg` and the
 [Hodge Laplacian notes](https://amdis-snl.github.io/DIMSWE/theory/hodge_laplacian.html)) are solved once by `run_model.py` and written as a single output step
 (`t = 0`) with the usual layout (`sim.h5`, `sim.pvd`), so `run_batch.py` and `generate_cfgs.py`
 sweeps work unchanged. The statistics datasets in `sim.h5` include `u_error`, `sigma_error`,
@@ -998,7 +998,7 @@ sweeps work unchanged. The statistics datasets in `sim.h5` include `u_error`, `s
 `log(e_coarse / e_fine) / log(nx_fine / nx_coarse)` between consecutive resolutions:
 
 ```bash
-bash workflows/elliptic_convergence.sh 1 elliptic.cfg --nx 8 16 32 \
+bash workflows/elliptic_convergence.sh 1 cfg/elliptic.cfg --nx 8 16 32 \
     --set elliptic.form_degree=2 --set elliptic.complex=grad-curl
 ```
 
@@ -1020,7 +1020,7 @@ VTK-only.
 
 ## Advection workflows
 
-The advection model (`model.type: advection`, see `advection.cfg` and
+The advection model (`model.type: advection`, see `cfg/advection.cfg` and
 [the advection notes](https://amdis-snl.github.io/DIMSWE/theory/advection.html)) is a time-dependent
 model like the shallow-water ones, so `generate_cfgs.py`, `run_batch.py`, `compare_runs.py`,
 `optimize_params.py` and `validate.py` work with it unchanged. It has no forcing terms, so there are
@@ -1044,7 +1044,7 @@ Examples:
 `advection_convergence.py` runs a refinement sweep against the exact solution:
 
 ```bash
-bash workflows/advection_convergence.sh 1 advection.cfg --case rotation-2d --nx 8 16 32
+bash workflows/advection_convergence.sh 1 cfg/advection.cfg --case rotation-2d --nx 8 16 32
 ```
 
 - `--case` builds the run from a built-in case, with every implemented quantity type of its

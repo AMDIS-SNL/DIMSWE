@@ -10,7 +10,7 @@ can reach zero.
 
 Usage (from the repository root, in the Firedrake environment)::
 
-    python -m workflows.make_teacher_weights tswe-nn.cfg --block neural_hamiltonian \\
+    python -m workflows.make_teacher_weights cfg/tswe-nn.cfg --block neural_hamiltonian \\
         --seed 11 --scale 1.0 --output runs/teachers/tswe-energy.npz
 
 The weights are saved with the network configuration (dimswe.ml.networks.save_params), so

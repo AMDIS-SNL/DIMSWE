@@ -24,8 +24,8 @@ L, G = 0.01, 1.0
 
 
 def truth_cfg():
-    """The truth cfg of the examples (mtswe-h1-physics.cfg)."""
-    return load_yaml(PROJECT_ROOT / "mtswe-h1-physics.cfg")
+    """The truth cfg of the examples (cfg/mtswe-h1-physics.cfg)."""
+    return load_yaml(PROJECT_ROOT / "cfg" / "mtswe-h1-physics.cfg")
 
 
 # ---------------------------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 """The example cfgs of ``thermoviscousmetric`` (plans/thermoviscous-metric-plan.md, phases 5 and 7).
 
-- The root cfgs ``mtswe-{lp,cf,h1}-thermoviscous.cfg`` run one step on a small mesh: finite, water conserved.
+- The example cfgs ``cfg/mtswe-{lp,cf,h1}-thermoviscous.cfg`` run one step on a small mesh: finite, water conserved.
 - The optimization examples run end to end on small truth runs made from those cfgs: the scalar coefficients with the
   cross effects, and (Firedrake main) the network of the H1 model, whose weights the validation run loads.
 
@@ -30,8 +30,8 @@ needs_learned_components = pytest.mark.skipif(
 NUM_STEPS = 2
 
 
-@pytest.mark.parametrize("cfg", ["mtswe-lp-thermoviscous.cfg", "mtswe-cf-thermoviscous.cfg", "mtswe-h1-thermoviscous.cfg"])
-def test_root_cfg_runs(cfg):
+@pytest.mark.parametrize("cfg", ["cfg/mtswe-lp-thermoviscous.cfg", "cfg/mtswe-cf-thermoviscous.cfg", "cfg/mtswe-h1-thermoviscous.cfg"])
+def test_example_cfg_runs(cfg):
     """One step on 4 x 4 cells."""
     parameters = get_parameters(cfg)
     parameters["mesh"].update({"nx": 4, "ny": 4})

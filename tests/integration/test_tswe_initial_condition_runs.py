@@ -2,13 +2,13 @@
 
 Through ``run_model``, on small meshes:
 
-- **example cfgs:** every example cfg of the plan (repository root) runs a few steps on an 8 x 8 mesh with
+- **example cfgs:** every example cfg of the plan (in cfg/) runs a few steps on an 8 x 8 mesh with
   finite statistics; the dry metriplectic ones conserve energy to the accuracy of their integrator, and the moist vortex
   over topography (``subsaturation: 0.01``) makes no cloud (check E: none in 20 steps on 50 x 50);
 - **case x model matrix:** each new case with ``tswe`` on CF, LP and H1, and with ``mtswe`` and
   ``threewayphysics`` on CF (``subsaturation: 0.01``);
 - **spurious condensation** (plan §2.4): one physics step of the moist double vortex (the root
-  ``mtswe-cf-physics.cfg``, as in check E) makes no cloud at ``ζ = 0.01``; the cloud at ``ζ = 0`` is
+  ``cfg/mtswe-cf-physics.cfg``, as in check E) makes no cloud at ``ζ = 0.01``; the cloud at ``ζ = 0`` is
   recorded, not asserted. Later steps may condense physically (a gravity-wave front raises ``h`` by
   more than 1%), so the other moist runs do not assert on clouds;
 - **discrete lake at rest** (plan §10, §11): a flat lake stays at rest on CF and LP, and so does a
@@ -35,13 +35,13 @@ pytestmark = pytest.mark.integration
 
 #: example cfgs of the plan and the mesh they are shrunk to, (nx, ny) or the refinement level of a sphere; None keeps the cfg's mesh (the moist
 #: vortex over topography, whose no-cloud check needs the 50 x 50 resolution check E measured it at)
-EXAMPLES = {'tswe-isolatedvortices.cfg': (8, 8), 'tswe-galewsky.cfg': (8, 4), 'tswe-galewsky-channel.cfg': (8, 4),
-            'tswe-isolatedvortices-betachannel.cfg': (8, 8),
-            'tswe-gravitywave.cfg': (8, 8), 'tswe-gravitywave-planewave.cfg': (8, 8), 'tswe-lp-gravitywave-planewave.cfg': (8, 8),
-            'tswe-geostrophicturbulence.cfg': (8, 8), 'tswe-sphere-tc2.cfg': 1, 'tswe-sphere-tc5.cfg': 1, 'tswe-sphere-galewsky.cfg': 1,
-            'tswe-h1-sphere-galewsky.cfg': 1,
-            'tswe-lp-sphere-galewsky.cfg': 1,
-            'mtswe-vortexovertopography-physics.cfg': None}
+EXAMPLES = {'cfg/tswe-isolatedvortices.cfg': (8, 8), 'cfg/tswe-galewsky.cfg': (8, 4), 'cfg/tswe-galewsky-channel.cfg': (8, 4),
+            'cfg/tswe-isolatedvortices-betachannel.cfg': (8, 8),
+            'cfg/tswe-gravitywave.cfg': (8, 8), 'cfg/tswe-gravitywave-planewave.cfg': (8, 8),
+            'cfg/tswe-geostrophicturbulence.cfg': (8, 8), 'cfg/tswe-sphere-tc2.cfg': 1, 'cfg/tswe-sphere-tc5.cfg': 1, 'cfg/tswe-sphere-galewsky.cfg': 1,
+            'cfg/tswe-h1-sphere-galewsky.cfg': 1,
+            'cfg/tswe-lp-sphere-galewsky.cfg': 1, 'cfg/tswe-lp-gravitywave-planewave.cfg': (8, 8),
+            'cfg/mtswe-vortexovertopography-physics.cfg': None}
 #: model kinds of the matrix: (cfg, hamiltonian or None to keep the cfg's)
 KINDS = {'cf': ('tests/mtswe-cf.cfg', 'tswe'), 'lp': ('tests/mtswe-lp.cfg', 'tswe'),
          'h1': ('tests/tswe_small.cfg', None), 'cf-physics': ('tests/mtswe-cf-physics.cfg', None)}
@@ -119,7 +119,7 @@ def test_example_cfg_runs(cfg, tmp_path):
     elif EXAMPLES[cfg] is not None:
         parameters['mesh']['nx'], parameters['mesh']['ny'] = EXAMPLES[cfg]
     model = run_model(parameters)
-    check_run(model, parameters, expect_no_cloud=cfg.startswith('mtswe-vortexovertopography'))
+    check_run(model, parameters, expect_no_cloud=cfg.startswith('cfg/mtswe-vortexovertopography'))
 
 
 # ----------------------------------------------------------------- case x model matrix
@@ -142,9 +142,9 @@ def test_new_case_runs_on_each_model(case, kind, tmp_path):
 
 # ----------------------------------------------------------------- spurious condensation
 def condensation_run(tmp_path, zeta):
-    """One threewayphysics step of the moist double vortex (root mtswe-cf-physics.cfg, 50 x 50)
+    """One threewayphysics step of the moist double vortex (cfg/mtswe-cf-physics.cfg, 50 x 50)
     at subsaturation zeta; returns (total Qc, total Qv) after the step."""
-    parameters = with_run_sections(get_parameters('mtswe-cf-physics.cfg'), tmp_path, 1)
+    parameters = with_run_sections(get_parameters('cfg/mtswe-cf-physics.cfg'), tmp_path, 1)
     parameters['initial-conditions']['subsaturation'] = zeta
     stats = run_model(parameters).get_statistics()
     return float(np.asarray(stats['total_Qc'])[-1]), float(np.asarray(stats['total_Qv'])[-1])
@@ -305,7 +305,7 @@ def cyclone_centroid(mesh, h, H_ref):
 
 def drift_run(tmp_path, beta):
     """Run the beta-channel cyclone for DRIFT_TIME; return its centroid displacement (dx, dy)."""
-    parameters = with_run_sections(get_parameters('tswe-isolatedvortices-betachannel.cfg'), tmp_path, 1)
+    parameters = with_run_sections(get_parameters('cfg/tswe-isolatedvortices-betachannel.cfg'), tmp_path, 1)
     parameters['mesh']['nx'] = parameters['mesh']['ny'] = DRIFT_MESH
     parameters['initial-conditions']['beta'] = beta
     # a fixed step close to the CFL step of this mesh (order 2, cells of 0.05): 0.01235

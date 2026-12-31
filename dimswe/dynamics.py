@@ -342,6 +342,21 @@ class Dynamics():
             owner.compute_dependent_aux_expressions(x, t, coeff, hats, expressions)
         return expressions
 
+    def get_aux_initial_guess(self, state, t, coeff, terms='all'):
+        """The initial guesses of Newton's method for the auxiliary variables of a stage, ordinary or dependent, whose left-hand side is nonlinear in them.
+
+        No model of the package has such variables, so the default is none. A guess is needed when the derivative of the left-hand side is
+        singular at zero, where the iteration starts otherwise.
+
+        Args:
+            state: dict of the state variables (as in ``rhs``); the auxiliary ones must not be used.
+            t, coeff, terms: as in ``rhs``.
+
+        Returns:
+            ``{name: UFL expression}``. The space of a variable with a guess must support interpolation.
+        """
+        return {}
+
     def get_x_spaces(self,):
         """Return the list of state-variable function spaces."""
         return self.xspacelist
