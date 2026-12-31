@@ -148,7 +148,11 @@ def test_order_in_time(use_flow, kind):  # noqa: F811
 
 @pytest.mark.parametrize('kind', KINDS)
 def test_convergence_in_space(use_flow, kind):  # noqa: F811
-    """The wave is carried through the box and in and out of its faces: all models converge to the exact solution."""
+    """The wave is carried through the box and in and out of its faces: all models converge to the exact solution.
+
+    The errors and rates are those of the same wave on a periodic box: on 24² cells h and S differ by at most 20 %, v by at most a factor
+    of 1.6. The velocity has not reached its final order on these meshes there either (h1-plain: 1.6, then 1.85).
+    """
     use_flow()
     found = []
     for n in (6, 12):
@@ -157,7 +161,7 @@ def test_convergence_in_space(use_flow, kind):  # noqa: F811
         found.append(errors(setup, run(setup, steps), 0.4))
     rates = np.log2(found[0] / found[1])
     print(kind, found, rates)
-    assert found[1].max() < 0.02 and rates.min() > 1.4
+    assert found[1].max() < 2e-3 and rates[0] > 1.3 and rates[1:].min() > 1.7
 
 
 # ------------------------------------------------------------------------------------------------ with other terms

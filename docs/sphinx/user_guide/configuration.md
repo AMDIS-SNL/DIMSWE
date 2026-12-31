@@ -308,7 +308,7 @@ timestepping:
 
 With `dt_type: cfl`, `run_model.py` sets `dt = cfl_const * spacing / max wave speed` once, before the
 time loop, from the initial condition at $t_0$ (the step is fixed for the whole run, so leave room for
-faster flow later). The cell spacing is the uniform spacing of a periodic box mesh, or the smallest cell
+faster flow later). The cell spacing is the uniform spacing of a rectangle or a periodic box mesh, or the smallest cell
 diameter otherwise. The models choose the spacing and the speed:
 
 | Model | Spacing | Maximum wave speed |

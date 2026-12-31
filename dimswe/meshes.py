@@ -266,10 +266,9 @@ def mesh_size(msh):
 def set_mesh_spacing(mesh, parameters, domain):
     """Attach the uniform cell spacings (mesh.dx, mesh.dy, mesh.dz) used by forcing terms.
 
-    These attributes are set when DIMSWE builds a periodic mesh itself, but are missing on a
+    These attributes are set when DIMSWE builds a mesh itself, but are missing on a
     mesh loaded from a checkpoint, so they are (re)derived here from the parameters.
-    The behaviour for fully periodic meshes is unchanged; partially periodic meshes (see
-    get_periodic_directions) get the same attributes.
+    Rectangles have them with any periodic_directions, 3D boxes of hexahedra if a direction is periodic.
     """
     mesh_type = parameters['mesh']['type']
     if not is_box_mesh_type(mesh_type) or mesh_type.startswith('tensor-'):
@@ -279,7 +278,7 @@ def set_mesh_spacing(mesh, parameters, domain):
     simplicial = parameters['mesh'].get('simplicial_cells', False)
     # nx, ny, nz are the coarsest level of a refinement hierarchy (finest = n * 2**levels).
     refine = 2 ** get_refinement_levels(parameters['mesh'])
-    if mesh_type in RECTANGLE_MESH_TYPES and len(periodic) > 0:
+    if mesh_type in RECTANGLE_MESH_TYPES:
         mesh.dx = domain.Lx / (parameters['mesh']['nx'] * refine)
         mesh.dy = domain.Ly / (parameters['mesh']['ny'] * refine)
     elif mesh_type in BOX_MESH_TYPES and len(periodic) > 0 and not simplicial:

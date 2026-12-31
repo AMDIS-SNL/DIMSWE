@@ -16,7 +16,7 @@ def calculate_timestep(cfl_const, mindx, wavespeed):
 def minimum_cell_spacing(mesh):
     """The smallest uniform cell spacing (mesh.dx, mesh.dy, mesh.dz) set by DIMSWE, or the smallest cell diameter.
 
-    The spacings are only set on uniform periodic box meshes (dimswe.meshes.set_mesh_spacing), and
+    The spacings are only set on uniform rectangles and periodic boxes (dimswe.meshes.set_mesh_spacing), and
     not every direction exists in 1D/2D; otherwise the smallest cell diameter is used. On immersed surfaces it is the
     size from the cell area (dimswe.metric_brackets.smallest_cell_size): Firedrake has no diameter of curved cells.
     """
