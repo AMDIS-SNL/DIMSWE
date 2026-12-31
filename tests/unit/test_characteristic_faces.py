@@ -175,6 +175,31 @@ def test_the_mass_changes_by_the_reported_fluxes(use_flow, kind):  # noqa: F811
     assert abs(flux) > 1e-3 and (after - before) / setup.dt == pytest.approx(-flux, rel=1e-3)
 
 
+@pytest.mark.parametrize('kind', ['cf', 'lp'])
+@pytest.mark.parametrize('face', ['characteristic', 'natural'])
+def test_vorticity_diagnostics(use_flow, kind, face):  # noqa: F811
+    """The diagnosed vorticity of a shear that has left the data behind: right up to the faces on characteristic ones. Data at rest (a symbolic zero)
+    are no obstacle on either kind of face."""
+    def rest(mesh, t):
+        """Rest with constant data."""
+        zero = as_vector([Constant(0.0), 0.0])
+        return {'h': Constant(1.0), 'S': Constant(1.0), 'v': 0 * zero, 'm': 0 * zero, 'coriolis': Constant(0.0), 'bottom_topography': Constant(0.0)}
+
+    use_flow(rest)
+    model = get_model(open_parameters(kind, faces=dict.fromkeys(FACES, face)), EmptyLogger())
+    _, sub, _ = model.get_full_var('state', split_x_and_aux=True)
+    x = SpatialCoordinate(model.mesh)
+    sub['h'].assign(1.0)
+    sub['S'].assign(1.0)
+    sub['v' if kind == 'cf' else 'm'].project(as_vector([-x[1], x[0]]), solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
+    model.create_diagnostics(sub, model.get_t_var(), None)
+    model.diagnostics.zeta_solver.solve()
+    zeta = model.diagnostics.vars['zeta']
+    error = assemble((zeta - 2.0) ** 2 * model.spaces.dx) ** 0.5
+    print(kind, face, error)
+    assert error < 1e-3 if face == 'characteristic' else np.isfinite(error)
+
+
 # ------------------------------------------------------------------------------------------------ derivatives
 @pytest.mark.parametrize('kind', KINDS)
 def test_derivatives_in_the_initial_state(use_flow, kind):  # noqa: F811

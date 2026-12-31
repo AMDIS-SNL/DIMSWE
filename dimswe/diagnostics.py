@@ -17,6 +17,8 @@ The main class is ``AdvDensDiagnostics``.  Three subclasses override
 from firedrake import Function, LinearVariationalProblem, LinearVariationalSolver
 from firedrake import FunctionSpace, TestFunction, TrialFunction, inner, curl, grad, div
 from .differential_forms import boundary_pairing, codifferential
+from ufl import as_ufl
+from ufl.classes import Zero
 from .variables import COVECTOR_COMPLEX
 from .parameters import overall_solver_parameters
 from .statistics import positive_density_names, total_entropy_density
@@ -352,7 +354,7 @@ class FormVorticityDiagnostics(AdvDensDiagnostics):
         q = (zeta + f) / rho, eta = zeta + f and zeta, each from its weak (mass-matrix) form. With
         natural boundary faces the weak curl (d v, qhat) = (v, delta qhat) + int B_1(v_b, qhat) gets
         its boundary term, with the exterior velocity v_b of the boundary data at time t (the
-        interior v in the 'homogeneous' mode), and so do open essential faces; walls use the interior v.
+        interior v in the 'homogeneous' mode), and so do open essential faces; characteristic faces and walls use the interior v.
         """
         if self.dim < 2:
             return
@@ -362,7 +364,12 @@ class FormVorticityDiagnostics(AdvDensDiagnostics):
         if self.boundary is not None and self.boundary.has_data_faces:
             state = self.boundary.evaluate(self.xn, t)
             v_boundary = v if state.homogeneous else state.velocity
-            zeta_rhs = zeta_rhs + boundary_pairing(v_boundary, qhat, 1, self.dim, COVECTOR_COMPLEX, self.spaces.n) * state.measure
+            if self.boundary.characteristic_faces:
+                # waves leave there, so the velocity is not that of the data
+                v_boundary = v_boundary + self.boundary.is_characteristic * (v - v_boundary)
+            boundary_term = as_ufl(boundary_pairing(v_boundary, qhat, 1, self.dim, COVECTOR_COMPLEX, self.spaces.n))
+            if not isinstance(boundary_term, Zero):  # data without velocity
+                zeta_rhs = zeta_rhs + boundary_term * state.measure
         if self.boundary is not None and self.boundary.has_walls:
             # walls: the boundary trace is the interior velocity (free slip)
             zeta_rhs = zeta_rhs + boundary_pairing(v, qhat, 1, self.dim, COVECTOR_COMPLEX, self.spaces.n) * self.boundary.wall_measure
