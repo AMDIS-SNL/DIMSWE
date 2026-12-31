@@ -558,6 +558,19 @@ class GeneralRK(TimeStepper):
 
         self.xk, self.xk_sub, self.xk_split = self.model.get_full_var('xk', split_x_and_aux=self.is_explicit)
 
+        # Time-dependent normal velocity on open essential faces (dimswe.metriplectic_bcs.NormalVelocityData), for the integrator
+        # that advances 'model': the velocity's stage increments are F_i + D_i, with D_i the increments of the data, zero in all
+        # other degrees of freedom. F_i satisfies the homogeneous conditions, and the forms see the sum (build_stage_substitutions,
+        # residual_F). D_i does not depend on the state, so the adjoint and tangent equations are those of walls.
+        self.boundary_name, self.boundary_data = None, None
+        if terms == 'all' or 'model' in terms:
+            self.boundary_name, self.boundary_data = getattr(self.model, 'get_normal_velocity_data', lambda: (None, None))()
+        self.boundary_rates, self._boundary_step = [], None
+        if self.boundary_data is not None:
+            self.boundary_rates = [self.model.get_x_var('boundary_rate' + str(i)) for i in range(nstages)]
+            # the change of the data over the step, dt sum_i b_i D_i
+            self.boundary_change = self.model.get_x_var('boundary_change')
+
         self.Fi = []
         self.mui = []
         for i in range(nstages):
@@ -612,6 +625,9 @@ class GeneralRK(TimeStepper):
             rhs_Fi = -model.rhs(self.xk_split, self.t, self.coeff_split, xhat_subs, terms=terms)
             rhs_Fi = replace(rhs_Fi, xi_splits[i])
             residual_F = inner(xhat[0], self.Fi[i][0][0])*self.dx - rhs_Fi
+            if self.boundary_data is not None:
+                # M (F_i + D_i) = rhs: the lifting of the boundary data
+                residual_F = residual_F + inner(xhat_subs[self.boundary_name], self.boundary_rates[i][2][self.boundary_name])*self.dx
             #print('resF', i, residual_F)
             #print('xisplits', xi_splits[i])
 #MIGHT HAVE TO MODIFY THIS INNER PRODUCT A LITTLE FOR IRK GENERALITY
@@ -992,6 +1008,8 @@ class GeneralRK(TimeStepper):
                 for j in range(self.nstages):
                     if not (self.A[i,j] == 0):
                         stage_value = stage_value + self.dt*float(self.A[i,j]) * self.Fi[j][2][var]
+                        if var == self.boundary_name:
+                            stage_value = stage_value + self.dt*float(self.A[i,j]) * self.boundary_rates[j][2][var]
                 add_stage_substitution(xi_split, self.xk_split[var], stage_value)
             for var in self.model.get_aux_var_list():
                 add_stage_substitution(xi_split, self.xk_split[var], self.Fi[i][2][var])
@@ -1269,6 +1287,7 @@ class GeneralRK(TimeStepper):
             dynamic.extend(self.step_fields.functions)
         for i in range(self.nstages):
             dynamic.extend(self.Fi[i][0])
+        dynamic.extend(rate[0] for rate in self.boundary_rates)
         dynamic.extend(self.Zi)
         present = {id(coefficient) for coefficient in extract_coefficients(form)}
         if any(func is not None and id(func) in present for func in dynamic):
@@ -1423,6 +1442,29 @@ class GeneralRK(TimeStepper):
         """
         return self._increment_solvers[name].solve()
 
+    def _set_step(self, t, dt):
+        """Set the start time and the length of the step, and the boundary data that depend on them.
+
+        Every step method starts with it. The boundary data are inputs of all forms, so they are needed also when the stages are restored.
+        """
+        self.t.assign(t)
+        self.dt.assign(dt)
+        if self.boundary_data is None:
+            return
+        step = float(self.t), float(self.dt)
+        if step == self._boundary_step:
+            return
+        with region("boundary data"):
+            rates, change = self.boundary_data.stage_rates(*step, self.b, self.c)
+            for (_, sub, _), values in zip(self.boundary_rates + [self.boundary_change], rates + [change], strict=True):
+                sub[self.boundary_name].dat.data[:] = values
+        self._boundary_step = step
+
+    def _updated_state(self, xn):
+        """The expression x_n + dt sum_i b_i (F_i + D_i) of the state at the end of the step."""
+        update = xn + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in self._weighted_stages)
+        return update if self.boundary_data is None else update + self.boundary_change[0]
+
     def _solve_forward_stages(self):
         """Solve the forward stage (and aux) equations from the current xk, t, dt and coeff."""
         with region("forward stages"):
@@ -1478,8 +1520,7 @@ class GeneralRK(TimeStepper):
         stage checkpoint: the adjoint, tangent and second-order adjoint steps
         of the same step then restore them via checkpoint_slot instead of solving them again.
         """
-        self.t.assign(tn)
-        self.dt.assign(dt)
+        self._set_step(tn, dt)
         self.xk[0].assign(xn[0])
 #NEED SOME WAY OF DOING THIS FOR FULL SPACE, SINCE AUX INITIAL GUESS SHOULD GO IN FI...
         # (models without aux variables have xk = [x, None]: nothing to copy)
@@ -1499,7 +1540,7 @@ class GeneralRK(TimeStepper):
 #the general solution is to assign each variable separately using sub
 #this is maybe slower? probably not actually though...
         with region("update"):
-            xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in self._weighted_stages))
+            xnp1[0].assign(self._updated_state(xn[0]))
 
 #this gives a good initial guess at least?
             if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
@@ -1569,8 +1610,7 @@ class GeneralRK(TimeStepper):
         """
         if checkpoint_slot is not None:
             stages_slot = store_slot = checkpoint_slot
-        self.dt.assign(dt)
-        self.t.assign(tnp1 - dt)
+        self._set_step(tnp1 - dt, dt)
         self.lambda_var.assign(lambda_np1)
 
         #take a forward step from xn to populate Fi (or restore the stages of that step)
@@ -1625,8 +1665,7 @@ class GeneralRK(TimeStepper):
         if checkpoint_slot is not None:
             stages_slot = store_slot = checkpoint_slot
         self._setup_second_order()
-        self.t.assign(tn)
-        self.dt.assign(dt)
+        self._set_step(tn, dt)
         self.xk[0].assign(xn[0])
         self.wk.assign(wn[0])
         if stages_slot is None:
@@ -1640,7 +1679,7 @@ class GeneralRK(TimeStepper):
         with region("update"):
             wnp1[0].assign(wn[0] + self.dt * sum(float(self.b[i]) * self.Fdoti[i][0][0] for i in self._weighted_stages))
             if xnp1 is not None:
-                xnp1[0].assign(xn[0] + self.dt * sum(float(self.b[i]) * self.Fi[i][0][0] for i in self._weighted_stages))
+                xnp1[0].assign(self._updated_state(xn[0]))
                 # same aux initial guess as take_forward_step
                 if len(xnp1) > 1 and xnp1[1] is not None and self.Fi[-1][0][1] is not None:
                     xnp1[1].assign(self.Fi[-1][0][1])
@@ -1680,8 +1719,7 @@ class GeneralRK(TimeStepper):
         if checkpoint_slot is not None:
             stages_slot = adjoint_slot = checkpoint_slot
         self._setup_second_order()
-        self.dt.assign(dt)
-        self.t.assign(tnp1 - dt)
+        self._set_step(tnp1 - dt, dt)
         self.lambda_var.assign(lambda_np1)
         self.lambda_dot_var.assign(lambda_dot_np1)
         self.xk[0].assign(xn[0])

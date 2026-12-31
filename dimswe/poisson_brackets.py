@@ -123,8 +123,9 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         boundary: optional ``dimswe.metriplectic_bcs.BoundaryData`` of the boundary faces (None
             on periodic meshes). On natural faces only the transport terms get boundary terms;
             the diamond terms have none, like their continuous counterparts (TODO-diff-forms
-            §1.6). On essential faces (CF walls, F . n = v . n = 0) the transport terms get the
-            wall terms of the interior state (wall_terms), and again the diamond terms none.
+            §1.6). On walls (CF: F . n = v . n = 0) the transport terms get the
+            wall terms of the interior state (wall_terms), and again the diamond terms none. Open essential faces
+            have the terms of natural faces; the normal velocity on them is imposed by the time steppers (CF).
 
     Positivity limiter (plans/dg-positivity-limiter-plan.md section 3): every
     limited density (``spatial-discretization.positivity_limiter.densities``; ``auto`` = every density but
@@ -243,7 +244,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
                 elif var.name in self.limited:
                     self.bounds[var.name] = make_bound(spaces, density_degree(var.space(spaces)), var.name,
                                                        self.limiter)
-            if self.bounds and boundary is not None and boundary.has_natural and not boundary.homogeneous:
+            if self.bounds and boundary is not None and boundary.has_data_faces and not boundary.homogeneous:
                 data = boundary.initial_values(Constant(0.0))
                 nonnegative = list(self.bounds) + [name for name in self.ratio_limited if name == 'Qv']
                 check_boundary_data({name: data[name] for name in nonnegative}, boundary.measure)
@@ -382,17 +383,15 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         return var.degree == self.dim and self.order <= 1
 
     def boundary_state(self, xvars, t):
-        """Boundary data at time t (``BoundaryState``), or None without natural boundary faces."""
-        if self.boundary is None or not self.boundary.has_natural:
+        """Boundary data at time t (``BoundaryState``), or None without natural or open essential faces."""
+        if self.boundary is None or not self.boundary.has_data_faces:
             return None
         return self.boundary.evaluate(xvars, t)
 
     @property
     def wall_measure(self):
-        """Facet measure of the essential faces (walls), or None without them."""
-        if self.boundary is None or not self.boundary.has_essential:
-            return None
-        return self.boundary.essential_measure
+        """Facet measure of the walls (essential faces without normal velocity), or None without them."""
+        return None if self.boundary is None else self.boundary.wall_measure
 
     def wall_terms(self, var, velocity, a, ahat):
         """Wall (essential-face) terms of the transport of var: its exterior-facet terms with the interior state.
@@ -648,8 +647,8 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     (no vorticity), the default is ``F``. The upwinded vorticity term in F form breaks down after bores have formed
     (spikes/density_advection/README.md).
 
-    Boundaries: on natural faces the weak vorticity gets the boundary term of the velocity data;
-    on essential faces (walls, v . n = F . n = 0) it gets that of the interior velocity (free
+    Boundaries: on natural and open essential faces the weak vorticity gets the boundary term of the velocity data;
+    on walls (v . n = F . n = 0) it gets that of the interior velocity (free
     slip), and the advected quantities the wall terms of ``AdvectedQuantitiesBracket``.
 
     Args:

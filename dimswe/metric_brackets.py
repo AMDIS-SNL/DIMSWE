@@ -594,7 +594,7 @@ class ThermoViscousMetricBracket(BracketBase):
 
     Walls are closed to heat and water. The velocity slips freely along them, or with ``walls: no-slip`` it vanishes. The conditions that
     the space of the velocity does not contain, the tangential one and on LP the normal one, are imposed weakly by the boundary terms of
-    dissipative_forms (``wall_part``), and the work of the friction becomes heat. There is no viscous or diffusive flux through natural faces.
+    dissipative_forms (``wall_part``), and the work of the friction becomes heat. There is no viscous or diffusive flux through natural and open essential faces.
 
     Args:
         parameters: the configuration (``thermoviscousmetric`` block, ``spatial-discretization``, ``timestepping``).
@@ -604,7 +604,7 @@ class ThermoViscousMetricBracket(BracketBase):
         thermodynamics: the model's ModelThermodynamics (dry or moist).
         entropy_functional: the model's MoistEntropy (its aux are read in buoyancy form).
         initcond: the initial condition (its flow numbers, for ``Re``).
-        boundary: the model's BoundaryData or H1Walls (None: a periodic mesh).
+        boundary: the model's BoundaryData or H1Boundary (None: a periodic mesh).
 
     Raises:
         ValueError: an invalid block or a model it does not support (dimswe.thermoviscous), or a
@@ -633,12 +633,12 @@ class ThermoViscousMetricBracket(BracketBase):
         self.family = disc.get('family', 'Q') if self.dim > 1 else 'Q'
         self.degree = rule_degree(self.formulation, self.order, self.family)
         check_thermoviscous_setup(config, self.moist, self.dim, flow.coriolis > 0, self.formulation, self.order, self.family,
-                                  walls=boundary is not None and boundary.has_essential)
+                                  walls=boundary is not None and boundary.has_walls)
         if parameters['timestepping']['method'] == 'LieSplit' and lie_split_stage(parameters, self.name) is None:
             raise ValueError('model.metric_bracket lists ' + self.name + ', but no entry of timestepping.termlist advances it')
         # the part of the velocity that the bracket sets to 0 at the walls: what its space does not
-        walls = boundary is not None and boundary.has_essential
-        weak = walls and boundary.constrained_names[0] is None
+        walls = boundary is not None and boundary.has_walls
+        weak = walls and boundary.constrained_variable is None
         self.wall_part = None if not walls else 'full' if weak and config.no_slip else 'normal' if weak else 'tangential' if config.no_slip else None
         self.coeff_names = config.coeffs
         self.viscous = config.active('nu') or config.active('lam')
@@ -657,7 +657,7 @@ class ThermoViscousMetricBracket(BracketBase):
             from firedrake import FacetNormal, FunctionSpace
             from .dissipative_forms import bracket_measures
             mesh = spaces.mesh
-            self.measures = bracket_measures(mesh, self.degree, () if self.wall_part is None else boundary.essential_faces)
+            self.measures = bracket_measures(mesh, self.degree, () if self.wall_part is None else boundary.wall_faces)
             self.normal = FacetNormal(mesh)
             if on_surface:
                 self._set_up_surface(mesh)

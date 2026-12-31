@@ -37,7 +37,7 @@ pytestmark = pytest.mark.integration
 #: vortex over topography, whose no-cloud check needs the 50 x 50 resolution check E measured it at)
 EXAMPLES = {'cfg/tswe-isolatedvortices.cfg': (8, 8), 'cfg/tswe-galewsky.cfg': (8, 4), 'cfg/tswe-galewsky-channel.cfg': (8, 4),
             'cfg/tswe-isolatedvortices-betachannel.cfg': (8, 8),
-            'cfg/tswe-gravitywave.cfg': (8, 8), 'cfg/tswe-gravitywave-planewave.cfg': (8, 8),
+            'cfg/tswe-gravitywave.cfg': (8, 8), 'cfg/tswe-gravitywave-planewave.cfg': (8, 8), 'cfg/tswe-gravitywave-open.cfg': (8, 8),
             'cfg/tswe-geostrophicturbulence.cfg': (8, 8), 'cfg/tswe-sphere-tc2.cfg': 1, 'cfg/tswe-sphere-tc5.cfg': 1, 'cfg/tswe-sphere-galewsky.cfg': 1,
             'cfg/tswe-h1-sphere-galewsky.cfg': 1,
             'cfg/tswe-lp-sphere-galewsky.cfg': 1, 'cfg/tswe-lp-gravitywave-planewave.cfg': (8, 8),
@@ -84,7 +84,9 @@ def ic_section(name, **keys):
 
 
 def is_conservative(parameters):
-    """True for a metriplectic model without forcing terms, whose energy RK4 conserves to O(dt^5) per step."""
+    """True for a metriplectic model without forcing terms and without flow through a boundary, whose energy RK4 conserves to O(dt^5) per step."""
+    if parameters['initial-conditions'].get('mode') == 'plane-wave' and parameters['model'].get('boundary_conditions'):
+        return False
     return parameters['model']['type'] == 'metriplectic' and not parameters['model'].get('forcing_terms')
 
 
