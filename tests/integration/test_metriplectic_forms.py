@@ -243,23 +243,3 @@ def test_cf_q_variant_runs_periodic(upwind_v, tmp_path):
     for name in model.get_statistics_list():
         assert name in statistics and np.all(np.isfinite(statistics[name])), name
     assert ('q' in model.get_aux_var_list()) == (not upwind_v)
-
-
-def test_lp_open_essential_faces_are_not_implemented():
-    """Essential faces are walls on LP too: an initial condition with normal flow through them (the double vortex, whose wind is small
-    but not zero there) raises NotImplementedError. LP models with walls: tests/unit/test_walls_lp_h1.py."""
-    parameters = get_parameters(CFGS['lp'])
-    parameters['mesh']['type'] = 'rectangle'
-    parameters['model']['boundary_conditions'] = {face: 'essential' for face in ('left', 'right', 'bottom', 'top')}
-    with pytest.raises(NotImplementedError, match='walls only'):
-        get_model(parameters, EmptyLogger())
-
-
-def test_cf_open_essential_faces_are_not_implemented():
-    """Essential CF faces with normal flow in the initial condition (open faces) raise NotImplementedError."""
-    parameters = get_parameters('tests/tswe-cf-walls.cfg')
-    # periodic in x, walls on the y faces: the density wave's v = (0, sin 2 pi x) flows through them
-    parameters['mesh']['periodic_directions'] = ['x']
-    parameters['model']['boundary_conditions'] = {'bottom': 'essential', 'top': 'essential'}
-    with pytest.raises(NotImplementedError):
-        get_model(parameters, EmptyLogger())

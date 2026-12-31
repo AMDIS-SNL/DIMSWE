@@ -821,19 +821,19 @@ class ParametricInitialCondition():
             # also stores the projected (unlimited) state for the tangents
             self.limiter.apply(self.x0_sub)
         self._solve_momentum(self.x0_sub, self.exprs.get('m'))
-        self._apply_walls(self.x0)
+        self._apply_essential_faces(self.x0, data=True)
         return create_flattened_numpy_arr_from_mixed_function(self.x0).copy()
 
-    def _apply_walls(self, func):
-        """Zero the essential-wall entries of an x-space Function, as Model.initialize does.
+    def _apply_essential_faces(self, func, data=False):
+        """Set the entries of an x-space Function on the essential faces, as Model.initialize does: 0 on walls, the data on open faces.
 
-        This is a fixed linear map applied after the projections, so it is applied to x0 and to
-        its first and second tangents alike, and the gradients stay exact (TODO-diff-forms step 8).
-        No-op without essential walls.
+        This is a fixed affine map applied after the projections: with the data (data=True) to x0, and without them to
+        its first and second tangents, so the gradients stay exact (TODO-diff-forms step 8). The data are those of the model's own
+        initial condition. No-op without essential faces.
         """
         apply = getattr(self.model, 'apply_essential_bcs', None)
         if apply is not None:
-            apply([func])
+            apply([func], data=data)
 
     @timed("ic map tangents")
     def tangents(self):
@@ -871,7 +871,7 @@ class ParametricInitialCondition():
             if self.momentum_map is not None:
                 m, h = self.x0_sub['m'], self.x0_sub['h']
                 self._solve_momentum(tangent_sub, dexprs.get('m'), [m * tangent_sub['h'] / h**2])
-            self._apply_walls(tangent)
+            self._apply_essential_faces(tangent)
             tangent_arrs.append(create_flattened_numpy_arr_from_mixed_function(tangent).copy())
         return tangent_arrs
 
@@ -968,7 +968,7 @@ class ParametricInitialCondition():
                     self._solve_momentum(second_sub, exprs.get('m'), [
                         (first['m'] * other['h'] + other['m'] * first['h']) / h**2,
                         m * (second_sub['h'] / h**2 - 2. * first['h'] * other['h'] / h**3)])
-                self._apply_walls(second)
+                self._apply_essential_faces(second)
                 arr = create_flattened_numpy_arr_from_mixed_function(second).copy()
                 result[j][k] = arr
                 result[k][j] = arr

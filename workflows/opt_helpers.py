@@ -168,14 +168,14 @@ def check_joint_initial_conditions(model: Any, names: list[str], runs_parameters
     """
     if len(runs_parameters) < 2:
         return
-    has_natural_faces = getattr(getattr(model, "boundary", None), "has_natural", False)
+    has_data_faces = getattr(getattr(model, "boundary", None), "has_data_faces", False)
     constants, fields = _initial_condition_data(model, runs_parameters[0])
     for name, parameters in zip(names[1:], runs_parameters[1:], strict=True):
         run_constants, run_fields = _initial_condition_data(model, parameters)
         differences = [key for key, value in constants.items() if not math.isclose(value, run_constants[key], rel_tol=1e-12)]
         differences += [key for key, field in fields.items() if not _same_values(model, field, run_fields[key])]
-        if has_natural_faces and parameters["initial-conditions"] != runs_parameters[0]["initial-conditions"]:
-            differences.append("exterior state on the natural faces (any initial-conditions setting)")
+        if has_data_faces and parameters["initial-conditions"] != runs_parameters[0]["initial-conditions"]:
+            differences.append("exterior state on the natural or open essential faces (any initial-conditions setting)")
         if differences:
             raise ValueError(
                 f"Joint optimization builds one model for all truth runs, but the initial conditions of "

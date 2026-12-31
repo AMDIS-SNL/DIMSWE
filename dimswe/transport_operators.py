@@ -548,15 +548,16 @@ class DG1LimiterTransport(ForcingBase):
     On a sphere the velocity enters as its tangential part at every point (dimswe.tangency.tangential), and both cells of a facet see the
     normal velocity of dg_forms.continuous_normal_velocity, so the totals are conserved.
 
-    There are no exterior-facet terms (as before): the H1 model takes no model.boundary_conditions, so it
-    is meant for periodic meshes. ``linear_rhs`` raises.
+    On open faces (``boundary``) the tracers get the boundary flux of a density with the data of the initial condition, with the
+    same switch as between the cells. Walls need no terms, since v . n = 0. ``linear_rhs`` raises.
 
     Args:
         parameters: the cfg dict (spatial-discretization: alpha_s, upwind_width, positivity_limiter).
         vars: the H1 variable set.
         spaces: the DeRhamComplex (or None during symbolic tracing).
+        boundary: the dimswe.metriplectic_bcs.H1Boundary of the model, or None.
     """
-    def __init__(self, parameters, vars, spaces):
+    def __init__(self, parameters, vars, spaces, boundary=None):
         from .dg_forms import shallow_water_upwind_switch
         from .positivity_limiter import (check_ssp_integrators, density_degree, limited_flux_switch, make_bound,
                                          shallow_water_limiter)
@@ -571,6 +572,12 @@ class DG1LimiterTransport(ForcingBase):
         check_ssp_integrators(parameters, [self.name], self.limited)
         self.limited_switch = limited_flux_switch(self.limiter, shallow_water_upwind_switch(parameters).width)
         self.bounds = {}
+        self.boundary = boundary if boundary is not None and boundary.has_data_faces else None
+        if self.boundary is not None and self.limited:
+            from firedrake import Constant
+            from .positivity_limiter import check_boundary_data
+            data = self.boundary.initial_values(Constant(0.0))
+            check_boundary_data({name: data[name] for name in self.limited}, self.boundary.measure)
 
         if not spaces is None:
             self.dx = spaces.dx
@@ -600,9 +607,9 @@ class DG1LimiterTransport(ForcingBase):
             expressions.update(bound.aux_expressions(xvars[name], xhats, xvars))
 
     def _split_terms(self, name, q, v, qhat):
-        """The split cell terms of a DG tracer (dimswe.split_form). (v . n = 0 on walls: no exterior-facet part.)"""
+        """The split cell terms of a DG tracer (dimswe.split_form). (An exterior-facet part with open faces only: v . n = 0 on walls.)"""
         from .split_form import split_cell_terms
-        return split_cell_terms(self.form, v, q, qhat, self.spaces.n, self.dx, self.dS,
+        return split_cell_terms(self.form, v, q, qhat, self.spaces.n, self.dx, self.dS, None if self.boundary is None else self.ds,
                                 divergence=None if immersed_domain(v) is None else surface_divergence)
 
     def get_dependent_aux(self):
@@ -661,7 +668,7 @@ class DG1LimiterTransport(ForcingBase):
         Args:
             xvars: dict of state functions; must contain the velocity (``'v'`` or ``'u'``), each tracer
                 named in ``dg_inactive_density_names`` and the bound aux of the limited ones.
-            t: current time (unused, present for interface compatibility).
+            t: current time (of the data on open faces).
             coeff: coefficient dict (unused).
             xhats: dict of test functions keyed by variable name.
 
@@ -680,13 +687,17 @@ class DG1LimiterTransport(ForcingBase):
         n = self.spaces.n
         un = continuous_normal_velocity(v, n)
         alpha = self.alpha_s * sign(un)
+        state = None if self.boundary is None else self.boundary.evaluate(xvars, t)
         for dens_name in self.dg_density_names:
+            if state is not None:
+                switch = self.limited_switch if dens_name in self.bounds else self.alpha_s
+                rhs_expr = rhs_expr + boundary_transport_terms(self.form, state.trace(dens_name), self._transported_value(dens_name, xvars),
+                                                               xhats[dens_name], switch, n)
             if dens_name in self.bounds:
                 rhs_expr = rhs_expr + self._limited_transport(dens_name, v, n, xvars, xhats)
                 continue
             denstest = xhats[dens_name]
             dens = xvars[dens_name]
-            # no exterior-facet terms (H1 takes no boundary conditions)
             denstilde = 0.5 * ((1. + alpha) * dens('+') + (1. - alpha)*dens('-'))
             if on_surface:
                 rhs_expr = rhs_expr + (denstest('+') - denstest('-'))*un*denstilde*self.dS

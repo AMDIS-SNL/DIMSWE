@@ -21,14 +21,16 @@ auxiliary space.  ``linear_rhs`` raises ``NotImplementedError``.
 """
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF
 from firedrake import Function, as_vector, inner, div, grad, dot, Constant, split, TrialFunction, TrialFunctions, TestFunction, TestFunctions, MixedFunctionSpace
-from .differential_forms import FormType, _rot, immersed_domain
+from .dg_forms import exterior_facet_pairing, exterior_upwind_trace, shallow_water_upwind_switch
+from .differential_forms import FormType, _rot, immersed_domain, interior_product_adjoint
 from .meshes import is_surface_mesh
 from .poisson_brackets import check_no_u_form
 from .positivity_limiter import warn_small_densities
 from .split_form import cell_mean_expressions, cell_mean_fields, defect_name, potential_mean_name, ratio_expressions, ratio_name, split_cell_terms
 from .tangency import surface_curl, surface_divergence, tangential
+from .transport_operators import boundary_transport_terms
 from .ufl_helpers import skewgrad
-from .variables import (DIRECT_PROJECTION, WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
+from .variables import (COVECTOR_COMPLEX, DIRECT_PROJECTION, WELL_BALANCED_DENSITIES, WELL_BALANCED_PROJECTION, changes_with_balancing,
                         well_balanced_expressions)
 
 import numpy as np
@@ -809,9 +811,11 @@ class AdvDensCF_H1_Dynamics(Dynamics):
             compute ``F``, ``B_h``, and ``B_S`` via ``compute_raw_dfdx_expressions``.
         forcing_terms: list of ``ForcingBase`` instances (e.g. ``Hyperviscosity``).
         logger: logging object with an ``output(message, level)`` method.
+        boundary: the dimswe.metriplectic_bcs.H1Boundary of a non-periodic box, or None. Walls need no terms here; open faces add
+            the terms of ``_boundary_terms``.
     """
 
-    def __init__(self, parameters, mesh, spaces, vars, hamiltonian, forcing_terms, logger, thermodynamics=None):
+    def __init__(self, parameters, mesh, spaces, vars, hamiltonian, forcing_terms, logger, thermodynamics=None, boundary=None):
         self.mesh = mesh
         self.spaces = spaces
         self.variableset = vars
@@ -838,6 +842,14 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         if missing:
             raise ValueError("spatial-discretization.use_split_form needs an entry (true or false) for "
                              "every CG density of advdens-cf-h1; missing: " + str(missing))
+
+        # open faces: the data and the upwinding of the boundary terms, as in the brackets of CF and LP
+        self.boundary = boundary if boundary is not None and boundary.has_data_faces else None
+        if self.boundary is not None:
+            self.density_switch = shallow_water_upwind_switch(parameters, 'alpha_density')
+            self.velocity_switch = shallow_water_upwind_switch(parameters, 'alpha_velocity')
+            if self.velocity_switch.kind == 'llf':
+                raise ValueError("spatial-discretization.upwind_switch: llf is a flux for densities, but open faces upwind the velocity too")
 
         # trainable parameters: Hamiltonian, thermodynamics, then the forcing terms in config order
         self._collect_parameters([self.hamiltonian, self.thermodynamics] + list(self.forcing_terms))
@@ -1124,14 +1136,34 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         for name in corrected:
             rhs_expr = rhs_expr - inner(xhats[name], xvars[defect_name(name)]) * self.dx
 
-        return rhs_expr
+        return rhs_expr if self.boundary is None else rhs_expr + self._boundary_terms(xvars, t, xhats)
+
+    def _boundary_terms(self, xvars, t, xhats):
+        """The terms of the open faces, with the data of the initial condition at time t.
+
+        - Densities and CG tracers: the flux a_b g . n, with a_b upwinded between the interior value and the data
+          (dimswe.transport_operators.boundary_transport_terms, as for the DG densities of CF and LP). The momentum equation has no
+          such term: its test functions have no normal component there.
+        - Velocity: the vorticity is that of the cells plus the jump from the upwinded boundary value v_b to v on the faces, so that
+          the tangential velocity of the data enters where the flow does.
+        """
+        state = self.boundary.evaluate(xvars, t)
+        v, n = xvars['v'], self.spaces.n
+        form = FormType(self.dim, self.dim, 'S', 'curl-div')
+        phi = interior_product_adjoint(xvars['F'], xhats['v'] / self.total_density_func(xvars), 2, self.dim, COVECTOR_COMPLEX)
+        jump = exterior_upwind_trace(v, state.velocity, state.transport_velocity, n, self.velocity_switch) - v
+        terms = exterior_facet_pairing(jump, phi, 1, self.dim, COVECTOR_COMPLEX, n) * state.measure
+        for name in self.density_names + self.cg_tracer_names:
+            terms = terms + boundary_transport_terms(form, state.trace(name), xvars[name], xhats[name], self.density_switch, n)
+        return terms
 
     def _density_form(self, name, flux, b, xvars):
         """The weak form T(flux, a, b) of (b, div((a/h) flux)) for one CG density (docs/sphinx/theory/advdens_h1.md).
 
         It is linear in flux and in b: with (F, test function) it is the transport of the density, and with (velocity test
         function, B_a) minus its momentum term. All fields are continuous and flux . n = 0 on walls, so there are no facet
-        terms. With b = 1 it vanishes: the total of a is conserved.
+        terms. With b = 1 it vanishes: the total of a is conserved. With open faces the split form has the facet terms of the
+        boundary, so that both forms leave the whole flux through them to _boundary_terms.
 
         - plain: -((a/h) flux, grad b), which gives the momentum term (vhat, (a/h) grad B_a);
         - split (``use_split_form[name]``): [(b, div(s flux)) - (s flux, grad b)] / 2 with the discrete ratio s = P(a/h)
@@ -1147,8 +1179,10 @@ class AdvDensCF_H1_Dynamics(Dynamics):
         """
         if self.use_split_form[name]:
             form = FormType(self.dim, self.dim, 'S', 'curl-div')
-            surface = {} if immersed_domain(flux) is None else {'dS': self.spaces.dS, 'divergence': surface_divergence}
-            return split_cell_terms(form, flux, xvars[ratio_name(name)], b, self.spaces.n, self.dx, **surface)
+            facets = {} if immersed_domain(flux) is None else {'dS': self.spaces.dS, 'divergence': surface_divergence}
+            if self.boundary is not None:
+                facets['ds'] = self.spaces.ds
+            return split_cell_terms(form, flux, xvars[ratio_name(name)], b, self.spaces.n, self.dx, **facets)
         return -inner(xvars[name] / self.total_density_func(xvars) * flux, grad(b)) * self.dx
 
     def rhs(self, xvars, t, coeff, xhats, terms='all'):

@@ -525,23 +525,46 @@ def test_walls_boundary_data():
     assert abs(assemble(one * boundary.essential_measure) - perimeter) < 1e-10 * perimeter
 
 
-def test_walls_reject_normal_flow():
-    """An initial condition with normal velocity on an essential face, now or later, is rejected."""
-    through = lambda mesh: as_vector([1.0 + 0.0 * SpatialCoordinate(mesh)[0], 0.0])
-    with pytest.raises(NotImplementedError):
-        wall_setup(2, False, velocity=through)
-    with pytest.raises(NotImplementedError):
-        # zero at t = 0, but a time-dependent normal flow: the time derivative is checked as well
-        parameters, mesh, spaces = bounded_mesh(2, False, bcs='essential')
-        variables = variables_for('cf', 2, spaces)
-        hamiltonian = ThermalShallowWater_Hamiltonian_CF(variables, spaces)
+def test_faces_with_normal_flow_are_open():
+    """Essential faces with a normal velocity in the initial condition, now or later, are open; a zero velocity (no domain) is a wall."""
+    names = lambda faces: [face.name for face in faces]
+    boundary = wall_setup(2, False, velocity=lambda mesh: as_vector([1.0 + 0.0 * SpatialCoordinate(mesh)[0], 0.0])).boundary
+    assert names(boundary.open_faces) == ['left', 'right'] and names(boundary.wall_faces) == ['bottom', 'top'] and boundary.has_data_faces
+    # zero at t = 0, but a time-dependent normal flow
+    parameters, mesh, spaces = bounded_mesh(2, False, bcs='essential')
+    variables = variables_for('cf', 2, spaces)
+    X = SpatialCoordinate(mesh)
+    initcond = SimpleNamespace(get_value=lambda mesh_, t: {'h': 2.0 + 0.0 * X[0], 'S': 1.0 + 0.0 * X[0], 'T': 1.0 + 0.0 * X[0],
+                                                            'v': as_vector([t * (1.0 + 0.0 * X[0]), 0.0])})
+    boundary = build_boundary_data(parameters, mesh, initcond, variables, ThermalShallowWater_Hamiltonian_CF(variables, spaces))
+    assert names(boundary.open_faces) == ['left', 'right']
+    boundary = wall_setup(2, False, velocity=lambda mesh: as_vector([0.0, 0.0])).boundary
+    assert not boundary.open_faces and names(boundary.wall_faces) == FACES[2]
+
+
+@pytest.mark.parametrize("dim, simplicial", WALL_MESHES)
+def test_normal_velocity_data_are_the_facet_projection(dim, simplicial):
+    """The velocity's degrees of freedom from the data g . n: only those of the open faces, with v . n - g . n orthogonal to all normal traces there."""
+    def through(mesh):
+        """A velocity that is not in the space, with flow through the x faces only."""
         X = SpatialCoordinate(mesh)
-        initcond = SimpleNamespace(get_value=lambda mesh_, t: {'h': 2.0 + 0.0 * X[0], 'S': 1.0 + 0.0 * X[0],
-                                                                'T': 1.0 + 0.0 * X[0],
-                                                                'v': as_vector([t * (1.0 + 0.0 * X[0]), 0.0])})
-        build_boundary_data(parameters, mesh, initcond, variables, hamiltonian)
-    # a zero velocity (no domain) is a wall
-    wall_setup(2, False, velocity=lambda mesh: as_vector([0.0, 0.0]))
+        return as_vector([1.0 + 0.5 * sin(3.0 * X[1])] + [0.0 * X[0]] * (dim - 1))
+
+    setup = wall_setup(dim, simplicial, velocity=through)
+    boundary, V, n = setup.boundary, setup.spaces.Hdiv, FacetNormal(setup.mesh)
+    data = boundary.normal_velocity_data(V)
+    assert data.steady and [face.name for face in boundary.open_faces] == ['left', 'right']
+    v = data.value(0.0)
+    measure = boundary.config.measure_of(boundary.open_faces)
+    difference = dot(v - through(setup.mesh), n)
+    residual = assemble(difference * dot(TestFunction(V), n) * measure).dat.data_ro
+    scale = assemble(dot(v, n) * dot(TestFunction(V), n) * measure).dat.data_ro
+    assert np.abs(scale).max() > 1e-4 and np.abs(residual).max() < 1e-13 * np.abs(scale).max()
+    assert assemble(dot(v, n) ** 2 * boundary.wall_measure) < 1e-28
+    # no other degree of freedom is set: the conditions of these faces zero all of them
+    for bc in boundary.essential_bcs(V, 0, faces=boundary.open_faces):
+        bc.apply(v)
+    assert np.abs(v.dat.data_ro).max() == 0.0
 
 
 @pytest.mark.parametrize("dim, simplicial", WALL_MESHES)
