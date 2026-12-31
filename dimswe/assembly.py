@@ -433,7 +433,7 @@ class MassSolver():
     fields (computed from the matrix, since Slate does not see T), a factorization otherwise.
     """
 
-    def __init__(self, form, solver_parameters, options_prefix='erk-mass', petscmat=None, bcs=None, tangency=None):
+    def __init__(self, form, solver_parameters, options_prefix='erk-mass', petscmat=None, bcs=None, tangency=None, slate=True):
         """form: the operator form (for one field of a mixed operator possibly None);
         solver_parameters: direct solver parameters, optionally with mass_inverse;
         petscmat: an already assembled PETSc matrix to invert instead of assembling form (the
@@ -442,9 +442,12 @@ class MassSolver():
         rows and columns eliminated (identity on the constrained nodes), and solve zeroes the
         constrained rows of the right-hand side, so the solution vanishes there and the other
         rows are those of the unconstrained operator;
-        tangency: a TangencyConstraint of the space of the form (see the class doc), or None.
+        tangency: a TangencyConstraint of the space of the form (see the class doc), or None;
+        slate: whether the cellwise inverse may come from Slate, whose kernels abort the process if a cell block is singular.
+        False inverts the blocks of the assembled matrix instead, for operators that may be singular (NewtonSolver).
         """
         self.form = form
+        self.slate = slate
         self.bcs = list(bcs or [])
         self.tangency = tangency
         if self.bcs and tangency is not None:
@@ -575,8 +578,8 @@ class MassSolver():
         return True
 
     def _try_cellwise(self):
-        """Use the cellwise inverse, assembled from the Slate tensor inverse of the form (with tangency: _try_blockwise)."""
-        if self.tangency is not None:
+        """Use the cellwise inverse, assembled from the Slate tensor inverse of the form (with tangency or slate=False: _try_blockwise)."""
+        if self.tangency is not None or not self.slate:
             return self._try_blockwise()
         from firedrake import Tensor, assemble
 
@@ -587,7 +590,7 @@ class MassSolver():
         return True
 
     def _try_blockwise(self):
-        """Use T (T^T M T)^{-1} T^T as one matrix if T^T M T consists of dense blocks of consecutive rows, one per cell; return whether it does.
+        """Use T (T^T M T)^{-1} T^T as one matrix (without tangency: M^{-1}) if T^T M T (or M) consists of dense blocks of consecutive rows, one per cell; return whether it does.
 
         This is the reduced matrix of a discontinuous field, whose nodes are numbered cell by cell. The blocks are read off
         its sparsity pattern, so nothing is assumed about the numbering.
@@ -605,10 +608,13 @@ class MassSolver():
             block_starts = start + size * (np.arange(nrows) // size)
             blocks = np.array_equal(columns.reshape(nrows, size), block_starts[:, None] + np.arange(size))
         if not self._all_ranks(blocks):
-            self.inverse_notes.append('the tangential operator has no dense blocks of consecutive rows')
+            self.inverse_notes.append('the operator has no dense blocks of consecutive rows')
             return False
         inverse = np.linalg.inv(values.reshape(-1, size, size)) if nrows else values
         inverse = PETSc.Mat().createAIJ(reduced.getSizes(), csr=(pointers, columns, np.ravel(inverse)), comm=reduced.getComm())
+        if self.tangency is None:
+            self.inverse_matrix, self.kind = inverse, 'cellwise'
+            return True
         basis, transpose = self.tangency.basis(), PETSc.Mat()
         basis.transpose(transpose)
         self.inverse_matrix, self.kind = basis.matMult(inverse).matMult(transpose), 'cellwise'
@@ -671,7 +677,7 @@ class MassSolver():
             block = petscmat.createSubMatrix(field_ises[index], field_ises[index])
             component = MassSolver(forms.get(index), self.solver_parameters,
                                    options_prefix=self.options_prefix + '_f' + str(index), petscmat=block,
-                                   tangency=None if self.tangency is None else self.tangency.field(index))
+                                   tangency=None if self.tangency is None else self.tangency.field(index), slate=self.slate)
             component._setup_cheap(allow_split=False)
             components.append(component)
         if all(component.kind is None for component in components):
@@ -1118,7 +1124,7 @@ class NewtonSolver():
         # both forms may hold learned operators of var: their values are brought up to date before every assembly
         self.assembler = PersistentAssembler(residual)
         operator, self._operator_values = replace_learned_operators(operator)
-        self.mass_solver = MassSolver(operator, solver_parameters, options_prefix=options_prefix, bcs=self.bcs, tangency=tangency)
+        self.mass_solver = MassSolver(operator, solver_parameters, options_prefix=options_prefix, bcs=self.bcs, tangency=tangency, slate=False)
         self.step = type(var)(var.function_space())
         self._rhs = None
         self._mask = None
