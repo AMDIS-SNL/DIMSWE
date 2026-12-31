@@ -547,8 +547,11 @@ def has_cell_orientations(mesh):
     """Whether init_cell_orientations was called on the mesh (Firedrake raises when it asks for missing ones)."""
     try:
         mesh.cell_orientations()
-    except RuntimeError:
-        return False
+    except Exception as error:
+        # a RuntimeError in Firedrake releases, a CellOrientationError of its own in newer versions
+        if isinstance(error, RuntimeError) or type(error).__name__ == 'CellOrientationError':
+            return False
+        raise
     return True
 
 

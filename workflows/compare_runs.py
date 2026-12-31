@@ -6,6 +6,9 @@ optional `reference` key (default: the first run) and disabled with `differences
 Differences are exact finite element differences when the runs' meshes are numbered
 identically; otherwise both fields are point-evaluated on a common grid (`samples_per_cell`).
 
+Runs on spheres are drawn as longitude-latitude maps (dimswe.plotting.sphere), vector fields by their magnitude, and are compared on
+the grid of the maps if their meshes differ.
+
 Shallow-water runs are compared in model units, or in physical units if all of them have the same
 `physical_scales` block. The comparison config can set the block for all runs, or `false` for model
 units. Shallow-water runs cannot be compared with runs of other models.
@@ -67,8 +70,11 @@ def load_run_context(entry: dict[str, Any]) -> dict[str, Any]:
     model = get_model(parameters, EmptyLogger(), has_dynamics_statistics=True)
     categories = quantity_categories(model, parameters["output"]["output_aux_vars"])
     noutput = parameters["timestepping"]["num_steps"] // parameters["output"]["output_freq"] + 1
+    sphere = str(parameters.get("mesh", {}).get("type", "")).endswith("sphere")
     return {
-        "vector_names": vector_names_for(model),
+        # on spheres vectors are drawn as scalars, by their magnitude
+        "vector_names": set() if sphere else vector_names_for(model),
+        "sphere": sphere,
         "label": entry["label"],
         "run_dir": entry["run_dir"],
         "cfg_path": entry["cfg_path"],
@@ -88,6 +94,8 @@ def resolve_units(compare_cfg: dict[str, Any], run_contexts: list[dict[str, Any]
     from dimswe.nondimensional import is_shallow_water
     from dimswe.output_units import PlotUnits
 
+    if len({bool(run.get("sphere")) for run in run_contexts}) > 1:
+        raise ValueError("Runs on a sphere cannot be compared with runs on a plane")
     if len({is_shallow_water(run["parameters"]) for run in run_contexts}) > 1:
         raise ValueError("Shallow-water runs cannot be compared with runs of other models: their values have different units")
     for run in run_contexts:
@@ -265,12 +273,17 @@ def sampling_grid(reference_field: Any, mesh_parameters: dict[str, Any], samples
 
     The grid uses the mesh's bounding box and its nx/ny cell counts (from the run cfg, or the
     square root of the cell count if they are missing). Returns a dict with the flattened
-    `points`, the grid `shape` (ny, nx) and the imshow `extent`.
+    `points`, the grid `shape` (ny, nx) and the imshow `extent`. On a sphere it is the longitude-latitude grid
+    of its maps, with `points` None.
     """
     import numpy as np
 
     mesh = reference_field.function_space().mesh()
     from dimswe.bernstein import ufl_attribute
+    from dimswe.plotting.sphere import DEFAULT_SHAPE, EXTENT, is_sphere_mesh
+
+    if is_sphere_mesh(mesh):
+        return {"points": None, "shape": DEFAULT_SHAPE, "extent": EXTENT}
 
     if ufl_attribute(mesh, 'geometric_dimension') != 2:
         raise ValueError("sampled differences are only implemented for 2D meshes")
@@ -307,6 +320,12 @@ def sampled_difference(field: Any, reference_field: Any, grid: dict[str, Any]) -
     """
     import numpy as np
 
+    if grid["points"] is None:
+        from dimswe.plotting.sphere import lonlat_sampler
+
+        difference = np.subtract(*(lonlat_sampler(f.function_space().mesh()).sample(f) for f in (field, reference_field)))
+        signed = difference.ndim == 2
+        return (difference if signed else np.linalg.norm(difference, axis=-1)), signed
     difference = sample_field(field, grid["points"]) - sample_field(reference_field, grid["points"])
     signed = difference.ndim == 1
     if not signed:
@@ -326,17 +345,21 @@ def load_field_panels(
     """
     from firedrake import CheckpointFile, Function
 
+    from dimswe.plotting.sphere import orient_sphere
     from workflows.plot_validation import scalar_view
 
     fields = {}
     for run_context in run_contexts:
         with CheckpointFile(str(run_context["checkpoint"]), "r") as checkpoint:
             mesh = checkpoint.load_mesh()
+            if run_context.get("sphere"):
+                orient_sphere(mesh)
             field = checkpoint.load_function(mesh, quantity, idx=output_index)
             fields[run_context["label"]] = run_context["units"].scale_function(field, quantity)
 
     panels = [
-        {"kind": "value", "title": run_context["label"], "function": fields[run_context["label"]]}
+        {"kind": "value", "title": run_context["label"],
+         "function": scalar_view(fields[run_context["label"]]) if run_context.get("sphere") else fields[run_context["label"]]}
         for run_context in run_contexts
     ]
     if not options["differences"]:
@@ -425,6 +448,7 @@ def create_panel_figure(nruns: int, ndifferences: int, quantity: str,
         squeeze=False,
         figsize=(6 * (nruns + ndifferences) + 0.8 * (use_value_colorbar + (ndifferences > 0)), 4),
         gridspec_kw={"width_ratios": width_ratios},
+        layout="none",  # also where matplotlib's default is another one (plot_validation's style): tight_layout is used below
     )
     axes_row = list(axes[0])
     panel_axes = axes_row[:nruns]
@@ -455,19 +479,21 @@ def draw_field_panels(
     units (PlotUnits) labels the space axes. Returns the drawn artists (used by the
     movie writer).
     """
-    from firedrake.pyplot import quiver, tripcolor
+    from firedrake.pyplot import quiver
 
+    from dimswe.plotting.sphere import draw_scalar, is_sphere_mesh, label_map
     from workflows.plot_validation import diverging_cmap, sequential_cmap
 
     signed = all(panel.get("signed", True) for panel in panels if panel["kind"] == "difference")
     value_norm, difference_norm = panel_norms(limits, signed)
     artists: list[Any] = []
+    sphere = any("function" in panel and is_sphere_mesh(panel["function"].function_space().mesh()) for panel in panels)
     for axis, panel in zip(panel_axes, panels, strict=True):
         axis.clear()
         if panel["kind"] == "value" and is_vector_quantity(quantity, vector_names):
             artist = quiver(panel["function"], axes=axis)
         elif panel["kind"] == "value":
-            artist = tripcolor(
+            artist = draw_scalar(
                 panel["function"], axes=axis, cmap=sequential_cmap(), vmin=value_norm.vmin, vmax=value_norm.vmax
             )
         elif "grid" in panel:
@@ -478,12 +504,14 @@ def draw_field_panels(
             )
         else:
             cmap = diverging_cmap() if signed else sequential_cmap()
-            artist = tripcolor(
+            artist = draw_scalar(
                 panel["function"], axes=axis, cmap=cmap, vmin=difference_norm.vmin, vmax=difference_norm.vmax
             )
         axis.set_title(f"{panel['title']} — {quantity} — frame {output_index}")
         axis.set_aspect("equal")
-        if units is not None:
+        if sphere:
+            label_map(axis)
+        elif units is not None:
             units.label_axes(axis)
         artists.extend(list(artist) if isinstance(artist, tuple) else [artist])
     return artists

@@ -1,0 +1,326 @@
+{
+ "galewsky_4_full": {
+  "days": 6.0,
+  "steps": 2160,
+  "dt": 0.011796092,
+  "viscosity": 0.0,
+  "variant": "full",
+  "seconds per step": 0.421,
+  "processes": 4,
+  "relative energy change": -8.948833896127439e-10,
+  "largest relative mass change": 4.107825191113079e-15,
+  "relative change of S": -2.7755575615628914e-15
+ },
+ "galewsky_4_full_nu1e+05": {
+  "days": 6.0,
+  "steps": 2160,
+  "dt": 0.011796092,
+  "viscosity": 100000.0,
+  "variant": "full",
+  "seconds per step": 0.649,
+  "processes": 4,
+  "relative energy change": -3.913376289688131e-10,
+  "largest relative mass change": 5.10702591327572e-14,
+  "relative change of S": 0.000554360191350467
+ },
+ "galewsky_4_velocity": {
+  "days": 6.0,
+  "steps": 2160,
+  "dt": 0.011796092,
+  "viscosity": 0.0,
+  "variant": "velocity",
+  "seconds per step": 0.416,
+  "processes": 4,
+  "relative energy change": -1.3422666311768694e-09,
+  "largest relative mass change": 4.551914400963142e-15,
+  "relative change of S": -3.4416913763379853e-15
+ },
+ "galewsky_5_full": {
+  "days": 6.0,
+  "steps": 4320,
+  "dt": 0.005898046,
+  "viscosity": 0.0,
+  "variant": "full",
+  "seconds per step": 1.063,
+  "processes": 4,
+  "relative energy change": -4.9949044900188255e-11,
+  "largest relative mass change": 7.216449660063518e-15,
+  "relative change of S": -6.328271240363392e-15
+ },
+ "galewsky_5_full_nu1e+05": {
+  "days": 6.0,
+  "steps": 4320,
+  "dt": 0.005898046,
+  "viscosity": 100000.0,
+  "variant": "full",
+  "seconds per step": 2.472,
+  "processes": 4,
+  "relative energy change": -3.9438785570666823e-11,
+  "largest relative mass change": 2.9976021664879227e-14,
+  "relative change of S": 0.0005563729916278071
+ },
+ "tc2_2_full": {
+  "days": 5.0,
+  "steps": 360,
+  "dt": 0.04553352,
+  "viscosity": 0.0,
+  "variant": "full",
+  "seconds per step": 0.111,
+  "processes": 4,
+  "relative energy change": -8.764522441140343e-10,
+  "largest relative mass change": 5.662137425588298e-15,
+  "relative change of S": -3.9968028886505635e-15,
+  "depth error by day": [
+   [
+    0.0,
+    0.0
+   ],
+   [
+    1.25,
+    3.852e-05
+   ],
+   [
+    2.5,
+    5.697e-05
+   ],
+   [
+    3.75,
+    7.286e-05
+   ],
+   [
+    5.0,
+    9.167e-05
+   ]
+  ]
+ },
+ "tc2_2_full_nu1e+05": {
+  "days": 5.0,
+  "steps": 360,
+  "dt": 0.04553352,
+  "viscosity": 100000.0,
+  "variant": "full",
+  "seconds per step": 0.168,
+  "processes": 4,
+  "relative energy change": -7.910416766065964e-10,
+  "largest relative mass change": 6.8833827526759706e-15,
+  "relative change of S": 1.0070480094270806e-07,
+  "depth error by day": [
+   [
+    0.0,
+    0.0
+   ],
+   [
+    1.25,
+    3.801e-05
+   ],
+   [
+    2.5,
+    5.633e-05
+   ],
+   [
+    3.75,
+    7.208e-05
+   ],
+   [
+    5.0,
+    9.068e-05
+   ]
+  ]
+ },
+ "tc2_3_full": {
+  "days": 5.0,
+  "steps": 720,
+  "dt": 0.02276676,
+  "viscosity": 0.0,
+  "variant": "full",
+  "seconds per step": 0.159,
+  "processes": 4,
+  "relative energy change": -5.4309778896310945e-11,
+  "largest relative mass change": 9.992007221626409e-16,
+  "relative change of S": -7.771561172376096e-16,
+  "depth error by day": [
+   [
+    0.0,
+    0.0
+   ],
+   [
+    1.25,
+    4.683e-06
+   ],
+   [
+    2.5,
+    6.99e-06
+   ],
+   [
+    3.75,
+    9.327e-06
+   ],
+   [
+    5.0,
+    1.212e-05
+   ]
+  ]
+ },
+ "tc2_3_full_nu1e+05": {
+  "days": 5.0,
+  "steps": 720,
+  "dt": 0.02276676,
+  "viscosity": 100000.0,
+  "variant": "full",
+  "seconds per step": 0.252,
+  "processes": 4,
+  "relative energy change": -4.7562842553361406e-11,
+  "largest relative mass change": 1.5543122344752192e-15,
+  "relative change of S": 2.060371651069204e-08,
+  "depth error by day": [
+   [
+    0.0,
+    0.0
+   ],
+   [
+    1.25,
+    4.718e-06
+   ],
+   [
+    2.5,
+    6.996e-06
+   ],
+   [
+    3.75,
+    9.316e-06
+   ],
+   [
+    5.0,
+    1.207e-05
+   ]
+  ]
+ },
+ "tc2_4_full": {
+  "days": 5.0,
+  "steps": 1440,
+  "dt": 0.01138338,
+  "viscosity": 0.0,
+  "variant": "full",
+  "seconds per step": 0.442,
+  "processes": 4,
+  "relative energy change": -3.488764832582092e-12,
+  "largest relative mass change": 3.6637359812630166e-15,
+  "relative change of S": -3.219646771412954e-15,
+  "depth error by day": [
+   [
+    0.0,
+    0.0
+   ],
+   [
+    1.25,
+    7.012e-07
+   ],
+   [
+    2.5,
+    9.488e-07
+   ],
+   [
+    3.75,
+    1.235e-06
+   ],
+   [
+    5.0,
+    1.587e-06
+   ]
+  ]
+ },
+ "tc2_4_full_nu1e+05": {
+  "days": 5.0,
+  "steps": 1440,
+  "dt": 0.01138338,
+  "viscosity": 100000.0,
+  "variant": "full",
+  "seconds per step": 0.7,
+  "processes": 4,
+  "relative energy change": -3.4494629375103614e-12,
+  "largest relative mass change": 1.9984014443252818e-15,
+  "relative change of S": 4.826896438103745e-09,
+  "depth error by day": [
+   [
+    0.0,
+    0.0
+   ],
+   [
+    1.25,
+    7.717e-07
+   ],
+   [
+    2.5,
+    9.992e-07
+   ],
+   [
+    3.75,
+    1.273e-06
+   ],
+   [
+    5.0,
+    1.614e-06
+   ]
+  ]
+ },
+ "tc5_3_full": {
+  "days": 25.0,
+  "steps": 3600,
+  "dt": 0.02276676,
+  "viscosity": 0.0,
+  "variant": "full",
+  "seconds per step": 0.181,
+  "processes": 4,
+  "relative energy change": -2.324107351014959e-09,
+  "largest relative mass change": 1.887379141862766e-14,
+  "relative change of S": 1.1102230246251565e-14
+ },
+ "tc5_3_full_nu1e+05": {
+  "days": 25.0,
+  "steps": 3600,
+  "dt": 0.02276676,
+  "viscosity": 100000.0,
+  "variant": "full",
+  "seconds per step": 0.291,
+  "processes": 4,
+  "relative energy change": -1.435867758026177e-09,
+  "largest relative mass change": 9.634515407697108e-13,
+  "relative change of S": 0.000597425589387468
+ },
+ "tc5_3_velocity": {
+  "days": 25.0,
+  "steps": 3600,
+  "dt": 0.02276676,
+  "viscosity": 0.0,
+  "variant": "velocity",
+  "seconds per step": 0.179,
+  "processes": 4,
+  "relative energy change": -7.019857695134135e-09,
+  "largest relative mass change": 3.68594044175552e-14,
+  "relative change of S": 2.8199664825478976e-14
+ },
+ "tc5_4_full": {
+  "days": 25.0,
+  "steps": 7200,
+  "dt": 0.01138338,
+  "viscosity": 0.0,
+  "variant": "full",
+  "seconds per step": 0.415,
+  "processes": 4,
+  "relative energy change": -2.3603030641083933e-10,
+  "largest relative mass change": 7.549516567451064e-15,
+  "relative change of S": 5.773159728050814e-15
+ },
+ "tc5_4_full_nu1e+05": {
+  "days": 25.0,
+  "steps": 7200,
+  "dt": 0.01138338,
+  "viscosity": 100000.0,
+  "variant": "full",
+  "seconds per step": 0.678,
+  "processes": 4,
+  "relative energy change": -2.278326416416121e-10,
+  "largest relative mass change": 8.110179194886769e-13,
+  "relative change of S": 0.0005987481782696591
+ }
+}
