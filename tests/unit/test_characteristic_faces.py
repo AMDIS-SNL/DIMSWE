@@ -180,7 +180,7 @@ def test_the_mass_changes_by_the_reported_fluxes(use_flow, kind):  # noqa: F811
 def test_derivatives_in_the_initial_state(use_flow, kind):  # noqa: F811
     """The boundary velocity and pressure depend on the state: the adjoint gradient and the Hessian-vector product are exact (2 steps)."""
     use_flow()
-    faces = dict(ALL, left='essential') if kind == 'h1' else dict(ALL, left='natural')
+    faces = dict(ALL, left='essential') if kind.startswith('h1') else dict(ALL, left='natural')
     setup = setup_problem(2, parameters=characteristic_parameters(kind, n=4, faces=faces))
     x0 = flat(setup.x0[0])
     vector = np.random.default_rng(40).standard_normal(x0.size)
