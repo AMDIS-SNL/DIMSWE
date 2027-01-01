@@ -1,0 +1,40 @@
+name: tmp hyper extensions
+on:
+  push:
+    branches: [ tmp-hyper-taylor ]
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        firedrake: [main]
+        files: [slow]
+    container:
+      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
+      options: --user root
+    steps:
+    - uses: actions/checkout@v5
+    - uses: ./.github/actions/kernel-target
+      with: {firedrake: "${{ matrix.firedrake }}"}
+    - run: pip install scipy pyyaml matplotlib pytest pytest-xdist jax
+    - env: {PYTHONPATH: "${{ github.workspace }}"}
+      run: |
+        mkdir -p .cache
+        if [ "${{ matrix.firedrake }}" = main ]; then unset PYOP2_CACHE_DIR; export PYOP3_CACHE_DIR=$PWD/.cache/pyop3; mkdir -p $PYOP3_CACHE_DIR; else export PYOP2_CACHE_DIR=$PWD/.cache/pyop2; mkdir -p $PYOP2_CACHE_DIR; fi
+        export FIREDRAKE_TSFC_KERNEL_CACHE_DIR=$PWD/.cache/tsfc; mkdir -p $FIREDRAKE_TSFC_KERNEL_CACHE_DIR
+        case ${{ matrix.files }} in
+          flat) F="tests/unit/test_hyperthermoviscous_metric.py";;
+          slow) F="tests/unit/test_hyperthermoviscous_metric.py";;
+          sphere) F="tests/unit/test_hyperthermoviscous_sphere.py";;
+          second) F="tests/unit/test_cartesian_viscosity.py tests/unit/test_surface_viscosity.py tests/unit/test_thermoviscous_metric.py tests/unit/test_wave_speed_metric.py";;
+        esac
+        for f in $F; do test -e $f || F="${F/$f/}"; done
+        M="not slow"; test "${{ matrix.files }}" != sphere || M="slow or not slow"
+        test "${{ matrix.files }}" != slow || M="slow"
+        export PYTEST_ADDOPTS="-k gradient_in_the_coefficients"
+        pytest $F -m "$M" -n 4 --dist worksteal -rA --durations=40 --tb=short
