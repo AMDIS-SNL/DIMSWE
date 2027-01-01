@@ -547,11 +547,56 @@ with the same conservation and enstrophy. They differ once gravity waves steepen
 - **the vorticity term decides.** With `vorticity_velocity: F` 29 of 45 runs break down, for any form of the density transport, and with `U` 3 of 30, where
   `density_velocity` makes no difference. On triangles no run breaks down;
 - `density_velocity: U` with `vorticity_velocity: F` has the cost of the extra solve without the gain (13 of 15 break down);
-- the $q$ variant (`upwind_v: false`) survives (1 of 30), but without velocity upwinding its vorticity fills with grid-scale noise after the bores;
+- the $q$ variant (`upwind_v: false`) survives (1 of 30), but with an upwinded depth its vorticity fills with grid-scale noise after the bores
+  (see {ref}`metri-pv-stabilization` for the reason and the remedy);
 - `U` makes these runs robust, not accurate: without dissipation no variant converges behind a bore;
 - `F` for both is cheaper, and as good for smooth flows.
 
 Numbers and script: `spikes/density_advection/README.md`.
+
+(metri-pv-stabilization)=
+#### The q variant: a common mass flux, and stabilization
+
+With `upwind_v: false` the vorticity term is $\ip{\hat v}{q F^\perp}$. Testing the momentum equation with $\hat v = \skewgrad\hat q$ gives the transport of the potential
+vorticity by $F$. It is consistent with the depth equation, so that a uniform $q$ stays uniform and the potential enstrophy
+
+$$
+Z = \tfrac12 \ip{q}{h\,q}
+$$
+
+is conserved for uniform buoyancy, only if the depth is transported by the same flux, $\partial_t h = -\div F$. The upwinded depth of the default options is not: its flux differs from
+$F$ by a multiple of the jump of $h$. $Z$ then grows, and after bores have formed $q$ fills with grid-scale noise.
+
+**A common mass flux** needs `density_velocity: F`, `alpha_density: 0` and no limited depth (`positivity_limiter: {densities: []}`). Density wave with bores
+($t = 4.47$, order 2): the variance of $q$ grows by a factor of 26 (32² squares) to 510 (128²) with an upwinded depth, and keeps its initial value to $10^{-5}$ with a common flux. The price is
+that nothing damps the gravity waves: behind bores the depth has 2.6 times (squares) to 15 times (triangles) as much variance at wavelengths below two cells as with the default options.
+`alpha_density: 0` also centres the buoyancy, which gets noisy where it varies: in a double vortex (64² cells, $t = 14$) a fifth of its variance is at wavelengths below two
+cells, against 0.3 % with the default options.
+
+**Stabilization** (`pv_stabilization`, 2D). In vortex flows enstrophy cascades to the grid scale also with a common flux. The stabilized term uses, in place of $q$,
+
+$$
+q^* = q - \tau\,(r - \pi), \qquad r = \frac{F\cdot\nabla q}{h}, \qquad \tau = \frac{c\,\Delta}{k\sqrt{|F/h|^2 + \delta^2}},
+$$
+
+with the cell size $\Delta$ ($\sqrt{\text{area}}$, on triangles $\sqrt{2\,\text{area}}$), the order $k$, the constant $c$ (`pv_stabilization_c`, default 0.5) and the width $\delta$ of the
+{ref}`upwind switch <metri-upwind-switch>` (`upwind_width`).
+
+- `apvm`: $\pi = 0$, the anticipated potential vorticity method. It is first order and removes more enstrophy than needed; meant as a reference.
+- `projected`: $\pi$ in CG solves $\ip{\hat q}{\tau h\,\pi} = \ip{\hat q}{\tau h\, r}$ for all $\hat q$. Only the part of $r$ that CG cannot represent acts, so the term keeps the order of
+  the scheme. $\pi$ is the dependent auxiliary variable `q_advection` ({ref}`ts-dependent`), one more CG mass solve per stage, with a matrix that depends on the state.
+
+Properties of the semi-discrete equations:
+
+- **Energy** is conserved for both, since $F\cdot F^\perp = 0$ pointwise for any $q^*$.
+- **Potential enstrophy**, with a common mass flux and uniform buoyancy: $\mathrm{d}Z/\mathrm{d}t = -\ip{\tau h\, r}{r - \pi} = -\int_\Omega \tau h\,(r-\pi)^2\,\dd x \le 0$, by the
+  equation of $\pi$. This holds on affine cells; on curved ones $\div F$ is not in the space of $h$. With varying buoyancy $q$ has a physical source and $Z$ may grow, but not because of the stabilization.
+- With different mass fluxes for $h$ and $q$ the stabilization works as well, but without this guarantee, and the model warns.
+
+In the double vortex `projected` with a common flux leaves 0.98 of the variance of $q$ and 0.1 % of it below two cells, against 0.96 and 0.6 % with the default options. A step takes about 40 % longer
+than with the default options. Numbers: `spikes/density_advection/README.md`.
+
+The statistic `potential_enstrophy` records $Z$ in every run with `upwind_v: false`.
 
 (metri-surfaces)=
 ### CF on immersed surfaces
@@ -645,7 +690,8 @@ Because the diamond terms are built from the same forms as the transport terms, 
   {eq}`metri-weak` tested with $\hat v = F$ and $\hat a = B_a$. In that test the transport and diamond terms cancel
   pairwise by {eq}`metri-discrete-diamond`, for any upwinding. The vorticity and Coriolis terms vanish pointwise since
   $F\cdot F^\perp = 0$, and the LP momentum operator is antisymmetric, $\mathcal{T}_m(u, m, u) = 0$, facet terms
-  included. So $H$ is conserved by the semi-discrete Hamiltonian dynamics. Discretely, this needs every integral
+  included. So $H$ is conserved by the semi-discrete Hamiltonian dynamics, with the stabilization of $q$
+  ({ref}`metri-pv-stabilization`) as well. Discretely, this needs every integral
   to use one quadrature rule. The cancelling integrands are rational (for example $a/\rho$), so they are not
   integrated exactly, and they sit in different blocks of the mixed form, which Firedrake assembles separately.
   So the spaces' measures use the GLL rule with `lump_mass`, and otherwise one fixed degree

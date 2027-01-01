@@ -427,12 +427,41 @@ class AdvDensStatistics_LP(AdvDensStatistics):
 #ADD MOMENTUM CONS CHECK HERE!
 
 class AdvDensStatistics_CF(AdvDensStatistics):
-    """Statistics for the curl-form (CF) formulation.
+    """Statistics for the curl-form (CF) formulation: those of ``AdvDensStatistics``, and with the potential vorticity q as an auxiliary
+    variable (``upwind_v: false``) the potential enstrophy ``(q, h q) / 2``, as ``potential_enstrophy``."""
 
-    Currently identical to ``AdvDensStatistics``; reserved for future CF-specific
-    statistics.
-    """
-    pass
+    #: the CF bracket whose equation defines q, or None (no potential enstrophy)
+    vorticity_bracket = None
+
+    def set_vorticity_bracket(self, bracket):
+        """Record ``potential_enstrophy``, with q from the bracket's own equation, solved at every statistics step.
+
+        Args:
+            bracket: the CF bracket (``upwind_v: false``).
+        """
+        self.vorticity_bracket = bracket
+        self.statistic_names.append('potential_enstrophy')
+        self.statistics['potential_enstrophy'] = np.zeros(self.nstat)
+
+    def create_statistics(self, xn, t, coeff):
+        """As the base class, with the solver of q."""
+        super().create_statistics(xn, t, coeff)
+        if self.vorticity_bracket is None:
+            return
+        space = self.vorticity_bracket.q_space
+        q = Function(space, name='q_statistic')
+        lhs, rhs = self.vorticity_bracket.potential_vorticity_equation(xn, t, TrialFunction(space), TestFunction(space))
+        # q's matrix depends on the state, so the solver assembles it at every solve (LinearVariationalSolver's default)
+        self.vorticity_solver = LinearVariationalSolver(LinearVariationalProblem(lhs, rhs, q, constant_jacobian=False),
+                                                        solver_parameters=overall_solver_parameters['qdiag'], options_prefix='qstat')
+        self.potential_enstrophy_expression = 0.5 * self.hamiltonian.vars.get_total_density_expr(xn) * inner(q, q) * self.dx
+
+    def compute_statistics(self, step, stat_step):
+        """As the base class, with the potential enstrophy."""
+        super().compute_statistics(step, stat_step)
+        if self.vorticity_bracket is not None:
+            self.vorticity_solver.solve()
+            self.statistics['potential_enstrophy'][stat_step] = assemble(self.potential_enstrophy_expression)
 
 class AdvDensStatistics_CF_H1(AdvDensStatistics):
     """Statistics for the H1 curl-form formulation: those of ``AdvDensStatistics``, with the H1 variable set."""

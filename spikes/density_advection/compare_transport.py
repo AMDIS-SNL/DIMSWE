@@ -35,6 +35,9 @@ VARIANTS = {
     'Uv': dict(density_velocity='F', vorticity_velocity='U', use_split_form=False),
     'Fq': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False),
     'Uhq': dict(density_velocity='U', vorticity_velocity='F', use_split_form=False, upwind_v=False),
+    # the q variant with the stabilized potential vorticity; --alpha-density 0 --no-limiter gives h and q a common mass flux
+    'Fq-projected': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='projected'),
+    'Fq-apvm': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='apvm'),
     'LP': dict(use_split_form=False),   # the Lie-Poisson bracket
     # the F vorticity term changed to test why it breaks down; they need vorticity_test.patch (README)
     'Fs': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False),   # 1 / avg(h) on facets
@@ -57,6 +60,8 @@ CASES = {
     'densitywave-smooth-tri': dict(ic='densitywave', aspect=1, order=3, family='P+', cells=32, steps=120, end=0.5, outputs=10, grid=256),
     'tc2': dict(ic='TC2', aspect=1, order=2, family='Q', cells=32, steps=2500, end=50 * 86400 / _TC_TIME, outputs=50, grid=256),
     'tc5': dict(ic='TC5', aspect=1, order=2, family='Q', cells=64, steps=2500, end=25 * 86400 / _TC_TIME, outputs=50, grid=256),
+    # two merging vortices, with a small buoyancy anomaly: an enstrophy cascade without bores
+    'doublevortex': dict(ic='doublevortex', ic_keys={'ox': 0.1, 'oy': 0.1}, aspect=1, order=2, family='Q', cells=32, steps=1500, end=14.0, outputs=50, grid=256),
     'galewsky': dict(ic='galewsky', aspect=2, order=2, family='Q', cells=128, steps=2220, end=6 * 86400 / _GALEWSKY_TIME, outputs=60, grid=512),
 }
 FIELDS = ('u', 'v', 'h', 'theta', 'zeta', 'q', 'div')
@@ -81,15 +86,16 @@ def add_viscosity(parameters, setup, cells, nu, C_s):
                     subcycle_list=[1, substeps])
 
 
-def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0, C_s=0.0, weights=None, tracer=None, fluxes=None):
+def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0, C_s=0.0, weights=None, tracer=None, fluxes=None, pv_constant=None):
     """The full cfg of a run.
 
     nu, C_s: viscosity and Smagorinsky constant (add_viscosity); weights: alpha_density, alpha_velocity, alpha_m;
-    tracer: whether to add the tracer T1; fluxes: positivity_limiter entries.
+    tracer: whether to add the tracer T1; fluxes: positivity_limiter entries;
+    pv_constant: pv_stabilization_c.
     """
     from dimswe.parameters import get_parameters
     setup, parameters = CASES[case], get_parameters('cfg/tswe-galewsky.cfg')
-    parameters['initial-conditions'] = {'name': setup['ic'], 'tracer_init_conds': [], 'dg_tracer_init_conds': []}
+    parameters['initial-conditions'] = {'name': setup['ic'], 'tracer_init_conds': [], 'dg_tracer_init_conds': [], **setup.get('ic_keys', {})}
     del parameters['hyperviscosity']
     assert parameters['model']['forcing_terms'] == [] and parameters['model']['metric_bracket'] == 'none'
     parameters['mesh'].update(nx=cells, ny=cells // setup['aspect'], simplicial_cells=setup['family'] == 'P+')
@@ -98,6 +104,8 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0,
     space = parameters['spatial-discretization']
     space.update(order=setup['order'], family=setup['family'], alpha_s=alpha_s, **{'upwind_v': True, **VARIANTS[variant]})
     space.update(weights or {})
+    if pv_constant is not None:
+        space['pv_stabilization_c'] = pv_constant
     os.environ['VORTICITY_TEST'] = variant if variant in ('Fs', 'Fc', 'Fn') else ''
     if os.environ['VORTICITY_TEST']:
         from pathlib import Path
@@ -161,7 +169,7 @@ def run(args):
                                 nu=args.nu or (args.nu_cells or 0.0) / args.cells, C_s=args.smagorinsky,
                                 weights={key: value for key, value in (('alpha_density', args.alpha_density), ('alpha_velocity', args.alpha_velocity), ('alpha_m', args.alpha_m))
                                          if value is not None},
-                                tracer=args.tracer, fluxes=json.loads(args.fluxes) if args.fluxes else None)
+                                tracer=args.tracer, fluxes=json.loads(args.fluxes) if args.fluxes else None, pv_constant=args.pv_constant)
     setup, stepping = CASES[args.case], parameters['timestepping']
     if args.max_steps:
         # timing only: the same dt, fewer steps, two outputs
@@ -376,6 +384,7 @@ def main():
     one.add_argument('--smagorinsky', type=float, default=0.0, help='Smagorinsky constant of the thermoviscous bracket')
     one.add_argument('--tracer', type=float, help='add a tracer that starts as this multiple of the depth, and report how far its ratio to the depth drifts')
     one.add_argument('--fluxes', help='positivity_limiter entries as JSON')
+    one.add_argument('--pv-constant', type=float, help='the constant of the PV stabilization (variants Fq-projected and Fq-apvm)')
     one.add_argument('--steps-factor', type=float, default=1.0, help='multiplies the number of steps')
     one.add_argument('--max-steps', type=int, help='stop early (timing runs)')
     one.add_argument('--until-output', type=int, help='stop after this many outputs (fine references of the first part of a run)')

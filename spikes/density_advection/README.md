@@ -183,3 +183,43 @@ T1 = c h at the start, 64 cells, largest relative change of T1/h at t = 2.24 (af
 - An unlimited tracer has the trace of the depth, so its ratio is kept for any weight.
 - `llf` is always fully upwinded. With a fully upwinded depth the difference is of the size of `upwind_width`; with a reduced weight of the depth the ratio is lost.
 - `consistent` uses the flux of the depth and limits the ratio, so it keeps the ratio for any weight, like an unlimited tracer.
+
+## A common mass flux for the depth and the potential vorticity
+
+`shared_flux.py` tabulates the runs of the q variant (`Fq`). Density wave without limiter to t = 4.47, order 2, SSPKG64, solver tolerance 1e-10. "Common" is
+`--alpha-density 0 --no-limiter`: h is transported by the mass flux F that q sees.
+
+Variance of q left at the end (1: conserved):
+
+| cells | 32 | 48 | 64 | 96 | 128 |
+|---|---|---|---|---|---|
+| squares, common | 0.999993 | 0.999997 | 0.999998 | 0.999999 | 0.999999 |
+| squares, upwinded depth | 26 | 72 | 125 | 308 | 510 |
+| squares, default (`Uhv`) | 1.04 | 1.07 | 1.12 | 1.21 | |
+| triangles, common | 0.999999 | 0.999999 | 1.000000 | | |
+| triangles, upwinded depth | 6.4 | 13 | 26 | | |
+| triangles, default (`Uhv`) | 1.18 | 1.23 | 1.32 | | |
+
+- With half the time step the loss on 32 squares falls from 7e-6 to 1e-6: it is that of the time stepping.
+- The gravity waves are not damped: at t = 2.24 the depth has 2.6 times (squares) and 12 to 15 times (triangles) the variance of the default runs at wavelengths below two cells.
+- So the noise in q that the runs above show for the q variant comes from the different mass fluxes of h and q, not from the missing upwinding of the velocity.
+
+### With the stabilized potential vorticity, and in a flow without bores
+
+`Fq-projected` and `Fq-apvm` are the q variant with `pv_stabilization`. `doublevortex` has merging vortices with a small buoyancy anomaly and no bores. Without limiter, to t = 14, constant 0.5.
+"Noise" is the share of the variance at wavelengths below two cells.
+
+| 32 / 64 cells | variance of q left | noise of q | noise of the buoyancy | seconds per step |
+|---|---|---|---|---|
+| default (`Uhv`) | 0.894 / 0.960 | 0.023 / 0.0062 | 0.008 / 0.003 | 0.049 / 0.173 |
+| q variant, upwinded densities | 1.000 / not run | 0.020 / not run | 0.008 / not run | 0.061 / not run |
+| q variant, common flux | 1.094 / 1.110 | 0.082 / 0.067 | 0.33 / 0.21 | 0.057 / 0.215 |
+| common flux, `projected` | 0.963 / 0.980 | 0.0017 / 0.0011 | 0.31 / 0.20 | 0.070 / 0.242 |
+| common flux, `apvm` | 0.817 / 0.891 | 0.0002 / 0.0002 | 0.29 / 0.17 | 0.056 / 0.205 |
+
+- `projected` removes the noise of q and keeps more of its variance than the default and than `apvm`.
+- **The common flux needs `alpha_density: 0`, which also centres the buoyancy. That gets noisy**, and as a source of potential vorticity it adds to the noise of q. Upwinding the buoyancy
+  alone is not possible with the present forms.
+- The constant hardly matters for `projected`: 0.25, 0.5 and 1 leave 0.967, 0.963 and 0.960 of the variance, with the noise 0.0026, 0.0017 and 0.0010 (32 cells).
+- Density wave, common flux, t = 4.47: `projected` leaves 0.998 (32 cells) and 0.9998 (64) of the variance of q. The noise of the depth is unchanged.
+- The runs of a mesh shared a runner. `projected` takes 12 to 23 % longer per step than the q variant with a common flux, and 40 % longer than the default.
