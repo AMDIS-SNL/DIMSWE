@@ -54,7 +54,8 @@ $$
 $g_Z$ may be nonlinear in $W$ (and $L_Z$ in $Z$, see below). In the adjoint step the stage adjoint $\zeta_i$ of $Z_i$ is solved between $\mu_i$ and $\nu_i$,
 $L_Z^T\zeta_i = (\partial f_i/\partial Z_i)^T\mu_i$, and the equations below for $\mu_i$, $\nu_i$, $r^\lambda_n$ and $r^\theta_n$ gain
 $-(\partial R_{Z}/\partial\,\cdot\,)^T\zeta$ like the terms with $\nu$. The tangent-linear and second-order adjoint steps differentiate these
-equations. Models without such fields are stepped as before. The fields are internal to the stages and are not
+equations. A field of $Z$ may depend on those before it in the list (the anticipated mass flux, {ref}`metri-depthdamping`): then $L_Z$ is block triangular and not symmetric. With
+iterative solvers it is solved by one sweep over the fields, and its transpose by one in the reverse order, inside FGMRES ({py:func}`~dimswe.timestepping.chained_solver_parameters`). Models without such fields are stepped as before. The fields are internal to the stages and are not
 written to the output.
 
 (ts-nonlinear)=
