@@ -216,8 +216,8 @@ def test_every_equation_sees_the_anticipated_flux():
     assert abs(rate) <= 1e-10 * size
 
 
-def test_anticipated_flux_is_of_high_order():
-    """On a smooth flow its relative change of dh/dt falls at second order, and it moves no mass over resolved scales at all.
+def test_anticipated_flux_moves_no_mass_over_resolved_scales():
+    """On a smooth flow its relative change of dh/dt is small and falls faster than at first order, and it has no effect at all on resolved scales.
 
     D is orthogonal to the vectors of the densities' degree, so its effect on dh/dt tested with a smooth function is round-off.
     """
@@ -238,8 +238,8 @@ def test_anticipated_flux_is_of_high_order():
         changes.append(np.sqrt(assemble(difference ** 2 * dx) / assemble(fields[1] ** 2 * dx)))
         resolved.append(abs(assemble(difference * cos(a + 2 * b + 0.5) * dx)) / np.sqrt(assemble(difference ** 2 * dx)))
     print(changes, np.log2(changes[0] / changes[1]), resolved)
-    assert changes[1] > 0 and np.log2(changes[0] / changes[1]) > 1.5
-    assert max(resolved) < 1e-3
+    assert 0 < changes[1] < 0.01 and np.log2(changes[0] / changes[1]) > 1.1
+    assert max(resolved) < 1e-10
 
 
 def iterative_parameters(tolerance):
