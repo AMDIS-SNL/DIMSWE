@@ -547,11 +547,104 @@ with the same conservation and enstrophy. They differ once gravity waves steepen
 - **the vorticity term decides.** With `vorticity_velocity: F` 29 of 45 runs break down, for any form of the density transport, and with `U` 3 of 30, where
   `density_velocity` makes no difference. On triangles no run breaks down;
 - `density_velocity: U` with `vorticity_velocity: F` has the cost of the extra solve without the gain (13 of 15 break down);
-- the $q$ variant (`upwind_v: false`) survives (1 of 30), but without velocity upwinding its vorticity fills with grid-scale noise after the bores;
+- the $q$ variant (`upwind_v: false`) survives (1 of 30), but with an upwinded depth its vorticity fills with grid-scale noise after the bores
+  (see {ref}`metri-pv-stabilization` for the reason and the remedy);
 - `U` makes these runs robust, not accurate: without dissipation no variant converges behind a bore;
 - `F` for both is cheaper, and as good for smooth flows.
 
 Numbers and script: `spikes/density_advection/README.md`.
+
+(metri-pv-stabilization)=
+#### The q variant: a common mass flux, and stabilization
+
+With `upwind_v: false` the vorticity term is $\ip{\hat v}{q F^\perp}$. Testing the momentum equation with $\hat v = \skewgrad\hat q$ gives the transport of the potential
+vorticity by $F$. It is consistent with the depth equation, so that a uniform $q$ stays uniform and the potential enstrophy
+
+$$
+Z = \tfrac12 \ip{q}{h\,q}
+$$
+
+is conserved for uniform buoyancy, only if the depth is transported by the same flux, $\partial_t h = -\div F$. The upwinded depth of the default options is not: its flux differs from
+$F$ by a multiple of the jump of $h$. $Z$ then grows, and after bores have formed $q$ fills with grid-scale noise.
+
+**A common mass flux** needs `density_velocity: F`, a centred depth and no limited depth (`positivity_limiter: {densities: []}`). The depth alone is centred by `alpha_depth: 0` with the
+{ref}`variance form <metri-variance-form>`, or all densities by `alpha_density: 0`. Density wave with bores
+($t = 4.47$, order 2): the variance of $q$ grows by a factor of 26 (32² squares) to 510 (128²) with an upwinded depth, and keeps its initial value to $10^{-5}$ with a common flux. The price is
+that nothing damps the gravity waves: behind bores the depth has 2.6 times (squares) to 15 times (triangles) as much variance at wavelengths below two cells as with the default options.
+`alpha_density: 0` also centres the buoyancy, which gets noisy where it varies: in a double vortex (64² cells, $t = 14$) a fifth of its variance is at wavelengths below two
+cells, against 0.3 % with the default options. The variance form avoids this.
+
+**Stabilization** (`pv_stabilization`, 2D). In vortex flows enstrophy cascades to the grid scale also with a common flux. The stabilized term uses, in place of $q$,
+
+$$
+q^* = q - \tau\,(r - \pi), \qquad r = \frac{F\cdot\nabla q}{h}, \qquad \tau = \frac{c\,\Delta}{k\sqrt{|F/h|^2 + \delta^2}},
+$$
+
+with the cell size $\Delta$ ($\sqrt{\text{area}}$, on triangles $\sqrt{2\,\text{area}}$), the order $k$, the constant $c$ (`pv_stabilization_c`, default 0.5) and the width $\delta$ of the
+{ref}`upwind switch <metri-upwind-switch>` (`upwind_width`).
+
+- `apvm`: $\pi = 0$, the anticipated potential vorticity method. It is first order and removes more enstrophy than needed; meant as a reference.
+- `projected`: $\pi$ in CG solves $\ip{\hat q}{\tau h\,\pi} = \ip{\hat q}{\tau h\, r}$ for all $\hat q$. Only the part of $r$ that CG cannot represent acts, so the term keeps the order of
+  the scheme. $\pi$ is the dependent auxiliary variable `q_advection` ({ref}`ts-dependent`), one more CG mass solve per stage, with a matrix that depends on the state.
+
+Properties of the semi-discrete equations:
+
+- **Energy** is conserved for both, since $F\cdot F^\perp = 0$ pointwise for any $q^*$.
+- **Potential enstrophy**, with a common mass flux and uniform buoyancy: $\mathrm{d}Z/\mathrm{d}t = -\ip{\tau h\, r}{r - \pi} = -\int_\Omega \tau h\,(r-\pi)^2\,\dd x \le 0$, by the
+  equation of $\pi$. This holds on affine cells; on curved ones $\div F$ is not in the space of $h$. With varying buoyancy $q$ has a physical source and $Z$ may grow, but not because of the stabilization.
+- With different mass fluxes for $h$ and $q$ the stabilization works as well, but without this guarantee, and the model warns.
+
+In the double vortex `projected` with a common flux leaves 0.98 of the variance of $q$ and 0.1 % of it below two cells, against 0.96 and 0.6 % with the default options. A step takes about 40 % longer
+than with the default options. Numbers: `spikes/density_advection/README.md`.
+
+The statistic `potential_enstrophy` records $Z$ in every run with `upwind_v: false`.
+
+(metri-variance-form)=
+#### Variance form of the buoyancy transport
+
+With `variance_form: true` ({py:mod}`dimswe.variance_form`) the densities other than $h$ are transported by the mass flux of the depth times their ratio to the depth. It needs
+`density_velocity: F`. Let $w = F$ be this flux in the cells and $w_n$ on the facets, where the depth has the weight `alpha_depth`, and $[x] = x^+ - x^-$, $\{x\} = (x^+ + x^-)/2$:
+
+$$
+\ip{\phi}{\partial_t h} = M(w;\phi) = \sum_K \ip{w}{\nabla\phi}_K - \sum_\Gamma \langle w_n, [\phi]\rangle .
+$$
+
+The ratio $b$, in the space of $S$, solves $\ip{\phi}{h\,b} = \ip{\phi}{S}$ for all $\phi$. With its upwinded facet value $\tilde b = \{b\} + \alpha\,[b]/2$ (weight `alpha_density`)
+
+$$
+\ip{\phi}{\partial_t S} = \tfrac12\sum_K\left(\ip{b\,w}{\nabla\phi}_K - \ip{\phi}{w\cdot\nabla b}_K\right) + \tfrac12\ip{\phi\,b}{\partial_t h}
+ - \sum_\Gamma\left\langle w_n,\ \tilde b\,[\phi] - \tfrac12\{b\}[\phi] - \tfrac12\{\phi\}[b]\right\rangle ,
+$$
+
+the average of the conservative and the advective form. The momentum equation gets the same terms with the test function $\hat v$ for $w$ and $B_S$ for $\phi$, where
+$\ip{B_S\,b}{\partial_t h}$ becomes $M(\hat v; Y)$ with the projection $Y$ of $b\,B_S$. Tracers and water have the same transport terms. Properties of the semi-discrete equations, for
+any quadrature rule and also on curved cells:
+
+- **Energy** and the totals of all densities are conserved.
+- **Variance:** $\frac{\mathrm{d}}{\mathrm{d}t}\tfrac12\ip{h\,b}{b} = -\tfrac12\sum_\Gamma\langle w_n\,\alpha, [b]^2\rangle \le 0$, and $0$ with `alpha_density: 0`. The plain and the split form have no such bound.
+  A Runge–Kutta method keeps it up to its truncation error.
+- **Uniform ratios:** $S = s_0 h$ gives $\partial_t S = s_0\,\partial_t h$ for any weight of the depth. So `alpha_depth` may differ from `alpha_density`, and a lake at rest with uniform buoyancy
+  stays at rest. Linear relations such as $T = a S + c\,h$ between a tracer and the buoyancy are kept too.
+
+Its main use is the {ref}`common mass flux <metri-pv-stabilization>` of $h$ and $q$ with an upwinded buoyancy:
+
+```yaml
+spatial-discretization:
+  upwind_v: false
+  density_velocity: F
+  variance_form: true
+  alpha_depth: 0
+  pv_stabilization: projected
+  positivity_limiter: {densities: []}
+```
+
+In a double vortex (64² cells, $t = 14$) these options leave 0.98 of the variance of $q$, with 0.07 % of it at wavelengths below two cells, and 0.2 % of the variance of the buoyancy there. The
+default options give 0.96, 0.6 % and 0.3 %. A step takes 60 to 70 % longer. Behind bores the depth stays noisy, since nothing damps the gravity waves ({ref}`metri-depthdamping` does).
+
+- Nothing keeps $b$ positive: the limited densities do not work with this form yet. The statistic `buoyancy_min` is the smallest nodal value of $b$, and `buoyancy_variance` is $\tfrac12\ip{h\,b}{b}$.
+- $b$ is the auxiliary variable `S_b` (`Qv_b`, ...), with a cellwise mass matrix that depends on $h$. $\partial_t h$ (`h_dot`) and $Y$ (`S_Y`) are
+  dependent ones ({ref}`ts-dependent`).
+- Walls work. Natural and open boundary faces, the entropy form and `density_velocity: U` do not yet.
 
 (metri-surfaces)=
 ### CF on immersed surfaces
@@ -645,7 +738,8 @@ Because the diamond terms are built from the same forms as the transport terms, 
   {eq}`metri-weak` tested with $\hat v = F$ and $\hat a = B_a$. In that test the transport and diamond terms cancel
   pairwise by {eq}`metri-discrete-diamond`, for any upwinding. The vorticity and Coriolis terms vanish pointwise since
   $F\cdot F^\perp = 0$, and the LP momentum operator is antisymmetric, $\mathcal{T}_m(u, m, u) = 0$, facet terms
-  included. So $H$ is conserved by the semi-discrete Hamiltonian dynamics. Discretely, this needs every integral
+  included. So $H$ is conserved by the semi-discrete Hamiltonian dynamics, with the stabilization of $q$
+  ({ref}`metri-pv-stabilization`) as well. Discretely, this needs every integral
   to use one quadrature rule. The cancelling integrands are rational (for example $a/\rho$), so they are not
   integrated exactly, and they sit in different blocks of the mixed form, which Firedrake assembles separately.
   So the spaces' measures use the GLL rule with `lump_mass`, and otherwise one fixed degree
@@ -1161,6 +1255,51 @@ stays constant, and limited densities keep non-negative cell means. The part wit
 
 **Time step.** The largest eigenvalue is $d\,(k+1)(k+2)\,c/\Delta x$ with $k = r - 1$ on squares and cubes, about twice that of the waves, and it is real. So the largest stable step is
 about half of that without the bracket: $c\,\Delta t/\Delta x \le 0.23$ for `RK4` at order 2 in 2D, against $0.5$. The model checks it at rest and warns ({py:func}`~dimswe.wave_speed_metric.penalty_time_step`).
+
+(metri-depthdamping)=
+## The metric bracket `depthdamping`
+
+{py:class}`~dimswe.depth_damping.DepthDampingBracket` (`model.metric_bracket: depthdamping`, CF in 2D) damps gravity waves at the grid scale.
+
+**Why not by upwinding the depth.** Let $\partial_t h = -\Phi F$ with $\Phi$ linear in the mass flux. An antisymmetric bracket then has $\ip{B_h}{\Phi\hat v}$ in the momentum equation. The potential
+vorticity sees the test functions $\hat v = \skewgrad\psi$, for which this must vanish for every $B_h$: a mass flux without divergence must leave the depth steady. An upwinded flux does not. So within the
+Poisson bracket the depth cannot be upwinded without giving up the {ref}`common mass flux <metri-pv-stabilization>` of $h$ and $q$, and with it nothing damps the gravity waves. Two other forms
+take energy from the unresolved waves and return it as heat. $\tau = c_d\,\Delta/(k c)$, $c = \sqrt{S}$.
+
+**Divergence damping** (`form: divergence`):
+
+$$
+\ip{\hat v}{\partial_t v} = \dots - \ip{\div\hat v}{\nu\, r}, \qquad \ip{\hat S}{\partial_t S} = \dots + \ip{\hat S/B_S}{\nu\, r^2}, \qquad r = \div F - \Pi\div F, \quad \nu = \tau\,\frac{S}{h},
+$$
+
+with the cellwise projection $\Pi$ (weight $\nu$) onto one degree less than that of $\div F$.
+
+- $\div\skewgrad\psi = 0$, so the potential vorticity does not see it. Neither do the depth and the tracers.
+- It is the metric bracket $\int\nu\,T\,x[\mathcal F]\,x[\mathcal G]$ with $x[\mathcal F] = (1-\Pi)\div\mathcal F_v - (\mathcal F_S/B_S)\,r$ and $1/T = \mathcal S_S/B_S$: $x[\mathcal H] = 0$, and the entropy production
+  $\int\nu\,r^2\,\mathcal S_S/B_S$ is not negative.
+- Only the highest degree of the divergence in each cell is damped, so the order of the scheme is kept. At order 1 there is none, which is an error.
+
+**Anticipated mass flux** (`form: massflux`): every equation sees $F + D$ in place of $F$,
+
+$$
+\ip{z}{D} = \ip{z}{\tau h\,(V - \Pi V)}, \qquad \ip{\hat S}{\partial_t S} = \dots + \ip{\hat S/B_S}{\tau h\,|V - \Pi V|^2},
+$$
+
+where $V$ is the tendency of the velocity from the Poisson bracket with $F$, and $\Pi$ the cellwise projection (weight $\tau h$) onto vectors of the densities' degree.
+
+- $h$, $S$, the tracers and $q$ still see one mass flux. So the potential enstrophy is conserved for uniform buoyancy, and $S = s_0 h$ and linear relations between tracers and $S$ are kept (except for the heat).
+- All terms of the Poisson bracket are linear in the mass flux and cancel in the energy for $D = F$, so $D$ changes the energy by $-\ip{D}{V} = -\int\tau h\,|V - \Pi V|^2$, which the heat returns.
+- It needs the $q$ variant with the {ref}`variance form <metri-variance-form>`. $V$, $\Pi V$, $D$ and the $\partial_t h$ of $D$ are {ref}`dependent auxiliary variables <ts-dependent>` that depend on one another.
+- It is not written as a metric bracket: energy is exact, but the sign of the entropy production is not known, and the statistics do not record it.
+
+Both vanish for a lake at rest. Both conserve energy to round-off before time discretization, also on walls and on spheres. Without heat (`heat: false`) the energy falls by the loss and the total buoyancy is conserved.
+
+**Which form.** Density wave with bores (order 2, $t = 2.24$), share of the variance of the depth below two cells on 32² squares: 2.3 % with a common mass flux and no damping, 0.85 % with the default options,
+0.14 % with `divergence` (`c_d: 0.1`) and 0.31 % with `massflux` (`c_d: 0.2`). On triangles it is 5.1, 0.41, 0.15 and 0.33 %. On a smooth wave both keep second order. `massflux` leaves the errors as they are, `divergence`
+raises them by about 15 %. `divergence` takes about 10 % more time per step, `massflux` more than twice the time. Numbers: `spikes/density_advection/README.md`.
+
+**Time step.** The damping of divergence has the largest eigenvalue $\frac{c_d}{k}\,\Lambda\,c/\Delta x$, $\Lambda = 120$ on squares and $129$ (RT) on triangles at order 2, and it is real. At `c_d: 0.1` it is about 6 $c/\Delta x$, and the
+step is still limited by the waves. The model checks it at rest and warns ({py:func}`~dimswe.depth_damping.damping_time_step`).
 
 (metri-forcing)=
 ## Forcing terms

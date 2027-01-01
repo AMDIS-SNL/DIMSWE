@@ -37,11 +37,14 @@ from .meshes import is_surface_mesh
 from .operators import BracketBase
 from .positivity_limiter import (BernsteinBound, DepthRatioBound, LimiterConfig, check_active_densities, check_boundary_data, check_ssp_integrators, density_degree, limited_flux_switch,
                                  make_bound, shallow_water_limiter)
+from .pv_stabilization import PROJECTED_ADVECTION, PVStabilization, pv_stabilization_kind
 from .ratio_limiter import RATIO_DENSITIES, TransportRatioLimiter, check_ratio_limiter_config
 from .split_form import (cell_mean_expressions, cell_mean_fields, defect_name, potential_mean_name, ratio_expressions, ratio_name, split_cell_terms,
                          split_form_densities)
 from .tangency import surface_divergence, tangential
 from .transport_operators import TransportVelocity, boundary_transport_terms, lie_derivative
+from .variance_form import (DEPTH_TENDENCY, advective_terms, facet_mass_flux, ratio_equation, ratio_to_depth_name, uses_variance_form, variance_dissipation,
+                            weighted_potential_name)
 # The velocity and momentum components are grad-curl 1-form proxies; the variable spaces use the
 # curl-div complex (both conventions are defined in dimswe.variables).
 from .variables import COVECTOR_COMPLEX
@@ -68,10 +71,15 @@ def transport_velocity_option(parameters, key, default):
 
 
 def check_no_u_form(parameters):
-    """Raise ValueError if a U form is requested from a model other than the CF bracket, the only one that has them."""
+    """Raise ValueError if a U form, the PV stabilization or the variance form is requested from a model other than the CF bracket, the only one
+    that has them."""
     for key in ('density_velocity', 'vorticity_velocity'):
         if transport_velocity_option(parameters, key, default='F') == 'U':
             raise ValueError("spatial-discretization." + key + ": U is an option of the CF bracket only")
+    if pv_stabilization_kind(parameters) != 'none':
+        raise ValueError("spatial-discretization.pv_stabilization is an option of the CF bracket only")
+    if uses_variance_form(parameters) or parameters['spatial-discretization'].get('alpha_depth') is not None:
+        raise ValueError("spatial-discretization.variance_form and alpha_depth are options of the CF bracket only")
 
 
 def has_exterior_facets(parameters, boundary):
@@ -184,6 +192,9 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         # the velocity (alpha_velocity).
         self.alpha_s = shallow_water_upwind_switch(parameters, 'alpha_density')
         self.velocity_switch = shallow_water_upwind_switch(parameters, 'alpha_velocity')
+        # the depth's own weight, and the densities in variance form: options of CF
+        self.depth_switch = self.alpha_s
+        self.variance_names = []
         if self.alpha_s.kind == 'llf':
             raise ValueError("spatial-discretization.upwind_switch: llf is a flux for densities, but the CF/LP brackets "
                              "also upwind lower-degree forms and diamond terms; the positivity limiter chooses llf for "
@@ -300,7 +311,7 @@ class AdvectedQuantitiesBracket(PoissonBracket):
         """
         if var.name in self.bounds or var.name in self.ratio_limited:
             return self.limited_flux(var), normal_component(velocity.facet, self.n('+'))
-        return self.alpha_s, None
+        return self.depth_switch if var.name == 'h' else self.alpha_s, None
 
     def limited_flux(self, var):
         """The UpwindSwitch of a limited density: the bracket's trace (active) or the monotone flux (inactive)."""
@@ -425,14 +436,25 @@ class AdvectedQuantitiesBracket(PoissonBracket):
 
         With ``density_velocity: U`` the densities are transported by U instead, and their diamond terms are left
         out here (CurlForm_AdvectedQuantities_Bracket adds them, density-weighted).
+
+        A quantity without an entry in xhats gets no transport terms: with the test function of the momentum alone this is the
+        momentum equation.
         """
         terms = []
         for var in self.active + self.inactive:
+            tested = var.name in xhats
+            if var.name in self.variance_names:
+                if tested:
+                    terms += self._variance_transport(var, xvars, xhats[var.name], velocity)
+                if var.role == 'active':
+                    terms += [-term for term in self._variance_diamond(var, xvars, velocity, test_velocity)]
+                continue
             u_form = var.is_density and self.density_velocity == 'U'
             own_velocity = self.density_transport_velocity(xvars) if u_form else velocity
             trace = None if boundary_state is None else boundary_state.trace(var.name)
             fluxes = self.consistent_fluxes(var, xvars, own_velocity, boundary_state) if var.name in self.consistent else None
-            terms += self._transport(var, xvars, xhats[var.name], own_velocity, trace, fluxes)
+            if tested:
+                terms += self._transport(var, xvars, xhats[var.name], own_velocity, trace, fluxes)
             if var.role == 'active' and not u_form:
                 terms += [-term for term in self._diamond(var, xvars, own_velocity, test_velocity)]
         if not terms:
@@ -507,6 +529,52 @@ class AdvectedQuantitiesBracket(PoissonBracket):
                 potential = potential - xvars[potential_mean_name(var.dfdx_name)]
             terms.append(self._split_terms(var, xvars, test_velocity, potential))
         return terms
+
+    # ---- variance form (dimswe.variance_form)
+    def _depth_terms(self, xvars, velocity, slot_velocity, ahat):
+        """-M(w; ahat), the transport terms of the depth for the mass flux of slot_velocity: velocity itself, or the momentum test function.
+
+        velocity is the state's transport velocity, which decides the upwind side.
+        """
+        depth = self.vars.get_variable('h')
+        switch, un = self._facet_options(depth, velocity)
+        return lie_derivative(depth.form, slot_velocity, xvars['h'], ahat, switch, self.n, self.dx, self.dS,
+                              skip_cell_terms=self.skip_cell_terms(depth), facet_normal_velocity=un)
+
+    def _facet_mass_flux(self, xvars, velocity, slot_velocity):
+        """The normal flux w_n of _depth_terms on interior facets, oriented with n^+."""
+        switch, un = self._facet_options(self.vars.get_variable('h'), velocity)
+        return facet_mass_flux(slot_velocity, upwind_trace(xvars['h'], velocity.upwind, self.n, switch, un), self.n)
+
+    def _variance_terms(self, var, xvars, velocity, slot_velocity, ahat):
+        """The terms that the transport (slot_velocity = velocity) and the momentum terms of a density in variance form share."""
+        return advective_terms(var.form, slot_velocity.field, self._facet_mass_flux(xvars, velocity, slot_velocity),
+                               normal_component(velocity.facet, self.n('+')), xvars[ratio_to_depth_name(var.name)], ahat, self.alpha_s,
+                               self.n, self.dx, self.dS, skip_cell_terms=self.skip_cell_terms(var))
+
+    def _variance_transport(self, var, xvars, ahat, velocity, slot_velocity=None, depth_tendency=None):
+        """The transport terms of a density in variance form, as a list of forms: _transport for these densities.
+
+        slot_velocity, depth_tendency: another mass flux than that of velocity and its dh/dt (mass_flux_terms); velocity still decides the upwind side.
+        """
+        ratio = xvars[ratio_to_depth_name(var.name)]
+        slot_velocity = velocity if slot_velocity is None else slot_velocity
+        depth_tendency = xvars[DEPTH_TENDENCY] if depth_tendency is None else depth_tendency
+        return [self._variance_terms(var, xvars, velocity, slot_velocity, ahat), -0.5 * inner(ahat * ratio, depth_tendency) * self.dx]
+
+    def _variance_diamond(self, var, xvars, velocity, test_velocity):
+        """The momentum terms of an active density in variance form, as a list of forms: _diamond for these densities.
+
+        For test_velocity = velocity they equal _variance_transport tested with B_a, because (B_a b, dh/dt) = (Y, dh/dt) = M(w; Y).
+        """
+        return [self._variance_terms(var, xvars, velocity, test_velocity, xvars[var.dfdx_name]),
+                0.5 * self._depth_terms(xvars, velocity, test_velocity, xvars[weighted_potential_name(var.name)])]
+
+    def variance_dissipation(self, name, xvars):
+        """The rate at which upwinding removes the variance of the density name, as a form (dimswe.variance_form). xvars needs F and the ratio."""
+        velocity = self.density_transport_velocity(xvars)
+        return variance_dissipation(self._facet_mass_flux(xvars, velocity, velocity), normal_component(velocity.facet, self.n('+')),
+                                    xvars[ratio_to_depth_name(name)], self.alpha_s, self.n, self.dS)
 
 
 class LiePoisson_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
@@ -650,6 +718,17 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     (no vorticity), the default is ``F``. The upwinded vorticity term in F form breaks down after bores have formed
     (spikes/density_advection/README.md).
 
+    PV stabilization (``spatial-discretization.pv_stabilization``, 2D with ``upwind_v: false``): the vorticity term uses
+    q* = q - tau (r - pi) of dimswe.pv_stabilization instead of q, which removes grid-scale potential vorticity and conserves
+    energy as well. ``projected`` adds the dependent aux variable ``q_advection`` (pi). Its enstrophy guarantee needs h to be
+    transported by the mass flux F that q sees (shares_mass_flux); otherwise the constructor warns.
+
+    Variance form (``spatial-discretization.variance_form``, with ``density_velocity: F`` and no limited densities): every density but the
+    depth is transported by the depth's mass flux times its ratio to the depth, in the form of dimswe.variance_form, which
+    controls the variance of that ratio. ``alpha_depth`` (default ``alpha_density``) is then the depth's own upwinding weight; 0 gives h and q
+    a common mass flux while the buoyancy stays upwinded. The ratios (``S_b``) are aux variables, dh/dt (``h_dot``) and the weighted
+    potentials (``S_Y``) dependent ones.
+
     Boundaries: on natural and open essential faces the weak vorticity gets the boundary term of the velocity data;
     on walls (v . n = F . n = 0) it gets that of the interior velocity (free
     slip), and the advected quantities the wall terms of ``AdvectedQuantitiesBracket``.
@@ -673,33 +752,65 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         self.divides_by_density = self.density_velocity == 'F'
         if self.vorticity_velocity == 'U' and not has_u_vorticity:
             raise ValueError("spatial-discretization.vorticity_velocity: U needs a vorticity term (2D or 3D) with upwind_v: true")
+        self._set_variance_form(parameters, boundary)
         # The potential vorticity is stored in the (n-2)-forms of the curl-div complex (CG in 2D,
         # Hcurl in 3D), whose proxies are those of the vorticity 2-form in the grad-curl convention.
         self.vorticity_degree = self.dim - 2
         if spaces is not None and self.dim >= 2:
             self.q_space = form_space(spaces, self.vorticity_degree, self.dim, self.momentum.form.complex)
+        if pv_stabilization_kind(parameters) != 'none' and (self.dim != 2 or self.upwind_v):
+            raise ValueError("spatial-discretization.pv_stabilization needs a 2D model with upwind_v: false (the potential vorticity as an auxiliary variable)")
+        self.pv_stabilization = PVStabilization.from_parameters(parameters, self.alpha_s.width, spaces)
+        if self.pv_stabilization is not None and not self.shares_mass_flux():
+            warnings.warn("spatial-discretization.pv_stabilization: the depth and the potential vorticity see different mass fluxes, so the "
+                          "potential enstrophy can grow in spite of the stabilization. Set density_velocity: F, variance_form: true, alpha_depth: 0 and "
+                          "positivity_limiter: {densities: []} for a common flux", stacklevel=2)
+
+    def _set_variance_form(self, parameters, boundary):
+        """Read and check ``variance_form`` and ``alpha_depth``; set variance_names (every density but h) and depth_switch."""
+        key = "spatial-discretization."
+        if parameters['spatial-discretization'].get('alpha_depth') is not None:
+            self.depth_switch = shallow_water_upwind_switch(parameters, 'alpha_depth')
+        if not uses_variance_form(parameters):
+            if self.depth_switch != self.alpha_s:
+                raise ValueError(key + "alpha_depth other than alpha_density needs variance_form: true (otherwise a buoyancy that is "
+                                 "uniform does not stay uniform)")
+            return
+        densities = [var.name for var in self.active + self.inactive if var.is_density]
+        if 'Eta' in densities:
+            raise ValueError(key + "variance_form is not available for the entropy form (model.thermo_variable: entropy)")
+        if self.density_velocity != 'F':
+            raise ValueError(key + "variance_form needs density_velocity: F")
+        if self.limited or self.ratio_limited:
+            raise ValueError(key + "variance_form does not work with limited densities yet: set positivity_limiter: {densities: []}; the limiter has "
+                             + str(self.limited + self.ratio_limited))
+        if self.split_names:
+            raise ValueError(key + "variance_form replaces the split form: set use_split_form: false")
+        if boundary is not None and boundary.has_data_faces:
+            raise ValueError(key + "variance_form is not available with natural or open boundary faces yet, only with walls and periodic meshes")
+        self.variance_names = [name for name in densities if name != 'h']
+
+    def shares_mass_flux(self):
+        """Whether h is transported by the mass flux F of the vorticity term, dh/dt = -div F: density_velocity F, centred and not limited."""
+        return self.density_velocity == 'F' and self.depth_switch.alpha_s == 0 and 'h' not in self.limited
 
     def get_aux_vars_list(self):
         """Return the list of auxiliary variable names required by this bracket.
 
         ``'q'`` when ``upwind_v`` is ``False`` and the mesh dimension is at least 2 (the CF path where
-        ``q`` is solved implicitly), followed by the bound aux of the limited densities.
+        ``q`` is solved implicitly), followed by the bound aux of the limited densities and the ratios of the variance form.
         """
-        if self.dim >= 2 and not self.upwind_v:
-            return ['q',] + self.limiter_aux_names()
-        else:
-            return self.limiter_aux_names()
+        names = self.limiter_aux_names() + [ratio_to_depth_name(name) for name in self.variance_names]
+        return ['q',] + names if self.dim >= 2 and not self.upwind_v else names
 
     def get_spacelist(self):
         """Return the function spaces corresponding to the auxiliary variables.
 
         The space of ``q`` (the (n-2)-forms: CG in 2D, Hcurl in 3D) when ``upwind_v`` is ``False``,
-        followed by the spaces of the bound aux.
+        followed by the spaces of the bound aux and of the ratios of the variance form.
         """
-        if self.dim >= 2 and not self.upwind_v:
-            return [self.q_space,] + self.limiter_aux_spaces()
-        else:
-            return self.limiter_aux_spaces()
+        spaces = self.limiter_aux_spaces() + [self.vars.get_variable(name).space(self.spaces) for name in self.variance_names]
+        return [self.q_space,] + spaces if self.dim >= 2 and not self.upwind_v else spaces
 
     def density_transport_velocity(self, xvars):
         """U(F) = v (``density_velocity: U``) or F / rho, both upwinded with v."""
@@ -716,16 +827,41 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         """Whether the momentum equation has terms in U form, and so the dependent aux variable ``momentum_U``."""
         return self.vorticity_velocity == 'U' or bool(self.weighted_diamond_quantities())
 
+    def has_projected_advection(self):
+        """Whether the PV stabilization needs its projected advection pi, the dependent aux variable ``q_advection``."""
+        return self.pv_stabilization is not None and self.pv_stabilization.kind == 'projected'
+
+    def weighted_potential_quantities(self):
+        """The active densities in variance form, which have the weighted potential Y = P(b B_a)."""
+        return [var for var in self.active if var.name in self.variance_names]
+
     def get_dependent_aux(self):
-        """The base class's fields, and with a U form the density-weighted part P of the momentum equation (class doc)."""
+        """The base class's fields, dh/dt and the weighted potentials of the variance form, with a U form the density-weighted part P of the
+        momentum equation, and pi of the PV stabilization (class doc)."""
         fields = AdvectedQuantitiesBracket.get_dependent_aux(self)
+        if self.variance_names:
+            space = self.vars.get_variable('h').space(self.spaces)
+            fields = fields + [(name, space) for name in [DEPTH_TENDENCY] + [weighted_potential_name(var.name) for var in self.weighted_potential_quantities()]]
         if self.has_weighted_momentum():
             fields = fields + [(WEIGHTED_MOMENTUM, self.momentum.space(self.spaces))]
+        if self.has_projected_advection():
+            fields = fields + [(PROJECTED_ADVECTION, self.q_space)]
         return fields
 
     def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
-        """Add the base class's equations and (rho z, P) = G(z), z the test function of P (class doc)."""
+        """Add the base class's equations, those of the variance form, (rho z, P) = G(z), z the test function of P, and the equation of pi (class doc)."""
         AdvectedQuantitiesBracket.compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions)
+        if self.variance_names:
+            velocity, hhat = self.density_transport_velocity(xvars), hats[DEPTH_TENDENCY]
+            expressions[DEPTH_TENDENCY] = [inner(hhat, xvars[DEPTH_TENDENCY]) * self.dx, -self._depth_terms(xvars, velocity, velocity, hhat)]
+            for var in self.weighted_potential_quantities():
+                name = weighted_potential_name(var.name)
+                expressions[name] = [inner(hats[name], xvars[name]) * self.dx,
+                                     inner(hats[name], xvars[ratio_to_depth_name(var.name)] * xvars[var.dfdx_name]) * self.dx]
+        if self.has_projected_advection():
+            expressions[PROJECTED_ADVECTION] = self.pv_stabilization.projection_expressions(
+                xvars['q'], xvars[self.momentum.dfdx_name], self.total_density_func(xvars), xvars[PROJECTED_ADVECTION],
+                hats[PROJECTED_ADVECTION], self.dx)
         if not self.has_weighted_momentum():
             return
         z, rho = hats[WEIGHTED_MOMENTUM], self.total_density_func(xvars)
@@ -791,7 +927,7 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
     def compute_q_expressions(self, xvars, t, coeff, xhats, expressions):
         """Populate ``expressions`` with the weak-form pair for the potential vorticity ``q``.
 
-        Also adds the bound aux equations of the limited densities (AdvectedQuantitiesBracket).
+        Also adds the bound aux equations of the limited densities (AdvectedQuantitiesBracket) and the ratios of the variance form.
         The q equation only when ``upwind_v`` is ``False`` (2D and 3D). Builds the mass-weighted ``q``
         system ``(qhat, rho q) = (d v, qhat) + (qhat, f)``: (d v, qhat) for the vorticity 2-form
         d v of the (grad-curl) 1-form v, integrated by parts, (v, delta qhat) (delta qhat =
@@ -810,17 +946,68 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         """
         AdvectedQuantitiesBracket.compute_q_expressions(self, xvars, t, coeff, xhats, expressions)
         if not self.upwind_v:
-            v = xvars[self.momentum.name]
-            q = xvars['q']
-            total_dens = self.total_density_func(xvars)
-            qhat = xhats['q']
-            rhs = inner(v, codifferential(qhat, 2, self.dim, COVECTOR_COMPLEX)) * self.dx
-            boundary_terms = self.vorticity_boundary_terms(v, qhat, self.boundary_state(xvars, t))
-            if not isinstance(boundary_terms, int):
-                rhs = rhs + boundary_terms
-            if self.has_coriolis:
-                rhs = rhs + inner(qhat, self.coriolis) * self.dx
-            expressions['q'] = [inner(qhat, total_dens * q) * self.dx, rhs]
+            expressions['q'] = self.potential_vorticity_equation(xvars, t, xvars['q'], xhats['q'])
+        for name in self.variance_names:
+            ratio = ratio_to_depth_name(name)
+            expressions[ratio] = self.ratio_to_depth_equation(name, xvars, xvars[ratio], xhats[ratio])
+
+    def ratio_to_depth_equation(self, name, xvars, b, bhat):
+        """[lhs, rhs] of the ratio b of the density name to the depth, with the test function bhat (dimswe.variance_form)."""
+        return ratio_equation(xvars[name], xvars['h'], b, bhat, self.dx)
+
+    def potential_vorticity_equation(self, xvars, t, q, qhat):
+        """[lhs, rhs] of the equation of the potential vorticity q with the test function qhat (compute_q_expressions)."""
+        v = xvars[self.momentum.name]
+        rhs = inner(v, codifferential(qhat, 2, self.dim, COVECTOR_COMPLEX)) * self.dx
+        boundary_terms = self.vorticity_boundary_terms(v, qhat, self.boundary_state(xvars, t))
+        if not isinstance(boundary_terms, int):
+            rhs = rhs + boundary_terms
+        if self.has_coriolis:
+            rhs = rhs + inner(qhat, self.coriolis) * self.dx
+        return [inner(qhat, self.total_density_func(xvars) * q) * self.dx, rhs]
+
+    def transported_vorticity(self, xvars):
+        """The potential vorticity of the vorticity term of the q variant: q, or the stabilized q*."""
+        if self.pv_stabilization is None:
+            return xvars['q']
+        return self.pv_stabilization.stabilized(xvars['q'], xvars[self.momentum.dfdx_name], self.total_density_func(xvars), xvars.get(PROJECTED_ADVECTION))
+
+    def has_common_mass_flux_form(self):
+        """Whether every term of the bracket is linear in one mass flux, which mass_flux_terms needs: the q variant with the variance form."""
+        return self.dim == 2 and not self.upwind_v and bool(self.variance_names)
+
+    def _extra_flux_velocity(self, xvars, flux):
+        """(the state's transport velocity, that of an extra mass flux, upwinded to the same side)."""
+        velocity = self.density_transport_velocity(xvars)
+        return velocity, TransportVelocity.from_field(flux, scale=self.total_density_func(xvars), upwind=velocity.upwind)
+
+    def depth_tendency_equation(self, xvars, flux, tendency, hhat):
+        """The form (hhat, tendency) - M(flux; hhat), which vanishes for the dh/dt that an extra mass flux causes."""
+        velocity, extra = self._extra_flux_velocity(xvars, flux)
+        return inner(hhat, tendency) * self.dx + self._depth_terms(xvars, velocity, extra, hhat)
+
+    def mass_flux_terms(self, xvars, xhats, flux, depth_tendency):
+        """What an extra mass flux adds to rhs, in the equations of h, the other advected quantities and, through q flux^perp, the velocity.
+
+        So h, S, the tracers and the potential vorticity all see F + flux. The terms are those of rhs with flux in place of F. The pressure part
+        of the momentum equation does not contain F, and the upwind sides and the stabilized q stay those of F.
+
+        Args:
+            xvars: the state and aux variables.
+            xhats: the test functions.
+            flux: the extra mass flux, in H(div) with no normal component on walls.
+            depth_tendency: the dh/dt that it causes (depth_tendency_equation).
+        """
+        velocity, extra = self._extra_flux_velocity(xvars, flux)
+        vtest = xhats[self.momentum.name]
+        terms = [inner(vtest, interior_product(flux, self.transported_vorticity(xvars), 2, self.dim, COVECTOR_COMPLEX)) * self.dx,
+                 self._depth_terms(xvars, velocity, extra, xhats['h'])]
+        for var in self.active + self.inactive:
+            if var.name in self.variance_names:
+                terms += self._variance_transport(var, xvars, xhats[var.name], velocity, extra, depth_tendency)
+            elif var.name != 'h':   # tracers that are no densities
+                terms += self._transport(var, xvars, xhats[var.name], extra, None)
+        return sum(terms[1:], terms[0])
 
     def rhs(self, xvars, t, coeff, xhats):
         """Assemble the CF bracket's right-hand-side contribution.
@@ -836,7 +1023,7 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
                 ``upwind_v`` is ``False``.
             t: current time (a Firedrake ``Constant``); not used directly.
             coeff: dict of coefficient functions; not used directly.
-            xhats: dict of test functions keyed like ``xvars``.
+            xhats: dict of test functions keyed like ``xvars``. With that of the velocity alone it is the momentum equation.
 
         Returns:
             A UFL form: the sum of all CF bracket terms tested against the test functions in
@@ -858,9 +1045,8 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             # (vorticity_velocity: U is part of momentum_U, below)
         elif dim >= 2:
             # q = (omega + f) / rho has the Coriolis parameter in it; (F, i_F q) = 0, so the term
-            # conserves energy for any q
-            q = xvars['q']
-            rhs_expr = inner(vtest, interior_product(F, q, 2, dim, COVECTOR_COMPLEX)) * self.dx
+            # conserves energy for any q, also for the stabilized one
+            rhs_expr = inner(vtest, interior_product(F, self.transported_vorticity(xvars), 2, dim, COVECTOR_COMPLEX)) * self.dx
 
         # Transport by F / rho (upwinded with v); the diamond terms carry the test velocity / rho.
         velocity = TransportVelocity.from_field(F, scale=total_dens, upwind=v)

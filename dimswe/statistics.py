@@ -462,12 +462,68 @@ class AdvDensStatistics_LP(AdvDensStatistics):
 #ADD MOMENTUM CONS CHECK HERE!
 
 class AdvDensStatistics_CF(AdvDensStatistics):
-    """Statistics for the curl-form (CF) formulation.
+    """Statistics for the curl-form (CF) formulation: those of ``AdvDensStatistics``, and with the potential vorticity q as an auxiliary
+    variable (``upwind_v: false``) the potential enstrophy ``(q, h q) / 2``, as ``potential_enstrophy``. With the variance form
+    (dimswe.variance_form) the variance ``(b, h b) / 2`` of the buoyancy b (the ratio of S to h) as ``buoyancy_variance``, and its smallest value
+    at a node as ``buoyancy_min``, since nothing keeps b positive there."""
 
-    Currently identical to ``AdvDensStatistics``; reserved for future CF-specific
-    statistics.
-    """
-    pass
+    #: the CF bracket whose equation defines q, or None (no potential enstrophy)
+    vorticity_bracket = None
+    #: the CF bracket whose equation defines the buoyancy of the variance form, or None (no buoyancy variance)
+    variance_bracket = None
+
+    def set_vorticity_bracket(self, bracket):
+        """Record ``potential_enstrophy``, with q from the bracket's own equation, solved at every statistics step.
+
+        Args:
+            bracket: the CF bracket (``upwind_v: false``).
+        """
+        self.vorticity_bracket = bracket
+        self.statistic_names.append('potential_enstrophy')
+        self.statistics['potential_enstrophy'] = np.zeros(self.nstat)
+
+    def set_variance_bracket(self, bracket):
+        """Record ``buoyancy_variance`` and ``buoyancy_min``, with the buoyancy from the bracket's own equation, solved at every statistics step.
+
+        Args:
+            bracket: the CF bracket (``variance_form: true``).
+        """
+        self.variance_bracket = bracket
+        for name in ('buoyancy_variance', 'buoyancy_min'):
+            self.statistic_names.append(name)
+            self.statistics[name] = np.zeros(self.nstat)
+
+    def create_statistics(self, xn, t, coeff):
+        """As the base class, with the solvers of q and of the buoyancy."""
+        super().create_statistics(xn, t, coeff)
+        if self.variance_bracket is not None:
+            space = self.variance_bracket.vars.get_variable('S').space(self.spaces)
+            self.buoyancy = Function(space, name='buoyancy_statistic')
+            lhs, rhs = self.variance_bracket.ratio_to_depth_equation('S', xn, TrialFunction(space), TestFunction(space))
+            self.buoyancy_solver = LinearVariationalSolver(LinearVariationalProblem(lhs, rhs, self.buoyancy, constant_jacobian=False),
+                                                           solver_parameters=overall_solver_parameters['qdiag'], options_prefix='bstat')
+            self.buoyancy_variance_expression = 0.5 * xn['h'] * self.buoyancy ** 2 * self.dx
+        if self.vorticity_bracket is None:
+            return
+        space = self.vorticity_bracket.q_space
+        q = Function(space, name='q_statistic')
+        lhs, rhs = self.vorticity_bracket.potential_vorticity_equation(xn, t, TrialFunction(space), TestFunction(space))
+        # q's matrix depends on the state, so the solver assembles it at every solve (LinearVariationalSolver's default)
+        self.vorticity_solver = LinearVariationalSolver(LinearVariationalProblem(lhs, rhs, q, constant_jacobian=False),
+                                                        solver_parameters=overall_solver_parameters['qdiag'], options_prefix='qstat')
+        self.potential_enstrophy_expression = 0.5 * self.hamiltonian.vars.get_total_density_expr(xn) * inner(q, q) * self.dx
+
+    def compute_statistics(self, step, stat_step):
+        """As the base class, with the potential enstrophy and the variance and minimum of the buoyancy."""
+        super().compute_statistics(step, stat_step)
+        if self.variance_bracket is not None:
+            self.buoyancy_solver.solve()
+            self.statistics['buoyancy_variance'][stat_step] = assemble(self.buoyancy_variance_expression)
+            with self.buoyancy.dat.vec_ro as values:
+                self.statistics['buoyancy_min'][stat_step] = values.min()[1]
+        if self.vorticity_bracket is not None:
+            self.vorticity_solver.solve()
+            self.statistics['potential_enstrophy'][stat_step] = assemble(self.potential_enstrophy_expression)
 
 class AdvDensStatistics_CF_H1(AdvDensStatistics):
     """Statistics for the H1 curl-form formulation: those of ``AdvDensStatistics``, with the H1 variable set."""
