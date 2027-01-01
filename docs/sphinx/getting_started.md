@@ -72,6 +72,8 @@ The folder `cfg/` contains example cfgs:
 | `mtswe-cf-threewaymetric.cfg`, `mtswe-h1-threewaymetric.cfg` | Moist phase change at finite rates as a metric bracket (`threewaymetric`), CF and H1 ({doc}`theory/moist_thermodynamics`) |
 | `mtswe-lp-entropy-threewaymetric.cfg` | The same in entropy form (prognostic entropy density `Eta`), LP |
 | `mtswe-lp-thermoviscous.cfg`, `mtswe-cf-thermoviscous.cfg`, `mtswe-h1-thermoviscous.cfg` | The phase change with viscosity, conduction and diffusion as a second metric bracket (`thermoviscousmetric`, {ref}`cfg-thermoviscousmetric`); the H1 one uses a Smagorinsky viscosity in place of the hyperviscosity |
+| `mtswe-h1-hyperthermoviscous.cfg` | The phase change with fourth-order viscosity and conduction (`hyperthermoviscousmetric`, {ref}`cfg-hyperthermoviscousmetric`): an energy-conserving replacement of the hyperviscosity of H1 |
+| `tswe-h1-sphere-galewsky-hyperthermoviscous.cfg` | The unstable jet of Galewsky et al. on the cubed sphere, H1, with the same bracket in the place of hyperviscosity ({ref}`metri-hyperthermoviscousmetric`) |
 | `tswe-lp-gravitywave-planewave.cfg` | A gravity wave on LP with the energy-conserving wave-speed penalties (`wavespeedmetric`, {ref}`cfg-wavespeedmetric`) |
 | `mtswe-cf-entropy-nn.cfg`, `mtswe-h1-nn.cfg` | Learned energies with `threewaymetric` (Firedrake main): a learned equation of state and learned mobilities in entropy form (CF); a learned internal energy on H1 |
 | `mtswe-cf-nnphysics.cfg`, `tswe-nn.cfg` | Learned moist physics rates; a learned internal energy (Firedrake main) |

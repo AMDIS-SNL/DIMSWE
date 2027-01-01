@@ -55,6 +55,28 @@ relative to the start.
 - Cloud is not converged on these meshes (errors of 25 to 100 % for the good cases).
 - One flow, H1 at order 3 only. All numbers: `results_dissipation.json`.
 
+### The fourth-order bracket `hyperthermoviscousmetric` (2026-12-31)
+
+The same runs with `hyperthermoviscousmetric` (`c_nu4` = `c_kappa4` = c, exponent 3.2). Errors at the end against `hyperviscosity` on 150 × 150 cells here, so they are not
+comparable with the table above. "Noise" is the share of the variance of θ at wavelengths below two cells.
+
+| | u | h | θ | vorticity | q_v density | ripples | noise | energy | peak |
+|---|---|---|---|---|---|---|---|---|---|
+| 50²: `hyperviscosity` (c0 = 0.0178) | 4.2 | 5.0 | 27.0 | 12.3 | 16.6 | 0.045 % | 0.037 % | -0.55 % | 93 % |
+| 50²: c = 0.0178 | 4.2 | 5.0 | 27.0 | 12.3 | 16.5 | 0.082 % | 0.043 % | 4e-05 % | 93 % |
+| 50²: `c_nu4` = 0.0178, `c_kappa4` = 0 | 4.2 | 4.3 | 23.1 | 12.4 | 13.5 | 0.099 % | 0.43 % | 9e-05 % | 93 % |
+| 50²: c = 0.05 | 7.4 | 6.4 | 31.2 | 16.8 | 21.5 | 0.005 % | 0.008 % | -6e-07 % | 91 % |
+| 50²: `C_s` = 0.2 | 4.4 | 4.7 | 24.3 | 10.4 | 14.9 | 10 % | 0.32 % | -3e-05 % | 94 % |
+| 100²: `hyperviscosity` | 0.8 | 2.1 | 12.5 | 5.0 | 5.1 | 0.034 % | 0.010 % | -0.023 % | 94 % |
+| 100²: c = 0.0178 | 0.8 | 2.1 | 12.5 | 5.1 | 5.0 | 0.038 % | 0.012 % | 4e-06 % | 94 % |
+
+- **It replaces `hyperviscosity` one to one**: the same strength gives the same errors on both meshes, and the energy is exact up to the time error. It does not smooth the depth, and
+  the runs do not need it.
+- **The ripples of `C_s` = 0.2 do not appear.**
+- **Conduction is optional here.** Without it θ, h and vapour are slightly more accurate, with ten times as much noise in θ.
+- The run on 100 × 100 cells was made matrix-free, as those on finer meshes: with assembled matrices the runner was lost, probably for lack of memory (16 GB for 4 ranks).
+- One flow, H1 at order 3. The reference is a `hyperviscosity` run, which may favour that case and its like.
+
 ## What a trajectory determines (phase 5, 2026-12-23)
 
 The double vortex on 25 × 25 LP cells, 20 steps, states compared every other step (the setup of

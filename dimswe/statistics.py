@@ -53,7 +53,27 @@ def total_entropy_density(thermodynamics, xn, coeff=None):
 PROJECTION_SOLVER = {'ksp_type': 'preonly', 'pc_type': 'lu'}
 
 
-def projected_derivatives(sources, xn, t, coeff=None, bcs=None):
+class TangentialProjection:
+    """The solve of one projected derivative on a sphere whose nodal values are kept tangential, as in the dynamics (dimswe.tangency).
+
+    Args:
+        lhs, rhs: the bilinear and the linear form of the projection.
+        unknown: the Function to write.
+        tangency: the TangencyConstraint of its space.
+    """
+
+    def __init__(self, lhs, rhs, unknown, tangency):
+        """Store the equation; the mass matrix is inverted on the first solve."""
+        from .assembly import MassSolver
+        self.rhs, self.unknown = rhs, unknown
+        self.solver = MassSolver(lhs, PROJECTION_SOLVER, options_prefix=unknown.name() + 'stat', tangency=tangency)
+
+    def solve(self):
+        """Solve at the current values of the state."""
+        self.solver.solve(self.unknown, assemble(self.rhs))
+
+
+def projected_derivatives(sources, xn, t, coeff=None, bcs=None, tangency=None):
     """The projected functional derivatives a dissipative term reads, computed from a state.
 
     For each (functional, names) of ``sources`` (a Hamiltonian or an entropy and the names of its aux variables),
@@ -66,6 +86,7 @@ def projected_derivatives(sources, xn, t, coeff=None, bcs=None):
         t: time (passed to the functional).
         coeff: coefficient dict (or None).
         bcs: optional function of (name, space): the essential conditions of a derivative (CF walls).
+        tangency: optional function of (name, space): the TangencyConstraint of a derivative, or None (velocities on spheres).
 
     Returns:
         (state, solvers): xn extended with one Function per named derivative, and the solvers to call before use.
@@ -85,9 +106,13 @@ def projected_derivatives(sources, xn, t, coeff=None, bcs=None):
             lhs, rhs = expressions[name]
             lhs = ufl.replace(lhs, {unknowns[name]: TrialFunction(unknowns[name].function_space())})
             rhs, operator_values = replace_operators_for_solver(rhs, unknowns[name])
-            problem = LinearVariationalProblem(lhs, rhs, unknowns[name], bcs=bcs(name, unknowns[name].function_space()) if bcs else None)
-            # direct: the affinity is a near-cancelling difference of these derivatives near saturation
-            solver = LinearVariationalSolver(problem, solver_parameters=PROJECTION_SOLVER, options_prefix=name + 'stat')
+            constraint = tangency(name, unknowns[name].function_space()) if tangency else None
+            if constraint is not None:
+                solver = TangentialProjection(lhs, rhs, unknowns[name], constraint)
+            else:
+                problem = LinearVariationalProblem(lhs, rhs, unknowns[name], bcs=bcs(name, unknowns[name].function_space()) if bcs else None)
+                # direct: the affinity is a near-cancelling difference of these derivatives near saturation
+                solver = LinearVariationalSolver(problem, solver_parameters=PROJECTION_SOLVER, options_prefix=name + 'stat')
             solvers.append(solver if operator_values is None else OperatorRefreshingSolver(solver, [operator_values]))
             state[name] = unknowns[name]
     return state, solvers
@@ -346,7 +371,7 @@ class AdvDensStatistics():
         self.monitored_functions = {}
         self.monitored_maxima = {}
         for term in self.dissipative_terms:
-            state, solvers = projected_derivatives(term.derivative_sources(), xn, t, coeff, self._wall_conditions)
+            state, solvers = projected_derivatives(term.derivative_sources(), xn, t, coeff, self._wall_conditions, self._tangency)
             self.production_solvers += solvers
             self.production_forms.update(term.entropy_production_forms(state, coeff))
             self.monitored_functions.update({name: state[name] for name in self.monitored if name not in self.monitored_functions and name in state})
@@ -362,6 +387,16 @@ class AdvDensStatistics():
     def _boundary_switch(self, name):
         """The upwind weight of the boundary flux of a density that is not limited."""
         return self.alpha_s
+
+    def _tangency(self, name, space):
+        """The constraint of a projected derivative that is a velocity with Cartesian components on a sphere, else None."""
+        from .hyperthermoviscous import VELOCITY_LAPLACIAN
+        from .meshes import is_surface_mesh
+        from .tangency import TangencyConstraint
+        velocities = getattr(self.vars, 'cartesian_velocities', None)
+        if velocities is None or name not in velocities[1] + (VELOCITY_LAPLACIAN,) or not is_surface_mesh(self.spaces.mesh):
+            return None
+        return TangencyConstraint(space)
 
     def _wall_conditions(self, name, space):
         """The conditions of a projected derivative on the walls, as in the dynamics (``F`` on CF, ``F_v`` on H1)."""
