@@ -17,6 +17,7 @@ import warnings
 from .hamiltonians import ThermalShallowWater_Hamiltonian_CF, ThermalShallowWater_Hamiltonian_LP
 from .hamiltonians import ThermalShallowWaterEntropy_Hamiltonian_CF, ThermalShallowWaterEntropy_Hamiltonian_LP
 from .moist_thermodynamics import ModelThermodynamics, thermo_variable_name
+from .depth_damping import DEPTHDAMPING, DepthDampingBracket, check_depth_damping_formulation
 from .wave_speed_metric import WAVESPEEDMETRIC, WaveSpeedMetricBracket, check_wave_speed_formulation
 from .neural_hamiltonians import (NeuralThermalShallowWater_Hamiltonian_CF, NeuralThermalShallowWater_Hamiltonian_LP,
                                   NeuralThermalShallowWaterEntropy_Hamiltonian_CF,
@@ -51,7 +52,7 @@ from firedrake import Constant, inner, assemble
 
 LEARNED_HAMILTONIAN_SUFFIX = '-nn'
 #: model.metric_bracket values (one name or a list of them)
-METRIC_BRACKETS = (THREEWAYMETRIC, THERMOVISCOUSMETRIC, WAVESPEEDMETRIC)
+METRIC_BRACKETS = (THREEWAYMETRIC, THERMOVISCOUSMETRIC, WAVESPEEDMETRIC, DEPTHDAMPING)
 #: forcing terms that carry their own phase change (the fast limit, learned physics): not with threewaymetric
 FAST_LIMIT_PHYSICS = ('threewayphysics', 'neuralthreewayphysics', 'blackboxphysics')
 
@@ -963,6 +964,7 @@ class AdvDensH1Model(AdvDensModel):
         # exist once
         metric_names = metric_bracket_names(parameters)
         check_wave_speed_formulation(metric_names, 'h1')
+        check_depth_damping_formulation(metric_names, 'h1')
         if THREEWAYMETRIC in metric_names and not moist:
             raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
         term_classes = {THREEWAYMETRIC: ThreeWayMetricPhysics, THERMOVISCOUSMETRIC: ThermoViscousMetricPhysics}
@@ -1053,14 +1055,15 @@ class MetriplecticModel(AdvDensModel):
         poisson_brackets = [bracket_cls(self.spaces, vars, parameters, boundary=self.boundary), ]
 
         # the metric brackets in cfg order: the phase change (threewaymetric), and viscosity, conduction and
-        # diffusion (thermoviscousmetric), and the wave-speed penalties of LP (wavespeedmetric); they share one entropy, so its
+        # diffusion (thermoviscousmetric), the wave-speed penalties of LP (wavespeedmetric), and the damping of gravity waves of CF (depthdamping); they share one entropy, so its
         # projected derivatives exist once
         metric_names = metric_bracket_names(parameters)
         check_wave_speed_formulation(metric_names, parameters['model']['poisson_bracket'])
+        check_depth_damping_formulation(metric_names, parameters['model']['poisson_bracket'])
         if THREEWAYMETRIC in metric_names and not moist:
             raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
         bracket_classes = {THREEWAYMETRIC: ThreeWayMetricBracket, THERMOVISCOUSMETRIC: ThermoViscousMetricBracket,
-                           WAVESPEEDMETRIC: WaveSpeedMetricBracket}
+                           WAVESPEEDMETRIC: WaveSpeedMetricBracket, DEPTHDAMPING: DepthDampingBracket}
         entropy = (MoistEntropy(self.spaces, vars, thermodynamics, depth_derivative=WAVESPEEDMETRIC in metric_names) if metric_names
                    else EmptyEntropy())
         extra = {THERMOVISCOUSMETRIC: {'boundary': self.boundary}, WAVESPEEDMETRIC: {'bracket': poisson_brackets[0]}}
