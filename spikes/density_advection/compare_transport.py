@@ -99,12 +99,13 @@ def add_viscosity(parameters, setup, cells, nu, C_s):
 
 
 def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0, C_s=0.0, weights=None, tracer=None, fluxes=None, pv_constant=None,
-                   damping=None):
+                   damping=None, hyper=None, hyper_substeps=4):
     """The full cfg of a run.
 
     nu, C_s: viscosity and Smagorinsky constant (add_viscosity); weights: alpha_density, alpha_velocity, alpha_m;
     tracer: whether to add the tracer T1; fluxes: positivity_limiter entries;
-    pv_constant: pv_stabilization_c; damping: the depthdamping block, or None for no damping.
+    pv_constant: pv_stabilization_c; damping: the depthdamping block, or None for no damping;
+    hyper, hyper_substeps: the hyperthermoviscousmetric block (or None), and the substeps of its stage.
     """
     from dimswe.parameters import get_parameters
     setup, parameters = CASES[case], get_parameters('cfg/tswe-galewsky.cfg')
@@ -142,6 +143,13 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0,
         # advanced with the model: SSPKG64 is not a LieSplit, so it takes every term
         parameters['model']['metric_bracket'] = 'depthdamping'
         parameters['depthdamping'] = damping
+    if hyper:
+        assert not damping and not nu and not C_s, 'one metric bracket at a time'
+        parameters['model']['metric_bracket'] = 'hyperthermoviscousmetric'
+        parameters['hyperthermoviscousmetric'] = hyper
+        # its eigenvalues grow with the fourth power of the wavenumber: a stage of its own after each step (the model warns if the substeps are too few)
+        parameters['timestepping'].update(method='LieSplit', termlist=[['model'], ['hyperthermoviscousmetric']], timestepper_list=['SSPKG64', 'SSPRK33'],
+                                          subcycle_list=[1, hyper_substeps])
     if nu or C_s:
         assert not damping, 'one metric bracket at a time'
         add_viscosity(parameters, setup, cells, nu, C_s)
@@ -188,7 +196,8 @@ def run(args):
                                 weights={key: value for key, value in (('alpha_density', args.alpha_density), ('alpha_velocity', args.alpha_velocity), ('alpha_m', args.alpha_m))
                                          if value is not None},
                                 tracer=args.tracer, fluxes=json.loads(args.fluxes) if args.fluxes else None, pv_constant=args.pv_constant,
-                                damping=json.loads(args.damping) if args.damping else None)
+                                damping=json.loads(args.damping) if args.damping else None,
+                                hyper=json.loads(args.hyper) if args.hyper else None, hyper_substeps=args.hyper_substeps)
     setup, stepping = CASES[args.case], parameters['timestepping']
     if args.max_steps:
         # timing only: the same dt, fewer steps, two outputs
@@ -418,6 +427,8 @@ def main():
     one.add_argument('--fluxes', help='positivity_limiter entries as JSON')
     one.add_argument('--pv-constant', type=float, help='the constant of the PV stabilization (variants with projected or apvm)')
     one.add_argument('--damping', help='the depthdamping block as JSON, for example {"c_d": 0.1}: damps grid-scale gravity waves')
+    one.add_argument('--hyper', help='the hyperthermoviscousmetric block as JSON: fourth-order viscosity and conduction')
+    one.add_argument('--hyper-substeps', type=int, default=4)
     one.add_argument('--steps-factor', type=float, default=1.0, help='multiplies the number of steps')
     one.add_argument('--max-steps', type=int, help='stop early (timing runs)')
     one.add_argument('--until-output', type=int, help='stop after this many outputs (fine references of the first part of a run)')
