@@ -77,7 +77,8 @@
   (`tests/integration`; both directories `not slow and not mpi`), `slow-1` ... `slow-3` (the 3D and other `slow`-marked tests, split by file) and
   `mpi` (`mpiexec -n 2 pytest -m mpi`). All but `mpi` use `pytest -n logical --dist loadgroup --spread-files-over=450`,
   and every job keeps Firedrake's compiled-kernel cache between runs with `actions/cache`, compiling kernels for
-  `x86-64-v3` so the cache fits every runner.
+  `x86-64-v3` so the cache fits every runner. Only the kernels that a job's tests used are saved (`.github/scripts/kernel_cache.py`), because GitHub keeps 10 GB of
+  caches per repository. Each of these jobs but `mpi` runs four groups of files one after the other, in new processes: a worker's memory only grows.
 - `--file-group=I/N` runs only the test files assigned to group I of N, balanced by the per-file times in
   `tests/test_durations.json`; `--file-durations=PATH` records those times; with `--dist loadgroup`,
   `--spread-files-over=SECONDS` spreads the test functions of files recorded as longer than SECONDS over the

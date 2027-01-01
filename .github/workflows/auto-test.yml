@@ -68,43 +68,45 @@ jobs:
           - group: unit-1
             paths: tests/unit
             markers: "not slow and not mpi"
-            file_group: 1/8 2/8
+            file_group: 1/16 2/16 3/16 4/16
           - group: unit-2
             paths: tests/unit
             markers: "not slow and not mpi"
-            file_group: 3/8 4/8
+            file_group: 5/16 6/16 7/16 8/16
           - group: unit-3
             paths: tests/unit
             markers: "not slow and not mpi"
-            file_group: 5/8 6/8
+            file_group: 9/16 10/16 11/16 12/16
           - group: unit-4
             paths: tests/unit
             markers: "not slow and not mpi"
-            file_group: 7/8 8/8
+            file_group: 13/16 14/16 15/16 16/16
           - group: integration-1
             paths: tests/integration
             markers: "not slow and not mpi"
-            file_group: 1/4 2/4
+            file_group: 1/8 2/8 3/8 4/8
           - group: integration-2
             paths: tests/integration
             markers: "not slow and not mpi"
-            file_group: 3/4 4/4
-          # The memory of a test worker grows with every form it compiles, by several GB in a run. Without a
-          # kernel cache the slow, the integration and the unit tests filled a runner that way, which was then killed
-          # (exit code 137) before it could save its cache. So each of these jobs, and the unit jobs above, runs two
-          # file groups one after the other, in new worker processes.
+            file_group: 5/8 6/8 7/8 8/8
+          # The memory of a test worker grows with every form it compiles, by several GB in a run, and is not given
+          # back (one test can keep 1.9 GB). Without a kernel cache the slow, the integration and the unit tests filled a
+          # runner that way, which was then killed (exit code 137, "shutdown signal") before it could save its cache, so
+          # that the next run started without one too. Measured with two file groups per job: 0.4 of 16 GB left and
+          # the swap full. So each of these jobs, and the unit jobs above, runs four file groups one after the other, in new
+          # worker processes.
           - group: slow-1
             paths: tests
             markers: "slow and not mpi"
-            file_group: 1/6 2/6
+            file_group: 1/12 2/12 3/12 4/12
           - group: slow-2
             paths: tests
             markers: "slow and not mpi"
-            file_group: 3/6 4/6
+            file_group: 5/12 6/12 7/12 8/12
           - group: slow-3
             paths: tests
             markers: "slow and not mpi"
-            file_group: 5/6 6/6
+            file_group: 9/12 10/12 11/12 12/12
           # optax backend (TODO-optimization-backends.md section 7): optax is installed only in this
           # dedicated job, which runs the optax-marked tests; every other job skips them.
           - group: optax
@@ -160,9 +162,9 @@ jobs:
         restore-keys: |
           ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-
 
-    - name: Count cached kernel files
+    - name: Mark the cached kernels as not used yet
       id: cached
-      run: echo "files=$(find .cache -type f 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
+      run: python3 .github/scripts/kernel_cache.py mark .cache
 
     - name: Install test dependencies
       run: |
@@ -190,6 +192,7 @@ jobs:
         python3 -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
 
     - name: Run pytest (${{ matrix.group }})
+      id: tests
       # Shorter than the job's limit: a step that runs out of time fails, and the steps below still save
       # the compiled kernels. At the job's own limit nothing is saved, so every later run starts
       # without them and runs out of time too.
@@ -211,6 +214,9 @@ jobs:
         # in the log. --file-durations lists the time per test file at the end and writes it for
         # the artifact below (the input for refreshing tests/test_durations.json).
         # With several file groups there is one run per group, and the step fails if any of them does.
+        # A runner that is out of memory is shut down without a message, so the log says when it gets close.
+        ( while sleep 20; do awk '/^MemAvailable/ && $2 < 2e6 {print "LOW MEMORY: " int($2 / 1024) " MB available"}' /proc/meminfo; done ) &
+        watcher=$!
         status=0
         for file_group in ${{ matrix.file_group || 'all' }}; do
           if [ "$file_group" = all ]; then selection=""; else selection="--file-group=$file_group"; fi
@@ -218,6 +224,8 @@ jobs:
             -n ${{ startsWith(matrix.group, 'slow') && '3' || 'logical' }} --dist loadgroup --spread-files-over=450 -rfEs --durations=20 \
             --file-durations="file-durations-${{ matrix.firedrake }}-${{ matrix.group }}-${file_group%%/*}.json" || status=$?
         done
+        kill $watcher
+        echo "complete=--complete" >> "$GITHUB_OUTPUT"
         exit $status
 
     - name: Run the backend's MPI tests (pyrol, optax)
@@ -238,16 +246,14 @@ jobs:
         fi
         mpiexec $MPI_FLAGS -n 2 pytest tests -m "${{ matrix.group }} and mpi" -rfEs -s --durations=20
 
-    - name: Check for newly compiled kernels
+    - name: Delete the kernels that no test used
       id: grew
-      # The cache is saved only when this job compiled kernels the restored cache did not have, so
-      # unchanged caches do not add entries that push useful ones out of the repository's cache
-      # space. It is also saved after failed tests: the kernels are valid either way.
+      # GitHub deletes the oldest caches beyond 10 GB per repository. A cache restored from another group holds mostly
+      # kernels that this job does not need, so only those that it read are kept (see the script), and the cache
+      # is saved only when it changed. It is also saved after failed tests: the kernels are valid either way. When the tests ran
+      # out of time nothing is deleted.
       if: ${{ !cancelled() }}
-      run: |
-        files=$(find .cache -type f 2>/dev/null | wc -l)
-        echo "Kernel cache files: ${{ steps.cached.outputs.files }} restored, $files now"
-        if [ "$files" -gt "${{ steps.cached.outputs.files }}" ]; then echo "save=yes" >> "$GITHUB_OUTPUT"; fi
+      run: python3 .github/scripts/kernel_cache.py prune .cache --restored "${{ steps.cached.outputs.files }}" ${{ steps.tests.outputs.complete }}
 
     - name: Save compiled-kernel cache
       if: ${{ !cancelled() && steps.grew.outputs.save == 'yes' }}
@@ -292,12 +298,17 @@ jobs:
         firedrake: ${{ matrix.firedrake }}
 
     - name: Restore compiled-kernel cache
-      uses: actions/cache@v5
+      id: cache
+      uses: actions/cache/restore@v5
       with:
         path: .cache
         key: ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-${{ github.run_id }}
         restore-keys: |
           ${{ matrix.firedrake == 'main' && format('firedrake-main-kernels-fiat-{0}', steps.target.outputs.fiat) || 'firedrake-kernels' }}-${{ steps.target.outputs.target }}-mpi-
+
+    - name: Mark the cached kernels as not used yet
+      id: cached
+      run: python3 .github/scripts/kernel_cache.py mark .cache
 
     - name: Install test dependencies
       run: |
@@ -315,6 +326,7 @@ jobs:
         python3 -c "from dimswe.ml.compat import check_learned_components_support as check; check(); print('learned components supported')"
 
     - name: Run MPI tests
+      id: tests
       env:
         PYTHONPATH: ${{ github.workspace }}
         # one BLAS thread per rank: the ranks share the runner's cores (TODO-optimization-backends.md, risks)
@@ -336,4 +348,18 @@ jobs:
         # stderr, which pytest would capture and lose when MPI_ABORT kills the ranks.
         # The pyrol- and optax-marked MPI tests skip here (importorskip: neither package is
         # installed), which checks the skips; they run in the pyrol and optax jobs.
-        mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs -s --durations=20
+        mpiexec $MPI_FLAGS -n 2 pytest tests -m mpi -rfEs -s --durations=20 || status=$?
+        echo "complete=--complete" >> "$GITHUB_OUTPUT"
+        exit ${status:-0}
+
+    - name: Delete the kernels that no test used
+      id: grew
+      if: ${{ !cancelled() }}
+      run: python3 .github/scripts/kernel_cache.py prune .cache --restored "${{ steps.cached.outputs.files }}" ${{ steps.tests.outputs.complete }}
+
+    - name: Save compiled-kernel cache
+      if: ${{ !cancelled() && steps.grew.outputs.save == 'yes' }}
+      uses: actions/cache/save@v5
+      with:
+        path: .cache
+        key: ${{ steps.cache.outputs.cache-primary-key }}
