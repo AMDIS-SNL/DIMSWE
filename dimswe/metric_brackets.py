@@ -8,7 +8,8 @@ satisfies a degeneracy condition with respect to the entropy functional.
 - ``ThermoViscousMetricBracket`` (CF, LP) and ``ThermoViscousMetricPhysics`` (H1): viscosity, conduction and diffusion,
   ``thermoviscousmetric``;
 - ``DissipativeMaxwell``: a stub for future use;
-- the wave-speed penalties of LP, ``wavespeedmetric``, are in ``dimswe.wave_speed_metric``.
+- the wave-speed penalties of LP, ``wavespeedmetric``, are in ``dimswe.wave_speed_metric``;
+- the damping of grid-scale gravity waves of CF, ``depthdamping``, is in ``dimswe.depth_damping``.
 
 These classes are passed as ``metric_brackets`` to ``MetriplecticDynamics`` (on H1 as forcing terms). Each one also
 gives its entropy production by process (``production_processes``, ``entropy_production_forms``) and the projected

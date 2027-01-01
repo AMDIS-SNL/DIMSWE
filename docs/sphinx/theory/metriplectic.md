@@ -639,7 +639,7 @@ spatial-discretization:
 ```
 
 In a double vortex (64² cells, $t = 14$) these options leave 0.98 of the variance of $q$, with 0.07 % of it at wavelengths below two cells, and 0.2 % of the variance of the buoyancy there. The
-default options give 0.96, 0.6 % and 0.3 %. A step takes 60 to 70 % longer. Behind bores the depth stays noisy, since nothing damps the gravity waves.
+default options give 0.96, 0.6 % and 0.3 %. A step takes 60 to 70 % longer. Behind bores the depth stays noisy, since nothing damps the gravity waves ({ref}`metri-depthdamping` does).
 
 - Nothing keeps $b$ positive: the limited densities do not work with this form yet. The statistic `buoyancy_min` is the smallest nodal value of $b$, and `buoyancy_variance` is $\tfrac12\ip{h\,b}{b}$.
 - $b$ is the auxiliary variable `S_b` (`Qv_b`, ...), with a cellwise mass matrix that depends on $h$. $\partial_t h$ (`h_dot`) and $Y$ (`S_Y`) are
@@ -1157,6 +1157,51 @@ stays constant, and limited densities keep non-negative cell means. The part wit
 
 **Time step.** The largest eigenvalue is $d\,(k+1)(k+2)\,c/\Delta x$ with $k = r - 1$ on squares and cubes, about twice that of the waves, and it is real. So the largest stable step is
 about half of that without the bracket: $c\,\Delta t/\Delta x \le 0.23$ for `RK4` at order 2 in 2D, against $0.5$. The model checks it at rest and warns ({py:func}`~dimswe.wave_speed_metric.penalty_time_step`).
+
+(metri-depthdamping)=
+## The metric bracket `depthdamping`
+
+{py:class}`~dimswe.depth_damping.DepthDampingBracket` (`model.metric_bracket: depthdamping`, CF in 2D) damps gravity waves at the grid scale.
+
+**Why not by upwinding the depth.** Let $\partial_t h = -\Phi F$ with $\Phi$ linear in the mass flux. An antisymmetric bracket then has $\ip{B_h}{\Phi\hat v}$ in the momentum equation. The potential
+vorticity sees the test functions $\hat v = \skewgrad\psi$, for which this must vanish for every $B_h$: a mass flux without divergence must leave the depth steady. An upwinded flux does not. So within the
+Poisson bracket the depth cannot be upwinded without giving up the {ref}`common mass flux <metri-pv-stabilization>` of $h$ and $q$, and with it nothing damps the gravity waves. Two other forms
+take energy from the unresolved waves and return it as heat. $\tau = c_d\,\Delta/(k c)$, $c = \sqrt{S}$.
+
+**Divergence damping** (`form: divergence`):
+
+$$
+\ip{\hat v}{\partial_t v} = \dots - \ip{\div\hat v}{\nu\, r}, \qquad \ip{\hat S}{\partial_t S} = \dots + \ip{\hat S/B_S}{\nu\, r^2}, \qquad r = \div F - \Pi\div F, \quad \nu = \tau\,\frac{S}{h},
+$$
+
+with the cellwise projection $\Pi$ (weight $\nu$) onto one degree less than that of $\div F$.
+
+- $\div\skewgrad\psi = 0$, so the potential vorticity does not see it. Neither do the depth and the tracers.
+- It is the metric bracket $\int\nu\,T\,x[\mathcal F]\,x[\mathcal G]$ with $x[\mathcal F] = (1-\Pi)\div\mathcal F_v - (\mathcal F_S/B_S)\,r$ and $1/T = \mathcal S_S/B_S$: $x[\mathcal H] = 0$, and the entropy production
+  $\int\nu\,r^2\,\mathcal S_S/B_S$ is not negative.
+- Only the highest degree of the divergence in each cell is damped, so the order of the scheme is kept. At order 1 there is none, which is an error.
+
+**Anticipated mass flux** (`form: massflux`): every equation sees $F + D$ in place of $F$,
+
+$$
+\ip{z}{D} = \ip{z}{\tau h\,(V - \Pi V)}, \qquad \ip{\hat S}{\partial_t S} = \dots + \ip{\hat S/B_S}{\tau h\,|V - \Pi V|^2},
+$$
+
+where $V$ is the tendency of the velocity from the Poisson bracket with $F$, and $\Pi$ the cellwise projection (weight $\tau h$) onto vectors of the densities' degree.
+
+- $h$, $S$, the tracers and $q$ still see one mass flux. So the potential enstrophy is conserved for uniform buoyancy, and $S = s_0 h$ and linear relations between tracers and $S$ are kept (except for the heat).
+- All terms of the Poisson bracket are linear in the mass flux and cancel in the energy for $D = F$, so $D$ changes the energy by $-\ip{D}{V} = -\int\tau h\,|V - \Pi V|^2$, which the heat returns.
+- It needs the $q$ variant with the {ref}`variance form <metri-variance-form>`. $V$, $\Pi V$, $D$ and the $\partial_t h$ of $D$ are {ref}`dependent auxiliary variables <ts-dependent>` that depend on one another.
+- It is not written as a metric bracket: energy is exact, but the sign of the entropy production is not known, and the statistics do not record it.
+
+Both vanish for a lake at rest. Both conserve energy to round-off before time discretization, also on walls and on spheres. Without heat (`heat: false`) the energy falls by the loss and the total buoyancy is conserved.
+
+**Which form.** Density wave with bores (order 2, $t = 2.24$), share of the variance of the depth below two cells on 32² squares: 2.3 % with a common mass flux and no damping, 0.85 % with the default options,
+0.14 % with `divergence` (`c_d: 0.1`) and 0.31 % with `massflux` (`c_d: 0.2`). On triangles it is 5.1, 0.41, 0.15 and 0.33 %. On a smooth wave both keep second order. `massflux` leaves the errors as they are, `divergence`
+raises them by about 15 %. `divergence` takes about 10 % more time per step, `massflux` more than twice the time. Numbers: `spikes/density_advection/README.md`.
+
+**Time step.** The damping of divergence has the largest eigenvalue $\frac{c_d}{k}\,\Lambda\,c/\Delta x$, $\Lambda = 120$ on squares and $129$ (RT) on triangles at order 2, and it is real. At `c_d: 0.1` it is about 6 $c/\Delta x$, and the
+step is still limited by the waves. The model checks it at rest and warns ({py:func}`~dimswe.depth_damping.damping_time_step`).
 
 (metri-forcing)=
 ## Forcing terms
