@@ -72,6 +72,7 @@ outside the geometric-mechanics framework.
    dimswe.ratio_limiter
    dimswe.split_form
    dimswe.pv_stabilization
+   dimswe.variance_form
    dimswe.positivity_limiter
    dimswe.zhang_shu_points
    dimswe.assembly

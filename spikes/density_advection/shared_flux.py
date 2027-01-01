@@ -1,7 +1,7 @@
 """The potential enstrophy and the grid-scale noise of the q variant with a common mass flux of h and q, and with the stabilized q.
 
 Tabulates runs of compare_transport.py (numpy only), of the variants Fq, Fq-projected and Fq-apvm with --alpha-density 0 --no-limiter
-(common flux) or 1, and of the default Uhv:
+(common flux) or 1, of Fqb and Fqb-projected (common flux, upwinded buoyancy) with --no-limiter, and of the default Uhv:
 
     python3 spikes/density_advection/shared_flux.py runs/*.npz
 """
@@ -9,7 +9,7 @@ import sys
 
 import numpy as np
 
-from compare_transport import pv_variance, rms, small_scale_rms
+from compare_transport import buoyancy_variance_left, pv_variance, rms, small_scale_rms
 
 #: the outputs reported, as indices of the scalars (density wave: t = 1.12, 2.24, 3.35, 4.47); the fields are kept every fifth output
 OUTPUTS = (5, 10, 15, 20, 30, 40, 50)
@@ -33,6 +33,7 @@ def main(files):
                   f"PV variance left {pv_variance(data, output) / start:.6f}",
                   f"potential enstrophy left {data['integrals'][output, 2] / data['integrals'][0, 2]:.6f}",
                   f"noise q {noise(data, 'q', output):.2e} h {noise(data, 'h', output):.2e} theta {noise(data, 'theta', output):.2e}",
+                  f"buoyancy variance left {buoyancy_variance_left(data, output):.6f}",
                   f"div rms {np.sqrt(data['integrals'][output, 4]):.2f}",
                   f"energy change / kinetic {(energy[output] - energy[0]) / data['integrals'][0, 0]:+.2e}",
                   f"mass {abs(data['stat_total_h'][output] / data['stat_total_h'][0] - 1):.1e}",

@@ -1076,6 +1076,8 @@ class MetriplecticModel(AdvDensModel):
                 self.diagnostics = AdvDensDiagnostics_CF(self.spaces, hamiltonian, vars, self.initcond, parameters['mesh']['dim'], boundary=self.boundary)
                 if parameters['mesh']['dim'] >= 2 and not poisson_brackets[0].upwind_v:
                     self.statistics.set_vorticity_bracket(poisson_brackets[0])
+                if poisson_brackets[0].variance_names:
+                    self.statistics.set_variance_bracket(poisson_brackets[0])
             elif parameters['model']['poisson_bracket'] == 'lp':
                 self.statistics = AdvDensStatistics_LP(self.spaces, hamiltonian, vars, self.initcond, parameters['timestepping']['num_steps'] // parameters['output']['stat_freq'] + 1,
                                                        boundary=self.boundary, alpha_s=shallow_water_upwind_switch(parameters, 'alpha_density'))

@@ -52,6 +52,11 @@ def test_block_is_optional_and_checked():
     ('total_h', True, 750.0 * 25.0e12, 'm³'),
     ('total_energy', True, 750.0 ** 2 * 9.80616 * 25.0e12, 'm⁵/s²'),
     ('Qc_cellmin_min', True, 1.5, 'm'),
+    ('S_b', False, 9.80616, 'm/s²'),
+    ('S_Y', False, 9.80616 * 750.0, 'm²/s²'),
+    ('h_dot', False, 750.0 * math.sqrt(9.80616 * 750.0) / 5.0e6, 'm/s'),
+    ('buoyancy_min', True, 9.80616, 'm/s²'),
+    ('buoyancy_variance', True, 9.80616 ** 2 * 750.0 * 25.0e12, 'm⁵/s⁴'),
 ])
 def test_factors_and_labels(name, statistic, factor, label):
     """The SI value of one model unit, and its unit."""
