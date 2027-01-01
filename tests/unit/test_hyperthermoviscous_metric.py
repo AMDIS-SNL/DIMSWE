@@ -596,7 +596,8 @@ def test_gradient_in_the_coefficients(bracket, form, block):
     x, scale = 1.1 * flat(setup.coeff), model.get_coeff_scaling_factors()
     np.testing.assert_allclose(np.abs(x) / scale, 1.1)
     vector = np.array([0.7, 0.9, 0.8, 0.5, 0.6, -0.4, 0.3, 0.8, -0.7, 0.5, 0.9, 0.8])[:len(names)]
-    vector = np.append(vector[:len(names) - 1], -0.3)
+    # a small change of the exponent: a power of the spacing has large third derivatives
+    vector = np.append(vector[:len(names) - 1], -0.3 if block is BLOCK else 0.05)
 
     def run_test():
         """Remainders and rates of the first-order Taylor expansion."""
