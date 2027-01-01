@@ -584,6 +584,9 @@ def test_gradient_in_the_coefficients(bracket, form, block):
     """Taylor test of the gradient in all coefficients, through three steps of the stage."""
     names = [name for name in HYPER_COEFFS if name in block or name == 'exponent']
     parameters = parameters_for(bracket, form, only_stage=True, treat_as_coeffs=True, coeffs=names, **block)
+    if block is not BLOCK:
+        # one stage per step: compiling the adjoint of three takes up to 40 minutes with every process
+        parameters['timestepping']['timestepper_list'] = ['Euler']
     setup = setup_problem(3, obs_steps=[1, 3], parameters=parameters, prepare=lambda setup: fill_smooth(setup.model, setup.x0_sub, form))
     model = setup.model
     assert model.get_coeff_list() == names

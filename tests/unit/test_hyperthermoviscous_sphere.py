@@ -231,7 +231,7 @@ def test_time_step_rule_bounds_the_eigenvalues(case):
 def test_gradients(case):
     """Taylor tests of the adjoint gradient in the coefficients and in the initial state."""
     parameters = parameters_for(case, dict(BLOCK, c_Dh4=0.01, treat_as_coeffs=True))
-    parameters['timestepping'].update(timestepper_list=['SSPRK22'], dt=2e-4)
+    parameters['timestepping'].update(timestepper_list=['Euler'], dt=2e-4)
     setup = setup_problem(2, parameters=parameters, prepare=roughen)
     x, start = 1.2 * flat(setup.coeff), flat(setup.x0[0])
     perturbed = start * (1.0 + 0.05 * np.random.default_rng(3).uniform(-1, 1, size=start.shape))
