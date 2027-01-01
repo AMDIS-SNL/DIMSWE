@@ -40,7 +40,7 @@ EXAMPLES = {'cfg/tswe-isolatedvortices.cfg': (8, 8), 'cfg/tswe-galewsky.cfg': (8
             'cfg/tswe-gravitywave.cfg': (8, 8), 'cfg/tswe-gravitywave-planewave.cfg': (8, 8), 'cfg/tswe-gravitywave-open.cfg': (8, 8),
             'cfg/tswe-gravitywave-radiation.cfg': (8, 8),
             'cfg/tswe-geostrophicturbulence.cfg': (8, 8), 'cfg/tswe-sphere-tc2.cfg': 1, 'cfg/tswe-sphere-tc5.cfg': 1, 'cfg/tswe-sphere-galewsky.cfg': 1,
-            'cfg/tswe-h1-sphere-galewsky.cfg': 1,
+            'cfg/tswe-h1-sphere-galewsky.cfg': 1, 'cfg/tswe-h1-sphere-galewsky-hyperthermoviscous.cfg': 1,
             'cfg/tswe-lp-sphere-galewsky.cfg': 1, 'cfg/tswe-lp-gravitywave-planewave.cfg': (8, 8),
             'cfg/mtswe-vortexovertopography-physics.cfg': None}
 #: model kinds of the matrix: (cfg, hamiltonian or None to keep the cfg's)

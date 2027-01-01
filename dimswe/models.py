@@ -37,7 +37,8 @@ from .poisson_brackets import CurlForm_AdvectedQuantities_Bracket, LiePoisson_Ad
 from .entropies import EmptyEntropy, MoistEntropy
 from .metric_brackets import (THERMOVISCOUSMETRIC, THREEWAYMETRIC, ThermoViscousMetricBracket, ThreeWayMetricBracket,
                               ThermoViscousMetricPhysics, ThreeWayMetricPhysics)
-from .hyperthermoviscous import HYPERTHERMOVISCOUSMETRIC, HyperThermoViscousMetricBracket, HyperThermoViscousMetricPhysics
+from .hyperthermoviscous import (HYPERTHERMOVISCOUSMETRIC, HYPERVISCOUS_MOMENTUM, VELOCITY_LAPLACIAN, HyperThermoViscousMetricBracket,
+                                 HyperThermoViscousMetricPhysics, smooths_depth)
 from .dissipation import Hyperviscosity
 from .physics import ThreeWayPhysics
 from .transport_operators import DG1LimiterTransport
@@ -609,8 +610,8 @@ class Model():
     def get_essential_dependent_bcs(self, space, names):
         """Homogeneous DirichletBCs of the essential faces on the dependent aux space (empty list without them).
 
-        ``momentum_U``, the density-weighted part of the momentum equation of the CF U forms, and ``momentum_viscous``, the viscous one, are
-        velocity-like fields tested with momentum test functions, so their normal traces are 0 on all essential faces, like those of the
+        ``momentum_U``, the density-weighted part of the momentum equation of the CF U forms, and ``momentum_viscous`` and ``momentum_hyperviscous``,
+        the viscous ones, are velocity-like fields tested with momentum test functions, so their normal traces are 0 on all essential faces, like those of the
         velocity's increments.
 
         Args:
@@ -621,7 +622,8 @@ class Model():
         from .poisson_brackets import WEIGHTED_MOMENTUM
         if not self.get_essential_bcs():
             return []
-        return [bc for k, name in enumerate(names) if name in (WEIGHTED_MOMENTUM, VISCOUS_MOMENTUM) for bc in self._walls.essential_bcs(space, k)]
+        return [bc for k, name in enumerate(names) if name in (WEIGHTED_MOMENTUM, VISCOUS_MOMENTUM, HYPERVISCOUS_MOMENTUM)
+                for bc in self._walls.essential_bcs(space, k)]
 
     def _constrain_walls(self, boundary):
         """Build the conditions of the essential faces on the x and aux spaces (after the dynamics).
@@ -671,7 +673,8 @@ class Model():
         return getattr(self, '_aux_tangency', None)
 
     def get_dependent_tangency(self, space, names):
-        """The TangencyConstraint of ``momentum_viscous``, the viscous tendency of the velocity (H1 on a sphere), in the dependent aux space, or None.
+        """The TangencyConstraint of the velocity-like dependent aux variables on a sphere, or None: the viscous tendencies of the velocity (H1) and its
+        Laplacian (LP).
 
         Args:
             space: the (mixed) space of the dependent aux variables.
@@ -679,9 +682,8 @@ class Model():
         """
         from .metric_brackets import VISCOUS_MOMENTUM
         from .tangency import TangencyConstraint
-        if self.get_x_tangency() is None or VISCOUS_MOMENTUM not in names:
-            return None
-        return TangencyConstraint(space, (names.index(VISCOUS_MOMENTUM),))
+        fields = tuple(k for k, name in enumerate(names) if name in (VISCOUS_MOMENTUM, HYPERVISCOUS_MOMENTUM, VELOCITY_LAPLACIAN))
+        return None if self.get_x_tangency() is None or not fields else TangencyConstraint(space, fields)
 
     def get_tangency(self, name):
         """The TangencyConstraint of one state variable on its own space, for projections onto it, or None."""
@@ -968,7 +970,7 @@ class AdvDensH1Model(AdvDensModel):
             raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
         term_classes = {THREEWAYMETRIC: ThreeWayMetricPhysics, THERMOVISCOUSMETRIC: ThermoViscousMetricPhysics,
                         HYPERTHERMOVISCOUSMETRIC: HyperThermoViscousMetricPhysics}
-        entropy = MoistEntropy(self.spaces, vars, thermodynamics) if metric_names else None
+        entropy = MoistEntropy(self.spaces, vars, thermodynamics, depth_derivative=smooths_depth(parameters)) if metric_names else None
         self.dissipative_terms = [term_classes[name](parameters, self.spaces, vars, hamiltonian, thermodynamics, entropy,
                                                      self.initcond, **({} if name == THREEWAYMETRIC else {'boundary': self.boundary}))
                                   for name in metric_names]
@@ -1054,18 +1056,19 @@ class MetriplecticModel(AdvDensModel):
             buoyancy=thermodynamics.buoyancy)
         poisson_brackets = [bracket_cls(self.spaces, vars, parameters, boundary=self.boundary), ]
 
-        # the metric brackets in cfg order: the phase change (threewaymetric), and viscosity, conduction and
-        # diffusion (thermoviscousmetric), their fourth-order counterparts (hyperthermoviscousmetric) and the wave-speed penalties of LP (wavespeedmetric); they share one entropy, so its
-        # projected derivatives exist once
+        # the metric brackets in cfg order: the phase change (threewaymetric), viscosity, conduction and diffusion (thermoviscousmetric), their
+        # fourth-order counterparts (hyperthermoviscousmetric) and the wave-speed penalties of LP (wavespeedmetric); they share one entropy, so
+        # its projected derivatives exist once
         metric_names = metric_bracket_names(parameters)
         check_wave_speed_formulation(metric_names, parameters['model']['poisson_bracket'])
         if THREEWAYMETRIC in metric_names and not moist:
             raise ValueError("model.metric_bracket threewaymetric needs the moist model (hamiltonian mtswe)")
         bracket_classes = {THREEWAYMETRIC: ThreeWayMetricBracket, THERMOVISCOUSMETRIC: ThermoViscousMetricBracket,
                            WAVESPEEDMETRIC: WaveSpeedMetricBracket, HYPERTHERMOVISCOUSMETRIC: HyperThermoViscousMetricBracket}
-        entropy = (MoistEntropy(self.spaces, vars, thermodynamics, depth_derivative=WAVESPEEDMETRIC in metric_names) if metric_names
+        entropy = (MoistEntropy(self.spaces, vars, thermodynamics, depth_derivative=WAVESPEEDMETRIC in metric_names or smooths_depth(parameters)) if metric_names
                    else EmptyEntropy())
-        extra = {THERMOVISCOUSMETRIC: {'boundary': self.boundary}, HYPERTHERMOVISCOUSMETRIC: {'boundary': self.boundary}, WAVESPEEDMETRIC: {'bracket': poisson_brackets[0]}}
+        extra = {THERMOVISCOUSMETRIC: {'boundary': self.boundary}, HYPERTHERMOVISCOUSMETRIC: {'boundary': self.boundary},
+                 WAVESPEEDMETRIC: {'bracket': poisson_brackets[0]}}
         metric_brackets = [bracket_classes[name](parameters, self.spaces, vars, hamiltonian, thermodynamics, entropy, self.initcond,
                                                  **extra.get(name, {}))
                            for name in metric_names]

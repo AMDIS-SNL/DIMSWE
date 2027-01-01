@@ -128,7 +128,7 @@ ideal-gas entropy $c\ln\theta$ (`Eta` is relative to $\theta = g$). The other mo
 | `hamiltonian` | string | *required* (time-dependent) | `tswe` (thermal shallow water) or `mtswe` (moist thermal shallow water). `tswe-nn` and `mtswe-nn` (Firedrake main): the same with a learned potential or internal energy, configured by {ref}`cfg-neural-hamiltonian`; on `advdens-cf-h1` the learned parts of $B_h$, $B_S$ are projected into CG ({ref}`h1-learned-hamiltonians`). |
 | `poisson_bracket` | string | *required* (`metriplectic`) | `cf` (curl form, $H(\mathrm{div})$ velocity) or `lp` (Lie–Poisson, DG momentum). Ignored by `advdens-cf-h1`. |
 | `thermo_variable` | string | `buoyancy` | `tswe`, `mtswe`: the prognostic thermodynamic density, `buoyancy` ($S = h\theta$) or `entropy` ($\eta$-density `Eta` $= h\eta(\theta, q_v)$; `metriplectic` only, analytic Hamiltonians only). The other density is a diagnostic. In entropy form $Q_v$ is an active density of the Poisson bracket. Initial conditions may supply either density; the prognostic one is computed when missing. |
-| `metric_bracket` | string or list | `none` | The metric brackets, one name or a list: `threewaymetric` (`mtswe`; `metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form), the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics`, `neuralthreewayphysics` or `blackboxphysics`); `thermoviscousmetric` (`tswe` and `mtswe` on `metriplectic` CF/LP, and `advdens-cf-h1`; nondimensional runs), viscosity, conduction and diffusion ({ref}`cfg-thermoviscousmetric`); `wavespeedmetric` (LP), energy-conserving wave-speed penalties that give gravity waves their full order ({ref}`cfg-wavespeedmetric`); `hyperthermoviscousmetric` (`tswe` and `mtswe` on CF, LP and H1; flat meshes), fourth-order viscosity and heat conduction as an energy-conserving filter ({ref}`cfg-hyperthermoviscousmetric`). Each is selected by its name in `timestepping.termlist` (they are not part of `model`). |
+| `metric_bracket` | string or list | `none` | The metric brackets, one name or a list: `threewaymetric` (`mtswe`; `metriplectic` CF/LP, and `advdens-cf-h1` in buoyancy form), the metriplectic phase change ({ref}`cfg-threewaymetric`), the finite-rate counterpart of `threewayphysics` (not together with `threewayphysics`, `neuralthreewayphysics` or `blackboxphysics`); `thermoviscousmetric` (`tswe` and `mtswe` on `metriplectic` CF/LP, and `advdens-cf-h1`; nondimensional runs), viscosity, conduction and diffusion ({ref}`cfg-thermoviscousmetric`); `wavespeedmetric` (LP), energy-conserving wave-speed penalties that give gravity waves their full order ({ref}`cfg-wavespeedmetric`); `hyperthermoviscousmetric` (`tswe` and `mtswe` on CF, LP and H1), fourth-order viscosity, heat conduction, water diffusion and depth smoothing as an energy-conserving filter ({ref}`cfg-hyperthermoviscousmetric`). Each is selected by its name in `timestepping.termlist` (they are not part of `model`). |
 | `entropy` | string | `dimswe` | `tswe`, `mtswe`: the entropy $\eta(\theta, q_v)$, `dimswe` (reproduces DIMSWE's saturation curve, {ref}`cfg-thermodynamics`) or `idealgas`. |
 | `forcing_terms` | list of strings | *required* (time-dependent) | Terms outside the geometric-mechanics framework, in any combination: `hyperviscosity`, `threewayphysics` (moist physics, `mtswe` only), `neuralthreewayphysics` (moist physics with learned rates, `mtswe` only, Firedrake main), `blackboxphysics` (moist physics with free learned sources, `mtswe` in buoyancy form only, Firedrake main), `dg1limiter` (upwind DG transport of the DG densities and tracers, with the positivity limiter where it is on; H1 formulation), `positivitylimiter` (the positivity limiter applied to the state, {ref}`cfg-positivity-limiter`), `ratiolimiter` (entropy form of CF/LP: bounds on `Eta/h` and `Qv/h` of the state, {ref}`pl-ratio`). Each needs its block below. |
 | `tracer_names` | list of strings | *required* (time-dependent) | Names of additional advected tracers (for example `[T1, T2]`). Each needs an entry in `initial-conditions.tracer_init_conds`. |
@@ -701,8 +701,9 @@ buoyancy is so badly under-resolved that the viscous stress has the wrong sign t
 ## `hyperthermoviscousmetric`
 
 The metric bracket of `model.metric_bracket: hyperthermoviscousmetric`: fourth-order viscosity and heat conduction that remove noise at the scale of the mesh, as
-{ref}`cfg-hyperviscosity` does, and return the energy they take as heat ({ref}`metri-hyperthermoviscousmetric`). It works on CF, LP and H1, in buoyancy and entropy form, on the
-families `Q`, `P-` and `P+`, for `order` 2 or more on CF and LP (3 with `P+`), and not on immersed surfaces. Give it a `LieSplit` stage of its own:
+{ref}`cfg-hyperviscosity` does, and return the energy they take as heat ({ref}`metri-hyperthermoviscousmetric`). Diffusion of water, the cross effects of heat and water, and a smoothing of the free surface are
+options. It works on CF, LP and H1, in buoyancy and entropy form, on the
+families `Q`, `P-` and `P+`, for `order` 2 or more on CF and LP (3 with `P+`), on flat meshes and on spheres. Give it a `LieSplit` stage of its own:
 
 ```yaml
 model:
@@ -716,25 +717,35 @@ timestepping:
   subcycle_list: [2, 1]
 ```
 
-The coefficients are $\nu_4 = c_\nu \Delta^s$ and $\kappa_4 = c_\kappa \Delta^s$ with the node spacing $\Delta = \max(\Delta x, \Delta y)/r$ in units of the domain length, the same as for
-`hyperviscosity`, so `c0` and `s` can be taken over.
+The coefficients are $\nu_4 = c_\nu \Delta^s$, $\kappa_4 = c_\kappa \Delta^s$ and so on with the node spacing $\Delta = \max(\Delta x, \Delta y)/r$ in units of the domain length (on a sphere of its radius, and with
+the largest cell), the same as for `hyperviscosity`, so `c0` and `s` can be taken over.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `c_nu4` | float | `0` | Strength $c_\nu \ge 0$ of the hyperviscosity. |
 | `c_kappa4` | float | `0` | Strength $c_\kappa \ge 0$ of the conduction; $\kappa_4$ is the hyperdiffusivity of buoyancy. It acts on the temperature, which contains the depth, so it moves a lake with uniform buoyancy over topography ({ref}`metri-thermoviscousmetric`). The viscosity does not. |
+| `c_Dh4` | float | `0` | Strength of the depth smoothing, $\partial_t h = -D_4\Delta^2(h + b)$: a mass flux that carries momentum, buoyancy, water and tracers with it and leaves a lake at rest alone. |
+| `c_Dv4` | float | `0` | Strength of the diffusion of vapour (`mtswe`). |
+| `c_Dc4`, `c_Dr4` | float | `0` | Strengths of the diffusion of cloud and rain (`mtswe`), which has no effect on energy and entropy. |
+| `s4_v_theta`, `s4_c_theta`, `s4_r_theta`, `s4_c_v`, `s4_r_v` | float | `0` | Cross effects (`mtswe`): `s4_a_b` lets the water $a$ be carried by the flux of channel $b$, heat or vapour, as the slopes `s_a_b` of `thermoviscousmetric`. Any sign. They act only with `c_kappa4` or `c_Dv4`. |
+| `coupling_scale` | float | `0.01` | $q_s$ of the factors $q/(q + q_s)$ that switch the cross effects off with the water. |
 | `divergence` | float | `0` | $\beta \ge 0$: divergent flow is damped $(1 + \beta)^2$ times as strongly as rotational flow. |
+| `velocity` | string | `F` on flat meshes, `U` on surfaces | What the viscosity acts on, as for `thermoviscousmetric`: the derivative $F/h$ of the energy, or the velocity itself (`U`, CF), at the cost of one more solve. |
 | `exponent` | float | `3.2` | $s \ge 0$. With 3 the damping rate at the scale of the mesh is proportional to $c/\Delta$. |
 | `penalty` | float | `1` | $C \ge 1$ of the interior-penalty terms of discontinuous variables. |
 | `treat_as_coeffs` | bool | `false` | `true` makes the coefficients in `coeffs` optimizable. |
-| `coeffs` | list | the nonzero ones without `exponent` | Which, from `c_nu4`, `c_kappa4`, `divergence` (bounds $[0, \infty)$) and `exponent` ($[2, 4]$). On one mesh a strength and the exponent have the same effect, so optimize the exponent only with data from several meshes, or with fixed strengths. |
-| `networks.transport` | mapping | `null` | Strengths that depend on the state, from a network (Firedrake main with JAX): the keys of `thermoviscousmetric.networks.transport` ({ref}`cfg-thermoviscousmetric`), with `outputs` from `c_nu4` and `c_kappa4` and without `strain_features`. Energy and the second law hold for any weights. The learned block in {doc}`workflows` is `hyperthermoviscousmetric`. |
+| `coeffs` | list | the nonzero ones without `exponent` | Which, from the strengths, the slopes, `divergence` (bounds $[0, \infty)$, none for the slopes) and `exponent` ($[2, 4]$). On one mesh a strength and the exponent have the same effect, so optimize the exponent only with data from several meshes, or with fixed strengths. |
+| `networks.transport` | mapping | `null` | Coefficients that depend on the state, from a network (Firedrake main with JAX): the keys of `thermoviscousmetric.networks.transport` ({ref}`cfg-thermoviscousmetric`), with `outputs` from the strengths and slopes and without `strain_features`. Energy and the second law hold for any weights. The learned block in {doc}`workflows` is `hyperthermoviscousmetric`. |
 
 **Time step.** The stage is explicit, and its largest eigenvalue grows like $c\,\Delta^s/\Delta x^4$. The model warns when the step is too large and names the substeps that the
 stage needs; the setup log has the numbers. For `dt` = 6.86e-3 on 50 × 50 cells and the strengths above `SSPRK33` needs one step on H1 at order 3 with
-`lump_mass`, two on LP and four on CF at order 2.
+`lump_mass`, two on LP and four on CF at order 2. Vapour on H1 needs more than the other variables there, three steps for the same strength, because DG1 has a larger eigenvalue
+than the lumped continuous spaces. On spheres the rule is that of flat meshes with the factors of `thermoviscousmetric`, squared.
 
-The statistics are `entropy_production` and its parts `entropy_production_hyperviscosity` and `entropy_production_hyperconduction`, and `dSdS_min` in buoyancy form: where it is
+**Water** can fall below zero next to sharp edges, which fourth-order diffusion does not prevent ({ref}`metri-hyperthermoviscousmetric`). An `Euler` entry of `positivitylimiter` (and `ratiolimiter` in entropy form) after the
+stage removes undershoots inside the cells; the setup log says when it is missing.
+
+The statistics are `entropy_production` and its parts `entropy_production_hyperviscosity`, `_hyperconduction`, `_hyperdiffusion` and `_depth_smoothing`, and `dSdS_min` in buoyancy form: where it is
 negative the buoyancy is badly under-resolved, and the viscous heating counts as an entropy loss there.
 
 (cfg-wavespeedmetric)=

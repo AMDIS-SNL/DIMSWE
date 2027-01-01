@@ -16,7 +16,7 @@ DIMSWE can replace parts of the thermal shallow water models by neural networks 
 - the **mobilities** of the metriplectic phase change (`threewaymetric.networks.mobility`, the
   {ref}`cfg-threewaymetric` block; see {ref}`metri-learned-mobility`);
 - the **viscosities, diffusivities and couplings** of the dissipation (`thermoviscousmetric.networks.transport`, the
-  {ref}`cfg-thermoviscousmetric` block; see {ref}`metri-learned-transport`), and the strengths of the fourth-order ones
+  {ref}`cfg-thermoviscousmetric` block; see {ref}`metri-learned-transport`), and the strengths and slopes of the fourth-order ones
   (`hyperthermoviscousmetric.networks.transport`, the {ref}`cfg-hyperthermoviscousmetric` block; see {ref}`metri-hyperthermoviscousmetric`).
 
 The network weights are model parameters with discrete-adjoint gradients and Hessian-vector products, so
