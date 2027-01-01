@@ -9,6 +9,9 @@ For every run and a few output times it prints one line with
 - what is left of the variance of q and of theta, of the kinetic energy and of the total energy;
 - the noise of q, zeta, h, theta and the divergence: the share of the field's variance at wavelengths below two cells.
 
+For Williamson 2, whose initial state is an exact steady state, the errors are the drift from it. For the density wave LIMIT lines give the distance from the
+limit of vanishing viscosity (viscous_limit).
+
 --fields prints the vorticity of the named runs as base64 text (one byte per point), which a log can carry; --spectra the spectra of q at the end.
 """
 import argparse
@@ -24,6 +27,7 @@ from compare_transport import buoyancy_variance_left, error, pv_variance, rms, s
 #: indices of the stored fields (every fifth output) at which the runs are tabulated
 STORED = (2, 4, 5, 6, 10, 12)
 NOISE = ('q', 'zeta', 'h', 'theta', 'div')
+FIELDS = ('u', 'v', 'h', 'theta', 'zeta')
 
 
 def run_name(data):
@@ -53,7 +57,41 @@ def record(data, references, stored):
         label = f"{run_name(reference)} {int(reference['cells'])}"
         result['errors'][label] = {name: error(data, reference, stored, name) for name in ('velocity', 'h', 'theta', 'zeta')
                                    if name != 'theta' or rms(reference['field_theta'][stored] - reference['field_theta'][stored].mean()) > 1e-6}
+    if str(data['case']) == 'tc2':
+        result['errors']['drift'] = {name: distance(data, {part: data['field_' + part][0] for part in FIELDS}, stored, name) for name in ('velocity', 'h', 'theta', 'zeta')}
     return result
+
+
+def distance(data, fields, stored, name):
+    """RMS difference of a run from given fields, relative to the RMS deviation of those from their means (error() for fields that are no run)."""
+    parts = ('u', 'v') if name == 'velocity' else (name,)
+    exact = [np.asarray(fields[part], dtype=float) for part in parts]
+    scale = np.sqrt(sum(rms(part - part.mean()) ** 2 for part in exact))
+    return float(np.sqrt(sum(rms(data['field_' + part][stored].astype(float) - one) ** 2 for part, one in zip(parts, exact))) / scale)
+
+
+def viscous_limit(coarse, fine, stored):
+    """The fields at vanishing viscosity, extrapolated from two runs whose viscosity is proportional to the cell size: the error is taken as linear in it."""
+    n, m = int(coarse['cells']), int(fine['cells'])
+    return {name: (m * fine['field_' + name][stored].astype(float) - n * coarse['field_' + name][stored].astype(float)) / (m - n) for name in FIELDS}
+
+
+def print_limits(runs):
+    """LIMIT lines: the distance of every run of the density wave from the limit of vanishing viscosity, and how far the two best extrapolations differ."""
+    viscous = {int(one['cells']): one for one in runs if str(one['case']) == 'densitywave' and str(one['variant']) == 'Uhv' and 'nu' in str(one['label']).lower()}
+    cells = sorted(viscous)[-3:]
+    if len(cells) < 3:
+        return
+    for stored in (2, 4):
+        limit = viscous_limit(viscous[cells[1]], viscous[cells[2]], stored)
+        rough = viscous_limit(viscous[cells[0]], viscous[cells[1]], stored)
+        uncertainty = {name: float(np.sqrt(sum(rms(limit[part] - rough[part]) ** 2 for part in parts) / sum(rms(limit[part] - limit[part].mean()) ** 2 for part in parts)))
+                       for name, parts in (('velocity', ('u', 'v')), ('h', ('h',)), ('theta', ('theta',)))}
+        print('LIMIT', json.dumps(short({'t': float(viscous[cells[2]]['field_times'][stored]), 'run': 'extrapolated from coarser runs', 'distance': uncertainty})))
+        for data in (one for one in runs if str(one['case']).startswith('densitywave') and len(one['field_times']) > stored):
+            distances = {name: distance(data, limit, stored, name) for name in ('velocity', 'h', 'theta')}
+            print('LIMIT', json.dumps(short({'t': float(data['field_times'][stored]), 'case': str(data['case']), 'cells': int(data['cells']), 'run': run_name(data),
+                                             'distance': distances})), flush=True)
 
 
 def spectrum(values):
@@ -102,6 +140,7 @@ def main():
             low, high = float(values.min()), float(values.max())
             packed = base64.b64encode(zlib.compress(np.rint(255 * (values - low) / (high - low)).astype(np.uint8).tobytes(), 9)).decode()
             print('FIELD', name, values.shape[0], values.shape[1], low, high, packed, flush=True)
+    print_limits(runs)
     if args.json:
         os.makedirs(os.path.dirname(args.json) or '.', exist_ok=True)
         with open(args.json, 'w') as stream:
