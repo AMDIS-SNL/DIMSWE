@@ -5,7 +5,8 @@ The cases are those of Wimmer, Cotter and Bauer (2020, arXiv 1901.06349), sectio
 - densitywave: their unit-square case. f = g = 5 and H = 1 are Bu = Ro = 0.2, and their end time 1 is sqrt(5) in units of L/c. Quadrilaterals;
 - densitywave-tri: the same on triangles with the paper's spaces (DG1 depth, BDM2 velocity, CG3 vorticity: family P+, order 3);
 - tc2, tc5: planar, thermal counterparts of their Williamson 2 (50 days) and 5 (25 days) runs, which are on the sphere;
-- galewsky: planar counterpart of their Galewsky run (6 days): two opposite jets, thermal.
+- galewsky: planar counterpart of their Galewsky run (6 days): two opposite jets, thermal;
+- doublevortex, turbulence, turbulence-thermal: not from the paper, flows with an enstrophy cascade.
 
 `run` integrates one variant and stores samples, integrals and the time per step (Firedrake, serial or MPI); `compare` (numpy) tabulates.
 
@@ -66,6 +67,11 @@ CASES = {
     'tc5': dict(ic='TC5', aspect=1, order=2, family='Q', cells=64, steps=2500, end=25 * 86400 / _TC_TIME, outputs=50, grid=256),
     # two merging vortices, with a small buoyancy anomaly: an enstrophy cascade without bores
     'doublevortex': dict(ic='doublevortex', ic_keys={'ox': 0.1, 'oy': 0.1}, aspect=1, order=2, family='Q', cells=32, steps=1500, end=14.0, outputs=50, grid=256),
+    # a balanced random field that decays into vortices: the longest enstrophy cascade of these cases, about 25 turnover times; and with a buoyancy of its own
+    'turbulence': dict(ic='geostrophicturbulence', ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'balanced'},
+                       aspect=1, order=2, family='Q', cells=32, steps=2700, end=25.0, outputs=50, grid=256),
+    'turbulence-thermal': dict(ic='geostrophicturbulence', aspect=1, order=2, family='Q', cells=32, steps=2700, end=25.0, outputs=50, grid=256,
+                               ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'random', 'buoyancy_amplitude': 0.05}),
     'galewsky': dict(ic='galewsky', aspect=2, order=2, family='Q', cells=128, steps=2220, end=6 * 86400 / _GALEWSKY_TIME, outputs=60, grid=512),
 }
 FIELDS = ('u', 'v', 'h', 'theta', 'zeta', 'q', 'div')
@@ -364,7 +370,7 @@ def summary(data, references):
 
 def compare(args):
     """Tabulate the runs. References: the complete runs of the same case with F, Uhv and LP on every finer mesh, unlabelled or with the
-    label of the run (so runs with a fixed viscosity are compared with finer ones of that viscosity).
+    label of the run (so runs with a fixed viscosity are compared with finer ones of that viscosity), and the finer runs whose label starts with 'ref'.
 
     Errors against more than one variant show whether a variant only looks better because the reference uses it too.
     """
@@ -373,8 +379,8 @@ def compare(args):
     for data in runs:
         case = str(data['case']).replace('-tri', '')
         references = {f"{one['variant']} {one['cells']} {one['label']}".strip(): one for one in runs
-                      if str(one['case']) == case and str(one['variant']) in ('F', 'Uhv', 'LP') and int(one['cells']) > int(data['cells'])
-                      and str(one['label']) in ('', str(data['label'])) and np.isnan(one['failed'])}
+                      if str(one['case']) == case and int(one['cells']) > int(data['cells']) and np.isnan(one['failed'])
+                      and (str(one['variant']) in ('F', 'Uhv', 'LP') and str(one['label']) in ('', str(data['label'])) or str(one['label']).startswith('ref'))}
         result = summary(data, references)
         # how much the choice of variant changes the result at all: the difference to the F run of the same mesh and label
         for one in runs:
