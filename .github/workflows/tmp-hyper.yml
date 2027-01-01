@@ -1,0 +1,25 @@
+name: tmp hyper jet
+on:
+  push:
+    branches: [ tmp-hyper-jet ]
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+jobs:
+  jet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        args: ["--refinement 3", "--refinement 4 hyperviscosity bracket"]
+    container: {image: "firedrakeproject/firedrake:latest", options: "--user root"}
+    steps:
+    - uses: actions/checkout@v5
+    - uses: ./.github/actions/kernel-target
+      with: {firedrake: release}
+    - run: pip install scipy pyyaml matplotlib
+    - env: {PYTHONPATH: "${{ github.workspace }}"}
+      run: |
+        E=""; mpiexec --version 2>&1 | grep -qiE "open ?mpi|openrte" && E="--allow-run-as-root --oversubscribe"
+        mpiexec $E -n 4 python3 spikes/hyperthermoviscous/sphere_jet.py ${{ matrix.args }} 2>&1 | grep --line-buffered -v "tsfc:WARNING"
