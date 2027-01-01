@@ -933,7 +933,7 @@ bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_cross.cf
 bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_h1.cfg workflows/examples/optimize_nn_transport.cfg
 ```
 
-*Fourth-order viscosity and conduction.* `examples/optimize_hyperthermoviscous.cfg` recovers the strengths `c_nu4` and `c_kappa4` of `hyperthermoviscousmetric` on H1. A `networks.transport` entry in the block makes them functions of the state (Firedrake main), trained like that of `optimize_nn_transport.cfg`, with `hyperthermoviscousmetric` as the learned block.
+*Fourth-order viscosity and conduction.* `examples/optimize_hyperthermoviscous.cfg` recovers the strengths `c_nu4` and `c_kappa4` of `hyperthermoviscousmetric` on H1. The other coefficients of the block (`c_Dh4`, `c_Dv4`, the slopes `s4_*`, …) can be optimized in the same way. A `networks.transport` entry makes strengths and slopes functions of the state (Firedrake main), trained like that of `optimize_nn_transport.cfg`, with `hyperthermoviscousmetric` as the learned block.
 
 ```bash
 bash workflows/run_pipeline.sh 4 workflows/examples/truth_hyperthermoviscous.cfg workflows/examples/optimize_hyperthermoviscous.cfg

@@ -10,7 +10,7 @@ A learned component is a cfg block whose model part has network weights:
   ``threewaymetric.networks.mobility.weights_file``);
 - ``thermoviscousmetric``: the learned viscosities, diffusivities and couplings, in the same way with its
   ``networks.transport`` entry;
-- ``hyperthermoviscousmetric``: the learned strengths of the fourth-order viscosity and conduction, also with a
+- ``hyperthermoviscousmetric``: the learned strengths and cross effects of the fourth-order viscosity, conduction, diffusion and depth smoothing, also with a
   ``networks.transport`` entry.
 
 The optimization spec describes the model being trained relative to the truth cfg, and the

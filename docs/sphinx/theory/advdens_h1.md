@@ -242,7 +242,8 @@ and is not part of the thermodynamics, it conserves energy and never decreases t
 
 **Fourth-order viscosity and conduction** ({py:class}`~dimswe.hyperthermoviscous.HyperThermoViscousMetricPhysics`, `model.metric_bracket: hyperthermoviscousmetric`) is the
 bracket of {ref}`metri-hyperthermoviscousmetric` in its own stage: a filter like `hyperviscosity`, with the same coefficients, that returns the energy it takes as heat. It shares $F_v$ and
-`dSdS` with `thermoviscousmetric` and does not smooth the depth.
+the entropy's derivatives with `thermoviscousmetric`. Options are the diffusion of water, its cross effects with heat, and a smoothing of the free surface, which reads $B_h$ and `dSdh` as well. On spheres it
+acts on $v$ itself.
 
 **Learned moist physics** (`neuralthreewayphysics`) is `threewayphysics` with learned rates
 (see {ref}`metri-learned-physics`); on H1 it uses the same pointwise $B_S$ and measure, so it conserves water and
