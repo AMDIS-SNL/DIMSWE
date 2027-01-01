@@ -1,0 +1,38 @@
+name: tmp hyper
+on:
+  push:
+    branches: [ tmp-hyper-runs ]
+env:
+  OMP_NUM_THREADS: "1"
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  runs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    container: {image: "firedrakeproject/firedrake:latest", options: "--user root"}
+    steps:
+    - uses: actions/checkout@v5
+    - uses: ./.github/actions/kernel-target
+      with: {firedrake: release}
+    - run: pip install scipy pyyaml matplotlib
+    - env: {PYTHONPATH: "${{ github.workspace }}", OPENBLAS_NUM_THREADS: "1"}
+      run: |
+        mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
+        mpiexec --allow-run-as-root --oversubscribe -n 4 python3 spikes/thermoviscous_metric/compare_dissipation.py run --case hyperthermoviscous-0.0178 --cells 100
+    - uses: actions/upload-artifact@v6
+      with: {name: "run-hyperthermoviscous-100", path: runs}
+  compare:
+    needs: runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions: {actions: read, contents: read}
+    steps:
+    - uses: actions/checkout@v5
+    - env: {GH_TOKEN: "${{ github.token }}"}
+      run: |
+        while [ "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/53059666881/jobs --jq '[.jobs[] | select((.name|startswith("runs")) and .status!="completed")] | length')" != 0 ]; do sleep 60; done
+        for r in 53058239074 53059666881 $GITHUB_RUN_ID; do gh run download $r -R $GITHUB_REPOSITORY -p 'run-*' -D dl$r || true; done
+        mkdir -p runs; find dl* -name '*.npz' -exec cp {} runs/ \;; ls runs
+        pip install numpy matplotlib
+        python3 spikes/thermoviscous_metric/compare_dissipation.py compare runs/*.npz
