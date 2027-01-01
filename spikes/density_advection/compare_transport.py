@@ -39,6 +39,8 @@ VARIANTS = {
     # the q variant with the stabilized potential vorticity; --alpha-density 0 --no-limiter gives h and q a common mass flux
     'Fq-projected': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='projected'),
     'Fq-apvm': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='apvm'),
+    # the q variant with upwinded densities, which can be limited, and the stabilized q: different mass fluxes for h and q
+    'Uhq-projected': dict(density_velocity='U', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='projected'),
     # the same with the variance form: a centred depth and upwinded buoyancy, for a common mass flux with --no-limiter alone
     'Fqb': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, variance_form=True, alpha_depth=0.0),
     'Fqb-projected': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, variance_form=True, alpha_depth=0.0,
