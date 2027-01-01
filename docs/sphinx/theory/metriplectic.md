@@ -570,7 +570,8 @@ $F$ by a multiple of the jump of $h$. $Z$ then grows, and after bores have forme
 **A common mass flux** needs `density_velocity: F`, `alpha_density: 0` and no limited depth (`positivity_limiter: {densities: []}`). Density wave with bores
 ($t = 4.47$, order 2): the variance of $q$ grows by a factor of 26 (32² squares) to 510 (128²) with an upwinded depth, and keeps its initial value to $10^{-5}$ with a common flux. The price is
 that nothing damps the gravity waves: behind bores the depth has 2.6 times (squares) to 15 times (triangles) as much variance at wavelengths below two cells as with the default options.
-`alpha_density: 0` also centres the buoyancy, which is noisy where the buoyancy varies.
+`alpha_density: 0` also centres the buoyancy, which gets noisy where it varies: in a double vortex (64² cells, $t = 14$) a fifth of its variance is at wavelengths below two
+cells, against 0.3 % with the default options.
 
 **Stabilization** (`pv_stabilization`, 2D). In vortex flows enstrophy cascades to the grid scale also with a common flux. The stabilized term uses, in place of $q$,
 
@@ -591,6 +592,9 @@ Properties of the semi-discrete equations:
 - **Potential enstrophy**, with a common mass flux and uniform buoyancy: $\mathrm{d}Z/\mathrm{d}t = -\ip{\tau h\, r}{r - \pi} = -\int_\Omega \tau h\,(r-\pi)^2\,\dd x \le 0$, by the
   equation of $\pi$. This holds on affine cells; on curved ones $\div F$ is not in the space of $h$. With varying buoyancy $q$ has a physical source and $Z$ may grow, but not because of the stabilization.
 - With different mass fluxes for $h$ and $q$ the stabilization works as well, but without this guarantee, and the model warns.
+
+In the double vortex `projected` with a common flux leaves 0.98 of the variance of $q$ and 0.1 % of it below two cells, against 0.96 and 0.6 % with the default options. A step takes about 40 % longer
+than with the default options. Numbers: `spikes/density_advection/README.md`.
 
 The statistic `potential_enstrophy` records $Z$ in every run with `upwind_v: false`.
 
