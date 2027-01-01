@@ -17,7 +17,7 @@ derivatives it reads (``derivative_sources``) to the statistics.
 """
 from .parameters import overall_solver_parameters
 from .hamiltonians import pointwise_B_S, pointwise_B_S_aux_names
-from .meshes import cartesian_velocity_degree, is_surface_mesh, surface_mesh_degree
+from .meshes import is_surface_mesh
 from .network_config import parse_network_config
 from .nondimensional import transport_report
 from .onsager import BULK_REACTIONS, species_factors
@@ -661,7 +661,7 @@ class ThermoViscousMetricBracket(BracketBase):
             self.measures = bracket_measures(mesh, self.degree, () if self.wall_part is None else boundary.wall_faces)
             self.normal = FacetNormal(mesh)
             if on_surface:
-                self._set_up_surface(mesh)
+                self._set_up_surface()
             self.coeff_spaces = {name: FunctionSpace(mesh, 'R', 0) for name in self.coeff_names}
             self.cell_size = smallest_cell_size(mesh)
             # Δ² of the eddy viscosity: the squared spacing of the nodes in each cell
@@ -671,17 +671,12 @@ class ThermoViscousMetricBracket(BracketBase):
             if parameters['timestepping'].get('dt_type', 'direct') == 'direct':
                 self.set_timestep(parameters['timestepping'].get('dt'))
 
-    def _set_up_surface(self, mesh):
+    def _set_up_surface(self):
         """The strain rate on a surface, on spheres with the discrete rotations it is measured against, and the profile of the odd slopes."""
         from firedrake import Function
-        from .surface_viscosity import CartesianStrain, SurfaceStrain, is_sphere, rotation_fields
-        if self.formulation == 'cf':
-            fields = rotation_fields(self.velocity_space(), self.degree) if self.viscous and is_sphere(mesh) else None
-            self.surface, self.rotation_free = SurfaceStrain(mesh, self.normal, fields), fields is not None
-        else:
-            # nodally tangential velocities on a sphere, which contain the rotations if the mesh has no higher degree
-            self.surface = CartesianStrain(mesh, self.normal)
-            self.rotation_free = self.viscous and surface_mesh_degree(self.parameters) <= cartesian_velocity_degree(self.parameters)
+        from .surface_viscosity import velocity_strain
+        self.surface, self.rotation_free = velocity_strain(self.formulation, self.velocity_space(), self.normal, self.degree, self.viscous,
+                                                           self.parameters)
         if self.config.couplings('o_'):
             self.odd_profile = Function(self.spaces.CG, name='odd_slope_profile')
 
@@ -753,11 +748,7 @@ class ThermoViscousMetricBracket(BracketBase):
 
     def stiffness_factors(self):
         """The factors of the four constants in the time-step rule: 1 on flat meshes (dimswe.thermoviscous.surface_stiffness_factors)."""
-        if self.surface is None:
-            return 1.0, 1.0, 1.0, 1.0
-        mesh = self.spaces.mesh
-        return surface_stiffness_factors(self.stiffness_key, self.cell_size, ufl_attribute(mesh.ufl_cell(), 'cellname') == 'quadrilateral',
-                                         mesh.coordinates.function_space().ufl_element().degree())
+        return mesh_stiffness_factors(self.spaces.mesh, self.stiffness_key, self.cell_size)
 
     def typical_eddy_viscosity(self):
         """``(C_s Δ)² S`` for the smallest cell and the strain rate ``Fr/ℓ*`` of the initial flow (0 without a velocity scale).
@@ -1239,6 +1230,20 @@ def pointwise_state_features(xvars, entropy, topography, thermo_variable, moist)
     if moist:
         features += [qv, xvars['Qc'] / h, xvars['Qr'] / h, entropy.qsat(theta, h / 2.0 + b) - qv]
     return features + [b]
+
+
+def mesh_stiffness_factors(mesh, key, cell_size):
+    """The factors of the constants of second-order operators on a mesh: 1 on flat meshes (dimswe.thermoviscous.surface_stiffness_factors).
+
+    Args:
+        mesh: a Firedrake mesh.
+        key: the formulation in STIFFNESS_CONSTANTS.
+        cell_size: Δx.
+    """
+    if not is_surface_mesh(mesh):
+        return 1.0, 1.0, 1.0, 1.0
+    return surface_stiffness_factors(key, cell_size, ufl_attribute(mesh.ufl_cell(), 'cellname') == 'quadrilateral',
+                                     mesh.coordinates.function_space().ufl_element().degree())
 
 
 def _zero_form(depth, test, dx):
