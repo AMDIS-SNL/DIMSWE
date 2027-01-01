@@ -1196,6 +1196,10 @@ where $V$ is the tendency of the velocity from the Poisson bracket with $F$, and
 
 Both vanish for a lake at rest. Both conserve energy to round-off before time discretization, also on walls and on spheres. Without heat (`heat: false`) the energy falls by the loss and the total buoyancy is conserved.
 
+**Which form.** Density wave with bores (order 2, $t = 2.24$), share of the variance of the depth below two cells on 32² squares: 2.3 % with a common mass flux and no damping, 0.85 % with the default options,
+0.14 % with `divergence` (`c_d: 0.1`) and 0.31 % with `massflux` (`c_d: 0.2`). On triangles it is 5.1, 0.41, 0.15 and 0.33 %. On a smooth wave both keep second order. `massflux` leaves the errors as they are, `divergence`
+raises them by about 15 %. `divergence` takes about 10 % more time per step, `massflux` more than twice the time. Numbers: `spikes/density_advection/README.md`.
+
 **Time step.** The damping of divergence has the largest eigenvalue $\frac{c_d}{k}\,\Lambda\,c/\Delta x$, $\Lambda = 120$ on squares and $129$ (RT) on triangles at order 2, and it is real. At `c_d: 0.1` it is about 6 $c/\Delta x$, and the
 step is still limited by the waves. The model checks it at rest and warns ({py:func}`~dimswe.depth_damping.damping_time_step`).
 
