@@ -174,6 +174,12 @@ class OutputUnits:
             'dB_h': energy, 'dB_S': _DEPTH, **{'B_' + q: _product(energy, (_HUMIDITY, -1)) for q in ('Qv', 'Qc', 'Qr')}}
         if name in others:
             return others[name]
+        if name in ('v_dot', 'v_dot_resolved'):  # those of its anticipated mass flux
+            return _product(_VELOCITY, rate)
+        if name == 'anticipated_flux':
+            return _product(_DEPTH, _VELOCITY)
+        if name == 'h_dot_anticipated':
+            return _product(_DEPTH, rate)
         if name == 'div_F_resolved':  # the part of div F that depthdamping leaves alone
             return _product(_DEPTH, rate)
         if name == 'h_dot':  # the variance form: dh/dt, the ratios to the depth and the weighted potentials (ratio times B_a)

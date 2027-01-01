@@ -436,11 +436,16 @@ class AdvectedQuantitiesBracket(PoissonBracket):
 
         With ``density_velocity: U`` the densities are transported by U instead, and their diamond terms are left
         out here (CurlForm_AdvectedQuantities_Bracket adds them, density-weighted).
+
+        A quantity without an entry in xhats gets no transport terms: with the test function of the momentum alone this is the
+        momentum equation.
         """
         terms = []
         for var in self.active + self.inactive:
+            tested = var.name in xhats
             if var.name in self.variance_names:
-                terms += self._variance_transport(var, xvars, xhats[var.name], velocity)
+                if tested:
+                    terms += self._variance_transport(var, xvars, xhats[var.name], velocity)
                 if var.role == 'active':
                     terms += [-term for term in self._variance_diamond(var, xvars, velocity, test_velocity)]
                 continue
@@ -448,7 +453,8 @@ class AdvectedQuantitiesBracket(PoissonBracket):
             own_velocity = self.density_transport_velocity(xvars) if u_form else velocity
             trace = None if boundary_state is None else boundary_state.trace(var.name)
             fluxes = self.consistent_fluxes(var, xvars, own_velocity, boundary_state) if var.name in self.consistent else None
-            terms += self._transport(var, xvars, xhats[var.name], own_velocity, trace, fluxes)
+            if tested:
+                terms += self._transport(var, xvars, xhats[var.name], own_velocity, trace, fluxes)
             if var.role == 'active' and not u_form:
                 terms += [-term for term in self._diamond(var, xvars, own_velocity, test_velocity)]
         if not terms:
@@ -546,10 +552,15 @@ class AdvectedQuantitiesBracket(PoissonBracket):
                                normal_component(velocity.facet, self.n('+')), xvars[ratio_to_depth_name(var.name)], ahat, self.alpha_s,
                                self.n, self.dx, self.dS, skip_cell_terms=self.skip_cell_terms(var))
 
-    def _variance_transport(self, var, xvars, ahat, velocity):
-        """The transport terms of a density in variance form, as a list of forms: _transport for these densities."""
+    def _variance_transport(self, var, xvars, ahat, velocity, slot_velocity=None, depth_tendency=None):
+        """The transport terms of a density in variance form, as a list of forms: _transport for these densities.
+
+        slot_velocity, depth_tendency: another mass flux than that of velocity and its dh/dt (mass_flux_terms); velocity still decides the upwind side.
+        """
         ratio = xvars[ratio_to_depth_name(var.name)]
-        return [self._variance_terms(var, xvars, velocity, velocity, ahat), -0.5 * inner(ahat * ratio, xvars[DEPTH_TENDENCY]) * self.dx]
+        slot_velocity = velocity if slot_velocity is None else slot_velocity
+        depth_tendency = xvars[DEPTH_TENDENCY] if depth_tendency is None else depth_tendency
+        return [self._variance_terms(var, xvars, velocity, slot_velocity, ahat), -0.5 * inner(ahat * ratio, depth_tendency) * self.dx]
 
     def _variance_diamond(self, var, xvars, velocity, test_velocity):
         """The momentum terms of an active density in variance form, as a list of forms: _diamond for these densities.
@@ -955,6 +966,49 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
             rhs = rhs + inner(qhat, self.coriolis) * self.dx
         return [inner(qhat, self.total_density_func(xvars) * q) * self.dx, rhs]
 
+    def transported_vorticity(self, xvars):
+        """The potential vorticity of the vorticity term of the q variant: q, or the stabilized q*."""
+        if self.pv_stabilization is None:
+            return xvars['q']
+        return self.pv_stabilization.stabilized(xvars['q'], xvars[self.momentum.dfdx_name], self.total_density_func(xvars), xvars.get(PROJECTED_ADVECTION))
+
+    def has_common_mass_flux_form(self):
+        """Whether every term of the bracket is linear in one mass flux, which mass_flux_terms needs: the q variant with the variance form."""
+        return self.dim == 2 and not self.upwind_v and bool(self.variance_names)
+
+    def _extra_flux_velocity(self, xvars, flux):
+        """(the state's transport velocity, that of an extra mass flux, upwinded to the same side)."""
+        velocity = self.density_transport_velocity(xvars)
+        return velocity, TransportVelocity.from_field(flux, scale=self.total_density_func(xvars), upwind=velocity.upwind)
+
+    def depth_tendency_equation(self, xvars, flux, tendency, hhat):
+        """The form (hhat, tendency) - M(flux; hhat), which vanishes for the dh/dt that an extra mass flux causes."""
+        velocity, extra = self._extra_flux_velocity(xvars, flux)
+        return inner(hhat, tendency) * self.dx + self._depth_terms(xvars, velocity, extra, hhat)
+
+    def mass_flux_terms(self, xvars, xhats, flux, depth_tendency):
+        """What an extra mass flux adds to rhs, in the equations of h, the other advected quantities and, through q flux^perp, the velocity.
+
+        So h, S, the tracers and the potential vorticity all see F + flux. The terms are those of rhs with flux in place of F. The pressure part
+        of the momentum equation does not contain F, and the upwind sides and the stabilized q stay those of F.
+
+        Args:
+            xvars: the state and aux variables.
+            xhats: the test functions.
+            flux: the extra mass flux, in H(div) with no normal component on walls.
+            depth_tendency: the dh/dt that it causes (depth_tendency_equation).
+        """
+        velocity, extra = self._extra_flux_velocity(xvars, flux)
+        vtest = xhats[self.momentum.name]
+        terms = [inner(vtest, interior_product(flux, self.transported_vorticity(xvars), 2, self.dim, COVECTOR_COMPLEX)) * self.dx,
+                 self._depth_terms(xvars, velocity, extra, xhats['h'])]
+        for var in self.active + self.inactive:
+            if var.name in self.variance_names:
+                terms += self._variance_transport(var, xvars, xhats[var.name], velocity, extra, depth_tendency)
+            elif var.name != 'h':   # tracers that are no densities
+                terms += self._transport(var, xvars, xhats[var.name], extra, None)
+        return sum(terms[1:], terms[0])
+
     def rhs(self, xvars, t, coeff, xhats):
         """Assemble the CF bracket's right-hand-side contribution.
 
@@ -969,7 +1023,7 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
                 ``upwind_v`` is ``False``.
             t: current time (a Firedrake ``Constant``); not used directly.
             coeff: dict of coefficient functions; not used directly.
-            xhats: dict of test functions keyed like ``xvars``.
+            xhats: dict of test functions keyed like ``xvars``. With that of the velocity alone it is the momentum equation.
 
         Returns:
             A UFL form: the sum of all CF bracket terms tested against the test functions in
@@ -992,10 +1046,7 @@ class CurlForm_AdvectedQuantities_Bracket(AdvectedQuantitiesBracket):
         elif dim >= 2:
             # q = (omega + f) / rho has the Coriolis parameter in it; (F, i_F q) = 0, so the term
             # conserves energy for any q, also for the stabilized one
-            q = xvars['q']
-            if self.pv_stabilization is not None:
-                q = self.pv_stabilization.stabilized(q, F, total_dens, xvars.get(PROJECTED_ADVECTION))
-            rhs_expr = inner(vtest, interior_product(F, q, 2, dim, COVECTOR_COMPLEX)) * self.dx
+            rhs_expr = inner(vtest, interior_product(F, self.transported_vorticity(xvars), 2, dim, COVECTOR_COMPLEX)) * self.dx
 
         # Transport by F / rho (upwinded with v); the diamond terms carry the test velocity / rho.
         velocity = TransportVelocity.from_field(F, scale=total_dens, upwind=v)

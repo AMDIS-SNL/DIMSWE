@@ -27,6 +27,57 @@ from .rk_tableaux import EXPLICIT_TABLEAUX
 #: sphere (dimswe.tangency) and those that are nonlinear in their unknown (NewtonSolver)
 DIRECT_SOLVE = {'ksp_type': 'preonly', 'pc_type': 'lu'}
 
+
+def coupled_fields(form):
+    """The pairs (i, j), i != j, of fields of a bilinear form in a mixed space whose block (test function i, unknown j) is in the form.
+
+    Args:
+        form: the bilinear form, with its derivatives expanded.
+    """
+    from firedrake.formmanipulation import split_form
+
+    def flat(indices):
+        """The indices as a flat list of numbers: their nesting differs between Firedrake versions."""
+        return [number for item in indices for number in (flat(item) if isinstance(item, (tuple, list)) else [int(item)])]
+
+    if len(form.arguments()[0].function_space()) == 1:
+        return set()
+    pairs = {tuple(flat(block.indices)) for block in split_form(form) if not block.form.empty()}
+    return {(i, j) for i, j in pairs if i != j}
+
+
+def chained_solver_parameters(solver_parameters, form, adjoint_solve=False):
+    """Iterative solver parameters for the operator of dependent aux variables that depend on one another, each only on those before it.
+
+    Such an operator is block lower triangular and not symmetric, so the conjugate gradients of the plain mass matrices do not apply to it. One
+    sweep over the fields in their order solves it, each with the given parameters, and for its transpose one in the reverse order. FGMRES
+    around the sweep makes up for the tolerance of the solves. Operators without coupling, and direct parameters, keep the given ones.
+
+    Args:
+        solver_parameters: the parameters of a solve with the mass matrices.
+        form: the operator as a bilinear form, with its derivatives expanded (for the transpose the one that is not transposed).
+        adjoint_solve: whether the solve is with the transpose.
+
+    Raises:
+        ValueError: a field that depends on a later one.
+    """
+    if is_direct_solver(solver_parameters):
+        return solver_parameters
+    pairs = coupled_fields(form)
+    if not pairs:
+        return solver_parameters
+    if any(j > i for i, j in pairs):
+        raise ValueError('a dependent aux variable depends on a later one: order them so that each depends on those before it')
+    order = list(range(len(form.arguments()[0].function_space())))
+    if adjoint_solve:
+        order.reverse()
+    parameters = {'mat_type': 'nest', 'ksp_type': 'fgmres', 'ksp_max_it': 20, 'pc_type': 'fieldsplit', 'pc_fieldsplit_type': 'multiplicative',
+                  'ksp_rtol': solver_parameters.get('ksp_rtol', 1e-5)}
+    for position, field in enumerate(order):
+        parameters['pc_fieldsplit_' + str(position) + '_fields'] = str(field)
+        parameters['fieldsplit_' + str(position)] = petsc_solver_parameters(solver_parameters)
+    return parameters
+
 def add_stage_substitution(mapping, key, value):
     """Add key -> value to a UFL replace() mapping, together with every fixed component of key.
 
@@ -297,7 +348,8 @@ class DependentAux():
         L_i(Z_i, zhat) = R_i(x_i, W_i, t_i, coeff; zhat),
 
     where L_i may depend on the state, as the density-weighted mass matrix does, and be nonlinear in Z_i (NewtonSolver). The stage right-hand
-    side reads them by name in the state dict. GeneralRK differentiates the equations in its adjoint (zeta_i, solved
+    side reads them by name in the state dict. A field may also depend on those before it in the list, if its equation has all terms with
+    fields of this level on the left-hand side: the system is then block triangular (chained_solver_parameters). GeneralRK differentiates the equations in its adjoint (zeta_i, solved
     between mu_i and nu_i), tangent-linear and second-order adjoint steps.
 
     The model provides them (Model.get_dependent_aux, Model.compute_dependent_aux_expressions, and
@@ -940,8 +992,10 @@ class GeneralRK(TimeStepper):
         """
         trial = TrialFunction(self.dependent_aux.space)
         operator = adjoint(mass) if adjoint_solve else mass
-        return self._affine_solver(name, residual, var, operator, trial, 'erkstage-muaux' if adjoint_solve else 'erkstage-aux',
-                                   options_prefix, bcs=self.dependent_aux.bcs, tangency=self.dependent_aux.tangency)
+        key = 'erkstage-muaux' if adjoint_solve else 'erkstage-aux'
+        return self._affine_solver(name, residual, var, operator, trial, key, options_prefix, bcs=self.dependent_aux.bcs,
+                                   tangency=self.dependent_aux.tangency,
+                                   iterative_parameters=chained_solver_parameters(self.solver_parameters[key], mass, adjoint_solve))
 
     def _newton_solver(self, name, residual, var, operator, fields, stage_values, bcs, tangency):
         """The solver of an aux equation of a stage whose left-hand side is nonlinear in its unknown, registered in _stage_solvers under name.
@@ -1296,7 +1350,7 @@ class GeneralRK(TimeStepper):
         return not (id(self.t) in constants or id(self.dt) in constants)
 
     def _affine_solver(self, name, residual, var, mass_form, trial, parameters_key, options_prefix, returns_rhs=False,
-                       bcs=None, tangency=None):
+                       bcs=None, tangency=None, iterative_parameters=None):
         """Return an AffineSolver for residual(var) = 0, registered in _stage_solvers under name (if given).
 
         residual is affine in var with operator mass_form, so the solve is one assembly of the
@@ -1316,8 +1370,12 @@ class GeneralRK(TimeStepper):
         tangency: the TangencyConstraint of var's space (see GeneralRK.__init__), or None. The equation is then always solved
         directly (DIRECT_SOLVE), also with iterative solver parameters, which know no constraint. An operator that changes gets a mass
         solver of its own, which is renewed for every solve.
+
+        iterative_parameters: solver parameters in place of those of parameters_key if those are iterative (chained_solver_parameters).
         """
         solver_parameters = self.solver_parameters[parameters_key]
+        if iterative_parameters is not None and not is_direct_solver(solver_parameters):
+            solver_parameters = iterative_parameters
         if tangency is not None and not is_direct_solver(solver_parameters):
             solver_parameters = DIRECT_SOLVE
         constant = self._operator_is_constant(mass_form)

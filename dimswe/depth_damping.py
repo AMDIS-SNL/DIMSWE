@@ -20,6 +20,20 @@ mismatch back. This bracket damps the waves instead, leaves the potential vortic
   production (S, S) = int nu r^2 S_S / B_S is not negative. The entropy's derivative cancels in the equations above.
 - A steady flow with div F = 0, such as a lake at rest, is not changed.
 
+``form: massflux`` (anticipated mass flux). All equations of the Poisson bracket see the mass flux F + D in place of F, in the configuration with a common
+mass flux (``upwind_v: false`` and ``variance_form: true``). D in H(div) follows the unresolved part of the velocity's tendency V, that of the Poisson bracket with F:
+
+    (z, D) = (z, tau h (V - Pi V)),      (Shat, dS/dt) = ... + (Shat / B_S, tau h |V - Pi V|^2).
+
+- **Consistency:** h, S, the tracers and the potential vorticity still see one mass flux, so what holds for a common mass flux still holds.
+- **Energy:** it changes by -(D, V), because the terms with D are those with F (linear in the flux), which cancel for D = F. That is -(1, tau h |V - Pi V|^2), since Pi is the
+  cellwise projection with the weight tau h onto the vectors of the densities' degree. The heat returns it.
+- **Order:** Pi V has the order of the densities, so the term is high order, and order 1 is allowed.
+- A steady state of the Poisson bracket (V = 0) is not changed.
+- V, Pi V, D and the dh/dt of D depend on one another in this order, and V on other dependent aux variables. They are solved as one block-triangular system
+  (dimswe.timestepping.chained_solver_parameters). It must be advanced with the model.
+- It is not written as a metric bracket, and the sign of the entropy production is not known. The statistics do not record it.
+
 ``heat: false`` leaves the heat out. The total of S is then conserved, and the energy decreases.
 """
 import dataclasses
@@ -34,12 +48,17 @@ from .ufl_helpers import ufl_attribute
 DEPTHDAMPING = 'depthdamping'
 #: Name of the dependent aux variable Pi div F.
 RESOLVED_DIVERGENCE = 'div_F_resolved'
+#: Names of the dependent aux variables of ``form: massflux``: V, Pi V, D and the dh/dt of D
+VELOCITY_TENDENCY, RESOLVED_TENDENCY, ANTICIPATED_FLUX, FLUX_DEPTH_TENDENCY = 'v_dot', 'v_dot_resolved', 'anticipated_flux', 'h_dot_anticipated'
 #: allowed values of depthdamping.form
-FORMS = ('divergence',)
+FORMS = ('divergence', 'massflux')
 #: Largest eigenvalue times Delta^2 of (r[v], r[w]) with the velocity's mass matrix, by velocity element and degree of the densities: a cellwise bound,
 #: on squares and on right isosceles triangles with unit legs. Families without an entry get no time-step check.
 DAMPING_EIGENVALUES = {('RTCF', 1): 120.0, ('RTCF', 2): 331.7, ('RTCF', 3): 699.1, ('RT', 1): 128.6, ('RT', 2): 272.0, ('RT', 3): 468.9,
                        ('BDM', 1): 160.0, ('BDM', 2): 341.3}
+#: The same for the whole divergence. It bounds the eigenvalues of the anticipated mass flux, in which the gradient of the depth is the transpose.
+FLUX_EIGENVALUES = {('RTCF', 0): 24.0, ('RTCF', 1): 120.0, ('RTCF', 2): 340.2, ('RTCF', 3): 760.5, ('RT', 0): 36.0, ('RT', 1): 128.6, ('RT', 2): 337.5,
+                    ('RT', 3): 725.4, ('BDM', 0): 48.0, ('BDM', 1): 169.0, ('BDM', 2): 422.2}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -96,7 +115,7 @@ def damping_time_step(parameters, config, element, degree, cell_size, wave_speed
     """The explicit stability rule of the damping: ``dt_sub lambda_max <= beta_R``, the method's limit on the negative real axis.
 
     Around rest the damping is dv/dt = (c_d / k) Delta c grad(r), with lambda_max = c_d / (k Delta) c times DAMPING_EIGENVALUES. The eigenvalues of
-    the waves are imaginary, so together with them the limit is somewhat smaller.
+    the waves are imaginary, so together with them the limit is somewhat smaller. The anticipated mass flux has the same rule with FLUX_EIGENVALUES, for dh/dt = -div D.
 
     Args:
         parameters: the full cfg dict.
@@ -111,12 +130,21 @@ def damping_time_step(parameters, config, element, degree, cell_size, wave_speed
         DiffusiveTimeStep, or None when the rule is not known: another element, a method without tableau, no numeric ``dt``, or no stage that
         advances the bracket.
     """
-    method, constant = parameters['timestepping'].get('method'), DAMPING_EIGENVALUES.get((element, degree))
+    method = parameters['timestepping'].get('method')
+    constant = (DAMPING_EIGENVALUES if config.form == 'divergence' else FLUX_EIGENVALUES).get((element, degree))
     stage = lie_split_stage(parameters, DEPTHDAMPING) if method == 'LieSplit' else (method, 1)
     if constant is None or stage is None or stage[0] not in EXPLICIT_TABLEAUX or isinstance(dt, bool) or not isinstance(dt, (int, float)):
         return None
     rate = config.c_d / (degree + 1) * constant * wave_speed / cell_size
     return DiffusiveTimeStep(stage[0], stage[1], dt / stage[1] * rate, EXPLICIT_TABLEAUX[stage[0]].real_limit)
+
+
+def _advanced_together(parameters, name):
+    """Whether the first LieSplit entry that advances the term name advances the model too."""
+    for terms in parameters['timestepping'].get('termlist') or []:
+        if terms == 'all' or name in terms:
+            return terms == 'all' or 'model' in terms
+    return False
 
 
 class ResolvedDivergence(FunctionalBase):
@@ -164,15 +192,16 @@ class DepthDampingBracket(BracketBase):
         thermodynamics: the model's ModelThermodynamics (not used).
         entropy_functional: the model's MoistEntropy (``dSdS`` for the statistics).
         initcond: the initial condition (``g`` and ``H0`` give the wave speed of the time-step check).
+        bracket: the model's CurlForm_AdvectedQuantities_Bracket, whose terms the anticipated mass flux uses.
 
     Raises:
-        ValueError: an invalid block, the entropy form, a model that is not 2D, densities that are constant in the cells, or a
-            ``LieSplit`` without an entry for the bracket.
+        ValueError: an invalid block, the entropy form, a model that is not 2D, densities that are constant in the cells (``divergence``), a model
+            without a common form for the mass flux (``massflux``), or a ``LieSplit`` without an entry for the bracket (``massflux``: for it and the model together).
     """
 
     name = DEPTHDAMPING
 
-    def __init__(self, parameters, spaces, vars, hamiltonian, thermodynamics, entropy_functional, initcond):
+    def __init__(self, parameters, spaces, vars, hamiltonian, thermodynamics, entropy_functional, initcond, bracket):
         """Parse the block, check the model and set up the cell size and the filter."""
         self.config = parse_depth_damping_config(parameters)
         if vars.entropy_name != 'S':
@@ -182,6 +211,13 @@ class DepthDampingBracket(BracketBase):
         if parameters['timestepping']['method'] == 'LieSplit' and lie_split_stage(parameters, self.name) is None:
             raise ValueError('model.metric_bracket lists ' + self.name + ', but no entry of timestepping.termlist advances it; list it with the '
                              'model: [model, ' + self.name + ']')
+        self.bracket = bracket
+        if self.config.form == 'massflux':
+            if not bracket.has_common_mass_flux_form():
+                raise ValueError(self.name + ".form: massflux needs the q variant with the variance form: spatial-discretization.upwind_v: false, "
+                                 "density_velocity: F and variance_form: true")
+            if parameters['timestepping']['method'] == 'LieSplit' and not _advanced_together(parameters, self.name):
+                raise ValueError(self.name + ".form: massflux reads the tendency of the model, so timestepping.termlist must list them together: [model, " + self.name + ']')
         self.parameters = parameters
         self.spaces = spaces
         self.hamiltonian = hamiltonian
@@ -193,11 +229,11 @@ class DepthDampingBracket(BracketBase):
         from .meshes import cell_sizes
         from .metric_brackets import smallest_cell_size
         self.degree = spaces.elements['DG'][1]
-        if self.degree < 1:
+        if self.degree < 1 and self.config.form == 'divergence':
             raise ValueError("model.metric_bracket " + self.name + ": the densities are constant in each cell, so the divergence has no unresolved part; "
                              "use a higher spatial-discretization.order")
         self.cell_size, self.smallest_cell = cell_sizes(spaces.mesh), smallest_cell_size(spaces.mesh)
-        self.filter = ResolvedDivergence(spaces, self.degree, self.viscosity)
+        self.filter = ResolvedDivergence(spaces, self.degree, self.viscosity) if self.config.form == 'divergence' else None
         if parameters['timestepping'].get('dt_type', 'direct') == 'direct':
             self.set_timestep(parameters['timestepping'].get('dt'))
 
@@ -224,25 +260,58 @@ class DepthDampingBracket(BracketBase):
         return ['F', 'B_S'] if self.config.heat else ['F']
 
     def get_dependent_aux(self):
-        """``div_F_resolved``, which reads F."""
-        return list(zip(self.filter.get_aux_vars_list(), self.filter.get_spacelist()))
+        """``div_F_resolved``, which reads F; for ``massflux`` the chain V, Pi V, D and its dh/dt, in the order in which they depend on one another."""
+        if self.filter is not None:
+            return list(zip(self.filter.get_aux_vars_list(), self.filter.get_spacelist()))
+        velocity, depth = self.spaces.Hdiv, self.bracket.vars.get_variable('h').space(self.spaces)
+        return [(VELOCITY_TENDENCY, velocity), (RESOLVED_TENDENCY, self.spaces.DGV), (ANTICIPATED_FLUX, velocity), (FLUX_DEPTH_TENDENCY, depth)]
 
     def compute_dependent_aux_expressions(self, xvars, t, coeff, hats, expressions):
-        """The equation of ``div_F_resolved`` (ResolvedDivergence)."""
-        self.filter.compute_dfdx_expressions(xvars, t, coeff, hats, expressions)
+        """The equation of ``div_F_resolved`` (ResolvedDivergence), or those of the chain of ``massflux``.
+
+        Everything in the chain belongs to the left-hand sides, because the equations contain the other unknowns.
+        """
+        if self.filter is not None:
+            self.filter.compute_dfdx_expressions(xvars, t, coeff, hats, expressions)
+            return
+        from firedrake import inner
+        dx, weight, tendency = self.spaces.dx, self.flux_weight(xvars), xvars[VELOCITY_TENDENCY]
+        z, p, w, hhat = (hats[name] for name in (VELOCITY_TENDENCY, RESOLVED_TENDENCY, ANTICIPATED_FLUX, FLUX_DEPTH_TENDENCY))
+        # the momentum equation of the Poisson bracket, with the sign of M dx/dt + rhs = 0
+        expressions[VELOCITY_TENDENCY] = [inner(z, tendency) * dx + self.bracket.rhs(xvars, t, coeff, {'v': z}), 0]
+        expressions[RESOLVED_TENDENCY] = [inner(p, weight * (xvars[RESOLVED_TENDENCY] - tendency)) * dx, 0]
+        expressions[ANTICIPATED_FLUX] = [inner(w, xvars[ANTICIPATED_FLUX] - weight * self.unresolved_tendency(xvars)) * dx, 0]
+        expressions[FLUX_DEPTH_TENDENCY] = [self.bracket.depth_tendency_equation(xvars, xvars[ANTICIPATED_FLUX], xvars[FLUX_DEPTH_TENDENCY], hhat), 0]
+
+    @property
+    def records_production(self):
+        """Whether the statistics can record the entropy production: for ``divergence`` with heat."""
+        return self.config.form == 'divergence' and self.config.heat
 
     def derivative_sources(self):
         """[(functional, aux names)] that the entropy production reads, in the order in which the statistics solve them."""
-        if not self.config.heat:
+        if not self.records_production:
             return []
         return [(self.hamiltonian, ['F', 'B_S']), (self.entropy_functional, ['dSdS']), (self.filter, [RESOLVED_DIVERGENCE])]
 
     # --- the bracket ----------------------------------------------------------------------
 
-    def viscosity(self, xvars):
-        """``nu = tau S / h`` with ``tau = c_d Delta / (k sqrt(S))``: the coefficient of the divergence of the mass flux."""
+    def time_scale(self, xvars):
+        """``tau = c_d Delta / (k sqrt(S))``: the time in which a wave crosses ``c_d / k`` of a cell."""
         from firedrake import sqrt
-        return self.config.c_d / (self.degree + 1) * self.cell_size * sqrt(xvars['S']) / xvars['h']
+        return self.config.c_d / (self.degree + 1) * self.cell_size / sqrt(xvars['S'])
+
+    def viscosity(self, xvars):
+        """``nu = tau S / h``: the coefficient of the divergence of the mass flux (``divergence``)."""
+        return self.time_scale(xvars) * xvars['S'] / xvars['h']
+
+    def flux_weight(self, xvars):
+        """``tau h``: the coefficient of the anticipated mass flux (``massflux``)."""
+        return self.time_scale(xvars) * xvars['h']
+
+    def unresolved_tendency(self, xvars):
+        """``V - Pi V`` (``massflux``)."""
+        return xvars[VELOCITY_TENDENCY] - xvars[RESOLVED_TENDENCY]
 
     def unresolved_divergence(self, xvars):
         """``r = div F - Pi div F``."""
@@ -250,13 +319,20 @@ class DepthDampingBracket(BracketBase):
         return div(xvars['F']) - xvars[RESOLVED_DIVERGENCE]
 
     def energy_loss(self, xvars):
-        """The density ``nu r^2`` of the rate at which the damping takes energy from the flow."""
+        """The density ``nu r^2``, or ``tau h |V - Pi V|^2``, of the rate at which the damping takes energy from the flow."""
+        if self.config.form == 'massflux':
+            from firedrake import inner
+            unresolved = self.unresolved_tendency(xvars)
+            return self.flux_weight(xvars) * inner(unresolved, unresolved)
         return self.viscosity(xvars) * self.unresolved_divergence(xvars) ** 2
 
     def rhs(self, xvars, t, coeff, xhats):
         """The terms of the module docstring, with the sign of ``M dx/dt + rhs = 0``."""
         from firedrake import div, inner
-        form = inner(div(xhats['v']), self.viscosity(xvars) * self.unresolved_divergence(xvars)) * self.spaces.dx
+        if self.config.form == 'massflux':
+            form = self.bracket.mass_flux_terms(xvars, xhats, xvars[ANTICIPATED_FLUX], xvars[FLUX_DEPTH_TENDENCY])
+        else:
+            form = inner(div(xhats['v']), self.viscosity(xvars) * self.unresolved_divergence(xvars)) * self.spaces.dx
         if self.config.heat:
             form = form - inner(xhats['S'], self.energy_loss(xvars) / xvars['B_S']) * self.spaces.dx
         return form
@@ -264,11 +340,11 @@ class DepthDampingBracket(BracketBase):
     # --- statistics -----------------------------------------------------------------------
 
     def production_processes(self):
-        """``('waves',)``; none without heat, where the term is no metric bracket."""
-        return ('waves',) if self.config.heat else ()
+        """``('waves',)``; none without heat or for ``massflux``."""
+        return ('waves',) if self.records_production else ()
 
     def entropy_production_forms(self, xvars, coeff):
         """``{'waves': (S, S)}``, the integral of ``nu r^2 dSdS / B_S``."""
-        if not self.config.heat:
+        if not self.records_production:
             return {}
         return {'waves': self.energy_loss(xvars) * xvars['dSdS'] / xvars['B_S'] * self.spaces.dx}
