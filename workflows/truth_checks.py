@@ -46,7 +46,8 @@ THERMO_VARIABLES = {"buoyancy": "S", "entropy": "Eta"}
 NON_MODEL_SECTIONS = ("output", "plot", "physical_scales", "initial-conditions")
 # Blocks of optional components, which the model ignores unless they are active (coefficient_sections). Blocks
 # with a treat_as_coeffs flag are recognized as well, such as hyperviscosity.
-OPTIONAL_BLOCKS = (HAMILTONIAN_BLOCK, METRIC_BLOCK, PHYSICS_BLOCK, BLACK_BOX_BLOCK, "threewayphysics", "thermoviscousmetric", "wavespeedmetric")
+OPTIONAL_BLOCKS = (HAMILTONIAN_BLOCK, METRIC_BLOCK, PHYSICS_BLOCK, BLACK_BOX_BLOCK, "threewayphysics", "thermoviscousmetric", "wavespeedmetric",
+                   "hyperthermoviscousmetric")
 
 _MISSING = object()
 

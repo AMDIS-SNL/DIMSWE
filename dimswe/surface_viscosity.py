@@ -124,6 +124,28 @@ class CartesianStrain(SurfaceStrain):
         return w(side) - w(_OTHER[side])
 
 
+def velocity_strain(formulation, space, normal, degree, viscous, parameters):
+    """The strain rate of a model's velocity on a surface, and whether solid-body rotation has none.
+
+    Args:
+        formulation: ``'cf'`` (H(div) velocities, measured against the discrete rotations on spheres), ``'lp'`` or ``'h1'``.
+        space: the space of the velocity or momentum.
+        normal: the facet normal.
+        degree: the degree of the bracket's quadrature.
+        viscous: whether there is a viscosity at all (without one the discrete rotations are not computed).
+        parameters: the cfg dict (LP and H1: the velocity contains the rotations if the degree of the mesh is not above its own).
+
+    Returns:
+        (SurfaceStrain, bool).
+    """
+    mesh = space.mesh()
+    if formulation == 'cf':
+        fields = rotation_fields(space, degree) if viscous and is_sphere(mesh) else None
+        return SurfaceStrain(mesh, normal, fields), fields is not None
+    from .meshes import cartesian_velocity_degree, surface_mesh_degree
+    return CartesianStrain(mesh, normal), viscous and surface_mesh_degree(parameters) <= cartesian_velocity_degree(parameters)
+
+
 def is_sphere(mesh, tolerance=1e-8):
     """True when the nodes of the mesh's coordinates lie on one sphere about the origin (a collective operation).
 

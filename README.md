@@ -16,9 +16,10 @@
 - There are currently two Hamiltonians implemented:
   - Thermal shallow water
   - Moist thermal shallow water, with the latent energy and a moist entropy (`thermodynamics` block); its thermodynamic variable is the buoyancy density `S` or, on CF and LP, the entropy density `Eta` (`model.thermo_variable`)
-- There are currently two metric brackets implemented, both for CF, LP and H1. They conserve energy and water and produce entropy, to round-off after spatial discretization:
+- There are currently three metric brackets implemented for CF, LP and H1. They conserve energy and water and produce entropy, to round-off after spatial discretization:
   - `threewaymetric`: the phase change between vapour, cloud and rain at finite rates (see the [moist thermodynamics notes](https://amdis-snl.github.io/DIMSWE/theory/moist_thermodynamics.html))
   - `thermoviscousmetric`: viscosity (constant or Smagorinsky), heat conduction and diffusion of water, with their cross effects (see the [metriplectic notes](https://amdis-snl.github.io/DIMSWE/theory/metriplectic.html))
+  - `hyperthermoviscousmetric`: fourth-order viscosity, heat conduction, water diffusion with cross effects and depth smoothing, a filter of the scales of the mesh, also on spheres (see the same notes)
 
 - Forcing terms that fall outside of the geometric mechanics framework can be added, currently there are three forcings:
   - Three way physics for moist thermal shallow water (CF, LP and H1 formulations): the energy-conserving saturation adjustment, the fast-relaxation limit of `threewaymetric`
@@ -46,7 +47,7 @@
   - Learned condensation, evaporation and autoconversion rates (`neuralthreewayphysics`): water and energy are still conserved, since the rates only move water between species with energy-conserving heating
   - Black-box moist physics with four free sources (`blackboxphysics`), for comparison: nothing is conserved by construction, but the workflow can penalize the defects in water, energy and entropy
   - Learned mobilities of `threewaymetric` (`threewaymetric.networks.mobility`): energy, water and the second law hold for any weights, since only the positive mobility is learned
-  - Learned viscosities, diffusivities and cross effects of `thermoviscousmetric` (`thermoviscousmetric.networks.transport`), with the same guarantees
+  - Learned viscosities, diffusivities and cross effects of `thermoviscousmetric` (`thermoviscousmetric.networks.transport`), and strengths and cross effects of `hyperthermoviscousmetric` (`hyperthermoviscousmetric.networks.transport`), with the same guarantees
   - The networks are evaluated at the quadrature points through Firedrake's `JaxOperator`. Their weights are model coefficients with adjoint gradients and Hessian-vector products, so they are trained with the same optimization workflow (`workflows/README.md`, "Learned components")
   - They need JAX and Firedrake and UFL from their `main` branches; in that environment install DIMSWE with `pip install --no-deps -e .` (plus `pip install matplotlib pyyaml`), since resolving its `firedrake` dependency can replace them by releases ([install notes](https://amdis-snl.github.io/DIMSWE/install_firedrake_main.html)); the analytic models need neither
 

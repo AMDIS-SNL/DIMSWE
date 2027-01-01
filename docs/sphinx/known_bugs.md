@@ -31,6 +31,10 @@ These raise `NotImplementedError` (or do nothing) by design, until they are impl
   - the entropies do not depend on cloud and rain, so these diffuse by separate coefficients (`D_c`, `D_r`) that produce no entropy;
   - it needs the families `Q`, `P-` or `P+`, not the serendipity ones, and `order` 2 or more on CF and LP (3 with `P+`).
 
+  The fourth-order bracket `hyperthermoviscousmetric` ({ref}`metri-hyperthermoviscousmetric`) has the same limits on families and orders.
+  Its time step is checked up to order 3 (`P+`: 4). Its diffusion of water can make cell means negative at sharp edges. With its depth smoothing CF and H1 conserve the
+  momentum (on spheres the angular momentum) only up to the projection of $hv$.
+
   The wave-speed penalties `wavespeedmetric` ({ref}`metri-wavespeedmetric`) are for LP and off by default.
 - **3D:** the H1 dynamics are 2D only, and the 3D branch of the H1 diagnostics
   (`AdvDensDiagnostics_CF_H1.create_diagnostics`) is empty, so 3D H1 diagnostics fail. The CF and LP brackets

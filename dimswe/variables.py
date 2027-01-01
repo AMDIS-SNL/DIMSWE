@@ -525,8 +525,8 @@ class AdvDensVariables_CF_H1(VariablesBase):
         dim: spatial dimension (must be 2 for the current H1 formulation).
     """
 
-    # v, its mass fluxes and its Laplacian (as constrained by the walls, metriplectic_bcs.H1Boundary)
-    cartesian_velocities = ('v', ('F', 'F_v', 'Q_v'))
+    # v, its mass fluxes, its Laplacian (as constrained by the walls, metriplectic_bcs.H1Boundary) and the weighted one of hyperthermoviscousmetric
+    cartesian_velocities = ('v', ('F', 'F_v', 'Q_v', 'lap_v'))
 
     def __init__(self, spaces, active_density_names, cg_inactive_density_names, dg_inactive_density_names, dim):
         """Initialize H1 curl-form advected-density variables."""

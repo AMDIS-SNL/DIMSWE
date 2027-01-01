@@ -21,7 +21,7 @@ densities, the case the code implements ({ref}`metri-densities`), and describes 
 ```{note}
 Three metric brackets are implemented, selected by `model.metric_bracket` (a name or a list): the moist phase change
 `threewaymetric` ({ref}`metri-threewaymetric`), and viscosity, conduction and diffusion, `thermoviscousmetric`
-({ref}`metri-thermoviscousmetric`); and the wave-speed penalties of LP, `wavespeedmetric` ({ref}`metri-wavespeedmetric`). All use the entropy {py:class}`~dimswe.entropies.MoistEntropy`, whose
+({ref}`metri-thermoviscousmetric`); their fourth-order counterpart, the filter `hyperthermoviscousmetric` ({ref}`metri-hyperthermoviscousmetric`); and the wave-speed penalties of LP, `wavespeedmetric` ({ref}`metri-wavespeedmetric`). All use the entropy {py:class}`~dimswe.entropies.MoistEntropy`, whose
 thermodynamics is derived in {doc}`moist_thermodynamics`. Without them the models use {py:class}`~dimswe.entropies.EmptyEntropy` and are Hamiltonian dynamics plus forcing terms.
 ```
 
@@ -1114,6 +1114,104 @@ a range, for the explicit time step) for the viscosities and diffusivities, $s \
 their values there to be those in the cells. So the network is evaluated at the nodes of a discontinuous space, Gauss–Lobatto on quadrilaterals
 and KMV on triangles, which are the quadrature points of both integrals ({py:class}`~dimswe.ml.point_spaces.NodalPointSpace`). Features that change
 sign under a reflection, such as the vorticity, are left out: the coefficients must not.
+
+(metri-hyperthermoviscousmetric)=
+## The metric bracket `hyperthermoviscousmetric`
+
+{py:class}`~dimswe.hyperthermoviscous.HyperThermoViscousMetricBracket` (CF, LP) and {py:class}`~dimswe.hyperthermoviscous.HyperThermoViscousMetricPhysics` (H1) are the
+fourth-order counterpart of `thermoviscousmetric`: the first derivatives in its forces are replaced by Laplacians. The construction is that of the fourth-order dissipative
+brackets of [GEMINA-DEC](https://github.com/celdredsandia/GEMINA-DEC) for the compressible Euler equations. With $R$, $\mathcal F_M$ and $u$ as in
+{ref}`metri-thermoviscousmetric`, $B_S = \delta\mathcal H/\delta S$, $T = B_S/\eta_\theta$ and $X_a[\mathcal F] = \Delta\mathcal F_a - R\,\Delta\mathcal H_a$ for the water, the forces and their weights are
+
+| | force | weight |
+| --- | --- | --- |
+| viscosity | $Z_v = \Delta\mathcal F_M - R\,\Delta u$ | $\nu_4\, h T$ |
+| conduction | $Z_\theta = B_S\,\Delta R + s_{v\theta}X_v + s_{c\theta}X_c + s_{r\theta}X_r$ | $\kappa_4\, h/(-\eta_{\theta\theta})$ |
+| diffusion of vapour | $Z_q = X_v + s_{cv}X_c + s_{rv}X_r$ | $D_4\, h/(-\eta_{vv})$ |
+| depth smoothing | $Z_h = \sum_i c_i\,(\Delta\mathcal F_i - R\,\Delta\mathcal H_i)$ with $c = (1, u, \theta, q)$ for $i = (h, M, S, Q)$ | $D_4\, T/\theta$ |
+
+and $(\mathcal F, \mathcal G)$ is the sum of the integrals of weight times $Z[\mathcal F]\,Z[\mathcal G]$. Every $Z[\mathcal H]$ is zero, so energy is conserved. Without the slopes $s$ the tendencies are
+
+$$
+\partial_t m = -\nu_4\,\Delta(h\Delta u), \qquad
+B_S\,\partial_t S = \nu_4 h|\Delta u|^2 + \kappa_4\,\Delta\big(W\,\Delta T^{-1}\big), \qquad W = \frac{h B_S^2}{-\eta_{\theta\theta}}, \qquad
+\partial_t Q_v = -D_4\,\Delta(h\Delta q_v) .
+$$
+
+At uniform depth $W\Delta T^{-1} \approx -hB_S\,\Delta\theta$, so $\kappa_4$ is the hyperdiffusivity of buoyancy. The Laplacian removes linear fields, so a linear velocity, a rigid rotation
+included, has no friction.
+
+**Depth smoothing.** $c$ is what a unit of mass carries: its momentum, buoyancy, water and tracers. In $Z_h[\mathcal H]$ the kinetic parts cancel up to products of gradients, and at uniform buoyancy
+$Z_h[\mathcal S] = -(\theta/T)\,\Delta(h + b)$. So
+
+$$
+\partial_t h = -D_4\,\Delta^2(h + b):
+$$
+
+the free surface is smoothed, not the depth. A lake at rest over topography stays at rest, and uniform velocities, buoyancies (but for the heat) and tracers stay uniform. Conduction, on the other hand, acts on
+the temperature, which contains the depth, and does move such a lake. The smoothing acts on gravity waves and on the balance of a vortex; it is off by default.
+
+**Cross effects.** The slopes are those of {ref}`metri-thermoviscousmetric`, with the same factors $q/(q + q_s)$ that switch them off with the water they move. The other couplings of that
+bracket have no counterpart. Its rotation-odd slopes turn a flux vector, but the forces of heat and water are scalars here; and the reactions are scalars, which no isotropic law can couple to the vector $Z_v$.
+
+**Cloud and rain** have no part in the entropy. They diffuse outside the bracket, $\partial_t Q = -D_4\,\Delta(h\Delta q)$, without any effect on energy and entropy.
+
+**Discretization.** As in `hyperviscosity` ({ref}`h1-forcing`) the Laplacians are auxiliary variables, here $L_v$, $L_T$, $L_q$, $L_h$, … (`lap_v`, `lap_T`, `lap_Qv`, `lap_h`, `lap_Qc`, `lap_Qr`), but the
+weights are in the test functions. For viscosity and conduction
+
+$$
+\begin{aligned}
+\ip{\hat Y}{L_v} &= -a_\beta(\sqrt h\,\hat Y, u), & \ip{\hat m}{\partial_t m} &= \nu_4\, a_\beta(\sqrt h\,L_v, \hat m), \\
+\ip{\hat Z}{L_T} &= -a(\sqrt W\,\hat Z, R[\mathcal S]), & \ip{\hat S}{\partial_t S} &= \nu_4 \ip{\hat S/B_S}{|L_v|^2} - \kappa_4\, a(\sqrt W\,L_T, \hat S/B_S),
+\end{aligned}
+$$
+
+on CF and H1 with $\hat v/h$ for $\hat m$ in $a_\beta$ and the discrete velocities $F/h$ and $F_v/h$. The weak Laplacians are
+
+$$
+a_\beta(u, \hat u) = \int 2 D'(u) : D'(\hat u) + \beta\,(\div u)(\div\hat u)\,\dd x, \quad D' = D - \tfrac12 (\mathrm{tr} D) I, \qquad a(q, \hat q) = \int \nabla q\cdot\nabla\hat q\,\dd x,
+$$
+
+with the interior-penalty facet terms of {ref}`metri-thermoviscousmetric` where the variables jump. $a_0$ is the vector Laplacian; $\beta$ damps divergent flow more strongly. Any scalar channel with the force
+$Z = \sum_i c_i(\Delta\mathcal F_i - R\,\Delta\mathcal H_i)$ and the weight $k w$ is, with its auxiliary variable $L$,
+
+$$
+\ip{\hat Y}{L} = -z(\sqrt w\,\hat Y; \mathcal S), \qquad \ip{\hat x}{\partial_t x} = -k\,z(\sqrt w\,L; \hat x), \qquad
+z(\phi; \mathcal F) = \sum_i a(\phi c_i, \mathcal F_i) - a\big(\phi R[\mathcal F] c_i, \mathcal H_i\big) .
+$$
+
+- **Energy is exact,** because $z(\phi; \mathcal H) = 0$ for every $\phi$. For the viscosity, test the first equation with $L_v$: $a_\beta(\sqrt h L_v, u) = -\|L_v\|^2$, which is minus the heating.
+  All integrals of one identity have the same quadrature rule. Mass, water and tracers are exact because $a(\cdot, 1) = 0$, and so is the momentum of LP.
+- **The entropy production is a sum of squares,** $\nu_4\int R[\mathcal S]\,|L_v|^2 + \sum k\int L^2$, for any weights and slopes. No inverse inequality and no
+  penalty is needed for its sign. In buoyancy form $R[\mathcal S]$ holds the projection of $\eta_\theta$, whose smallest value is a statistic (`dSdS_min`).
+- **The mass matrix is constant,** because the weights are not in it. On squares it is diagonal, so each auxiliary equation costs a division; on triangles it is inverted once for the whole run.
+- **Order.** Each $L$ is in the space of its variable. Then the operator is the square of the weak Laplacian and has the full order of the space, and only uniform
+  fields are undamped. A discontinuous space for $L_v$ on CF would avoid the global solve of triangles, but with RT velocities on triangles it does not converge
+  (`spikes/hyperthermoviscous/README.md`).
+- **Both thermodynamic forms are one operator.** The forces are written with the derivatives in $(M, h, S, Q)$. In entropy form these are $\mathcal F_S = \eta_\theta\mathcal F_\eta$,
+  $\mathcal F_Q + \eta_{q_v}\mathcal F_\eta$ and $\mathcal F_h + (\eta - \theta\eta_\theta - q_v\eta_{q_v})\mathcal F_\eta$ at every point, and on CF and H1 $\mathcal F_M = \mathcal F_v/h$ and $\mathcal F_h - v\cdot\mathcal F_v/h$.
+  They are formed before the Laplacian acts on them, which is not a derivation.
+
+The $L$ depend on the projected derivatives ($F$, $B_S$, `dSdS`, …), so they are solved after them, as dependent auxiliary variables
+({py:class}`~dimswe.timestepping.DependentAux`).
+
+**The velocity itself, and spheres.** As in {ref}`metri-viscosity-surfaces`, `velocity: U` (CF, and the only choice on surfaces for CF and H1) takes the Laplacian of $v$ instead of $F/h$. $L_v$ then depends on the state
+alone and is an ordinary auxiliary variable, so the solve for the tendency $P$ of the velocity,
+
+$$
+\ip{h z}{P} = \nu_4\, a_\beta(\sqrt h\,L_v, z) \quad\text{for all } z, \qquad\text{so that}\quad \ip{F}{P} = \ip{hv}{P} = -\nu_4\|L_v\|^2,
+$$
+
+can be on the level of the other Laplacians (`momentum_hyperviscous`). On spheres $a_\beta$ is made of the strain rates and jumps of {ref}`metri-viscosity-surfaces`. Solid-body rotation has none, so it has no
+friction, to round-off, and the viscosity conserves the angular momentum. With $h = 1$ a harmonic of degree $l$ decays at the rate $\nu_4\,(l(l+1) - 2)^2$ if the flow is rotational and
+$\nu_4\,(l(l+1) - 2 + \beta\,l(l+1))^2$ if it is divergent, and scalars at $(l(l+1))^2$ times their coefficient. Conduction, diffusion and depth smoothing do act on a rotating flow in balance, whose depth or buoyancy varies with
+latitude. The momentum that the depth smoothing carries is made with $a_0$ on surfaces, so LP keeps its angular momentum then too. On CF and H1 that, like the momentum on flat meshes, holds only up to the projection of $hv$.
+
+**Walls** let the velocity slip freely, with $\Delta u\cdot n = 0$ (weakly), and there is no flux of heat, water or mass through them. **Learned coefficients:** with `networks.transport` the strengths are multiplied by positive factors
+of the state, whose square roots join the weights, and the network adds to the slopes. Nothing above depends on what the weights and slopes are, so it holds for any network.
+
+**Undershoots.** Fourth-order diffusion has no maximum principle, in the continuous equations already. Next to a sharp edge it takes water from where there is little, so the cell means can fall
+below zero, which no limiter repairs without adding water. For clouds with sharp edges the second-order `D_c`, `D_r` of `thermoviscousmetric` are safer.
 
 (metri-wavespeedmetric)=
 ## The metric bracket `wavespeedmetric`

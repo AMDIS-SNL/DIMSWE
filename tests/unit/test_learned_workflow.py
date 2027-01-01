@@ -362,6 +362,20 @@ def test_thermoviscous_example_specs_against_their_truth(name, truth, learned, t
     assert (config.network is not None) == bool(learned)
 
 
+def test_hyperthermoviscous_blocks_in_the_workflow():
+    """The example trains the strengths of the truth's bracket; with a network in the block the bracket is a learned component."""
+    from dimswe.hyperthermoviscous import parse_hyperthermoviscous_config
+
+    spec, parameters = load_spec(EXAMPLES / "optimize_hyperthermoviscous.cfg"), load_yaml(PROJECT_ROOT / "cfg/mtswe-h1-hyperthermoviscous.cfg")
+    check_spec_against_truth(spec, parameters)
+    assert active_learned_blocks(parameters) == [] and "hyperthermoviscousmetric" in coefficient_sections(parameters)
+    assert {path.split(".")[1] for path in spec["parameters"]} == {"c_nu4", "c_kappa4"}
+    assert parse_hyperthermoviscous_config(parameters).values["c_nu4"] == pytest.approx(0.0178)
+    parameters["hyperthermoviscousmetric"]["networks"] = {"transport": {"hidden": [8]}}
+    assert active_learned_blocks(parameters) == ["hyperthermoviscousmetric"]
+    assert parse_hyperthermoviscous_config(parameters).network.outputs == ("c_nu4", "c_kappa4")
+
+
 def test_the_h1_transport_truth_has_constant_coefficients(tmp_path, monkeypatch):
     """The truth of optimize_nn_transport.cfg: twice the coefficients the network starts from, no eddy viscosity, although its template
     cfg/mtswe-h1-thermoviscous.cfg has one; hyperviscosity in every place that switches it on."""
