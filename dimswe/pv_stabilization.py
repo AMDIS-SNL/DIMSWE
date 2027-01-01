@@ -3,7 +3,7 @@
 With ``upwind_v: false`` the vorticity term of the curl-form bracket is (vtest, q F^perp), with the potential vorticity q
 in CG. Nothing in it damps grid-scale vorticity. The stabilized term uses another q in the same place,
 
-    q* = q - tau (r - pi),     r = F . grad(q) / rho,     tau = c Delta / (k sqrt(|F / rho|^2 + delta^2)),
+    q* = q - tau (r - pi),     r = F . grad(q) / rho,     tau = c Delta / (k sqrt(abs(F / rho)^2 + delta^2)),
 
 with the cell size Delta, the order k and the width delta of the upwind switch (dimswe.dg_forms). F . F^perp = 0
 pointwise, so energy is conserved for any q*.
