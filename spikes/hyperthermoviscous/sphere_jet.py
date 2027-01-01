@@ -20,7 +20,10 @@ OPTIONS = {'heat': {'c_kappa4': STRENGTH}, 'depth': {'c_Dh4': STRENGTH}, 'full':
 
 def parameters_for(case, steps, refinement):
     """The cfg of a case."""
+    from firedrake import COMM_WORLD
     from dimswe.parameters import get_parameters
+    # one directory for all ranks, which write the output together
+    directory = COMM_WORLD.bcast(tempfile.mkdtemp() if COMM_WORLD.rank == 0 else None)
     parameters = get_parameters(CFGS['hyperviscosity' if case in ('hyperviscosity', 'none') else 'bracket'])
     if case in OPTIONS:
         parameters['hyperthermoviscousmetric'].update(OPTIONS[case])
@@ -31,7 +34,7 @@ def parameters_for(case, steps, refinement):
     parameters['timestepping']['num_steps'] = steps
     parameters['timestepping']['dt'] *= 2.0 ** (4 - refinement)
     parameters['output'].update(loglevel=0, output_freq=max(steps // 6, 1), stat_freq=max(steps // 60, 1), output_aux_vars=False,
-                                outfile_name=tempfile.mkdtemp() + '/sim')
+                                outfile_name=directory + '/sim')
     return parameters
 
 
