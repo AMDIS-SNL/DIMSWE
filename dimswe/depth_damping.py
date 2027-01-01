@@ -23,12 +23,13 @@ mismatch back. This bracket damps the waves instead, leaves the potential vortic
 ``form: massflux`` (anticipated mass flux). All equations of the Poisson bracket see the mass flux F + D in place of F, in the configuration with a common
 mass flux (``upwind_v: false`` and ``variance_form: true``). D in H(div) follows the unresolved part of the velocity's tendency V, that of the Poisson bracket with F:
 
-    (z, D) = (z, tau h (V - Pi V)),      (Shat, dS/dt) = ... + (Shat / B_S, tau h |V - Pi V|^2).
+    (z, D) = (z, tau h (V - Pi V)),      (Shat, dS/dt) = ... + (Shat / B_S, tau h (V - Pi V)^2).
 
 - **Consistency:** h, S, the tracers and the potential vorticity still see one mass flux, so what holds for a common mass flux still holds.
-- **Energy:** it changes by -(D, V), because the terms with D are those with F (linear in the flux), which cancel for D = F. That is -(1, tau h |V - Pi V|^2), since Pi is the
+- **Energy:** it changes by -(D, V), because the terms with D are those with F (linear in the flux), which cancel for D = F. That is -(1, tau h (V - Pi V)^2), since Pi is the
   cellwise projection with the weight tau h onto the vectors of the densities' degree. The heat returns it.
-- **Order:** Pi V has the order of the densities, so the term is high order, and order 1 is allowed.
+- **Order:** D is orthogonal to the vectors of the densities' degree, so it moves no mass over resolved scales, and the solution keeps its order. Order 1 is
+  allowed.
 - A steady state of the Poisson bracket (V = 0) is not changed.
 - V, Pi V, D and the dh/dt of D depend on one another in this order, and V on other dependent aux variables. They are solved as one block-triangular system
   (dimswe.timestepping.chained_solver_parameters). It must be advanced with the model.
