@@ -933,6 +933,12 @@ bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_cross.cf
 bash workflows/run_pipeline.sh 4 workflows/examples/truth_thermoviscous_h1.cfg workflows/examples/optimize_nn_transport.cfg
 ```
 
+*Fourth-order viscosity and conduction.* `examples/optimize_hyperthermoviscous.cfg` recovers the strengths `c_nu4` and `c_kappa4` of `hyperthermoviscousmetric` on H1. A `networks.transport` entry in the block makes them functions of the state (Firedrake main), trained like that of `optimize_nn_transport.cfg`, with `hyperthermoviscousmetric` as the learned block.
+
+```bash
+bash workflows/run_pipeline.sh 4 workflows/examples/truth_hyperthermoviscous.cfg workflows/examples/optimize_hyperthermoviscous.cfg
+```
+
 **Offline pretraining.** `pretrain_nn.py` fits a fully learned component to the analytic model it replaces, pointwise at the quadrature points of truth states. This gives a warm start before the PDE-constrained optimization:
 
 - an `mlp` or `icnn` energy against `hS/2` (or `hS/2 + S b`) and its `h`, `S` derivatives (never the kinetic energy);

@@ -7,50 +7,33 @@ env:
   PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
   FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
 jobs:
-  tests:
+  optimize:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        firedrake: [release, main]
-        markers: ["not slow", "slow"]
-    container:
-      image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
-      options: --user root
-    steps:
-    - uses: actions/checkout@v5
-    - id: target
-      uses: ./.github/actions/kernel-target
-      with: {firedrake: "${{ matrix.firedrake }}"}
-    - run: pip install pytest pytest-xdist pyyaml jax
-    - env: {PYTHONPATH: "${{ github.workspace }}"}
-      run: |
-        mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
-        if [ "${{ matrix.firedrake }}" = main ]; then export PYOP3_CACHE_DIR="$PYOP2_CACHE_DIR"; unset PYOP2_CACHE_DIR; fi
-        pytest tests/unit/test_hyperthermoviscous_metric.py -m "${{ matrix.markers }}" -n 4 --dist worksteal -rA --durations=15 --tb=short
-  runs:
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - {case: "hyperthermoviscous-0.0178", cells: 100, ranks: 4}
-        - {case: "hyperviscosity", cells: 100, ranks: 4}
-        - {case: "hyperviscosity", cells: 150, ranks: 4}
+    timeout-minutes: 200
     container: {image: "firedrakeproject/firedrake:latest", options: "--user root"}
     steps:
     - uses: actions/checkout@v5
     - uses: ./.github/actions/kernel-target
       with: {firedrake: release}
-    - run: pip install scipy pyyaml matplotlib
+    - run: pip install scipy pyyaml matplotlib pytest pytest-xdist
     - env: {PYTHONPATH: "${{ github.workspace }}", OPENBLAS_NUM_THREADS: "1"}
       run: |
         mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
-        FLAGS=""; if mpiexec --version 2>&1 | grep -qiE "open ?mpi|openrte"; then FLAGS="--allow-run-as-root --oversubscribe"; fi
-        if [ ${{ matrix.ranks }} = 1 ]; then RUN=python3; else RUN="mpiexec $FLAGS -n ${{ matrix.ranks }} python3"; fi
-        $RUN spikes/thermoviscous_metric/compare_dissipation.py run --case "${{ matrix.case }}" --cells ${{ matrix.cells }}
-    - uses: actions/upload-artifact@v6
-      if: always()
-      with: {name: "run-${{ matrix.case }}-${{ matrix.cells }}", path: runs}
+        pytest tests/unit/test_learned_workflow.py tests/integration/test_thermoviscous_examples.py -m "not slow" -n 2 -q
+        python3 -m workflows.generate_cfgs workflows/examples/truth_hyperthermoviscous.cfg
+        python3 -m workflows.run_batch --manifest workflows/generated/truth-hyperthermoviscous/manifest.yaml
+        python3 -m workflows.optimize_params workflows/examples/optimize_hyperthermoviscous.cfg
+        for f in $(find runs/optimizations -name "result.yaml"); do echo "RESULTFILE $f"; cat $f; done
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions: {actions: read, contents: read}
+    steps:
+    - uses: actions/checkout@v5
+    - env: {GH_TOKEN: "${{ github.token }}"}
+      run: |
+        while [ "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/53059666881/jobs --jq '[.jobs[] | select((.name|startswith("runs")) and .status!="completed")] | length')" != 0 ]; do sleep 60; done
+        for r in 53058239074 53059666881; do gh run download $r -R $GITHUB_REPOSITORY -p 'run-*' -D dl || true; done
+        mkdir -p runs; find dl -name '*.npz' -exec cp {} runs/ \;; ls runs
+        pip install numpy matplotlib
+        python3 spikes/thermoviscous_metric/compare_dissipation.py compare runs/*.npz
