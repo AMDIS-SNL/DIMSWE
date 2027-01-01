@@ -29,15 +29,6 @@ jobs:
         mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
         if [ "${{ matrix.firedrake }}" = main ]; then export PYOP3_CACHE_DIR="$PYOP2_CACHE_DIR"; unset PYOP2_CACHE_DIR; fi
         pytest tests/unit/test_hyperthermoviscous_metric.py -m "${{ matrix.markers }}" -n 4 --dist worksteal -rA --durations=15 --tb=short
-  spaces:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    container: {image: "firedrakeproject/firedrake:latest", options: "--user root"}
-    steps:
-    - uses: actions/checkout@v5
-    - run: pip install scipy pyyaml
-    - env: {PYTHONPATH: "${{ github.workspace }}"}
-      run: python3 spikes/hyperthermoviscous/spaces.py --constants
   runs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -45,11 +36,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - {case: "hyperviscosity", cells: 50, ranks: 1}
-        - {case: "smagorinsky-0.2", cells: 50, ranks: 1}
-        - {case: "hyperthermoviscous-0.0178", cells: 50, ranks: 1}
-        - {case: "hyperthermoviscous-0.0178,heat=0", cells: 50, ranks: 1}
-        - {case: "hyperthermoviscous-0.05", cells: 50, ranks: 1}
         - {case: "hyperthermoviscous-0.0178", cells: 100, ranks: 4}
         - {case: "hyperviscosity", cells: 100, ranks: 4}
         - {case: "hyperviscosity", cells: 150, ranks: 4}
@@ -62,20 +48,9 @@ jobs:
     - env: {PYTHONPATH: "${{ github.workspace }}", OPENBLAS_NUM_THREADS: "1"}
       run: |
         mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR"
-        FLAGS=""; if mpiexec --version 2>&1 | grep -qi "open mpi"; then FLAGS="--allow-run-as-root --oversubscribe"; fi
+        FLAGS=""; if mpiexec --version 2>&1 | grep -qiE "open ?mpi|openrte"; then FLAGS="--allow-run-as-root --oversubscribe"; fi
         if [ ${{ matrix.ranks }} = 1 ]; then RUN=python3; else RUN="mpiexec $FLAGS -n ${{ matrix.ranks }} python3"; fi
         $RUN spikes/thermoviscous_metric/compare_dissipation.py run --case "${{ matrix.case }}" --cells ${{ matrix.cells }}
     - uses: actions/upload-artifact@v6
       if: always()
       with: {name: "run-${{ matrix.case }}-${{ matrix.cells }}", path: runs}
-  compare:
-    needs: runs
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v5
-    - uses: actions/download-artifact@v6
-      with: {path: runs, merge-multiple: true}
-    - run: pip install numpy matplotlib && python3 spikes/thermoviscous_metric/compare_dissipation.py compare runs/*.npz
-    - uses: actions/upload-artifact@v6
-      with: {name: comparison, path: comparison}

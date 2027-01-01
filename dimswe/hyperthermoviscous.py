@@ -3,17 +3,17 @@
 It is the biharmonic counterpart of ``thermoviscousmetric`` and the thermodynamically consistent one of the forcing term ``hyperviscosity``: a filter of the
 scales of the mesh whose strength falls with ``Δ^s``, but the kinetic energy that it takes becomes heat. The construction is that of the fourth-order
 dissipative brackets of GEMINA-DEC for the compressible Euler equations (its ``plans/fourth-order-dissipative-bracket.md``), of which this has the
-viscous and the heat channel. Forces with two derivatives are projected against the energy,
+viscous and the heat channel. Forces with two derivatives are projected against the energy::
 
     Z_v[F] = Δ F_M − R ΔU,     Z_θ[F] = Δ R,     R = F_th/H_th,     (F, G) = ∫ ν₄ h T Z_v[F]·Z_v[G] + ∫ κ₄ W Z_θ[F] Z_θ[G],
 
-so they vanish for the energy. With the entropy in the second slot,
+so they vanish for the energy. With the entropy in the second slot::
 
     ∂t m = −ν₄ Δ(h Δu),     B_S ∂t S = ν₄ h |Δu|² + κ₄ Δ(W Δ(1/T)),     W = h B_S²/(−η_θθ),
 
 and ``W Δ(1/T) ≈ −h B_S Δθ`` at uniform depth, so κ₄ is the hyperdiffusivity of buoyancy.
 
-**Discretization.** As in ``hyperviscosity`` each second derivative is an auxiliary variable, here with the weight in its test function:
+**Discretization.** As in ``hyperviscosity`` each second derivative is an auxiliary variable, here with the weight in its test function::
 
     (Ŷ, lap_v) = −a_v(√h Ŷ, u),        (Ŷ, lap_T) = −a_θ(√W Ŷ, R),
     (m̂, ∂t m) = ν₄ a_v(√h lap_v, m̂),   (Ŝ, ∂t S) = ν₄ (Ŝ/B_S, |lap_v|²) − κ₄ a_θ(√W lap_T, Ŝ/B_S),
@@ -24,12 +24,12 @@ Three things follow, before time discretization and for any weights:
 - total energy, mass and (LP) momentum are exact, because the same ``a`` with the same weighted function is in both equations;
 - the bracket is a sum of squares, ``(S, S) = ν₄ ∫ R |lap_v|² + κ₄ ∫ lap_T²``. No inverse inequality or penalty is needed for its sign (the penalty
   makes ``a`` coercive, so that nothing but uniform fields escapes the filter);
-- the mass matrix of the auxiliary variables does not depend on the state. It is inverted once: by division on H1 with squares, cell by cell on LP, and with
-  one factorization for the velocity of CF.
+- the mass matrix of the auxiliary variables does not depend on the state. On squares it is diagonal (with
+  the nodal bases that the spaces have), so each solve is a division; on triangles it is inverted once.
 
 **Spaces.** ``lap_v`` and ``lap_T`` are in the spaces of the velocity (or momentum) and of the thermodynamic density themselves. Then the operator is the square of
 a weak Laplacian and has the full order of the space. Other choices that look natural do not converge: the broken H(div) space for the RT velocities on triangles,
-although it would avoid the global solve, and the space whose nodes are the points of the quadrature rule (spikes/hyperthermoviscous/README.md).
+although it has no global solve, and the space whose nodes are the points of the quadrature rule (spikes/hyperthermoviscous/README.md).
 """
 import dataclasses
 import math
@@ -43,7 +43,7 @@ from .meshes import is_surface_mesh, largest_cell_size
 from .network_config import parse_network_config
 from .operators import BracketBase, ForcingBase, FunctionalBase
 from .rk_tableaux import EXPLICIT_TABLEAUX
-from .thermoviscous import STIFFNESS_CONSTANTS, DiffusiveTimeStep, TransportNetworkConfig, _number, lie_split_stage, rule_degree
+from .thermoviscous import DiffusiveTimeStep, TransportNetworkConfig, _number, lie_split_stage, rule_degree
 from .ufl_helpers import ufl_attribute
 
 HYPERTHERMOVISCOUSMETRIC = 'hyperthermoviscousmetric'
@@ -171,36 +171,35 @@ def parse_hyperthermoviscous_config(parameters):
 
 
 # ------------------------------------------------------------------------------------------ explicit time stepping
-#: The square root of the largest eigenvalue of the fourth-order operator for the CF velocity, times Δx². It is not the constant of the second-order
-#: operator, because the rule of the auxiliary mass matrix is not exact for the degree of H(div). The same for ``divergence`` 0 and 1.
-CF_VELOCITY_CONSTANTS = {2: 175.6, 3: 594.0}
+#: The square roots of the largest eigenvalues of the fourth-order operators, times Δx², on uniform meshes with penalty 1: (formulation, degree of the rule) →
+#: (velocity with ``divergence`` 0, with 1, added by each unit above 1, heat). Where the auxiliary mass matrix is exact (LP) they are those of the second-order
+#: operators. On H1 and CF it is the rule's, which is not exact for the degree of the space. On triangles Δx is the leg of a right
+#: isosceles triangle of the cell's area, and the values are the largest over squares cut along one and along both diagonals. Measured by
+#: spikes/hyperthermoviscous/spaces.py --constants and checked in tests/unit/test_hyperthermoviscous_metric.py.
+FOURTH_ORDER_CONSTANTS = {('lp', 2): (120.0, 180.0, 72.0, 120.0), ('lp', 3): (437.0, 655.0, 288.0, 437.0),
+                          ('cf', 2): (175.6, 175.6, 120.0, 120.0), ('cf', 3): (594.0, 594.0, 341.0, 437.0),
+                          ('h1-lumped', 2): (48.0, 72.0, 26.1, 48.0), ('h1-lumped', 3): (149.0, 223.0, 90.0, 149.0),
+                          ('h1', 2): (120.0, 180.0, 62.6, 120.0), ('h1', 3): (343.3, 514.3, 189.1, 343.3),
+                          ('lp-triangle', 2): (202.0, 365.0, 173.0, 202.0), ('lp-triangle', 3): (743.0, 1309.0, 655.0, 743.0),
+                          ('cf-triangle', 2): (284.0, 336.0, 64.0, 202.0), ('cf-triangle', 3): (887.0, 997.0, 171.0, 743.0),
+                          ('cf-bdm', 2): (291.0, 338.0, 67.0, 202.0), ('cf-bdm', 3): (900.0, 1003.0, 172.0, 743.0),
+                          ('h1-triangle', 2): (105.0, 181.0, 91.0, 105.0), ('h1-triangle', 3): (297.0, 542.0, 272.0, 297.0)}
 
 
 def hyperdiffusive_constants(key, order, divergence=0.0):
-    """The largest eigenvalues of the fourth-order operators times ``Δx⁴`` on uniform squares: (velocity, heat), or None where they are not known.
+    """The largest eigenvalues of the fourth-order operators times ``Δx⁴``: (velocity, heat), or None where they are not known.
 
-    With the auxiliary variable in the variable's own space the operator is the square of the weak Laplacian, so the constants are squares of those of
-    ``thermoviscousmetric`` (STIFFNESS_CONSTANTS). For the velocity that is the conduction constant at ``divergence: 0``, where both parts of
-    the flow see the Laplacian, the shear constant at 1, and at most one bulk constant more for each unit above. With a consistent mass on H1 one of the two factors is the lumped one,
-    because the auxiliary variables use the bracket's own rule.
+    Between ``divergence`` 0 and 1 the square root is interpolated, and above it grows by a fixed amount per unit; both are bounds, as the largest
+    eigenvalue is a convex function of that weight.
 
     Args:
-        key: the formulation, as in STIFFNESS_CONSTANTS.
-        order: the degree of the rule.
+        key, order: the key in FOURTH_ORDER_CONSTANTS.
         divergence: the extra weight of the divergence.
     """
-    def factors(name):
-        """(velocity, heat) constants of the second-order operator."""
-        shear, bulk, heat, _ = STIFFNESS_CONSTANTS[name, order]
-        start = heat
-        if name == 'cf':
-            start = shear = CF_VELOCITY_CONSTANTS[order]
-        return start + (shear - start) * min(divergence, 1.0) + bulk * max(divergence - 1.0, 0.0), heat
-
-    if key not in ('lp', 'cf', 'h1', 'h1-lumped') or (key, order) not in STIFFNESS_CONSTANTS:
+    if (key, order) not in FOURTH_ORDER_CONSTANTS:
         return None
-    first, second = factors(key), factors('h1-lumped' if key == 'h1' else key)
-    return first[0] * second[0], first[1] * second[1]
+    start, one, slope, heat = FOURTH_ORDER_CONSTANTS[key, order]
+    return (start + (one - start) * min(divergence, 1.0) + slope * max(divergence - 1.0, 0.0)) ** 2, heat ** 2
 
 
 def hyperdiffusive_time_step(parameters, config, key, order, cell_size, spacing, dt):
@@ -215,7 +214,7 @@ def hyperdiffusive_time_step(parameters, config, key, order, cell_size, spacing,
         dt: the full time step.
 
     Returns:
-        DiffusiveTimeStep, or None when the rule is not known: triangles, a method without tableau, no numeric ``dt``, or no stage for the bracket.
+        DiffusiveTimeStep, or None when the rule is not known: orders without constants, a method without tableau, no numeric ``dt``, or no stage for the bracket.
     """
     method = (parameters.get('timestepping') or {}).get('method')
     stage = lie_split_stage(parameters, HYPERTHERMOVISCOUSMETRIC) if method == 'LieSplit' else (method, 1)
@@ -378,8 +377,10 @@ class HyperThermoViscousMetricBracket(BracketBase):
 
     @property
     def stiffness_key(self):
-        """The formulation in STIFFNESS_CONSTANTS. There are no constants for triangles, on which the time step is not checked."""
-        return self.formulation if self.family == 'Q' else self.formulation + '-triangle'
+        """The formulation in FOURTH_ORDER_CONSTANTS. On triangles CF has its own constants for the velocity spaces RT (``P-``) and BDM (``P+``)."""
+        if self.family == 'Q':
+            return self.formulation
+        return 'cf-bdm' if self.formulation == 'cf' and self.family == 'P+' else self.formulation + '-triangle'
 
     def set_timestep(self, dt):
         """Check the time step against the stability limit (a warning beyond it). The model calls it again when ``dt_type: cfl`` has computed the step."""
@@ -402,8 +403,6 @@ class HyperThermoViscousMetricBracket(BracketBase):
                  + format(values['exponent'], '.4g') + ', node spacing ' + format(self.spacing, '.3g') + '), divergence = ' + format(values['divergence'], '.4g')]
         if self.time_step is not None:
             lines.append(self.name + ': ' + str(self.time_step))
-        elif self.family != 'Q':
-            lines.append(self.name + ': the time step is not checked on triangles')
         if self.config.network is not None:
             lines.append(self.name + ': a network changes ' + ', '.join(self.config.network.outputs) + ' (the values above are the scalars)')
         return lines

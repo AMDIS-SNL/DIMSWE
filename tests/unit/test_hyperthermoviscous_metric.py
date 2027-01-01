@@ -226,8 +226,8 @@ def test_tendencies_converge_to_the_strong_form(bracket, form):
 # ------------------------------------------------------------------------------------------ stage, statistics, other brackets
 @pytest.mark.parametrize('bracket', ['lp', 'cf', 'h1'])
 def test_a_stage_step(bracket):
-    """Conduction conserves the energy, which is linear in S, to round-off in a step of the stage. The auxiliary mass matrices are
-    constant, so each is inverted once: by division on H1, in the cells for DG, with one factorization for H(div)."""
+    """Conduction conserves the energy, which is linear in S, to round-off in a step of the stage. The auxiliary mass matrix is
+    constant and diagonal on squares, so its solve is a division."""
     setup = build_model(parameters=parameters_for(bracket, **BLOCK))
     model = setup.model
     integrator = physics_integrator(setup.timestepper, HYPERTHERMOVISCOUSMETRIC)
@@ -244,7 +244,7 @@ def test_a_stage_step(bracket):
     assert abs(float(assemble(varpi * change * model.spaces.dx))) < 1e-10 * exchanged
     method = integrator.dependentsolvers[0].mass_solver.method
     print(bracket, method)
-    assert method.count('ksp') == (bracket == 'cf') and 'linear_solver' not in method and (method == 'diagonal') == (bracket == 'h1')
+    assert method == 'diagonal'
 
 
 @pytest.mark.parametrize('bracket', ['cf', 'h1'])
@@ -280,14 +280,16 @@ def test_h1_shares_aux_variables_with_the_second_order_bracket():
 
 
 # ------------------------------------------------------------------------------------------ time step
-@pytest.mark.parametrize('bracket, order, lumped', [('lp', 2, False), ('cf', 2, False), ('h1', 2, True), ('h1', 3, True), ('h1', 2, False),
-                                                    pytest.param('lp', 3, False, marks=pytest.mark.slow), pytest.param('cf', 3, False, marks=pytest.mark.slow)])
+@pytest.mark.parametrize('bracket, family, order, lumped', [
+    ('lp', 'Q', 2, False), ('cf', 'Q', 2, False), ('h1', 'Q', 2, True), ('h1', 'Q', 3, True), ('h1', 'Q', 2, False), ('h1', 'Q', 3, False),
+    ('lp', 'P-', 2, False), ('cf', 'P-', 2, False), ('cf', 'P+', 3, False), ('h1', 'P-', 2, False),
+    pytest.param('lp', 'Q', 3, False, marks=pytest.mark.slow), pytest.param('cf', 'Q', 3, False, marks=pytest.mark.slow)])
 @pytest.mark.parametrize('divergence', [0.0, 1.0, 2.0])
-def test_time_step_constants_are_the_largest_eigenvalues(bracket, order, lumped, divergence):
-    """``λ_max Δx⁴`` of the fourth-order operators on a uniform mesh, against hyperdiffusive_constants: 1 % for the heat and for ``divergence`` 0 and 1,
-    a bound above."""
+def test_time_step_constants_are_the_largest_eigenvalues(bracket, family, order, lumped, divergence):
+    """``λ_max Δx⁴`` of the fourth-order operators on a uniform mesh, against hyperdiffusive_constants: 2 % for the heat and for ``divergence`` 0 and 1,
+    a bound above. On triangles they are bounds for two ways to cut the squares, of which this is one, and within a factor of 2."""
     n = 4
-    parameters = parameters_for(bracket, moist=False, n=n, order=order, c_nu4=0.02, c_kappa4=0.02, divergence=divergence)
+    parameters = parameters_for(bracket, moist=False, n=n, family=family, order=order, c_nu4=0.02, c_kappa4=0.02, divergence=divergence)
     parameters['spatial-discretization']['lump_mass'] = lumped
     model = build_model(parameters=parameters).model
     metric, spaces = metric_term(model), dict(zip(model.get_x_var_list(), model.get_x_spaces()))
@@ -298,12 +300,14 @@ def test_time_step_constants_are_the_largest_eigenvalues(bracket, order, lumped,
         mass = matrix(inner(TestFunction(space), TrialFunction(space)) * model.spaces.dx)
         operator = B.T @ np.linalg.solve(inner_mass, B)
         found.append(scipy.linalg.eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] / n ** 4)
-    expected = hyperdiffusive_constants(metric.stiffness_key, order, divergence)
-    print(bracket, order, lumped, divergence, found, expected)
-    assert found[1] == pytest.approx(expected[1], rel=0.02) and found[1] <= expected[1] * (1 + 1e-9)
-    assert found[0] <= expected[0] * (1 + 1e-9)
-    if divergence <= 1:
-        assert found[0] == pytest.approx(expected[0], rel=0.02)
+    expected = hyperdiffusive_constants(metric.stiffness_key, metric.degree, divergence)
+    print(bracket, family, order, lumped, divergence, found, expected)
+    for value, bound, sharp in zip(found, expected, (divergence <= 1, True)):
+        assert value <= bound * (1 + 1e-9)
+        if family != 'Q':
+            assert value > 0.5 * bound
+        elif sharp:
+            assert value == pytest.approx(bound, rel=0.02)
 
 
 def test_time_step_beyond_the_limit_warns():

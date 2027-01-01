@@ -21,7 +21,7 @@ densities, the case the code implements ({ref}`metri-densities`), and describes 
 ```{note}
 Three metric brackets are implemented, selected by `model.metric_bracket` (a name or a list): the moist phase change
 `threewaymetric` ({ref}`metri-threewaymetric`), and viscosity, conduction and diffusion, `thermoviscousmetric`
-({ref}`metri-thermoviscousmetric`); and the wave-speed penalties of LP, `wavespeedmetric` ({ref}`metri-wavespeedmetric`). All use the entropy {py:class}`~dimswe.entropies.MoistEntropy`, whose
+({ref}`metri-thermoviscousmetric`); their fourth-order counterpart, the filter `hyperthermoviscousmetric` ({ref}`metri-hyperthermoviscousmetric`); and the wave-speed penalties of LP, `wavespeedmetric` ({ref}`metri-wavespeedmetric`). All use the entropy {py:class}`~dimswe.entropies.MoistEntropy`, whose
 thermodynamics is derived in {doc}`moist_thermodynamics`. Without them the models use {py:class}`~dimswe.entropies.EmptyEntropy` and are Hamiltonian dynamics plus forcing terms.
 ```
 
@@ -1020,6 +1020,63 @@ a range, for the explicit time step) for the viscosities and diffusivities, $s \
 their values there to be those in the cells. So the network is evaluated at the nodes of a discontinuous space, Gauss–Lobatto on quadrilaterals
 and KMV on triangles, which are the quadrature points of both integrals ({py:class}`~dimswe.ml.point_spaces.NodalPointSpace`). Features that change
 sign under a reflection, such as the vorticity, are left out: the coefficients must not.
+
+(metri-hyperthermoviscousmetric)=
+## The metric bracket `hyperthermoviscousmetric`
+
+{py:class}`~dimswe.hyperthermoviscous.HyperThermoViscousMetricBracket` (CF, LP) and {py:class}`~dimswe.hyperthermoviscous.HyperThermoViscousMetricPhysics` (H1) are the
+fourth-order counterpart of `thermoviscousmetric`: the first derivatives in its forces are replaced by Laplacians. The construction is that of the fourth-order dissipative
+brackets of [GEMINA-DEC](https://github.com/celdredsandia/GEMINA-DEC) for the compressible Euler equations, of which this has the viscous and the heat channel. With $R$, $\mathcal F_M$ and $u$ as in
+{ref}`metri-thermoviscousmetric`, $B_S = \delta\mathcal H/\delta S$ and $T = B_S/\eta_\theta$,
+
+$$
+Z_v[\mathcal F] = \Delta\mathcal F_M - R\,\Delta u, \qquad Z_\theta[\mathcal F] = \Delta R, \qquad
+(\mathcal F, \mathcal G) = \int \nu_4 h T\, Z_v[\mathcal F]\cdot Z_v[\mathcal G] + \kappa_4 W\, Z_\theta[\mathcal F]\,Z_\theta[\mathcal G]\,\dd x, \qquad
+W = \frac{h B_S^2}{-\eta_{\theta\theta}},
+$$
+
+which gives
+
+$$
+\partial_t m = -\nu_4\,\Delta(h\Delta u), \qquad
+B_S\,\partial_t S = \nu_4 h|\Delta u|^2 + \kappa_4\,\Delta\big(W\,\Delta T^{-1}\big).
+$$
+
+At uniform depth $W\Delta T^{-1} \approx -hB_S\,\Delta\theta$, so $\kappa_4$ is the hyperdiffusivity of buoyancy. The Laplacian removes linear fields, so a linear velocity, a rigid rotation
+included, has no friction. The depth and the water have no fluxes. So unlike `hyperviscosity` this bracket does not smooth the depth directly.
+
+**Discretization.** As in `hyperviscosity` ({ref}`h1-forcing`) the Laplacians are auxiliary variables, $L_v$ (`lap_v`) and $L_T$ (`lap_T`), but the weights are in the
+test functions:
+
+$$
+\begin{aligned}
+\ip{\hat Y}{L_v} &= -a_\beta(\sqrt h\,\hat Y, u), & \ip{\hat m}{\partial_t m} &= \nu_4\, a_\beta(\sqrt h\,L_v, \hat m), \\
+\ip{\hat Z}{L_T} &= -a(\sqrt W\,\hat Z, R[\mathcal S]), & \ip{\hat S}{\partial_t S} &= \nu_4 \ip{\hat S/B_S}{|L_v|^2} - \kappa_4\, a(\sqrt W\,L_T, \hat S/B_S),
+\end{aligned}
+$$
+
+on CF and H1 with $\hat v/h$ for $\hat m$ in $a_\beta$ and the discrete velocities $F/h$ and $F_v/h$. The weak Laplacians are
+
+$$
+a_\beta(u, \hat u) = \int 2 D'(u) : D'(\hat u) + \beta\,(\div u)(\div\hat u)\,\dd x, \quad D' = D - \tfrac12 (\mathrm{tr} D) I, \qquad a(q, \hat q) = \int \nabla q\cdot\nabla\hat q\,\dd x,
+$$
+
+with the interior-penalty facet terms of {ref}`metri-thermoviscousmetric` where the variables jump. $a_0$ is the vector Laplacian; $\beta$ damps divergent flow more strongly.
+
+- **Energy is exact.** Test the first equation with $L_v$: $a_\beta(\sqrt h L_v, u) = -\|L_v\|^2$, which is minus the heating. $a(\cdot, 1) = 0$ does the same for the conduction. All integrals of
+  one identity have the same quadrature rule.
+- **The entropy production is a sum of squares,** $\nu_4\int R[\mathcal S]\,|L_v|^2 + \kappa_4\int L_T^2$, for any weights. No inverse inequality and no
+  penalty is needed for its sign. In buoyancy form $R[\mathcal S]$ holds the projection of $\eta_\theta$, whose smallest value is a statistic (`dSdS_min`).
+- **The mass matrix is constant,** because the weights are not in it. On squares it is diagonal, so each auxiliary equation costs a division; on triangles it is inverted once for the whole run.
+- **Order.** $L_v$ and $L_T$ are in the spaces of $v$ (or $m$) and $S$. Then the operator is the square of the weak Laplacian and has the full order of the space, and only uniform
+  fields are undamped. A discontinuous space for $L_v$ on CF would avoid the global solve of triangles, but with RT velocities on triangles it does not converge
+  (`spikes/hyperthermoviscous/README.md`).
+
+$L_v$ and $L_T$ depend on the projected derivatives $F$, $B_S$ and `dSdS`, so they are solved after them, as dependent auxiliary variables
+({py:class}`~dimswe.timestepping.DependentAux`).
+
+**Walls** let the velocity slip freely, with $\Delta u\cdot n = 0$ (weakly), and conduct no heat. **Learned strengths:** with `networks.transport` $\nu_4$ and $\kappa_4$ are multiplied by positive factors
+of the state, whose square roots join $\sqrt h$ and $\sqrt W$. Nothing above depends on what the weights are, so it holds for any network.
 
 (metri-wavespeedmetric)=
 ## The metric bracket `wavespeedmetric`

@@ -240,6 +240,10 @@ $F_v = P(hv)$ (CG vector; on spheres `momentum_viscous` instead), so that the ki
 touch $v$, $S$, $Q_v$ and, with `D_c` and `D_r`, $Q_c$ and $Q_r$. Unlike `hyperviscosity`, which stabilizes the model
 and is not part of the thermodynamics, it conserves energy and never decreases the entropy.
 
+**Fourth-order viscosity and conduction** ({py:class}`~dimswe.hyperthermoviscous.HyperThermoViscousMetricPhysics`, `model.metric_bracket: hyperthermoviscousmetric`) is the
+bracket of {ref}`metri-hyperthermoviscousmetric` in its own stage: a filter like `hyperviscosity`, with the same coefficients, that returns the energy it takes as heat. It shares $F_v$ and
+`dSdS` with `thermoviscousmetric` and does not smooth the depth.
+
 **Learned moist physics** (`neuralthreewayphysics`) is `threewayphysics` with learned rates
 (see {ref}`metri-learned-physics`); on H1 it uses the same pointwise $B_S$ and measure, so it conserves water and
 the moist energy for any weights too.
