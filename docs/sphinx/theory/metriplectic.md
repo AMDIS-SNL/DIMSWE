@@ -567,11 +567,12 @@ $$
 is conserved for uniform buoyancy, only if the depth is transported by the same flux, $\partial_t h = -\div F$. The upwinded depth of the default options is not: its flux differs from
 $F$ by a multiple of the jump of $h$. $Z$ then grows, and after bores have formed $q$ fills with grid-scale noise.
 
-**A common mass flux** needs `density_velocity: F`, `alpha_density: 0` and no limited depth (`positivity_limiter: {densities: []}`). Density wave with bores
+**A common mass flux** needs `density_velocity: F`, a centred depth and no limited depth (`positivity_limiter: {densities: []}`). The depth alone is centred by `alpha_depth: 0` with the
+{ref}`variance form <metri-variance-form>`, or all densities by `alpha_density: 0`. Density wave with bores
 ($t = 4.47$, order 2): the variance of $q$ grows by a factor of 26 (32² squares) to 510 (128²) with an upwinded depth, and keeps its initial value to $10^{-5}$ with a common flux. The price is
 that nothing damps the gravity waves: behind bores the depth has 2.6 times (squares) to 15 times (triangles) as much variance at wavelengths below two cells as with the default options.
 `alpha_density: 0` also centres the buoyancy, which gets noisy where it varies: in a double vortex (64² cells, $t = 14$) a fifth of its variance is at wavelengths below two
-cells, against 0.3 % with the default options.
+cells, against 0.3 % with the default options. The variance form avoids this.
 
 **Stabilization** (`pv_stabilization`, 2D). In vortex flows enstrophy cascades to the grid scale also with a common flux. The stabilized term uses, in place of $q$,
 
@@ -597,6 +598,53 @@ In the double vortex `projected` with a common flux leaves 0.98 of the variance 
 than with the default options. Numbers: `spikes/density_advection/README.md`.
 
 The statistic `potential_enstrophy` records $Z$ in every run with `upwind_v: false`.
+
+(metri-variance-form)=
+#### Variance form of the buoyancy transport
+
+With `variance_form: true` ({py:mod}`dimswe.variance_form`) the densities other than $h$ are transported by the mass flux of the depth times their ratio to the depth. It needs
+`density_velocity: F`. Let $w = F$ be this flux in the cells and $w_n$ on the facets, where the depth has the weight `alpha_depth`, and $[x] = x^+ - x^-$, $\{x\} = (x^+ + x^-)/2$:
+
+$$
+\ip{\phi}{\partial_t h} = M(w;\phi) = \sum_K \ip{w}{\nabla\phi}_K - \sum_\Gamma \langle w_n, [\phi]\rangle .
+$$
+
+The ratio $b$, in the space of $S$, solves $\ip{\phi}{h\,b} = \ip{\phi}{S}$ for all $\phi$. With its upwinded facet value $\tilde b = \{b\} + \alpha\,[b]/2$ (weight `alpha_density`)
+
+$$
+\ip{\phi}{\partial_t S} = \tfrac12\sum_K\left(\ip{b\,w}{\nabla\phi}_K - \ip{\phi}{w\cdot\nabla b}_K\right) + \tfrac12\ip{\phi\,b}{\partial_t h}
+ - \sum_\Gamma\left\langle w_n,\ \tilde b\,[\phi] - \tfrac12\{b\}[\phi] - \tfrac12\{\phi\}[b]\right\rangle ,
+$$
+
+the average of the conservative and the advective form. The momentum equation gets the same terms with the test function $\hat v$ for $w$ and $B_S$ for $\phi$, where
+$\ip{B_S\,b}{\partial_t h}$ becomes $M(\hat v; Y)$ with the projection $Y$ of $b\,B_S$. Tracers and water have the same transport terms. Properties of the semi-discrete equations, for
+any quadrature rule and also on curved cells:
+
+- **Energy** and the totals of all densities are conserved.
+- **Variance:** $\frac{\mathrm{d}}{\mathrm{d}t}\tfrac12\ip{h\,b}{b} = -\tfrac12\sum_\Gamma\langle w_n\,\alpha, [b]^2\rangle \le 0$, and $0$ with `alpha_density: 0`. The plain and the split form have no such bound.
+  A Runge–Kutta method keeps it up to its truncation error.
+- **Uniform ratios:** $S = s_0 h$ gives $\partial_t S = s_0\,\partial_t h$ for any weight of the depth. So `alpha_depth` may differ from `alpha_density`, and a lake at rest with uniform buoyancy
+  stays at rest. Linear relations such as $T = a S + c\,h$ between a tracer and the buoyancy are kept too.
+
+Its main use is the {ref}`common mass flux <metri-pv-stabilization>` of $h$ and $q$ with an upwinded buoyancy:
+
+```yaml
+spatial-discretization:
+  upwind_v: false
+  density_velocity: F
+  variance_form: true
+  alpha_depth: 0
+  pv_stabilization: projected
+  positivity_limiter: {densities: []}
+```
+
+In a double vortex (64² cells, $t = 14$) these options leave 0.98 of the variance of $q$, with 0.07 % of it at wavelengths below two cells, and 0.2 % of the variance of the buoyancy there. The
+default options give 0.96, 0.6 % and 0.3 %. A step takes 60 to 70 % longer. Behind bores the depth stays noisy, since nothing damps the gravity waves.
+
+- Nothing keeps $b$ positive: the limited densities do not work with this form yet. The statistic `buoyancy_min` is the smallest nodal value of $b$, and `buoyancy_variance` is $\tfrac12\ip{h\,b}{b}$.
+- $b$ is the auxiliary variable `S_b` (`Qv_b`, ...), with a cellwise mass matrix that depends on $h$. $\partial_t h$ (`h_dot`) and $Y$ (`S_Y`) are
+  dependent ones ({ref}`ts-dependent`).
+- Walls work. Natural and open boundary faces, the entropy form and `density_velocity: U` do not yet.
 
 (metri-surfaces)=
 ### CF on immersed surfaces

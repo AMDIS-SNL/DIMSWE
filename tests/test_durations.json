@@ -187,6 +187,7 @@
  "tests/unit/test_tswe_ic_params.py": 313.3,
  "tests/unit/test_tswe_initial_conditions.py": 158.1,
  "tests/unit/test_upstream_issues.py": 0.2,
+ "tests/unit/test_variance_form.py": 500.0,
  "tests/unit/test_walls_lp_h1.py": 500.0,
  "tests/unit/test_water_edges.py": 260.0,
  "tests/unit/test_wave_speed_metric.py": 1100.0,

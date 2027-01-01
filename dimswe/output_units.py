@@ -156,6 +156,10 @@ class OutputUnits:
                 return _product(state[name[len('boundary_flux_'):]], _VELOCITY, ((1, 0, 0, 0), self.dim - 1))
             if name == 'potential_enstrophy':  # h q^2 with q = vorticity / h
                 return _product((_TIME, -2), (_DEPTH, -1), area)
+            if name == 'buoyancy_variance':  # h b^2 with the buoyancy b = S / h
+                return _product(state['S'], state['S'], (_DEPTH, -1), area)
+            if name == 'buoyancy_min':
+                return _product(state['S'], (_DEPTH, -1))
             totals = {'total_density': _DEPTH, 'total_water': state['Qv'], 'total_entropy': state['Eta']}
             return _product(totals[name] if name in totals else state[name.removeprefix('total_')], area)
         rate = (_TIME, -1)
@@ -170,7 +174,11 @@ class OutputUnits:
             'dB_h': energy, 'dB_S': _DEPTH, **{'B_' + q: _product(energy, (_HUMIDITY, -1)) for q in ('Qv', 'Qc', 'Qr')}}
         if name in others:
             return others[name]
-        if name.endswith('_l'):  # per unit mass
+        if name == 'h_dot':  # the variance form: dh/dt, the ratios to the depth and the weighted potentials (ratio times B_a)
+            return _product(_DEPTH, rate)
+        if name.endswith('_Y'):
+            return _product(state[name[:-2]], (_DEPTH, -1), others['B_' + name[:-2]])
+        if name.endswith(('_l', '_b')):  # per unit mass
             return _product(state[name[:-2]], (_DEPTH, -1))
         if name.startswith('Q_'):  # the Laplacians of the hyperviscosity
             return _product(state[name[2:]], ((1, 0, 0, 0), -2))

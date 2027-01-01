@@ -38,6 +38,10 @@ VARIANTS = {
     # the q variant with the stabilized potential vorticity; --alpha-density 0 --no-limiter gives h and q a common mass flux
     'Fq-projected': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='projected'),
     'Fq-apvm': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='apvm'),
+    # the same with the variance form: a centred depth and upwinded buoyancy, for a common mass flux with --no-limiter alone
+    'Fqb': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, variance_form=True, alpha_depth=0.0),
+    'Fqb-projected': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, variance_form=True, alpha_depth=0.0,
+                          pv_stabilization='projected'),
     'LP': dict(use_split_form=False),   # the Lie-Poisson bracket
     # the F vorticity term changed to test why it breaks down; they need vorticity_test.patch (README)
     'Fs': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False),   # 1 / avg(h) on facets
@@ -236,7 +240,7 @@ def run(args):
                   (('u', v[0]), ('v', v[1]), ('h', h), ('theta', S / h), ('zeta', zeta), ('q', q), ('div', div(v)))}
         good = COMM_WORLD.bcast(all(np.isfinite(field).all() for field in values.values()) and values['h'].min() > 0
                                 if COMM_WORLD.rank == 0 else None)
-        row = [assemble(form * dx) for form in (0.5 * h * inner(v, v), 0.5 * zeta ** 2, 0.5 * h * q ** 2, h * q, div(v) ** 2)]
+        row = [assemble(form * dx) for form in (0.5 * h * inner(v, v), 0.5 * zeta ** 2, 0.5 * h * q ** 2, h * q, div(v) ** 2, 0.5 * S ** 2 / h)]
         if COMM_WORLD.rank == 0:
             print(f"{args.case} {args.cells} {args.variant}: step {step}, t = {float(t):.4f}, ok = {good}, "
                   f"{np.median(step_seconds) if step_seconds else 0:.3f} s per step", flush=True)
@@ -300,6 +304,18 @@ def pv_variance(data, index):
     return float(potential_enstrophy - 0.5 * circulation ** 2 / data['stat_total_h'][index])
 
 
+def buoyancy_variance(data, index):
+    """0.5 int h (b - b_mean)^2 of the buoyancy b = S / h with its mass-weighted mean."""
+    return float(data['integrals'][index, 5] - 0.5 * data['stat_total_S'][index] ** 2 / data['stat_total_h'][index])
+
+
+def buoyancy_variance_left(data, index):
+    """The buoyancy variance relative to the start; NaN for a uniform buoyancy, and for runs stored before it was recorded."""
+    if data['integrals'].shape[1] < 6 or buoyancy_variance(data, 0) <= 1e-9 * data['integrals'][0, 5]:
+        return float('nan')
+    return buoyancy_variance(data, index) / buoyancy_variance(data, 0)
+
+
 def summary(data, references):
     """The numbers of one run at its last output."""
     cells, last = int(data['cells']), len(data['field_times']) - 1
@@ -313,6 +329,7 @@ def summary(data, references):
               'S change': float(np.abs(data['stat_total_S'] / data['stat_total_S'][0] - 1).max()),
               'enstrophy left': float(integrals[-1, 1] / integrals[0, 1]), 'potential enstrophy left': float(integrals[-1, 2] / integrals[0, 2]),
               'PV variance left': pv_variance(data, -1) / pv_variance(data, 0),
+              'buoyancy variance left': buoyancy_variance_left(data, -1),
               'divergence rms': float(np.sqrt(integrals[-1, 4])),
               'theta min': float(data['field_theta'][last].min()), 'theta max': float(data['field_theta'][last].max())}
     for name in ('u', 'v', 'h', 'theta', 'zeta', 'div'):
@@ -384,7 +401,7 @@ def main():
     one.add_argument('--smagorinsky', type=float, default=0.0, help='Smagorinsky constant of the thermoviscous bracket')
     one.add_argument('--tracer', type=float, help='add a tracer that starts as this multiple of the depth, and report how far its ratio to the depth drifts')
     one.add_argument('--fluxes', help='positivity_limiter entries as JSON')
-    one.add_argument('--pv-constant', type=float, help='the constant of the PV stabilization (variants Fq-projected and Fq-apvm)')
+    one.add_argument('--pv-constant', type=float, help='the constant of the PV stabilization (variants with projected or apvm)')
     one.add_argument('--steps-factor', type=float, default=1.0, help='multiplies the number of steps')
     one.add_argument('--max-steps', type=int, help='stop early (timing runs)')
     one.add_argument('--until-output', type=int, help='stop after this many outputs (fine references of the first part of a run)')
