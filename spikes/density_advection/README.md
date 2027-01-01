@@ -218,8 +218,25 @@ Variance of q left at the end (1: conserved):
 | common flux, `apvm` | 0.817 / 0.891 | 0.0002 / 0.0002 | 0.29 / 0.17 | 0.056 / 0.205 |
 
 - `projected` removes the noise of q and keeps more of its variance than the default and than `apvm`.
-- **The common flux needs `alpha_density: 0`, which also centres the buoyancy. That gets noisy**, and as a source of potential vorticity it adds to the noise of q. Upwinding the buoyancy
-  alone is not possible with the present forms.
+- **In these runs the common flux needs `alpha_density: 0`, which also centres the buoyancy. That gets noisy**, and as a source of potential vorticity it adds to the noise of q. The
+  variance form (below) upwinds the buoyancy alone.
 - The constant hardly matters for `projected`: 0.25, 0.5 and 1 leave 0.967, 0.963 and 0.960 of the variance, with the noise 0.0026, 0.0017 and 0.0010 (32 cells).
 - Density wave, common flux, t = 4.47: `projected` leaves 0.998 (32 cells) and 0.9998 (64) of the variance of q. The noise of the depth is unchanged.
 - The runs of a mesh shared a runner. `projected` takes 12 to 23 % longer per step than the q variant with a common flux, and 40 % longer than the default.
+
+### With the variance form: an upwinded buoyancy
+
+`Fqb` and `Fqb-projected` have `variance_form: true` and `alpha_depth: 0`: the common mass flux with an upwinded buoyancy. Double vortex as above, t = 14:
+
+| 32 / 64 cells | variance of q left | noise of q | noise of the buoyancy | variance of the buoyancy left | seconds per step |
+|---|---|---|---|---|---|
+| default (`Uhv`) | 0.894 / 0.960 | 0.023 / 0.0062 | 0.0083 / 0.0025 | 0.49 / 0.61 | 0.063 / 0.095 |
+| common flux, `projected`, `alpha_density: 0` | 0.963 / 0.980 | 0.0017 / 0.0011 | 0.31 / 0.20 | 0.99 / 0.99 | 0.089 / 0.123 |
+| variance form | 1.000 / 1.005 | 0.020 / 0.014 | 0.0077 / 0.0020 | 0.50 / 0.63 | 0.086 / 0.126 |
+| variance form, `projected` | 0.964 / 0.978 | 0.0012 / 0.0007 | 0.0066 / 0.0021 | 0.51 / 0.63 | 0.107 / 0.154 |
+
+- **The noise of the buoyancy is that of the default runs**, and the variance of q is kept as well as with a centred buoyancy.
+- The noise of the depth is that of the default runs too (2e-4 and 5e-5; 1e-2 and 6e-3 with a centred buoyancy). There are no bores here.
+- The density wave (uniform buoyancy) gives the results of the common flux without the variance form: 0.9977 (32 cells) and 0.9998 (64) of the variance of q left at t = 4.47, and the same noise of the depth,
+  which is still undamped behind the bores.
+- The runs of a mesh shared a runner. With `projected` and the variance form a step takes 60 to 70 % longer than with the default options, and 20 to 25 % longer than without the variance form.

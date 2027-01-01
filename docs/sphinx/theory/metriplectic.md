@@ -638,6 +638,9 @@ spatial-discretization:
   positivity_limiter: {densities: []}
 ```
 
+In a double vortex (64² cells, $t = 14$) these options leave 0.98 of the variance of $q$, with 0.07 % of it at wavelengths below two cells, and 0.2 % of the variance of the buoyancy there. The
+default options give 0.96, 0.6 % and 0.3 %. A step takes 60 to 70 % longer. Behind bores the depth stays noisy, since nothing damps the gravity waves.
+
 - Nothing keeps $b$ positive: the limited densities do not work with this form yet. The statistic `buoyancy_min` is the smallest nodal value of $b$, and `buoyancy_variance` is $\tfrac12\ip{h\,b}{b}$.
 - $b$ is the auxiliary variable `S_b` (`Qv_b`, ...), with a cellwise mass matrix that depends on $h$. $\partial_t h$ (`h_dot`) and $Y$ (`S_Y`) are
   dependent ones ({ref}`ts-dependent`).

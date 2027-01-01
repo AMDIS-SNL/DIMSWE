@@ -238,8 +238,9 @@ def test_variance_form_converges_to_the_plain_form():
         for k, name in ((0, 'v'), (2, 'S')):
             plain, other = (field.subfunctions[k] for field in fields)
             if name == 'S':
-                means = FunctionSpace(plain.function_space().mesh(), 'DG', 0)
-                plain, other = (Function(means).project(field, solver_parameters=LU) for field in (plain, other))
+                # (each model has a mesh of its own)
+                plain, other = (Function(FunctionSpace(field.function_space().mesh(), 'DG', 0)).project(field, solver_parameters=LU)
+                                for field in (plain, other))
             difference = Function(plain.function_space())
             difference.dat.data[:] = other.dat.data_ro - plain.dat.data_ro
             differences[name].append(np.sqrt(norm_squared(difference) / norm_squared(plain)))
