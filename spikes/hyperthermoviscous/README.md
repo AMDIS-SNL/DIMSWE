@@ -19,3 +19,24 @@ different spaces $Y$ of the auxiliary variable and mass matrices $M_Y$. Last obs
 - Penalty 2 does not improve the errors and raises the largest eigenvalue of DG and H(div) 2.7 to 5 times.
 
 `spaces.py --constants` measures the largest eigenvalues on triangles (`FOURTH_ORDER_CONSTANTS` in `dimswe/hyperthermoviscous.py`).
+
+# The unstable jet on the sphere: which processes (2027-01-01)
+
+`sphere_jet.py` (Firedrake, serial or MPI) runs the jet of Galewsky et al. for 6 days with H1 at order 3 on the cubed sphere, with `hyperviscosity` or this bracket, all with the strength 0.0178 and the
+exponent 3.2. "Energy" is the relative change of the total energy, "fine vorticity" the share of the vorticity that a filter of the spacing of the nodes removes, and the differences are
+those of the final states from `hyperviscosity` on the same mesh (L2, relative).
+
+| cells | dissipation | energy | largest speed | largest vorticity | fine vorticity | difference v / h / S |
+|---|---|---|---|---|---|---|
+| 1536 | `hyperviscosity` | −5.2e-4 | 0.2105 | 1.557 | 0.142 | |
+| 1536 | viscosity | 2e-9 | 0.2100 | 1.556 | 0.142 | 1.0 / 0.07 / 0.11 % |
+| 384 | `hyperviscosity` | −1.3e-3 | 0.1416 | 0.715 | 0.202 | |
+| 384 | viscosity | 2e-7 | 0.1413 | 0.723 | 0.202 | 1.7 / 0.13 / 0.23 % |
+| 384 | viscosity, conduction | 2e-7 | 0.1411 | 0.720 | 0.202 | 1.7 / 0.09 / 0.20 % |
+| 384 | viscosity, depth smoothing | 3e-8 | 0.1375 | 0.708 | 0.200 | 5.5 / 0.14 / 0.25 % |
+| 384 | all three | 3e-8 | 0.1376 | 0.703 | 0.200 | 5.6 / 0.11 / 0.23 % |
+| 384 | none | −2e-7 | 0.3342 | 13.557 | 0.870 | 90 / 0.89 / 0.89 % |
+
+- The viscosity of the bracket does what `hyperviscosity` does, with the energy conserved. Without dissipation the jet breaks down into noise.
+- **Depth smoothing takes speed out of the balanced jet** (3 % at the coarse resolution) and is not needed for stability here. Conduction changes little, as the buoyancy is uniform at the start.
+- On 4 ranks 1536 cells take about 6 minutes.
