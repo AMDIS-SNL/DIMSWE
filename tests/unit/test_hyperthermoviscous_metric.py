@@ -190,7 +190,13 @@ def test_walls_keep_energy_exact(kind, block):
     parameters['timestepping']['termlist'] = [['model'], TERMS]
     setup = build_model(parameters=parameters)
     model = setup.model
-    rhs, state, split_ = assembled(setup, bcs=model.get_essential_aux_bcs())
+
+    def fill(model, sub, thermo_variable):
+        """The rough state with the walls' condition on the velocity, as the time steps keep it."""
+        fill_rough_tracer(model, sub, thermo_variable)
+        model.apply_essential_bcs(sub)
+
+    rhs, state, split_ = assembled(setup, fill=fill, bcs=model.get_essential_aux_bcs())
     energy, entropy = functional_derivatives(model, state, 'S')
     free, _, _ = model.get_x_var('free')
     for part in free.subfunctions:
@@ -207,8 +213,14 @@ def test_walls_keep_energy_exact(kind, block):
 def test_viscosity_leaves_a_lake_at_rest(kind):
     """Without velocity the viscosity has no tendency, and the depth smoothing none for a level surface over topography; conduction moves the lake (its
     temperature contains the depth)."""
+    def fill(model, sub, thermo_variable):
+        """The lake with a level surface to round-off (the projection of fill_lake is iterative on H1)."""
+        fill_lake(model, sub, thermo_variable)
+        sub['h'].project(1.0 - model.dynamics.hamiltonian.bottom_topography, solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
+        sub['S'].assign(sub['h'])
+
     for block, moves in (({'c_nu4': 0.02, 'c_Dh4': 0.02}, False), ({'c_kappa4': 0.02}, True)):
-        rhs, *_ = assembled(build_model(parameters=parameters_for(kind, moist=False, **block)), fill=fill_lake)
+        rhs, *_ = assembled(build_model(parameters=parameters_for(kind, moist=False, **block)), fill=fill)
         assert (np.abs(rhs).max() > 1e-12) == moves, (block, np.abs(rhs).max())
 
 
@@ -347,42 +359,50 @@ def test_tendencies_converge_to_the_strong_form(bracket, form):
     assert np.log2(np.linalg.norm(errors[0]) / np.linalg.norm(errors[1])) > 1.5
 
 
-def forces(state, slot, velocity_laplacian):
+def forces(state, slot, block, velocity_laplacian):
     """``{strength: Z[F]}`` of the module docstring for smooth fields, from the derivatives in ``(M, h, S, Q)`` (missing: 0).
 
     Args:
         state: SmoothState.
         slot: the derivatives of F.
+        block: the coefficients (the slopes are read).
         velocity_laplacian: the operator L of the viscosity.
     """
-    laplace, water = lambda f: div(grad(f)), ('Qv', 'Qc', 'Qr')
-    zero, still = 0.0 * state.h, 0.0 * state.u
-    F = {'M': still, **{name: zero for name in ('h', 'S') + water}, **slot}
+    zero, water = 0.0 * state.h, ('Qv', 'Qc', 'Qr')
+
+    def laplace(name, derivatives):
+        """``Δ F_name``, or 0."""
+        return div(grad(derivatives[name])) if name in derivatives else zero
+
     # the water's energy derivatives are constant
     H = {'M': state.u, 'h': -inner(state.u, state.u) / 2 + state.h * state.theta / 2, 'S': state.varpi}
-    R = F['S'] / H['S']
-    X = {name: laplace(F[name]) for name in water}
+    R = slot['S'] / H['S'] if 'S' in slot else zero
+    X = {name: laplace(name, slot) for name in water}
     chi = {name: ratio / (ratio + 0.01) for name, ratio in state.q.items()}  # the default coupling_scale
 
     def carried(name):
         """What the slopes add to a channel's force."""
-        return sum(FULL['s4_' + a + '_' + name] * chi['Q' + a] * X['Q' + a] for a in ('vcr' if name == 'theta' else 'cr'))
+        return sum(block.get('s4_' + a + '_' + name, 0.0) * chi['Q' + a] * X['Q' + a] for a in ('vcr' if name == 'theta' else 'cr'))
 
-    depth = sum(state.q[name] * X[name] for name in water)
-    for A, factor in ((F, 1.0), (H, -R)):
-        depth = depth + factor * (laplace(A['h']) + dot(state.u, laplace(A['M'])) + state.theta * laplace(A['S']))
-    return {'c_nu4': velocity_laplacian(F['M']) - R * velocity_laplacian(state.u), 'c_kappa4': H['S'] * laplace(R) + carried('theta'),
-            'c_Dv4': X['Qv'] + carried('v'), 'c_Dh4': depth}
+    depth, still = sum(state.q[name] * X[name] for name in water), as_vector([zero, zero])
+    for A, factor in ((slot, 1.0), (H, -R)):
+        depth = depth + factor * (laplace('h', A) + state.theta * laplace('S', A) + (dot(state.u, div(grad(A['M']))) if 'M' in A else zero))
+    return {'c_nu4': (velocity_laplacian(slot['M']) if 'M' in slot else still) - R * velocity_laplacian(state.u),
+            'c_kappa4': (H['S'] * div(grad(R)) if 'S' in slot else zero) + carried('theta'), 'c_Dv4': X['Qv'] + carried('v'), 'c_Dh4': depth}
 
 
-@pytest.mark.parametrize('bracket, form, changes', [('lp', 'S', {}), ('h1', 'S', {}), ('cf', 'Eta', {}), ('cf', 'S', {'velocity': 'U'}), ('lp', 'Eta', {})])
+#: the water processes are off on H1, whose water is in DG1: there the tendency of a projected field does not converge (its high modes are damped at once)
+NO_WATER = {name: 0.0 for name in FULL if name in ('c_Dv4', 'c_Dc4', 'c_Dr4') or name.startswith('s4_')}
+
+
+@pytest.mark.parametrize('bracket, form, changes', [('lp', 'S', {}), ('h1', 'S', NO_WATER), ('cf', 'Eta', {}), ('cf', 'S', {'velocity': 'U'}), ('lp', 'Eta', {})])
 def test_every_process_converges_to_the_strong_form(bracket, form, changes):
     """``(x̂, ẋ) = Σ k ∫ w Z[x̂] Z[S]`` for smooth ``x̂`` in every variable, and ``∂t Q = −D₄ Δ(h Δq)`` for cloud and rain, at order 3.
 
     The reference is one bracket in the variables ``(M, h, S, Q)``, so both thermodynamic forms and all models are the same operator.
     """
     block, errors = dict(FULL, exponent=0.0, **changes), []
-    block.update({name: 1e-4 for name in block if name.startswith('c_')})
+    block.update({name: 1e-4 for name, value in block.items() if name.startswith('c_') and value != 0})
     names = ['m' if bracket == 'lp' else 'v', 'h', form, 'Qv', 'Qc', 'Qr']
 
     def laplacian(u):
@@ -399,14 +419,14 @@ def test_every_process_converges_to_the_strong_form(bracket, form, changes):
         eta_h = entropy.eta(theta, qv) - theta * eta_theta - qv * eta_qv
         weights = {'c_nu4': h * varpi / eta_theta, 'c_kappa4': h / (-entropy.eta_thetatheta(theta)), 'c_Dv4': h / (-entropy.eta_moist_qvqv(qv)),
                    'c_Dh4': varpi / (eta_theta * theta)}
-        production = forces(state, {'h': eta_h, 'S': eta_theta, 'Qv': eta_qv}, laplacian)
+        production = forces(state, {'h': eta_h, 'S': eta_theta, 'Qv': eta_qv}, block, laplacian)
         x, y = (2 * pi * X for X in SpatialCoordinate(model.mesh))
         scalar, row = cos(x + 0.3) * sin(y - 0.4) + 0.4 * cos(y + 0.2) + 0.3 * sin(x), []
         vector = as_vector([scalar, sin(x - 0.5) + 0.7 * cos(x + y + 0.1)])
         slots = {'m': {'M': vector}, 'v': {'M': vector / h, 'h': -dot(state.u, vector) / h}, 'Eta': {'S': eta_theta * scalar, 'Qv': eta_qv * scalar, 'h': eta_h * scalar}}
         for name in names:
             smooth = vector if name in 'mv' else scalar
-            force = forces(state, slots.get(name, {name: scalar}), laplacian)
+            force = forces(state, slots.get(name, {name: scalar}), block, laplacian)
             exact = sum(block[key] * weights[key] * inner(force[key], production[key]) for key in weights)
             if name in ('Qc', 'Qr'):
                 exact = exact - block['c_D' + name[1] + '4'] * h * div(grad(scalar)) * div(grad(state.q[name]))

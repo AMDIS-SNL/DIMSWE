@@ -16,6 +16,8 @@ jobs:
         files: [flat, sphere, second]
         exclude:
         - {firedrake: main, files: second}
+        - {firedrake: release, files: second}
+        - {firedrake: release, files: flat}
     container:
       image: ${{ matrix.firedrake == 'main' && 'firedrakeproject/firedrake-vanilla-default:dev-main' || 'firedrakeproject/firedrake:latest' }}
       options: --user root
@@ -35,4 +37,19 @@ jobs:
           second) F="tests/unit/test_cartesian_viscosity.py tests/unit/test_surface_viscosity.py tests/unit/test_thermoviscous_metric.py tests/unit/test_wave_speed_metric.py";;
         esac
         for f in $F; do test -e $f || F="${F/$f/}"; done
-        pytest $F -m "not slow" -n 4 --dist worksteal -rA --durations=40 --tb=short
+        M="not slow"; test "${{ matrix.files }}" != sphere || M="slow or not slow"
+        pytest $F -m "$M" -n 4 --dist worksteal -rA --durations=40 --tb=short
+  jet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    container: {image: "firedrakeproject/firedrake:latest", options: "--user root"}
+    steps:
+    - uses: actions/checkout@v5
+    - uses: ./.github/actions/kernel-target
+      with: {firedrake: release}
+    - run: pip install scipy pyyaml matplotlib pytest
+    - env: {PYTHONPATH: "${{ github.workspace }}"}
+      run: |
+        E=""; mpiexec --version 2>&1 | grep -qiE "open ?mpi|openrte" && E="--allow-run-as-root --oversubscribe"
+        pytest tests/integration/test_tswe_initial_condition_runs.py -k "sphere-galewsky" -q -rA 2>&1 | tail -15
+        mpiexec $E -n 4 python3 spikes/hyperthermoviscous/sphere_jet.py 2>&1 | grep -v "tsfc:WARNING"

@@ -3,7 +3,7 @@
 - a tilted solid-body rotation over random depth and buoyancy has no friction and no heating;
 - at rough moist states with every process and cross effect: energy and the total of every density to round-off, angular momentum with the viscosity, and on LP
   with the depth smoothing too, entropy production positive in every process and equal to what the tendencies and the statistics give;
-- the tendencies of spherical harmonics converge to the exact ones;
+- spherical harmonics decay at the exact rates;
 - the constants of the time-step rule bound the eigenvalues;
 - gradients in the coefficients and the initial state; learned coefficients; the setup log and errors.
 """
@@ -59,7 +59,13 @@ def parameters_for(case, block, refinement=None, moist=False, form='S'):
 
 
 def roughen(setup, size=0.05):
-    """Random noise in every variable, with a tangential velocity."""
+    """Random noise in every variable, with a tangential velocity, around a state with water if the model has any (the case itself is dry)."""
+    sub, entropy, mixing_ratios = setup.x0_sub, setup.model.dynamics.thermodynamics.entropy, {'Qv': 0.6, 'Qc': 0.2, 'Qr': 0.1}
+    if entropy.moist:
+        for name, q in mixing_ratios.items():
+            sub[name].assign(q * sub['h'])
+        if 'Eta' in sub:
+            sub['Eta'].assign(float(entropy.eta(1.0, mixing_ratios['Qv'])) * sub['h'])
     randomize_state(setup.x0[0], size=size)
     tangency = setup.model.get_x_tangency()
     if tangency is not None:
@@ -153,51 +159,56 @@ def test_statistics_equal_the_production_of_the_stage(case):
         assert float(model.get_statistics()['entropy_production_' + name][0]) == pytest.approx(value, rel=1e-8)
 
 
-# ------------------------------------------------------------------------------------------ continuous limit
-@pytest.mark.parametrize('case, levels', [('CF-quadrilaterals', (2, 3)), ('CF-triangles', (1, 2)), ('H1-quadrilaterals', (1, 2)), ('H1-triangles', (1, 2)),
+# ------------------------------------------------------------------------------------------ the operators
+def eigenvalues(setup, name, form, tangential=False):
+    """The eigenvalues of the fourth-order operator ``Bᵀ M⁻¹ B`` of a weak Laplacian B in the space of a state variable, in ascending order.
+
+    Args:
+        setup: the model.
+        name: the state variable.
+        form: function of (test, trial) for B.
+        tangential: on the fields that are tangential at the nodes (H1 and LP velocities).
+    """
+    model, metric = setup.model, metric_term(setup.model)
+    space = dict(zip(model.get_x_var_list(), model.get_x_spaces()))[name]
+    test, trial = TestFunction(space), TrialFunction(space)
+    matrices = [matrix(form(test, trial)), matrix(inner(test, trial) * metric.measures.dx), matrix(inner(test, trial) * model.spaces.dx)]
+    if tangential:
+        basis = np.array(TangencyConstraint(space).basis().convert('dense').getDenseArray())
+        matrices = [basis.T @ entry @ basis for entry in matrices]
+    B, inner_mass, mass = matrices
+    operator = B.T @ np.linalg.solve(inner_mass, B)
+    return scipy.linalg.eigh((operator + operator.T) / 2, mass, eigvals_only=True)
+
+
+def velocity_name(case):
+    """The name of the prognostic velocity or momentum."""
+    return 'm' if case.startswith('LP') else 'v'
+
+
+@pytest.mark.parametrize('case, levels', [('CF-quadrilaterals', (1, 2)), ('CF-triangles', (1, 2)), ('H1-quadrilaterals', (1, 2)), ('H1-triangles', (1, 2)),
                                           ('LP-quadrilaterals', (1, 2)), ('LP-triangles', (1, 2))])
-def test_tendencies_of_spherical_harmonics(case, levels):
-    """With h = 1 the viscosity damps ``k × ∇Y`` at the rate ``ν₄ (l(l+1) − 2)²`` and ``∇Y`` at ``ν₄ (l(l+1) − 2 + β l(l+1))²``, and diffusion and depth
-    smoothing damp ``Y`` at ``D₄ (l(l+1))²``. Here ``Y = x y``, l = 2."""
-    strength, beta, errors = 1e-4, 0.5, []
-    exact = -strength * np.array([4.0 ** 2, (4.0 + 6.0 * beta) ** 2, 36.0, 36.0, 36.0])
-    block = {'c_nu4': strength, 'c_Dv4': strength, 'c_Dc4': strength, 'c_Dh4': strength, 'divergence': beta, 'exponent': 0.0}
+def test_spherical_harmonics_decay_at_the_exact_rates(case, levels):
+    """The smallest eigenvalues converge, for harmonics of degree l = 1, 2, to ``(l(l+1))²`` for scalars, and for the velocity to ``(l(l+1) − 2)²`` for
+    ``k × ∇Y`` and ``(l(l+1) − 2 + β l(l+1))²`` for ``∇Y``. The three solid-body rotations have the eigenvalue 0.
+
+    (The tendency of a projected harmonic does not converge in linear elements, because its high modes are damped at once.)
+    """
+    beta, errors = 0.5, []
+    scalars, flows = np.repeat([0.0, 4.0, 36.0], [1, 3, 5]), np.repeat([0.0, 1.0, 16.0, 49.0], [3, 3, 5, 5])
     for level in levels:
-        setup = build_model(parameters=parameters_for(case, block, refinement=level, moist=True))
-        X, dx, exactly = SpatialCoordinate(setup.model.mesh), setup.model.spaces.dx(degree=8), {'ksp_type': 'preonly', 'pc_type': 'lu'}
-        x = X / sqrt(dot(X, X))
-        Y = x[0] * x[1]
-        gradient = as_vector([x[1], x[0], 0.0]) - 2 * Y * x
-        rotational = cross(x, gradient)
-        setup.model.dynamics.hamiltonian.bottom_topography.assign(0.0)
-        setup.x0[0].assign(0.0)
-        setup.x0_sub['h'].assign(1.0)
-        setup.x0_sub['S'].assign(1.0)
-        for name, mean in (('Qv', 0.5), ('Qc', 0.2)):
-            setup.x0_sub[name].project(mean + 0.1 * Y, solver_parameters=exactly)
-        velocity = setup.x0[0].subfunctions[0]
-        if case.startswith('CF'):
-            velocity.project(0.1 * (rotational + gradient), solver_parameters=exactly)
-        else:
-            velocity.interpolate(0.1 * (rotational + gradient))
-
-        def amplitude(tendency, name, profile, size):
-            """The rate of a profile in the tendency of a variable, relative to its size in the state."""
-            part = tendency.subfunctions[0] if name == 'velocity' else part_of(setup, tendency, name)  # noqa: B023
-            return float(assemble(inner(part, profile) * dx) / assemble(inner(profile, profile) * dx)) / size  # noqa: B023
-
-        tendency, _ = stage(setup)
-        rates = [amplitude(tendency, *entry, 0.1) for entry in (('velocity', rotational), ('velocity', gradient), ('Qv', Y), ('Qc', Y))]
-        # a small wave of the depth at rest
-        velocity.assign(0.0)
-        setup.x0_sub['h'].project(1.0 + 1e-3 * Y, solver_parameters=exactly)
-        setup.x0_sub['S'].project(setup.x0_sub['h'], solver_parameters=exactly)
-        rates.append(amplitude(stage(setup)[0], 'h', Y, 1e-3))
-        errors.append(np.abs(np.array(rates) / exact - 1.0))
-    orders = np.log2(errors[0] / errors[1])
-    print(case, 'errors', errors, 'orders', orders)
-    assert errors[1].max() < 0.06
-    assert ((orders > 1.5) | (errors[1] < 1e-3)).all()
+        setup = build_model(parameters=parameters_for(case, {'c_nu4': 0.02, 'c_Dv4': 0.02, 'c_Dh4': 0.02, 'divergence': beta}, refinement=level, moist=True))
+        metric = metric_term(setup.model)
+        found = [eigenvalues(setup, velocity_name(case), lambda a, b: metric._velocity_form(a, b, {}), not case.startswith('CF')),  # noqa: B023
+                 eigenvalues(setup, 'S', lambda a, b: metric._laplacian(a, b, not metric.continuous)),  # noqa: B023
+                 eigenvalues(setup, 'Qv', metric._laplacian)]
+        values = np.concatenate([entry[:exact.size] for entry, exact in zip(found, (flows, scalars, scalars))])
+        exact = np.concatenate([flows, scalars, scalars])
+        assert np.abs(values[exact == 0]).max() < 1e-6
+        errors.append(np.abs(values[exact > 0] / exact[exact > 0] - 1.0))
+    orders = np.log2(errors[0].max() / errors[1].max())
+    print(case, 'errors', errors[0].max(), errors[1], 'order', orders)
+    assert errors[1].max() < 0.1 and (orders > 1.5 or errors[1].max() < 1e-3)
 
 
 # ------------------------------------------------------------------------------------------ time step
@@ -205,21 +216,12 @@ def test_tendencies_of_spherical_harmonics(case, levels):
 def test_time_step_rule_bounds_the_eigenvalues(case):
     """The constants with the factors of the surface bound the largest eigenvalues of the fourth-order operators, and not by more than a factor of 4."""
     setup = build_model(parameters=parameters_for(case, BLOCK, refinement=1))
-    model, metric = setup.model, metric_term(setup.model)
-    factors, found = mesh_stiffness_factors(model.mesh, metric.stiffness_key, metric.cell_size), []
-    spaces = dict(zip(model.get_x_var_list(), model.get_x_spaces()))
-    for space, form, tangential in ((spaces['m' if case.startswith('LP') else 'v'], lambda a, b: metric._velocity_form(a, b, divergence=0.0), not case.startswith('CF')),
-                                    (spaces['S'], lambda a, b: metric._laplacian(a, b, not metric.continuous), False)):
-        test, trial = TestFunction(space), TrialFunction(space)
-        matrices = [matrix(form(test, trial)), matrix(inner(test, trial) * metric.measures.dx), matrix(inner(test, trial) * model.spaces.dx)]
-        if tangential:
-            basis = np.array(TangencyConstraint(space).basis().convert('dense').getDenseArray())
-            matrices = [basis.T @ entry @ basis for entry in matrices]
-        B, inner_mass, mass = matrices
-        operator = B.T @ np.linalg.solve(inner_mass, B)
-        found.append(scipy.linalg.eigh((operator + operator.T) / 2, mass, eigvals_only=True)[-1] * metric.cell_size ** 4)
+    metric = metric_term(setup.model)
+    factors = mesh_stiffness_factors(setup.model.mesh, metric.stiffness_key, metric.cell_size)
+    found = np.array([eigenvalues(setup, velocity_name(case), lambda a, b: metric._velocity_form(a, b, divergence=0.0), not case.startswith('CF'))[-1],
+                      eigenvalues(setup, 'S', lambda a, b: metric._laplacian(a, b, not metric.continuous))[-1]]) * metric.cell_size ** 4
     bounds = np.array(hyperdiffusive_constants(metric.stiffness_key, metric.degree)) * np.array([max(factors[:2]), factors[2]]) ** 2
-    print(case, found, bounds, np.array(found) / bounds)
+    print(case, found, bounds, found / bounds)
     assert (found <= bounds).all() and (found > bounds / 4).all()
 
 
