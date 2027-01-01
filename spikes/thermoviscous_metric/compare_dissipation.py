@@ -137,7 +137,7 @@ def run(args):
     parameters = parameters_for(args.case, args.cells, args.steps)
     directory = COMM_WORLD.bcast(tempfile.mkdtemp() if COMM_WORLD.rank == 0 else None)
     parameters['output']['outfile_name'] = os.path.join(directory, 'sim')
-    if args.cells > 100:
+    if args.cells > 100 or (args.cells == 100 and args.case.startswith('hyperthermoviscous')):
         # every stage has its own assembled mass matrix, too much for 16 GB on the finest mesh; they are diagonal (lump_mass)
         # or cellwise, and CG with Jacobi does not need them assembled
         from dimswe.parameters import overall_solver_parameters
