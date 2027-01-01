@@ -1,6 +1,6 @@
 """The unstable jet of Galewsky et al. on the cubed sphere with H1 and different fourth-order dissipation (Firedrake, serial or MPI).
 
-    python3 spikes/hyperthermoviscous/sphere_jet.py [--steps 2548] [--refinement 4] [cases ...]
+    python3 spikes/hyperthermoviscous/sphere_jet.py [--steps N] [--refinement 4] [cases ...]
 
 Every case runs on the same mesh: ``hyperviscosity`` (the shipped cfg/tswe-h1-sphere-galewsky.cfg), ``bracket``
 (cfg/tswe-h1-sphere-galewsky-hyperthermoviscous.cfg), and the bracket with conduction (``heat``), depth smoothing (``depth``) or both (``full``), with the
@@ -9,6 +9,7 @@ share of the vorticity that a fourth-order filter of the mesh scale takes out, a
 """
 import argparse
 import tempfile
+import time
 
 import numpy as np
 
@@ -37,12 +38,13 @@ def parameters_for(case, steps, refinement):
 def describe(model, state):
     """(largest speed, largest vorticity, share of the vorticity at the scale of the mesh) of a state."""
     from firedrake import Function, FunctionSpace, TestFunction, TrialFunction, assemble, dx, grad, inner, solve, sqrt
+    from dimswe.meshes import largest_cell_size
     from dimswe.tangency import surface_curl, tangential
     space, v = FunctionSpace(model.mesh, 'CG', 3), state['v']
     test, trial, zeta, smooth = TestFunction(space), TrialFunction(space), Function(space), Function(space)
     exact = {'ksp_type': 'cg', 'pc_type': 'jacobi', 'ksp_rtol': 1e-10}
     solve(inner(test, trial) * dx == inner(test, surface_curl(tangential(v))) * dx, zeta, solver_parameters=exact)
-    spacing = 2.0 / 2 ** 4 / 3
+    spacing = largest_cell_size(model.mesh) / 3
     solve((inner(test, trial) + spacing ** 2 * inner(grad(test), grad(trial))) * dx == inner(test, zeta) * dx, smooth, solver_parameters=exact)
     speed = Function(space).interpolate(sqrt(inner(v, v)))
     with speed.dat.vec_ro as values, zeta.dat.vec_ro as curls:
@@ -56,16 +58,19 @@ def main():
     from run_model import run_model
     parser = argparse.ArgumentParser()
     parser.add_argument('cases', nargs='*')
-    parser.add_argument('--steps', type=int, default=2548)
+    parser.add_argument('--steps', type=int, help='default: 6 days')
     parser.add_argument('--refinement', type=int, default=4)
     args = parser.parse_args()
+    args.steps = args.steps or round(2548 * 2.0 ** (args.refinement - 4))
     mesh, reference = None, None
     for case in args.cases or ['hyperviscosity', 'bracket', 'heat', 'depth', 'full', 'none']:
-        holder = {}
+        holder, started = {}, time.time()
 
         def keep(model, xn, xn_sub, t, step, output_step):
-            """Keep the last state that is finite."""
+            """Keep the state, and say how far the run is."""
             holder.update(model=model, state=xn_sub, step=step)  # noqa: B023
+            if COMM_WORLD.rank == 0:
+                print(case, 'step', step, format(time.time() - started, '.0f'), 's', flush=True)  # noqa: B023
 
         try:
             run_model(parameters_for(case, args.steps, args.refinement), mesh=mesh, output_callback=keep)
