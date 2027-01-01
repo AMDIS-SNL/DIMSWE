@@ -13,8 +13,8 @@ import pytest
 
 pytest.importorskip("firedrake")
 
-from firedrake import (Function, SpatialCoordinate, TestFunction, TrialFunction, as_vector, assemble, cos, inner,  # noqa: E402
-                       pi, sin, solve)
+from firedrake import (Function, FunctionSpace, SpatialCoordinate, TestFunction, TrialFunction, as_vector, assemble, cos,  # noqa: E402
+                       inner, pi, sin, solve)
 
 from dimswe.logger import EmptyLogger  # noqa: E402
 from dimswe.models import get_model  # noqa: E402
@@ -121,7 +121,7 @@ def test_aux_variables():
     parameters = variance_parameters(tracer=True)
     parameters['model']['hamiltonian'] = 'mtswe'
     model = get_model(parameters, EmptyLogger(), has_dynamics_statistics=False)
-    assert model.dynamics.poisson_brackets[0].get_aux_vars_list() == ['S_b', 'Qv_b', 'Qc_b', 'Qr_b', 'T1_b']
+    assert model.dynamics.poisson_brackets[0].get_aux_vars_list() == ['S_b', 'T1_b', 'Qv_b', 'Qc_b', 'Qr_b']
     assert [name for name, _ in model.get_dependent_aux()] == [DEPTH_TENDENCY, 'S_Y']
     model = get_model(variance_parameters(**COMMON_FLUX), EmptyLogger(), has_dynamics_statistics=False)
     assert model.dynamics.poisson_brackets[0].get_aux_vars_list() == ['q', 'S_b']
@@ -219,7 +219,11 @@ def test_energy_and_mass_on_a_line():
 
 
 def test_variance_form_converges_to_the_plain_form():
-    """For a smooth state the tendencies of the two forms differ by the discretization error."""
+    """For a smooth state the tendencies of the two forms differ by the discretization error, at second order.
+
+    The buoyancy is compared by its cell means: the tendency of a DG1 density itself is first-order accurate in every form (its error
+    oscillates in the cells, and the solution is second order).
+    """
     differences = {'v': [], 'S': []}
     for cells in (6, 12):
         fields = []
@@ -233,6 +237,9 @@ def test_variance_form_converges_to_the_plain_form():
             fields.append(tendency(setup))
         for k, name in ((0, 'v'), (2, 'S')):
             plain, other = (field.subfunctions[k] for field in fields)
+            if name == 'S':
+                means = FunctionSpace(plain.function_space().mesh(), 'DG', 0)
+                plain, other = (Function(means).project(field, solver_parameters=LU) for field in (plain, other))
             difference = Function(plain.function_space())
             difference.dat.data[:] = other.dat.data_ro - plain.dat.data_ro
             differences[name].append(np.sqrt(norm_squared(difference) / norm_squared(plain)))
