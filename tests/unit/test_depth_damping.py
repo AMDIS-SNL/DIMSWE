@@ -112,13 +112,12 @@ def test_energy_potential_vorticity_and_entropy(options):
         potential.dat.data[:] = np.random.default_rng(1).uniform(-1, 1, potential.dat.data_ro.shape)
         free = Function(model.spaces.Hdiv).project(perp(grad(potential)), solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
         assert_annihilated(rhs, direction(model, {'v': free}), 'potential vorticity', tolerance=1e-11)
-    production = float(assemble(metric.entropy_production_forms(split, {})['waves']))
+    # the bracket does not read the entropy's derivative, which cancels; the statistics project it
     dSdS = Function(state['S'].function_space()).project(model.dynamics.entropy.raw_derivatives(state)['dSdS'],
                                                          solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
+    production = float(assemble(metric.entropy_production_forms({**split, 'dSdS': dSdS}, {})['waves']))
     print(options, loss, production)
-    assert production > 0
-    if not options.get('lumped'):   # (the projection above is exact)
-        assert -float(rhs @ direction(model, {'S': dSdS})) == pytest.approx(production, rel=1e-3)
+    assert production > 0 and -float(rhs @ direction(model, {'S': dSdS})) == pytest.approx(production, rel=1e-9)
 
 
 def test_without_heat_only_the_velocity_changes():
@@ -218,8 +217,11 @@ def test_every_equation_sees_the_anticipated_flux():
 
 
 def test_anticipated_flux_is_of_high_order():
-    """On a smooth flow what it changes in dh/dt, tested with a smooth function, falls at third order."""
-    changes = []
+    """On a smooth flow its relative change of dh/dt falls at second order, and it moves no mass over resolved scales at all.
+
+    D is orthogonal to the vectors of the densities' degree, so its effect on dh/dt tested with a smooth function is round-off.
+    """
+    changes, resolved = [], []
     for cells in (8, 16):
         fields = []
         for name in ('none', DEPTHDAMPING):
@@ -230,10 +232,14 @@ def test_anticipated_flux_is_of_high_order():
             a, b = 2 * pi * x, 2 * pi * y
             for field, value in {'v': as_vector([0.3 + sin(a) * cos(b), 0.5 * cos(a + b)]), 'h': 1 + 0.2 * cos(a + 1) * sin(b), 'S': 1 + 0.15 * sin(a - b)}.items():
                 setup.x0_sub[field].project(value, solver_parameters={'ksp_type': 'preonly', 'pc_type': 'lu'})
-            fields.append(float(assemble(tendency(setup).subfunctions[1] * cos(a + 2 * b + 0.5) * setup.model.spaces.dx)))
-        changes.append(abs(fields[1] - fields[0]))
-    print(changes, np.log2(changes[0] / changes[1]))
-    assert changes[1] > 0 and np.log2(changes[0] / changes[1]) > 2.5
+            fields.append(tendency(setup).subfunctions[1])
+        difference, dx = Function(fields[1].function_space()), setup.model.spaces.dx
+        difference.dat.data[:] = fields[1].dat.data_ro - fields[0].dat.data_ro
+        changes.append(np.sqrt(assemble(difference ** 2 * dx) / assemble(fields[1] ** 2 * dx)))
+        resolved.append(abs(assemble(difference * cos(a + 2 * b + 0.5) * dx)) / np.sqrt(assemble(difference ** 2 * dx)))
+    print(changes, np.log2(changes[0] / changes[1]), resolved)
+    assert changes[1] > 0 and np.log2(changes[0] / changes[1]) > 1.5
+    assert max(resolved) < 1e-3
 
 
 def iterative_parameters(tolerance):
