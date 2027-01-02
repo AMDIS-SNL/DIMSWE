@@ -7,6 +7,10 @@ The cases are those of Wimmer, Cotter and Bauer (2020, arXiv 1901.06349), sectio
 - tc2, tc5: planar, thermal counterparts of their Williamson 2 (50 days) and 5 (25 days) runs, which are on the sphere;
 - galewsky: planar counterpart of their Galewsky run (6 days): two opposite jets, thermal;
 - doublevortex, turbulence, turbulence-thermal: not from the paper, flows with an enstrophy cascade; the first two also on triangles (-tri).
+- sphere-tc2, sphere-tc5, sphere-galewsky: the cases of Williamson and of Galewsky on icosahedral spheres of curved triangles; --cells is the refinement. Williamson 2 has
+  an exact solution;
+- moist-doublevortex, moist-turbulence: saturated, or nearly, with condensation, clouds and rain (threewayphysics), which need non-negative water;
+- thin-seamount: a vortex beside a seamount that nearly reaches the surface.
 
 `run` integrates one variant and stores samples, integrals and the time per step (Firedrake, serial or MPI); `compare` (numpy) tabulates.
 
@@ -55,6 +59,8 @@ VARIANTS = {
 VISCOUS_EIGENVALUE = {'cf': 274 + 2 * 120, 'lp': 180 + 2 * 72}
 #: seconds per L/c of the planar Earth cases, for the end times in days
 _TC_TIME = 2 * math.pi * 6371120.0 / math.sqrt(9.80616 * 5960.0)
+#: the same on the sphere, in units of radius/c
+_SPHERE_TC_TIME, _SPHERE_GALEWSKY_TIME = 6371220.0 / math.sqrt(9.80616 * 5960.0), 6371220.0 / math.sqrt(9.80616 * 1.0e4)
 _GALEWSKY_TIME = 2 * math.pi * 6371220.0 * math.cos(math.pi / 4) / math.sqrt(9.80616 * 1.0e4)
 #: name -> initial condition, aspect ratio nx/ny, order, family, base cells (nx) with its steps, end time in L/c, output intervals,
 #: and the grid (points in x) on which every mesh of the case is sampled. The steps give dt = 0.8 node spacings / max(|v| + sqrt(S))
@@ -78,8 +84,27 @@ CASES = {
     'turbulence-thermal': dict(ic='geostrophicturbulence', aspect=1, order=2, family='Q', cells=32, steps=2700, end=25.0, outputs=50, grid=256,
                                ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'random', 'buoyancy_amplitude': 0.05}),
     'galewsky': dict(ic='galewsky', aspect=2, order=2, family='Q', cells=128, steps=2220, end=6 * 86400 / _GALEWSKY_TIME, outputs=60, grid=512),
+    # on the sphere: cells is the refinement of the icosahedron, and the steps are those of the cfgs (300 s and 240 s at refinement 4)
+    'sphere-tc2': dict(ic='sphere-tc2', cfg='cfg/tswe-sphere-tc2.cfg', sphere=True, order=3, family='P+', cells=4, steps=1450, end=5 * 86400 / _SPHERE_TC_TIME,
+                       outputs=50, grid=360),
+    'sphere-tc5': dict(ic='sphere-tc5', cfg='cfg/tswe-sphere-tc5.cfg', sphere=True, order=3, family='P+', cells=4, steps=2900, end=10 * 86400 / _SPHERE_TC_TIME,
+                       outputs=50, grid=360),
+    'sphere-galewsky': dict(ic='sphere-galewsky', cfg='cfg/tswe-sphere-galewsky.cfg', sphere=True, order=3, family='P+', cells=4, steps=2200,
+                            end=6 * 86400 / _SPHERE_GALEWSKY_TIME, outputs=50, grid=360),
+    # moist: the flows of doublevortex and turbulence with vapour at or near saturation
+    'moist-doublevortex': dict(ic='doublevortex', cfg='cfg/mtswe-cf-physics.cfg', moist=True, ic_keys={'ox': 0.1, 'oy': 0.1, 'subsaturation': 0.0}, aspect=1, order=2,
+                               family='Q', cells=32, steps=1500, end=14.0, outputs=50, grid=256),
+    'moist-turbulence': dict(ic='geostrophicturbulence', cfg='cfg/mtswe-cf-physics.cfg', moist=True, aspect=1, order=2, family='Q', cells=32, steps=2700, end=25.0,
+                             outputs=50, grid=256, ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'balanced',
+                                                            'subsaturation': 0.01}),
+    # a vortex beside a seamount that leaves a twentieth of the mean depth
+    'thin-seamount': dict(ic='vortexovertopography', ic_keys={'topography': 'seamount', 'topography_height': 0.95, 'topography_width': 0.1, 'ox': 0.15, 'oy': 0.0,
+                                                              'Bu': 31.1, 'Ro': 0.6, 'radius': 0.05}, aspect=1, order=2, family='Q', cells=32, steps=1100, end=10.0,
+                          outputs=50, grid=256),
 }
 FIELDS = ('u', 'v', 'h', 'theta', 'zeta', 'q', 'div')
+#: the mixing ratios of moist runs, and the densities they are the ratios of
+WATER = {'qv': 'Qv', 'qc': 'Qc', 'qr': 'Qr'}
 #: where the samples lie in each square of the sampling grid: off the centre, so that no point is on a cell edge or a triangle's diagonal
 OFFSET = (0.57, 0.46)
 
@@ -102,22 +127,27 @@ def add_viscosity(parameters, setup, cells, nu, C_s):
 
 
 def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0, C_s=0.0, weights=None, tracer=None, fluxes=None, pv_constant=None,
-                   damping=None, hyper=None, hyper_substeps=4):
+                   damping=None, hyper=None, hyper_substeps=4, ic_keys=None):
     """The full cfg of a run.
 
     nu, C_s: viscosity and Smagorinsky constant (add_viscosity); weights: alpha_density, alpha_velocity, alpha_m;
     tracer: whether to add the tracer T1; fluxes: positivity_limiter entries;
     pv_constant: pv_stabilization_c; damping: the depthdamping block, or None for no damping;
-    hyper, hyper_substeps: the hyperthermoviscousmetric block (or None), and the substeps of its stage.
+    hyper, hyper_substeps: the hyperthermoviscousmetric block (or None), and the substeps of its stage;
+    ic_keys: initial-conditions keys that replace those of the case.
     """
     from dimswe.parameters import get_parameters
-    setup, parameters = CASES[case], get_parameters('cfg/tswe-galewsky.cfg')
-    parameters['initial-conditions'] = {'name': setup['ic'], 'tracer_init_conds': [], 'dg_tracer_init_conds': [], **setup.get('ic_keys', {})}
-    del parameters['hyperviscosity']
-    assert parameters['model']['forcing_terms'] == [] and parameters['model']['metric_bracket'] == 'none'
-    parameters['mesh'].update(nx=cells, ny=cells // setup['aspect'], simplicial_cells=setup['family'] == 'P+')
-    if setup['family'] == 'P+':
-        parameters['mesh']['diagonal'] = 'left'
+    setup = CASES[case]
+    parameters, moist, sphere = get_parameters(setup.get('cfg', 'cfg/tswe-galewsky.cfg')), setup.get('moist', False), setup.get('sphere', False)
+    parameters['initial-conditions'] = {'name': setup['ic'], 'tracer_init_conds': [], 'dg_tracer_init_conds': [], **setup.get('ic_keys', {}), **(ic_keys or {})}
+    parameters.pop('hyperviscosity', None)
+    assert parameters['model']['forcing_terms'] == (['positivitylimiter', 'threewayphysics'] if moist else []) and parameters['model']['metric_bracket'] == 'none'
+    if sphere:
+        parameters['mesh']['refinement'] = cells
+    else:
+        parameters['mesh'].update(nx=cells, ny=cells // setup['aspect'], simplicial_cells=setup['family'] == 'P+')
+        if setup['family'] == 'P+':
+            parameters['mesh']['diagonal'] = 'left'
     space = parameters['spatial-discretization']
     space.update(order=setup['order'], family=setup['family'], alpha_s=alpha_s, **{'upwind_v': True, **VARIANTS[variant]})
     space.update(weights or {})
@@ -139,13 +169,21 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0,
     if not limiter:
         space['positivity_limiter'] = {'densities': []}
     outputs = setup['outputs']
-    steps = outputs * math.ceil(setup['steps'] * steps_factor * cells / setup['cells'] / outputs)
-    parameters['timestepping'].update(method='SSPKG64', dt_type='direct', dt=setup['end'] / steps, num_steps=steps)
+    finer = 2.0 ** (cells - setup['cells']) if sphere else cells / setup['cells']
+    steps = outputs * math.ceil(setup['steps'] * steps_factor * finer / outputs)
+    parameters['timestepping'].update(method='LieSplit' if moist else 'SSPKG64', dt_type='direct', dt=setup['end'] / steps, num_steps=steps)
     parameters['output'].update(output_freq=steps // outputs, stat_freq=steps // outputs, output_aux_vars=False, loglevel=0)
     if damping:
         # advanced with the model: SSPKG64 is not a LieSplit, so it takes every term
         parameters['model']['metric_bracket'] = 'depthdamping'
         parameters['depthdamping'] = damping
+    if moist:
+        # the phase change needs non-negative water, which a stage of the limiter gives it; runs without any limiter go without
+        assert not (hyper or nu or C_s), 'moist runs: the damping is the only metric bracket here'
+        stages = ([['positivitylimiter']] if limiter else []) + [['threewayphysics']]
+        parameters['model']['forcing_terms'] = [name for names in stages for name in names]
+        parameters['timestepping'].update(termlist=[['model'] + (['depthdamping'] if damping else [])] + stages,
+                                          timestepper_list=['SSPKG64'] + ['Euler'] * len(stages), subcycle_list=[1] * (1 + len(stages)))
     if hyper:
         assert not damping and not nu and not C_s, 'one metric bracket at a time'
         parameters['model']['metric_bracket'] = 'hyperthermoviscousmetric'
@@ -184,6 +222,32 @@ class PointSampler:
         return local.reshape(self.shape) if self.comm.rank == 0 else None
 
 
+class SphereSampler:
+    """Values of expressions on a sphere at points of equal longitudes and equal areas, on rank 0. Vectors give the eastward and northward components."""
+
+    def __init__(self, mesh, grid):
+        """grid longitudes and grid/2 latitudes, whose sines are equally spaced, so that plain means over the points are means over the sphere."""
+        from dimswe.plotting import sphere
+
+        def equal_areas(shape):
+            """lonlat_grid with latitudes of equal areas."""
+            longitudes, _, _ = regular(shape)
+            sines = -1.0 + (np.arange(shape[0]) + 0.5) * 2.0 / shape[0]
+            lon, height = np.meshgrid(np.radians(longitudes), sines)
+            return longitudes, np.degrees(np.arcsin(sines)), np.stack([np.sqrt(1 - height ** 2) * np.cos(lon), np.sqrt(1 - height ** 2) * np.sin(lon), height], axis=-1)
+        regular, sphere.lonlat_grid = sphere.lonlat_grid, equal_areas
+        try:
+            self.sampler = sphere.LonLatSampler(mesh, (grid // 2, grid))
+        finally:
+            sphere.lonlat_grid = regular
+        self.mesh, self.space = mesh, sphere._lattice_space
+
+    def __call__(self, expression):
+        """The values [latitude, longitude] (and the component of a vector) on rank 0, None on the others."""
+        from firedrake import Function
+        return self.sampler.sample(Function(self.space(self.mesh, self.sampler.subdivisions, expression.ufl_shape)).interpolate(expression))
+
+
 class Stop(Exception):
     """The run has left the range of finite or physical values."""
 
@@ -191,7 +255,7 @@ class Stop(Exception):
 def run(args):
     """Integrate one run; on a blow-up keep what there is until then."""
     import firedrake
-    from firedrake import COMM_WORLD, ConvergenceError, assemble, div, inner
+    from firedrake import COMM_WORLD, ConvergenceError, FunctionSpace, assemble, div, inner, project
     import run_model as runner
     from dimswe.parameters import overall_solver_parameters
     parameters = parameters_for(args.case, args.cells, args.variant, args.steps_factor, args.alpha_s, not args.no_limiter,
@@ -200,7 +264,8 @@ def run(args):
                                          if value is not None},
                                 tracer=args.tracer, fluxes=json.loads(args.fluxes) if args.fluxes else None, pv_constant=args.pv_constant,
                                 damping=json.loads(args.damping) if args.damping else None,
-                                hyper=json.loads(args.hyper) if args.hyper else None, hyper_substeps=args.hyper_substeps)
+                                hyper=json.loads(args.hyper) if args.hyper else None, hyper_substeps=args.hyper_substeps,
+                                ic_keys=json.loads(args.ic) if args.ic else None)
     setup, stepping = CASES[args.case], parameters['timestepping']
     if args.max_steps:
         # timing only: the same dt, fewer steps, two outputs
@@ -248,12 +313,14 @@ def run(args):
             return result
         models.MetriplecticModel.initialize = initialize_with_tracer
 
-    samples, integrals, times, holder = {name: [] for name in FIELDS}, [], [], {}
+    names = FIELDS + (tuple(WATER) if setup.get('moist') else ())
+    samples, integrals, times, holder = {name: [] for name in names}, [], [], {}
 
     def store(model, xn, xn_sub, t, step, output_step):
         """Sample the state and its integrals; stop when it is no longer finite or a layer has emptied."""
         if 'sampler' not in holder:
-            holder.update(sampler=PointSampler(model.mesh, setup['grid'], setup['aspect']), model=model)
+            sampler = SphereSampler(model.mesh, setup['grid']) if setup.get('sphere') else PointSampler(model.mesh, setup['grid'], setup['aspect'])
+            holder.update(sampler=sampler, model=model, linear=FunctionSpace(model.mesh, 'DQ' if setup['family'] == 'Q' else 'DG', 1))
         sampler, dx = holder['sampler'], model.spaces.dx
         diagnostics = model.diagnostics.get_diagnostics()
         h, S, q, zeta = xn_sub['h'], xn_sub['S'], diagnostics['q'], diagnostics['zeta']
@@ -263,11 +330,20 @@ def run(args):
             if COMM_WORLD.rank == 0:
                 print('TRACER', args.label, args.cells, args.variant, f"c = {args.tracer:g} t = {float(t):.3f} largest relative change of T1/h: "
                       f"{np.abs(ratio / args.tracer - 1).max():.3e}, rms {np.sqrt(np.mean((ratio / args.tracer - 1) ** 2)):.3e}", flush=True)
-        values = {name: sampler(expression) for name, expression in
-                  (('u', v[0]), ('v', v[1]), ('h', h), ('theta', S / h), ('zeta', zeta), ('q', q), ('div', div(v)))}
+        if setup.get('sphere'):
+            # the sampler turns vectors into their eastward and northward components
+            velocity = sampler(v)
+            values = {'u': velocity[..., 0], 'v': velocity[..., 1]} if COMM_WORLD.rank == 0 else {'u': None, 'v': None}
+        else:
+            values = {'u': sampler(v[0]), 'v': sampler(v[1])}
+        values.update({name: sampler(expression) for name, expression in (('h', h), ('theta', S / h), ('zeta', zeta), ('q', q), ('div', div(v)))})
+        values.update({name: sampler(xn_sub[WATER[name]] / h) for name in names if name in WATER})
+        # the part of q that is not linear in each cell: a measure of noise that needs no grid
+        unresolved = q - project(q, holder['linear'])
         good = COMM_WORLD.bcast(all(np.isfinite(field).all() for field in values.values()) and values['h'].min() > 0
                                 if COMM_WORLD.rank == 0 else None)
-        row = [assemble(form * dx) for form in (0.5 * h * inner(v, v), 0.5 * zeta ** 2, 0.5 * h * q ** 2, h * q, div(v) ** 2, 0.5 * S ** 2 / h)]
+        row = [assemble(form * dx) for form in (0.5 * h * inner(v, v), 0.5 * zeta ** 2, 0.5 * h * q ** 2, h * q, div(v) ** 2, 0.5 * S ** 2 / h,
+                                                 0.5 * h * unresolved ** 2)]
         if COMM_WORLD.rank == 0:
             print(f"{args.case} {args.cells} {args.variant}: step {step}, t = {float(t):.4f}, ok = {good}, "
                   f"{np.median(step_seconds) if step_seconds else 0:.3f} s per step", flush=True)
@@ -289,6 +365,13 @@ def run(args):
             print(f"FAILED {args.case} {args.cells} {args.variant}: {type(problem).__name__} {problem} after t = {failed:.3f}", flush=True)
     statistics = holder['model'].get_statistics()
     if COMM_WORLD.rank == 0:
+        count, energy = len(times), np.asarray(statistics['total_energy'])
+        print('ENERGY', args.case, args.cells, args.variant, args.label or '', f"dt = {stepping['dt']:.3e}, (E - E0) / K0 at outputs 1, 2, 10, 20, ...:",
+              ' '.join(f'{(energy[index] - energy[0]) / integrals[0][0]:.2e}' for index in range(count) if index in (1, 2) or index and index % 10 == 0),
+              'K / K0:', f'{integrals[-1][0] / integrals[0][0]:.4f}', flush=True)
+        print('LOWEST', args.case, args.cells, args.variant, args.label or '',
+              ' '.join(f'{name}={np.min(np.asarray(value)[:count]):.3e}' for name, value in statistics.items() if name.endswith('min_min') or name.endswith('theta_min')),
+              'largest', ' '.join(f'{name}={np.max(np.asarray(value)[:count]):.3e}' for name, value in statistics.items() if 'fraction' in name or 'courant' in name), flush=True)
         os.makedirs(args.output, exist_ok=True)
         name = '_'.join([args.case, str(args.cells), args.variant] + ([args.label] if args.label else []))
         # every output of the scalars; the fields every fifth output, which is enough for the errors and plots
@@ -432,6 +515,7 @@ def main():
     one.add_argument('--damping', help='the depthdamping block as JSON, for example {"c_d": 0.1}: damps grid-scale gravity waves')
     one.add_argument('--hyper', help='the hyperthermoviscousmetric block as JSON: fourth-order viscosity and conduction')
     one.add_argument('--hyper-substeps', type=int, default=4)
+    one.add_argument('--ic', help='initial-conditions keys as JSON that replace those of the case')
     one.add_argument('--steps-factor', type=float, default=1.0, help='multiplies the number of steps')
     one.add_argument('--max-steps', type=int, help='stop early (timing runs)')
     one.add_argument('--until-output', type=int, help='stop after this many outputs (fine references of the first part of a run)')
