@@ -15,6 +15,7 @@ F, Uh and Uhv also with `use_split_form: true` (`F-split`, `Uh-split`, `Uhv-spli
 | script | needs | measures | output |
 |---|---|---|---|
 | `compare_transport.py` | Firedrake (`run`), numpy (`compare`) | errors, noise, conservation, enstrophy, time per step and survival, on the cases of Wimmer, Cotter and Bauer | `results_transport.json`, `results_bores.json` |
+| `scheme_comparison.py` | numpy | the same runs against references of two schemes, and the distance from the limit of vanishing viscosity (last section) | `results_schemes.json` |
 
 Run from the repository root, with the repository on `PYTHONPATH`; the runs below used 4 MPI ranks:
 
@@ -271,3 +272,105 @@ Smooth density wave, t = 0.5, error against `Uhv` on 192² cells, 16² / 32² / 
 
 - All are second order. `massflux` adds no error, `divergence` about 15 %.
 - **Cost** on one runner, double vortex on 32² cells, seconds per step: 0.085 without damping, 0.094 with `divergence`, 0.192 with `massflux`.
+
+## Which scheme for which flow (2027-01-02)
+
+The options of the sections above against each other and against the default, in all cases, with references from **both** sides: the default (`Uhv`) and the common mass flux (`Fqb-projected` with damping),
+each on a mesh twice as fine. `scheme_comparison.py` makes the tables, `results_schemes.json` has all runs.
+
+| name below | options (`spatial-discretization`) |
+|---|---|
+| default | `Uhv` |
+| **q variant, stabilized** | `Uhq-projected`: `upwind_v: false`, `pv_stabilization: projected`. Upwinded densities, which the positivity limiter can limit |
+| common flux, stabilized | `Fqb-projected`: also `density_velocity: F`, `variance_form: true`, `alpha_depth: 0`, `positivity_limiter: {densities: []}` |
+| damped | with the metric bracket `depthdamping` (`divergence`, `c_d: 0.1`) |
+
+    mpiexec -n 4 python3 spikes/density_advection/compare_transport.py run --case turbulence --cells 64 --variant Uhq-projected --label qstabdivlim --damping '{"c_d": 0.1}' --rtol 1e-10
+    python3 spikes/density_advection/scheme_comparison.py runs/*.npz --json comparison.json
+
+### Flows without bores
+
+Error of the velocity at the end, in %, against the fine run of the default / of the common flux (128² cells, jet: 256×128). The last column is how far the two fine runs are from each other: smaller errors
+than that cannot be told apart.
+
+| | default | q variant, stabilized, damped | common flux, stabilized, damped | q variant as it was (`Uhq`) | fine default / fine common flux |
+|---|---|---|---|---|---|
+| Galewsky, 128×64 | 10.7 / 12.9 | **2.4 / 1.2** | 2.6 / 1.1 | | 2.7 |
+| double vortex, 32² | 24.0 / 28.2 | 7.6 / 13.1 | 7.6 / 13.2 | 6.5 / 7.2 | |
+| double vortex, 64² | 12.0 / 17.1 | **1.9 / 5.6** | 1.9 / 5.6 | | 6.6 |
+| turbulence, 32² | 43.4 / 43.4 | 17.3 / 21.1 | 17.2 / 21.0 | | |
+| turbulence, 64² | 17.6 / 20.7 | **3.7 / 10.4** | 3.8 / 10.4 | 13.2 / 12.8 | 9.9 |
+| turbulence with a random buoyancy, 64² | 18.4 / 23.3 | **5.2 / 13.3** | 5.4 / 13.6 | | 12.5 |
+| Williamson 5, 32² | 3.3 / 4.3 | 3.2 / 4.1 | 3.2 / 4.1 | 3.8 / 4.6 | |
+| Williamson 5, 64² | 2.7 / 3.8 | **1.3 / 2.8** | 1.2 / 2.7 | | 2.1 |
+
+- **The stabilized q variant is worth about one refinement of the mesh.** On 64² cells it is close to the default on 128² (1.3 to 5.2 %), and about as far from the fine common flux run (5.6, 10.4, 13.3 and 2.8 %) as the default
+  on 128² is (6.6, 9.9, 12.5 and 2.1 %). On the same mesh it is better against both references: 1.4 to 11 times against the common flux. Williamson 5 on 32² cells is the exception, with equal errors.
+- Williamson 2 stays steady with all schemes (drift of the depth 3e-5 on 32² cells).
+- **The common mass flux and the variance form add nothing here.** Their errors are within 0.3 percentage points of those of the q variant with upwinded densities. The gain has two sources: the velocity is not upwinded,
+  and the stabilization removes the noise of q (turbulence, 64²: 22 % of its variance below two cells without it, 1 % with it).
+- Neither the damping nor the limiter changes these errors. The damping raises those of the depth by up to a tenth. The limiter had little to do: no case is nearly dry.
+- In the double vortex on 32² cells the plain q variant has an even smaller velocity error, but 2 % of the variance of its q is below two cells (0.1 % with the stabilization).
+- The result is insensitive to `pv_stabilization_c`: 5.1, 3.8 and 4.4 % in turbulence (64²) for 0.25, 0.5 and 1.
+
+### Bores
+
+Density wave, distance of the depth in % from the solution of vanishing viscosity at t = 4.47. That solution is extrapolated from runs with the viscosity 0.01/N on N = 128 and 192 cells. Extrapolated from 64 and 128 it
+differs by 6.4 %, so smaller distances mean nothing.
+
+| | 32 | 64 | 96 | 128 | 192 | triangles 48 | triangles 64 |
+|---|---|---|---|---|---|---|---|
+| default | 59 | 51 | 45 | 42 | | 37 | |
+| q variant, stabilized, no damping | 59 | 52 | 46 | 43 | | | |
+| **q variant, stabilized, damped** | 14 | 9.4 | 8.5 | 7.5 | 7.9 | 16 | 15 |
+| common flux, stabilized, damped | 16 | 14 | 15 | 16 | 16 | 14 | 13 |
+| default, viscosity 0.01/N | 23 | 15 | | 9.4 | | | |
+| default, fourth-order viscosity (`c_nu4: 0.0178`) | 16 | 13 | 12 | 11 | | 14 | |
+
+- **Damping is what matters.** The default and the undamped q variant stay far away, and their variance of q grows (to 1.26 and 1.73 times the initial value on 128² cells). So the stabilization does not replace the damping.
+- On squares the damped q variant comes close to the uncertainty of the limit, and the damped common flux does not. **On triangles there is no such difference.** So where the bores end up depends on the scheme,
+  and these runs do not settle which limit is right.
+- Half the time step changes the damped q variant by less than 0.1 % (64² cells), and the limiter does not change it at all.
+- On triangles the q of the damped q variant keeps some noise (1 % of its variance below two cells, 0.01 % with the common flux).
+
+### Viscosity instead
+
+- Fourth-order viscosity and conduction (`hyperthermoviscousmetric`) at the strength of its H1 configurations (0.0178) is too strong for CF on these meshes: velocity errors of 18 to 35 % on the finer meshes of the flows without bores
+  (Williamson 5: 3.2 %), for any scheme, and 3.4 times the time per step of the default.
+- A tenth of it helps the default in the Galewsky jet (10.7 to 4.6 %) and not in the other flows (double vortex 13.2 %, turbulence 17.7 %). It makes the stabilized q variant worse (Galewsky 2.9, double vortex 6.7,
+  turbulence 12.9 %), and behind bores it is too weak (39 % on 64² cells).
+
+### Cost
+
+Seconds per step with four processes, all runs of a column on one machine:
+
+| | turbulence 32² | 64² | 128² | double vortex, triangles 32² | 64² |
+|---|---|---|---|---|---|
+| default | 0.050 | 0.118 | 0.386 | 0.112 | 0.415 |
+| q variant | 0.073 | 0.184 | 0.680 | | |
+| q variant, stabilized | 0.089 | 0.222 | 0.911 | | |
+| q variant, stabilized, damped | 0.108 | 0.244 | 0.943 | 0.196 | 0.744 |
+
+- A step takes 2.1 to 2.4 times as long as with the default on squares, 1.8 times on triangles.
+- **For a given error it is cheaper**: in turbulence its error on 32² cells is that of the default on 64² cells, for 46 % of the time.
+- `massflux` damping takes another factor of about 2 and is no better. At `c_d: 0.2` its runs of Williamson 2 and 5 and of the jet failed: the damping exceeded the limit of the time step there. At 0.1 they all finish.
+
+### Flows without bores on triangles
+
+Order 3, family `P+`, against the same references on squares:
+
+| | default | q variant, stabilized, damped | common flux, stabilized, damped | q variant as it was |
+|---|---|---|---|---|
+| double vortex, 32² | 8.5 / 12.7 | 4.3 / 7.0 | 4.3 / 6.6 | 4.9 / 4.4 |
+| double vortex, 48² | 3.3 / 8.9 | 4.4 / 4.0 | 4.4 / 3.8 | 6.1 / 3.6 |
+| double vortex, 64² | 2.5 / 6.2 | 5.3 / 2.8 | | |
+| turbulence, 32² | 30.9 / 32.8 | 13.7 / 18.5 | | |
+
+- **The gain is about a factor of two**, against the common flux. Against the default the finer meshes say the opposite. But that reference is itself 6.6 % from the other one, more than these errors, and the default's own
+  runs get closer to the common flux with every refinement (squares 28, 17, 6.6 %; triangles 12.7, 8.9, 6.2 %). So it is the coarser of the two. A run on a still finer mesh would be needed to be sure.
+- q is less clean than on squares: in the turbulence 5 % of its variance is below two cells (default 3 %).
+
+### What this does not cover
+
+- Runs on the sphere, moist runs, thin layers (where the limiter works) and order above 2 on squares. Only the structure (energy, mass) is tested there.
+- One set of initial data for the turbulence.

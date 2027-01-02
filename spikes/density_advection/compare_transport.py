@@ -5,7 +5,8 @@ The cases are those of Wimmer, Cotter and Bauer (2020, arXiv 1901.06349), sectio
 - densitywave: their unit-square case. f = g = 5 and H = 1 are Bu = Ro = 0.2, and their end time 1 is sqrt(5) in units of L/c. Quadrilaterals;
 - densitywave-tri: the same on triangles with the paper's spaces (DG1 depth, BDM2 velocity, CG3 vorticity: family P+, order 3);
 - tc2, tc5: planar, thermal counterparts of their Williamson 2 (50 days) and 5 (25 days) runs, which are on the sphere;
-- galewsky: planar counterpart of their Galewsky run (6 days): two opposite jets, thermal.
+- galewsky: planar counterpart of their Galewsky run (6 days): two opposite jets, thermal;
+- doublevortex, turbulence, turbulence-thermal: not from the paper, flows with an enstrophy cascade; the first two also on triangles (-tri).
 
 `run` integrates one variant and stores samples, integrals and the time per step (Firedrake, serial or MPI); `compare` (numpy) tabulates.
 
@@ -38,6 +39,8 @@ VARIANTS = {
     # the q variant with the stabilized potential vorticity; --alpha-density 0 --no-limiter gives h and q a common mass flux
     'Fq-projected': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='projected'),
     'Fq-apvm': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='apvm'),
+    # the q variant with upwinded densities, which can be limited, and the stabilized q: different mass fluxes for h and q
+    'Uhq-projected': dict(density_velocity='U', vorticity_velocity='F', use_split_form=False, upwind_v=False, pv_stabilization='projected'),
     # the same with the variance form: a centred depth and upwinded buoyancy, for a common mass flux with --no-limiter alone
     'Fqb': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, variance_form=True, alpha_depth=0.0),
     'Fqb-projected': dict(density_velocity='F', vorticity_velocity='F', use_split_form=False, upwind_v=False, variance_form=True, alpha_depth=0.0,
@@ -66,6 +69,14 @@ CASES = {
     'tc5': dict(ic='TC5', aspect=1, order=2, family='Q', cells=64, steps=2500, end=25 * 86400 / _TC_TIME, outputs=50, grid=256),
     # two merging vortices, with a small buoyancy anomaly: an enstrophy cascade without bores
     'doublevortex': dict(ic='doublevortex', ic_keys={'ox': 0.1, 'oy': 0.1}, aspect=1, order=2, family='Q', cells=32, steps=1500, end=14.0, outputs=50, grid=256),
+    'doublevortex-tri': dict(ic='doublevortex', ic_keys={'ox': 0.1, 'oy': 0.1}, aspect=1, order=3, family='P+', cells=32, steps=3000, end=14.0, outputs=50, grid=256),
+    # a balanced random field that decays into vortices: the longest enstrophy cascade of these cases, about 25 turnover times; and with a buoyancy of its own
+    'turbulence': dict(ic='geostrophicturbulence', ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'balanced'},
+                       aspect=1, order=2, family='Q', cells=32, steps=2700, end=25.0, outputs=50, grid=256),
+    'turbulence-tri': dict(ic='geostrophicturbulence', ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'balanced'},
+                           aspect=1, order=3, family='P+', cells=32, steps=5400, end=25.0, outputs=50, grid=256),
+    'turbulence-thermal': dict(ic='geostrophicturbulence', aspect=1, order=2, family='Q', cells=32, steps=2700, end=25.0, outputs=50, grid=256,
+                               ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'random', 'buoyancy_amplitude': 0.05}),
     'galewsky': dict(ic='galewsky', aspect=2, order=2, family='Q', cells=128, steps=2220, end=6 * 86400 / _GALEWSKY_TIME, outputs=60, grid=512),
 }
 FIELDS = ('u', 'v', 'h', 'theta', 'zeta', 'q', 'div')
@@ -91,12 +102,13 @@ def add_viscosity(parameters, setup, cells, nu, C_s):
 
 
 def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0, C_s=0.0, weights=None, tracer=None, fluxes=None, pv_constant=None,
-                   damping=None):
+                   damping=None, hyper=None, hyper_substeps=4):
     """The full cfg of a run.
 
     nu, C_s: viscosity and Smagorinsky constant (add_viscosity); weights: alpha_density, alpha_velocity, alpha_m;
     tracer: whether to add the tracer T1; fluxes: positivity_limiter entries;
-    pv_constant: pv_stabilization_c; damping: the depthdamping block, or None for no damping.
+    pv_constant: pv_stabilization_c; damping: the depthdamping block, or None for no damping;
+    hyper, hyper_substeps: the hyperthermoviscousmetric block (or None), and the substeps of its stage.
     """
     from dimswe.parameters import get_parameters
     setup, parameters = CASES[case], get_parameters('cfg/tswe-galewsky.cfg')
@@ -134,6 +146,13 @@ def parameters_for(case, cells, variant, steps_factor, alpha_s, limiter, nu=0.0,
         # advanced with the model: SSPKG64 is not a LieSplit, so it takes every term
         parameters['model']['metric_bracket'] = 'depthdamping'
         parameters['depthdamping'] = damping
+    if hyper:
+        assert not damping and not nu and not C_s, 'one metric bracket at a time'
+        parameters['model']['metric_bracket'] = 'hyperthermoviscousmetric'
+        parameters['hyperthermoviscousmetric'] = hyper
+        # its eigenvalues grow with the fourth power of the wavenumber: a stage of its own after each step (the model warns if the substeps are too few)
+        parameters['timestepping'].update(method='LieSplit', termlist=[['model'], ['hyperthermoviscousmetric']], timestepper_list=['SSPKG64', 'SSPRK33'],
+                                          subcycle_list=[1, hyper_substeps])
     if nu or C_s:
         assert not damping, 'one metric bracket at a time'
         add_viscosity(parameters, setup, cells, nu, C_s)
@@ -180,7 +199,8 @@ def run(args):
                                 weights={key: value for key, value in (('alpha_density', args.alpha_density), ('alpha_velocity', args.alpha_velocity), ('alpha_m', args.alpha_m))
                                          if value is not None},
                                 tracer=args.tracer, fluxes=json.loads(args.fluxes) if args.fluxes else None, pv_constant=args.pv_constant,
-                                damping=json.loads(args.damping) if args.damping else None)
+                                damping=json.loads(args.damping) if args.damping else None,
+                                hyper=json.loads(args.hyper) if args.hyper else None, hyper_substeps=args.hyper_substeps)
     setup, stepping = CASES[args.case], parameters['timestepping']
     if args.max_steps:
         # timing only: the same dt, fewer steps, two outputs
@@ -364,7 +384,7 @@ def summary(data, references):
 
 def compare(args):
     """Tabulate the runs. References: the complete runs of the same case with F, Uhv and LP on every finer mesh, unlabelled or with the
-    label of the run (so runs with a fixed viscosity are compared with finer ones of that viscosity).
+    label of the run (so runs with a fixed viscosity are compared with finer ones of that viscosity), and the finer runs whose label starts with 'ref'.
 
     Errors against more than one variant show whether a variant only looks better because the reference uses it too.
     """
@@ -373,8 +393,8 @@ def compare(args):
     for data in runs:
         case = str(data['case']).replace('-tri', '')
         references = {f"{one['variant']} {one['cells']} {one['label']}".strip(): one for one in runs
-                      if str(one['case']) == case and str(one['variant']) in ('F', 'Uhv', 'LP') and int(one['cells']) > int(data['cells'])
-                      and str(one['label']) in ('', str(data['label'])) and np.isnan(one['failed'])}
+                      if str(one['case']) == case and int(one['cells']) > int(data['cells']) and np.isnan(one['failed'])
+                      and (str(one['variant']) in ('F', 'Uhv', 'LP') and str(one['label']) in ('', str(data['label'])) or str(one['label']).startswith('ref'))}
         result = summary(data, references)
         # how much the choice of variant changes the result at all: the difference to the F run of the same mesh and label
         for one in runs:
@@ -410,6 +430,8 @@ def main():
     one.add_argument('--fluxes', help='positivity_limiter entries as JSON')
     one.add_argument('--pv-constant', type=float, help='the constant of the PV stabilization (variants with projected or apvm)')
     one.add_argument('--damping', help='the depthdamping block as JSON, for example {"c_d": 0.1}: damps grid-scale gravity waves')
+    one.add_argument('--hyper', help='the hyperthermoviscousmetric block as JSON: fourth-order viscosity and conduction')
+    one.add_argument('--hyper-substeps', type=int, default=4)
     one.add_argument('--steps-factor', type=float, default=1.0, help='multiplies the number of steps')
     one.add_argument('--max-steps', type=int, help='stop early (timing runs)')
     one.add_argument('--until-output', type=int, help='stop after this many outputs (fine references of the first part of a run)')
