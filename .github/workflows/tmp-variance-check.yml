@@ -1,0 +1,202 @@
+name: Temporary moist, thin layers, energy
+on:
+  push:
+    branches: [ tmp-variance-check ]
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  PYOP2_CACHE_DIR: ${{ github.workspace }}/.cache/pyop2
+  FIREDRAKE_TSFC_KERNEL_CACHE_DIR: ${{ github.workspace }}/.cache/tsfc
+jobs:
+  runs:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: m-dv32
+          runs: |
+            go moist-doublevortex 32 Uhv --label default
+            go moist-doublevortex 32 Uhq --label q
+            go moist-doublevortex 32 Uhq-projected --label stab
+            go moist-doublevortex 32 Uhq-projected --label new --damping '{"c_d": 0.1}'
+            go moist-doublevortex 32 Fqb-projected --label flux --no-limiter --damping '{"c_d": 0.1}'
+        - name: m-dv64a
+          runs: |
+            go moist-doublevortex 64 Uhv --label default
+            go moist-doublevortex 64 Uhq --label q
+            go moist-doublevortex 64 Fqb-projected --label flux --no-limiter --damping '{"c_d": 0.1}'
+        - name: m-dv64b
+          runs: |
+            go moist-doublevortex 64 Uhq-projected --label new --damping '{"c_d": 0.1}'
+            go moist-doublevortex 64 Uhq-projected --label stab
+        - name: m-dv128U
+          runs: |
+            go moist-doublevortex 128 Uhv --label refU
+        - name: m-dv128N
+          runs: |
+            go moist-doublevortex 128 Uhq-projected --label refN --damping '{"c_d": 0.1}'
+        - name: m-tu32
+          runs: |
+            go moist-turbulence 32 Uhv --label default --until-output 25
+            go moist-turbulence 32 Uhq --label q --until-output 25
+            go moist-turbulence 32 Uhq-projected --label stab --until-output 25
+            go moist-turbulence 32 Uhq-projected --label new --damping '{"c_d": 0.1}' --until-output 25
+            go moist-turbulence 32 Fqb-projected --label flux --no-limiter --damping '{"c_d": 0.1}' --until-output 25
+        - name: m-tu64a
+          runs: |
+            go moist-turbulence 64 Uhv --label default --until-output 25
+            go moist-turbulence 64 Uhq --label q --until-output 25
+            go moist-turbulence 64 Fqb-projected --label flux --no-limiter --damping '{"c_d": 0.1}' --until-output 25
+        - name: m-tu64b
+          runs: |
+            go moist-turbulence 64 Uhq-projected --label new --damping '{"c_d": 0.1}' --until-output 25
+            go moist-turbulence 64 Uhq-projected --label stab --until-output 25
+        - name: m-tu128U
+          runs: |
+            go moist-turbulence 128 Uhv --label refU --until-output 25
+        - name: m-tu128N
+          runs: |
+            go moist-turbulence 128 Uhq-projected --label refN --damping '{"c_d": 0.1}' --until-output 25
+        - name: n-sea
+          runs: |
+            go thin-seamount 32 Uhv --label default
+            go thin-seamount 32 Uhq --label q
+            go thin-seamount 32 Uhq-projected --label stab
+            go thin-seamount 32 Uhq-projected --label new --damping '{"c_d": 0.1}'
+            go thin-seamount 32 Fqb-projected --label flux --no-limiter --damping '{"c_d": 0.1}'
+            go thin-seamount 64 Uhv --label default
+            go thin-seamount 64 Uhq --label q
+            go thin-seamount 64 Uhq-projected --label stab
+            go thin-seamount 64 Uhq-projected --label new --damping '{"c_d": 0.1}'
+            go thin-seamount 64 Fqb-projected --label flux --no-limiter --damping '{"c_d": 0.1}'
+        - name: n-seaU
+          runs: |
+            go thin-seamount 128 Uhv --label refU
+        - name: n-seaN
+          runs: |
+            go thin-seamount 128 Uhq-projected --label refN --damping '{"c_d": 0.1}'
+        - name: n-dw
+          runs: |
+            go thin-densitywave 32 Uhv --label default
+            go thin-densitywave 32 Uhq --label q
+            go thin-densitywave 32 Uhq-projected --label stab
+            go thin-densitywave 32 Uhq-projected --label new --damping '{"c_d": 0.1}'
+            go thin-densitywave 32 Fqb-projected --label flux --no-limiter --damping '{"c_d": 0.1}'
+            go thin-densitywave 64 Uhv --label default
+            go thin-densitywave 64 Uhq --label q
+            go thin-densitywave 64 Uhq-projected --label stab
+            go thin-densitywave 64 Uhq-projected --label new --damping '{"c_d": 0.1}'
+            go thin-densitywave 64 Fqb-projected --label flux --no-limiter --damping '{"c_d": 0.1}'
+        - name: n-dw128a
+          runs: |
+            go thin-densitywave 128 Uhv --label refU
+        - name: n-dw128b
+          runs: |
+            go thin-densitywave 128 Uhq-projected --label refN --damping '{"c_d": 0.1}'
+        - name: n-strong
+          runs: |
+            go thin-densitywave-strong 32 Uhv --label default
+            go thin-densitywave-strong 32 Uhq --label q
+            go thin-densitywave-strong 32 Uhq-projected --label stab
+            go thin-densitywave-strong 32 Uhq-projected --label new --damping '{"c_d": 0.1}'
+            go thin-densitywave-strong 32 Fqb-projected --label flux --no-limiter --damping '{"c_d": 0.1}'
+            go thin-densitywave-strong 32 Uhv --label defaulthalf --steps-factor 2
+            go thin-densitywave-strong 32 Uhq-projected --label newhalf --damping '{"c_d": 0.1}' --steps-factor 2
+            go thin-densitywave-strong 32 Fqb-projected --label fluxhalf --no-limiter --damping '{"c_d": 0.1}' --steps-factor 2
+        - name: e-tuA
+          runs: |
+            go turbulence 32 Uhv --label defaultdt1 --steps-factor 1
+            go turbulence 32 Uhv --label defaultdt2 --steps-factor 2
+            go turbulence 32 Uhv --label defaultdt4 --steps-factor 4
+            go turbulence 32 Uhq --label qdt1 --steps-factor 1
+            go turbulence 32 Uhq --label qdt2 --steps-factor 2
+            go turbulence 32 Uhq --label qdt4 --steps-factor 4
+            go turbulence 32 Uhq-projected --label stabdt1 --steps-factor 1
+            go turbulence 32 Uhq-projected --label stabdt2 --steps-factor 2
+            go turbulence 32 Uhq-projected --label stabdt4 --steps-factor 4
+            go turbulence 32 Uhq-projected --label newdt1 --damping '{"c_d": 0.1}' --steps-factor 1
+            go turbulence 32 Uhq-projected --label newdt2 --damping '{"c_d": 0.1}' --steps-factor 2
+            go turbulence 32 Uhq-projected --label newdt4 --damping '{"c_d": 0.1}' --steps-factor 4
+        - name: e-tuB
+          runs: |
+            go turbulence 32 Fqb-projected --label fluxdt1 --no-limiter --damping '{"c_d": 0.1}' --steps-factor 1
+            go turbulence 32 Fqb-projected --label fluxdt2 --no-limiter --damping '{"c_d": 0.1}' --steps-factor 2
+            go turbulence 32 Fqb-projected --label fluxdt4 --no-limiter --damping '{"c_d": 0.1}' --steps-factor 4
+            go turbulence 32 Fqb-projected --label fluxnodampdt1 --no-limiter --steps-factor 1
+            go turbulence 32 Fqb-projected --label fluxnodampdt2 --no-limiter --steps-factor 2
+            go turbulence 32 Fqb-projected --label fluxnodampdt4 --no-limiter --steps-factor 4
+            go turbulence 32 Uhq-projected --label newcolddt1 --damping '{"c_d": 0.1, "heat": false}' --steps-factor 1
+            go turbulence 32 Uhq-projected --label newcolddt2 --damping '{"c_d": 0.1, "heat": false}' --steps-factor 2
+            go turbulence 32 Uhq-projected --label newcolddt4 --damping '{"c_d": 0.1, "heat": false}' --steps-factor 4
+        - name: e-tuC
+          runs: |
+            go turbulence 32 Fqb-projected --label massdt1 --no-limiter --damping '{"c_d": 0.1, "form": "massflux"}' --steps-factor 1
+            go turbulence 32 Fqb-projected --label massdt2 --no-limiter --damping '{"c_d": 0.1, "form": "massflux"}' --steps-factor 2
+            go turbulence 32 Fqb-projected --label massdt4 --no-limiter --damping '{"c_d": 0.1, "form": "massflux"}' --steps-factor 4
+            go turbulence 32 Uhv --label hyperdt1 --hyper '{"c_nu4": 0.0178, "c_kappa4": 0.0178}' --steps-factor 1
+            go turbulence 32 Uhv --label hyperdt2 --hyper '{"c_nu4": 0.0178, "c_kappa4": 0.0178}' --steps-factor 2
+            go turbulence 32 Uhv --label hyperdt4 --hyper '{"c_nu4": 0.0178, "c_kappa4": 0.0178}' --steps-factor 4
+        - name: e-dwA
+          runs: |
+            go densitywave 32 Uhv --label defaultdt1 --steps-factor 1
+            go densitywave 32 Uhv --label defaultdt2 --steps-factor 2
+            go densitywave 32 Uhv --label defaultdt4 --steps-factor 4
+            go densitywave 32 Uhq --label qdt1 --steps-factor 1
+            go densitywave 32 Uhq --label qdt2 --steps-factor 2
+            go densitywave 32 Uhq --label qdt4 --steps-factor 4
+            go densitywave 32 Uhq-projected --label stabdt1 --steps-factor 1
+            go densitywave 32 Uhq-projected --label stabdt2 --steps-factor 2
+            go densitywave 32 Uhq-projected --label stabdt4 --steps-factor 4
+            go densitywave 32 Uhq-projected --label newdt1 --damping '{"c_d": 0.1}' --steps-factor 1
+            go densitywave 32 Uhq-projected --label newdt2 --damping '{"c_d": 0.1}' --steps-factor 2
+            go densitywave 32 Uhq-projected --label newdt4 --damping '{"c_d": 0.1}' --steps-factor 4
+            go densitywave 32 Uhq-projected --label newcolddt1 --damping '{"c_d": 0.1, "heat": false}' --steps-factor 1
+            go densitywave 32 Uhq-projected --label newcolddt2 --damping '{"c_d": 0.1, "heat": false}' --steps-factor 2
+            go densitywave 32 Uhq-projected --label newcolddt4 --damping '{"c_d": 0.1, "heat": false}' --steps-factor 4
+        - name: e-dwB
+          runs: |
+            go densitywave 32 Fqb-projected --label fluxdt1 --no-limiter --damping '{"c_d": 0.1}' --steps-factor 1
+            go densitywave 32 Fqb-projected --label fluxdt2 --no-limiter --damping '{"c_d": 0.1}' --steps-factor 2
+            go densitywave 32 Fqb-projected --label fluxdt4 --no-limiter --damping '{"c_d": 0.1}' --steps-factor 4
+            go densitywave 32 Fqb-projected --label fluxnodampdt1 --no-limiter --steps-factor 1
+            go densitywave 32 Fqb-projected --label fluxnodampdt2 --no-limiter --steps-factor 2
+            go densitywave 32 Fqb-projected --label fluxnodampdt4 --no-limiter --steps-factor 4
+            go densitywave 32 Fqb-projected --label massdt1 --no-limiter --damping '{"c_d": 0.1, "form": "massflux"}' --steps-factor 1
+            go densitywave 32 Fqb-projected --label massdt2 --no-limiter --damping '{"c_d": 0.1, "form": "massflux"}' --steps-factor 2
+            go densitywave 32 Fqb-projected --label massdt4 --no-limiter --damping '{"c_d": 0.1, "form": "massflux"}' --steps-factor 4
+            go densitywave 32 Uhv --label hyperdt1 --hyper '{"c_nu4": 0.0178, "c_kappa4": 0.0178}' --steps-factor 1
+            go densitywave 32 Uhv --label hyperdt2 --hyper '{"c_nu4": 0.0178, "c_kappa4": 0.0178}' --steps-factor 2
+            go densitywave 32 Uhv --label hyperdt4 --hyper '{"c_nu4": 0.0178, "c_kappa4": 0.0178}' --steps-factor 4
+        - name: e-mo
+          runs: |
+            go moist-doublevortex 32 Uhv --label defaultdt2 --steps-factor 2
+            go moist-doublevortex 32 Uhv --label defaultdt4 --steps-factor 4
+            go moist-doublevortex 32 Uhq --label qdt2 --steps-factor 2
+            go moist-doublevortex 32 Uhq --label qdt4 --steps-factor 4
+            go moist-doublevortex 32 Uhq-projected --label newdt2 --damping '{"c_d": 0.1}' --steps-factor 2
+            go moist-doublevortex 32 Uhq-projected --label newdt4 --damping '{"c_d": 0.1}' --steps-factor 4
+            go moist-doublevortex 32 Fqb-projected --label fluxdt2 --no-limiter --damping '{"c_d": 0.1}' --steps-factor 2
+            go moist-doublevortex 32 Fqb-projected --label fluxdt4 --no-limiter --damping '{"c_d": 0.1}' --steps-factor 4
+    container: {image: "firedrakeproject/firedrake:latest", options: "--user root"}
+    steps:
+    - uses: actions/checkout@v5
+    - run: pip install pytest pyyaml jax
+    - name: Runs
+      shell: bash
+      run: |
+        set +e
+        export PYTHONPATH="$GITHUB_WORKSPACE"; mkdir -p "$PYOP2_CACHE_DIR" "$FIREDRAKE_TSFC_KERNEL_CACHE_DIR" runs
+        if mpiexec --version 2>&1 | grep -qi "open mpi\|openrte"; then F="--allow-run-as-root --use-hwthread-cpus"; else F=""; fi
+        go() {
+          c=$1; n=$2; v=$3; shift 3; code=0
+          timeout -k 30 20000 mpiexec $F -n 4 python3 spikes/density_advection/compare_transport.py run --case $c --cells $n --variant $v --rtol 1e-10 "$@" > log.txt 2>&1 || code=$?
+          echo "SURVIVAL $c $n $v $* exit=$code failed=$(grep -c '^FAILED' log.txt) last: $(grep 's per step' log.txt | tail -1)"
+          grep -E "^FAILED|too large|^ENERGY|^LOWEST" log.txt | head -6; [ $code = 0 ] || tail -25 log.txt
+        }
+        ${{ matrix.runs }}
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with: {name: "runs-${{ matrix.name }}", path: runs, retention-days: 3}
