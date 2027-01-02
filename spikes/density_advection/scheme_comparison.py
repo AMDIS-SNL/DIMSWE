@@ -5,7 +5,8 @@
 For every run and a few output times it prints one line with
 
 - the errors of the velocity, h, theta and the vorticity against every finer run of the case whose label starts with 'ref', relative to the reference's deviation from
-  its mean. References of more than one scheme show whether a scheme only looks better because the reference uses it too;
+  its mean. References of more than one scheme show whether a scheme only looks better because the reference uses it too. Runs as fine as a reference are compared too:
+  how far the references are from each other is the uncertainty of all errors;
 - what is left of the variance of q and of theta, of the kinetic energy and of the total energy;
 - the noise of q, zeta, h, theta and the divergence: the share of the field's variance at wavelengths below two cells.
 
@@ -124,8 +125,8 @@ def main():
     for data in runs:
         # the density wave on triangles has the references of the one on squares
         case = str(data['case']).replace('-tri', '')
-        references = [one for one in runs if str(one['case']) == case and str(one['label']).startswith('ref') and int(one['cells']) > int(data['cells'])
-                      and np.isnan(one['failed'])]
+        references = [one for one in runs if str(one['case']) == case and str(one['label']).startswith('ref') and np.isnan(one['failed'])
+                      and (int(one['cells']) > int(data['cells']) or (int(one['cells']) == int(data['cells']) and run_name(one) != run_name(data)))]
         seconds = data['step_seconds']
         name = f"{data['case']} {int(data['cells'])} {run_name(data)}"
         print('RUN', name, f"t = {float(data['times'][-1]):.2f} failed = {float(data['failed'])} dt = {float(data['dt']):.3e} "
