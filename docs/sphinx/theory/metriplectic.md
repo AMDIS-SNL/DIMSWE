@@ -552,6 +552,8 @@ with the same conservation and enstrophy. They differ once gravity waves steepen
 - `U` makes these runs robust, not accurate: without dissipation no variant converges behind a bore;
 - `F` for both is cheaper, and as good for smooth flows.
 
+More accurate than both is the {ref}`stabilized q variant <metri-which-options>`, at about twice the cost per step.
+
 Numbers and script: `spikes/density_advection/README.md`.
 
 (metri-pv-stabilization)=
@@ -592,7 +594,8 @@ Properties of the semi-discrete equations:
 - **Energy** is conserved for both, since $F\cdot F^\perp = 0$ pointwise for any $q^*$.
 - **Potential enstrophy**, with a common mass flux and uniform buoyancy: $\mathrm{d}Z/\mathrm{d}t = -\ip{\tau h\, r}{r - \pi} = -\int_\Omega \tau h\,(r-\pi)^2\,\dd x \le 0$, by the
   equation of $\pi$. This holds on affine cells; on curved ones $\div F$ is not in the space of $h$. With varying buoyancy $q$ has a physical source and $Z$ may grow, but not because of the stabilization.
-- With different mass fluxes for $h$ and $q$ the stabilization works as well, but without this guarantee, and the model warns.
+- With different mass fluxes for $h$ and $q$ (`density_velocity: U`, or an upwinded depth) the stabilization works as well, but without this guarantee, and the model warns. In flows without bores
+  its results are as accurate as with a common flux ({ref}`metri-which-options`), and the densities can be limited.
 
 In the double vortex `projected` with a common flux leaves 0.98 of the variance of $q$ and 0.1 % of it below two cells, against 0.96 and 0.6 % with the default options. A step takes about 40 % longer
 than with the default options. Numbers: `spikes/density_advection/README.md`.
@@ -626,7 +629,8 @@ any quadrature rule and also on curved cells:
 - **Uniform ratios:** $S = s_0 h$ gives $\partial_t S = s_0\,\partial_t h$ for any weight of the depth. So `alpha_depth` may differ from `alpha_density`, and a lake at rest with uniform buoyancy
   stays at rest. Linear relations such as $T = a S + c\,h$ between a tracer and the buoyancy are kept too.
 
-Its main use is the {ref}`common mass flux <metri-pv-stabilization>` of $h$ and $q$ with an upwinded buoyancy:
+Its main use is the {ref}`common mass flux <metri-pv-stabilization>` of $h$ and $q$ with an upwinded buoyancy, for runs that need the budgets of potential enstrophy or of the buoyancy variance. For
+accuracy alone it is not needed ({ref}`metri-which-options`):
 
 ```yaml
 spatial-discretization:
@@ -1300,6 +1304,36 @@ raises them by about 15 %. `divergence` takes about 10 % more time per step, `ma
 
 **Time step.** The damping of divergence has the largest eigenvalue $\frac{c_d}{k}\,\Lambda\,c/\Delta x$, $\Lambda = 120$ on squares and $129$ (RT) on triangles at order 2, and it is real. At `c_d: 0.1` it is about 6 $c/\Delta x$, and the
 step is still limited by the waves. The model checks it at rest and warns ({py:func}`~dimswe.depth_damping.damping_time_step`).
+
+(metri-which-options)=
+## Which options of the CF bracket
+
+The options were compared in planar flows at order 2, each against fine runs of two different schemes: the density wave with bores, a double vortex, geostrophic turbulence with and without a buoyancy of its
+own, and planar versions of Williamson 2 and 5 and of the Galewsky jet.
+
+```yaml
+spatial-discretization:
+  upwind_v: false                # density_velocity stays U: upwinded densities, which the positivity limiter can limit
+  pv_stabilization: projected
+model:
+  metric_bracket: depthdamping   # against the noise behind bores
+```
+
+| | default | the options above | with a {ref}`common mass flux <metri-variance-form>` |
+|---|---|---|---|
+| velocity error without bores, 64² cells (jet: 128×64) | 2.7 to 18 % | 1.3 to 5 % | the same |
+| density wave, distance of the depth from the limit of vanishing viscosity, 128² cells, $t = 4.47$ | 42 % | 7 % (the limit is known to 6 %) | 16 % |
+| time per step | 1 | 2.1 to 2.4 on squares, 1.8 on triangles | the same |
+| positivity limiter | yes | yes | no |
+| potential enstrophy cannot grow (uniform buoyancy) | no | no | yes |
+
+- The gain comes from not upwinding the velocity, and from the stabilization. Without the stabilization $q$ is noisy.
+- **Bores need the damping.** Without it these options are no better than the default there. In flows without bores it changes the velocity by little.
+- On triangles the bores of these options and of the common mass flux are equally far from the limit (15 and 13 % on 64² cells), so the advantage of the former is not general.
+- Fourth-order viscosity (`hyperthermoviscousmetric`) at the strength of the H1 configurations is too strong for CF on these meshes.
+- Not compared: spheres, moist runs, thin layers.
+
+Numbers: `spikes/density_advection/README.md`, "Which scheme for which flow".
 
 (metri-forcing)=
 ## Forcing terms
