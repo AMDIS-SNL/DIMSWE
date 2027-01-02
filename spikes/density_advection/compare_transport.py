@@ -6,7 +6,7 @@ The cases are those of Wimmer, Cotter and Bauer (2020, arXiv 1901.06349), sectio
 - densitywave-tri: the same on triangles with the paper's spaces (DG1 depth, BDM2 velocity, CG3 vorticity: family P+, order 3);
 - tc2, tc5: planar, thermal counterparts of their Williamson 2 (50 days) and 5 (25 days) runs, which are on the sphere;
 - galewsky: planar counterpart of their Galewsky run (6 days): two opposite jets, thermal;
-- doublevortex, turbulence, turbulence-thermal: not from the paper, flows with an enstrophy cascade.
+- doublevortex, turbulence, turbulence-thermal: not from the paper, flows with an enstrophy cascade; the first two also on triangles (-tri).
 
 `run` integrates one variant and stores samples, integrals and the time per step (Firedrake, serial or MPI); `compare` (numpy) tabulates.
 

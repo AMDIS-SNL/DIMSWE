@@ -1321,12 +1321,14 @@ model:
 
 | | default | the options above | with a {ref}`common mass flux <metri-variance-form>` |
 |---|---|---|---|
-| velocity error without bores, 64² cells (jet: 128×64) | 2.7 to 18 % | 1.3 to 5 % | the same |
+| velocity without bores, 64² squares (jet: 128×64), error against a fine run with a common mass flux | 4 to 23 % | 1 to 13 % | the same |
 | density wave, distance of the depth from the limit of vanishing viscosity, 128² cells, $t = 4.47$ | 42 % | 7 % (the limit is known to 6 %) | 16 % |
 | time per step | 1 | 2.1 to 2.4 on squares, 1.8 on triangles | the same |
 | positivity limiter | yes | yes | no |
 | potential enstrophy cannot grow (uniform buoyancy) | no | no | yes |
 
+- **Without bores they are worth about one refinement of the mesh** on squares: on 64² cells they are as accurate as the default on 128². On triangles (double vortex, order 3) the gain is about a factor of two
+  in the error.
 - The gain comes from not upwinding the velocity, and from the stabilization. Without the stabilization $q$ is noisy.
 - **Bores need the damping.** Without it these options are no better than the default there. In flows without bores it changes the velocity by little.
 - On triangles the bores of these options and of the common mass flux are equally far from the limit (15 and 13 % on 64² cells), so the advantage of the former is not general.
