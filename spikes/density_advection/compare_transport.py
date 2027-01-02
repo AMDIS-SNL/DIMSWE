@@ -69,9 +69,12 @@ CASES = {
     'tc5': dict(ic='TC5', aspect=1, order=2, family='Q', cells=64, steps=2500, end=25 * 86400 / _TC_TIME, outputs=50, grid=256),
     # two merging vortices, with a small buoyancy anomaly: an enstrophy cascade without bores
     'doublevortex': dict(ic='doublevortex', ic_keys={'ox': 0.1, 'oy': 0.1}, aspect=1, order=2, family='Q', cells=32, steps=1500, end=14.0, outputs=50, grid=256),
+    'doublevortex-tri': dict(ic='doublevortex', ic_keys={'ox': 0.1, 'oy': 0.1}, aspect=1, order=3, family='P+', cells=32, steps=3000, end=14.0, outputs=50, grid=256),
     # a balanced random field that decays into vortices: the longest enstrophy cascade of these cases, about 25 turnover times; and with a buoyancy of its own
     'turbulence': dict(ic='geostrophicturbulence', ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'balanced'},
                        aspect=1, order=2, family='Q', cells=32, steps=2700, end=25.0, outputs=50, grid=256),
+    'turbulence-tri': dict(ic='geostrophicturbulence', ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'balanced'},
+                           aspect=1, order=3, family='P+', cells=32, steps=5400, end=25.0, outputs=50, grid=256),
     'turbulence-thermal': dict(ic='geostrophicturbulence', aspect=1, order=2, family='Q', cells=32, steps=2700, end=25.0, outputs=50, grid=256,
                                ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'random', 'buoyancy_amplitude': 0.05}),
     'galewsky': dict(ic='galewsky', aspect=2, order=2, family='Q', cells=128, steps=2220, end=6 * 86400 / _GALEWSKY_TIME, outputs=60, grid=512),
