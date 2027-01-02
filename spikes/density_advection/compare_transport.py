@@ -10,7 +10,7 @@ The cases are those of Wimmer, Cotter and Bauer (2020, arXiv 1901.06349), sectio
 - sphere-tc2, sphere-tc5, sphere-galewsky: the cases of Williamson and of Galewsky on icosahedral spheres of curved triangles; --cells is the refinement. Williamson 2 has
   an exact solution;
 - moist-doublevortex, moist-turbulence: saturated, or nearly, with condensation, clouds and rain (threewayphysics), which need non-negative water;
-- thin-seamount: a vortex beside a seamount that nearly reaches the surface.
+- thin-seamount, thin-densitywave(-strong): a vortex beside a seamount that nearly reaches the surface, and bores that nearly empty the layer.
 
 `run` integrates one variant and stores samples, integrals and the time per step (Firedrake, serial or MPI); `compare` (numpy) tabulates.
 
@@ -97,10 +97,14 @@ CASES = {
     'moist-turbulence': dict(ic='geostrophicturbulence', cfg='cfg/mtswe-cf-physics.cfg', moist=True, aspect=1, order=2, family='Q', cells=32, steps=2700, end=25.0,
                              outputs=50, grid=256, ic_keys={'seed': 0, 'Bu': 27.7, 'Ro': 0.307, 'k_min': 2, 'k0': 3, 'k_max': 6, 'buoyancy': 'balanced',
                                                             'subsaturation': 0.01}),
-    # a vortex beside a seamount that leaves a twentieth of the mean depth
-    'thin-seamount': dict(ic='vortexovertopography', ic_keys={'topography': 'seamount', 'topography_height': 0.95, 'topography_width': 0.1, 'ox': 0.15, 'oy': 0.0,
-                                                              'Bu': 31.1, 'Ro': 0.6, 'radius': 0.05}, aspect=1, order=2, family='Q', cells=32, steps=1100, end=10.0,
+    # thin layers. A vortex beside a seamount that leaves a twentieth of the mean depth
+    'thin-seamount': dict(ic='vortexovertopography', ic_keys={'topography': 'seamount', 'topography_height': 0.96, 'topography_width': 0.05, 'ox': 0.1, 'oy': 0.0,
+                                                              'Bu': 31.1, 'Ro': 0.5, 'radius': 0.05}, aspect=1, order=2, family='Q', cells=32, steps=1100, end=10.0,
                           outputs=50, grid=256),
+    # and the density wave with 2.5 and 4 times the velocity: its bores leave a twentieth of the depth, or less, behind them
+    'thin-densitywave': dict(ic='densitywave', ic_keys={'Ro': 0.5}, aspect=1, order=2, family='Q', cells=32, steps=1300, end=2.5 * math.sqrt(5.0), outputs=50, grid=256),
+    'thin-densitywave-strong': dict(ic='densitywave', ic_keys={'Ro': 0.8}, aspect=1, order=2, family='Q', cells=32, steps=3000, end=2.5 * math.sqrt(5.0), outputs=50,
+                                    grid=256),
 }
 FIELDS = ('u', 'v', 'h', 'theta', 'zeta', 'q', 'div')
 #: the mixing ratios of moist runs, and the densities they are the ratios of
